@@ -33,7 +33,7 @@ run() {
 }
 
 run || fail "omarchy-mac-limine-cmdline succeeds"
-want="KERNEL_CMDLINE[default]=\"root=UUID=$root_uuid rw rootflags=subvol=@,x-systemd.device-timeout=0 rd.luks.name=$luks=root rd.luks.key=$luks=/omarchy/luks-key:UUID=boot zswap.enabled=0 rootfstype=btrfs quiet splash rd.luks.options=$luks=tries=0\""
+want="KERNEL_CMDLINE[default]+=\"root=UUID=$root_uuid rw rootflags=subvol=@,x-systemd.device-timeout=0 rd.luks.name=$luks=root rd.luks.key=$luks=/omarchy/luks-key:UUID=boot zswap.enabled=0 rootfstype=btrfs quiet splash rd.luks.options=$luks=tries=0\""
 grep -Fxq "$want" "$limine" ||
   fail "the command line is root=UUID from fstab, rw, one merged rootflags with subvol=@, then GRUB's words without repeats and tries=0" "$(cat "$limine")"
 (( $(grep -c '^KERNEL_CMDLINE\[default\]' "$limine") == 1 )) || fail "exactly one KERNEL_CMDLINE[default] line"
@@ -104,19 +104,19 @@ printf '#!/bin/bash\nexit 1\n' >"$stub_bin/findmnt"
 printf 'GRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n' >"$grub"
 printf 'UUID=%s / ext4 rw,relatime 0 1\n' "$root_uuid" >"$fstab"
 PATH="$stub_bin:$PATH" run || fail "run on an ext4 root succeeds"
-grep -Fxq "KERNEL_CMDLINE[default]=\"root=UUID=$root_uuid rw quiet splash\"" "$limine" ||
+grep -Fxq "KERNEL_CMDLINE[default]+=\"root=UUID=$root_uuid rw quiet splash\"" "$limine" ||
   fail "an ext4 root gets no rootflags" "$(cat "$limine")"
 printf 'GRUB_CMDLINE_LINUX_DEFAULT="rootflags=x-systemd.device-timeout=0 quiet"\n' >"$grub"
 PATH="$stub_bin:$PATH" run || fail "run on an ext4 root with GRUB rootflags succeeds"
-grep -Fxq "KERNEL_CMDLINE[default]=\"root=UUID=$root_uuid rw rootflags=x-systemd.device-timeout=0 quiet\"" "$limine" ||
+grep -Fxq "KERNEL_CMDLINE[default]+=\"root=UUID=$root_uuid rw rootflags=x-systemd.device-timeout=0 quiet\"" "$limine" ||
   fail "an ext4 root keeps GRUB's rootflags without subvol=" "$(cat "$limine")"
 printf 'UUID=%s / btrfs rw,noatime,subvol=/@root 0 0\n' "$root_uuid" >"$fstab"
 PATH="$stub_bin:$PATH" run || fail "run on a btrfs root with its own subvolume succeeds"
-grep -Fxq "KERNEL_CMDLINE[default]=\"root=UUID=$root_uuid rw rootflags=subvol=@root,x-systemd.device-timeout=0 quiet\"" "$limine" ||
+grep -Fxq "KERNEL_CMDLINE[default]+=\"root=UUID=$root_uuid rw rootflags=subvol=@root,x-systemd.device-timeout=0 quiet\"" "$limine" ||
   fail "a btrfs root boots the subvolume fstab mounts" "$(cat "$limine")"
 printf 'UUID=%s / btrfs rw,noatime 0 0\n' "$root_uuid" >"$fstab"
 PATH="$stub_bin:$PATH" run || fail "run on a btrfs root with no subvolume succeeds"
-grep -Fxq "KERNEL_CMDLINE[default]=\"root=UUID=$root_uuid rw rootflags=x-systemd.device-timeout=0 quiet\"" "$limine" ||
+grep -Fxq "KERNEL_CMDLINE[default]+=\"root=UUID=$root_uuid rw rootflags=x-systemd.device-timeout=0 quiet\"" "$limine" ||
   fail "a btrfs root mounted without a subvolume boots its default one" "$(cat "$limine")"
 # No fstab row: the mounted root.
 printf '# nothing\n' >"$fstab"
@@ -129,7 +129,7 @@ case "$*" in
 esac
 SH
 PATH="$stub_bin:$PATH" run || fail "run on a mounted ext4 root succeeds"
-grep -Fxq 'KERNEL_CMDLINE[default]="root=UUID=mounted-root-uuid rw rootflags=x-systemd.device-timeout=0 quiet"' "$limine" ||
+grep -Fxq 'KERNEL_CMDLINE[default]+="root=UUID=mounted-root-uuid rw rootflags=x-systemd.device-timeout=0 quiet"' "$limine" ||
   fail "without an fstab row the mounted root's filesystem decides" "$(cat "$limine")"
 pass "rootflags carry the subvolume only a btrfs root mounts"
 
@@ -249,3 +249,17 @@ printf 'GRUB_CMDLINE_LINUX="cryptdevice=UUID=%s:root"\nGRUB_CMDLINE_LINUX_DEFAUL
 run || fail "legacy cryptdevice line succeeds"
 ! grep -Fq 'rd.luks.options=' "$limine" || fail "legacy cryptdevice gets no rd.luks.options" "$(cat "$limine")"
 pass "encrypted roots default to tries=0 while preserving owner options and explicit tries="
+
+# A Mac set up before += keeps a plain = line; the next run rewrites it, so
+# drop-ins reach its entries from the next UKI rebuild on.
+printf 'GRUB_CMDLINE_LINUX_DEFAULT="quiet"\n' >"$grub"
+printf 'UUID=%s / ext4 rw 0 1\n' "$root_uuid" >"$fstab"
+printf 'ESP_PATH="/boot/efi"\nKERNEL_CMDLINE[default]="root=UUID=old rw quiet"\n' >"$limine"
+run || fail "the run over an old = line succeeds"
+grep -Fxq "KERNEL_CMDLINE[default]+=\"root=UUID=$root_uuid rw quiet\"" "$limine" &&
+  ! grep -q '^KERNEL_CMDLINE\[default\]=' "$limine" || fail "an old = line becomes +=" "$(cat "$limine")"
+printf 'ESP_PATH="/boot/efi"\n  KERNEL_CMDLINE[default]="root=UUID=old rw quiet"\n' >"$limine"
+run || fail "the run over an indented = line succeeds"
+[[ $(grep -c 'KERNEL_CMDLINE\[default\]' "$limine") == 1 ]] && ! grep -q 'root=UUID=old' "$limine" ||
+  fail "an indented = line is replaced, not left beside the new one" "$(cat "$limine")"
+pass "an existing = line is rewritten with +="
