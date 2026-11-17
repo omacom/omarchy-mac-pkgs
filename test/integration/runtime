@@ -1,5 +1,5 @@
 # The Omarchy runtime CI tests the packages against: a repository and a full commit.
-# Move it deliberately, like a recipe pin. At b57422b3, upstream quattro's "Stop World
-# Clock from crashing the shell and hiding avatars (#21000)"; fixtures follow its
-# repositories and reset.
-omacom/omarchy b57422b36d47ac4d4accde8470c0f9a72b4b4dd5
+# Move it deliberately, like a recipe pin. At f03edf86, upstream quattro's "Take the
+# Apple Silicon packages from Omarchy instead of Asahi ALARM (#19261)"; fixtures
+# follow its repositories and reset.
+omacom/omarchy f03edf861f9b453ea259fc1db3a2e26a07893fb8
