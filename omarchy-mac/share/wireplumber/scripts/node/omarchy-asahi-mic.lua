@@ -100,7 +100,7 @@ end
 local function isDspProps (props)
   local name = props and props ["node.name"]
   return type (name) == "string"
-      and name:match ("^effect_output%.j%d+%-mic$") ~= nil
+      and name:match ("^effect_output%.[jk]%d+%-mic$") ~= nil
       and props ["media.class"] == "Audio/Source"
 end
 
