@@ -284,7 +284,7 @@ commit() {
 encrypt_failed_marker=${OMARCHY_MAC_ENCRYPT_FAILED_FILE:-/run/omarchy-mac-encrypt.failed}
 
 # Wait for vendor firmware and peripheral admission only on an actual first
-# boot so normal boots skip this unit without blocking plymouth-quit and SDDM.
+# boot so normal boots skip this unit without blocking plymouth-quit and the display manager.
 wait_vendor_firmware() {
   [[ -z $root ]] || return 0
   systemctl is-enabled --quiet omarchy-vendor-firmware.service 2>/dev/null || return 0

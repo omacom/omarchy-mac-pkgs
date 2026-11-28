@@ -272,7 +272,7 @@ for line in 'ConditionPathExists=/var/lib/omarchy/mac-first-boot/pending' \
   grep -Fxq "$line" "$unit" || fail "the unit has $line"
 done
 ! grep -v '^#' "$unit" | grep -Fq omarchy-vendor-firmware.service ||
-  fail "the unit must not order After=omarchy-vendor-firmware.service (blocks plymouth-quit/sddm on non-first boots)"
+  fail "the unit must not order After=omarchy-vendor-firmware.service (blocks plymouth-quit and the display manager on non-first boots)"
 grep -Fq 'wait_vendor_firmware' "$script" ||
   fail "first boot waits for omarchy-vendor-firmware.service inside the script when pending"
 grep -Eq '^Environment=PATH=.*(/usr/share/omarchy/bin)' "$unit" ||

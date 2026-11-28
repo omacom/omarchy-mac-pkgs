@@ -7,7 +7,7 @@
 Description=Omarchy first boot: finish this Mac's image, then owner setup
 ConditionPathExists=/var/lib/omarchy/mac-first-boot/pending
 # Wait for vendor firmware inside the script when pending; ordering After= it
-# here would hold up plymouth-quit and SDDM before ConditionPathExists= runs.
+# here would hold up plymouth-quit and the display manager before ConditionPathExists= runs.
 After=systemd-user-sessions.service
 After=omarchy-first-boot.service
 Before=getty@tty1.service

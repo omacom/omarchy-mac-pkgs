@@ -21,7 +21,13 @@ cat >"$work/first-boot-bin/systemctl" <<STUB
 echo "\$*" >>"\$FIRST_BOOT_CALLS"
 exec "$real_systemctl" --root="\$OMARCHY_MAC_FIRST_BOOT_ROOT" "\$@"
 STUB
-chmod +x "$work/bin/"* "$work/first-boot-bin/systemctl"
+cat >"$work/first-boot-bin/omarchy-system-login" <<'STUB'
+#!/bin/bash
+echo "omarchy-system-login $*" >>"$FIRST_BOOT_CALLS"
+[[ $1 == --root && $3 == --reset ]] || exit 1
+mkdir -p "$2/etc/greetd" && : >"$2/etc/greetd/config.toml"
+STUB
+chmod +x "$work/bin/"* "$work/first-boot-bin/systemctl" "$work/first-boot-bin/omarchy-system-login"
 
 # omarchy-mac-boot 20260925-3 and -4 (quattro-upstream f7ea7ecc8 and 84352fdb8).
 old_boot_preset='enable omarchy-vendor-firmware.service
@@ -34,14 +40,16 @@ enable omarchy-mac-first-boot.service'
 # An image root with both packages and the units their presets name. Arch
 # disables every unit no preset names.
 image() {
-  local root=$1 unit
+  local root=$1 manager=${2:-sddm} unit
   "$MAC/install" "$root"
   "$boot/install" "$root"
   mkdir -p "$root/usr/lib/systemd/system" "$root/usr/share/omarchy/install/provisioning" "$root/var/log"
-  for unit in speakersafetyd NetworkManager systemd-resolved systemd-timesyncd sddm; do
+  for unit in speakersafetyd NetworkManager systemd-resolved systemd-timesyncd; do
     printf '[Service]\nExecStart=/usr/bin/true\n[Install]\nWantedBy=multi-user.target\n' \
       >"$root/usr/lib/systemd/system/$unit.service"
   done
+  printf '[Service]\nExecStart=/usr/bin/true\n[Install]\nAlias=display-manager.service\n' \
+    >"$root/usr/lib/systemd/system/$manager.service"
   echo 'disable *' >"$root/usr/lib/systemd/system-preset/99-default.preset"
   printf '[Service]\nExecStart=/usr/bin/true\n' >"$root/usr/share/omarchy/install/provisioning/omarchy-provision-owner.service"
   printf '#!/bin/bash\n' >"$root/usr/bin/omarchy-provision-owner"
@@ -88,11 +96,25 @@ apply_image_presets "$root"
 enabled_once "$root" || fail 'the image presets enable speakersafetyd once'
 first_boot_handoff "$root" || fail 'first boot hands off' "$(cat "$work/first-boot-calls")"
 [[ $(<"$work/first-boot-calls") == 'enable sddm.service' ]] || fail 'first boot enables only the display manager' "$(cat "$work/first-boot-calls")"
-[[ -L $root/etc/systemd/system/multi-user.target.wants/sddm.service ]] || fail 'first boot enables sddm'
+[[ $(readlink "$root/etc/systemd/system/display-manager.service") == /usr/lib/systemd/system/sddm.service ]] ||
+  fail 'first boot enables sddm'
 setup "$root"
 [[ -f $root/var/lib/omarchy-mac/speaker-safety-configured ]] || fail 'the audio step applies the preset'
 enabled_once "$root" || fail 'a fresh Mac ends with speakersafetyd enabled once'
 pass 'a fresh image enables speakersafetyd once, from omarchy-mac alone'
+
+# A fresh image of a runtime with greetd (omacom/omarchy#20404) ends the same way.
+root=$work/fresh-greetd
+image "$root" greetd
+apply_image_presets "$root"
+first_boot_handoff "$root" || fail 'first boot hands off to greetd' "$(cat "$work/first-boot-calls")"
+[[ $(<"$work/first-boot-calls") == "omarchy-system-login --root $root --reset"$'\n''enable --force greetd.service' ]] ||
+  fail 'first boot configures and enables only greetd' "$(cat "$work/first-boot-calls")"
+[[ $(readlink "$root/etc/systemd/system/display-manager.service") == /usr/lib/systemd/system/greetd.service ]] ||
+  fail 'first boot makes greetd the display manager'
+setup "$root"
+enabled_once "$root" || fail 'a fresh greetd Mac ends with speakersafetyd enabled once'
+pass 'a fresh greetd image enables speakersafetyd once, from omarchy-mac alone'
 
 root=$work/unowned
 image "$root"
