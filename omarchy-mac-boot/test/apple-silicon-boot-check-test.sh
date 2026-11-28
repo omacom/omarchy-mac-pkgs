@@ -1093,6 +1093,69 @@ rm -f "$stub_bin/gzip" "$test_tmp/gzip-once"
 mounts_were_read_only "a failed reordered rebuild"
 pass "stock update-m1n1 checks a regular m1n1/boot-ctxr.bin on the system ESP beside m1n1/boot.bin"
 
+# Aura's 16 MiB slot for m1n1/boot-ctxr.bin: fail on size before comparing
+# either image so neither mismatch path advises omarchy-mac-boot-ctxr in a loop.
+size_m1n1_for_image() {
+  local target_size=$1 tail_size
+  : >"$root/usr/lib/asahi-boot/m1n1.bin"
+  write_boot_bin "${dtbs[@]}"
+  tail_size=$(stat -c %s "$esp/m1n1/boot.bin")
+  truncate -s $(( target_size - tail_size )) "$root/usr/lib/asahi-boot/m1n1.bin"
+  write_boot_bin "${dtbs[@]}"
+  (( $(stat -c %s "$esp/m1n1/boot.bin") == target_size )) ||
+    fail "rebuilt fixture image is $target_size bytes" "$(stat -c %s "$esp/m1n1/boot.bin")"
+}
+system linux-aurora
+ctxr_slot=$((16 << 20))
+ctxr_over=$(( ctxr_slot + 1 ))
+ctxr_slot_fail="the rebuilt m1n1 image is $ctxr_over bytes, larger than aura's 16 MiB slot for m1n1/boot-ctxr.bin"
+expect_slot_fail() {
+  expect_fail "$1" "$ctxr_slot_fail"
+  ! grep -Fq 'omarchy-mac-boot-ctxr' "$test_tmp/err" ||
+    fail "$1 does not advise omarchy-mac-boot-ctxr" "$(<"$test_tmp/err")"
+}
+size_m1n1_for_image "$ctxr_over"
+printf 'stale ctxr\n' >"$esp/m1n1/boot-ctxr.bin"
+for mode in --boot-chain ""; do
+  run_check ${mode:+"$mode"}
+  expect_slot_fail "rebuilt image over 16 MiB with matching boot.bin and stale boot-ctxr.bin (${mode:-full})"
+done
+cp "$esp/m1n1/boot.bin" "$esp/m1n1/boot-ctxr.bin"
+run_check --boot-chain
+expect_slot_fail "rebuilt image over 16 MiB with matching boot.bin and boot-ctxr.bin"
+printf 'stale boot\n' >"$esp/m1n1/boot.bin"
+printf 'stale ctxr\n' >"$esp/m1n1/boot-ctxr.bin"
+run_check --boot-chain
+expect_slot_fail "rebuilt image over 16 MiB with stale boot.bin and stale boot-ctxr.bin"
+OMARCHY_BOOT_CHECK_ROLLBACK_ESP=1 run_check --boot-chain
+expect_pass "OMARCHY_BOOT_CHECK_ROLLBACK_ESP=1 stands down over 16 MiB when boot-ctxr.bin is present"
+grep -Fxq "Apple Silicon boot check: m1n1/boot.bin, m1n1/boot-ctxr.bin and Limine on the system ESP are the ones that booted this snapshot" "$test_tmp/out" ||
+  fail "rollback-ESP stand-down over 16 MiB keeps its note" "$(<"$test_tmp/out")"
+printf 'M1N1_UPDATE_DISABLED=1\n' >"$root/etc/default/update-m1n1"
+run_check --boot-chain
+expect_pass "M1N1_UPDATE_DISABLED stands down over 16 MiB when boot-ctxr.bin is present"
+grep -Fxq "Apple Silicon boot check: M1N1_UPDATE_DISABLED is set in /etc/default/update-m1n1, so m1n1/boot.bin and m1n1/boot-ctxr.bin are their owner's and are not checked" "$test_tmp/out" ||
+  fail "M1N1_UPDATE_DISABLED stand-down over 16 MiB keeps its note" "$(<"$test_tmp/out")"
+rm "$root/etc/default/update-m1n1"
+write_boot_bin "${dtbs[@]}"
+rm "$esp/m1n1/boot-ctxr.bin"
+run_check --boot-chain
+expect_pass "rebuilt image over 16 MiB without boot-ctxr.bin"
+printf 'stale target\n' >"$test_tmp/stale-ctxr.bin"
+ln -s "$test_tmp/stale-ctxr.bin" "$esp/m1n1/boot-ctxr.bin"
+run_check --boot-chain
+expect_pass "rebuilt image over 16 MiB with a symlinked boot-ctxr.bin"
+rm "$esp/m1n1/boot-ctxr.bin"
+size_m1n1_for_image "$ctxr_slot"
+cp "$esp/m1n1/boot.bin" "$esp/m1n1/boot-ctxr.bin"
+run_check --boot-chain
+expect_pass "rebuilt image of exactly 16 MiB with matching boot.bin and boot-ctxr.bin"
+printf 'stale ctxr\n' >"$esp/m1n1/boot-ctxr.bin"
+run_check --boot-chain
+expect_fail "rebuilt image of exactly 16 MiB with stale boot-ctxr.bin" \
+  "m1n1/boot-ctxr.bin on the system ESP (/boot/efi) $ctxr_mismatch; run sudo /usr/share/libalpm/scripts/omarchy-mac-boot-ctxr, then omarchy update"
+pass "stock update-m1n1 enforces aura's 16 MiB slot for m1n1/boot-ctxr.bin before stale advice, without affecting pre-M4 Macs or stand-downs"
+
 # Aurora's update-m1n1 (asahi-scripts 20261023-9, test/fixtures/aurora) builds
 # Stage 2 with bootchain.py. On an M4 with aura's monitor-free marker that is
 # m1n1/boot-ctxr.bin with only this board's device tree, tried once (aura-try).
