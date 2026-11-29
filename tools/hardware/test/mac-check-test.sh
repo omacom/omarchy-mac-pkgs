@@ -71,7 +71,7 @@ esac
 SH
 stub pacman-conf <<'SH'
 #!/bin/bash
-printf '%s\n' omarchy asahi-alarm core extra alarm
+printf '%s\n' ${TEST_REPOS:-omarchy core extra alarm}
 SH
 stub sudo <<'SH'
 #!/bin/bash
@@ -107,7 +107,9 @@ case "$*" in
   "show -p LoadState --value omarchy-vendor-firmware.service") echo loaded ;;
   "show -p ActiveState --value omarchy-vendor-firmware.service") echo active ;;
   "show -p Result --value omarchy-vendor-firmware.service") echo success ;;
-  "is-active speakersafetyd.service") echo active ;;
+  "is-active speakersafetyd.service") echo "${TEST_SPEAKER_STATE:-active}" ;;
+  "show -p LoadState --value speakersafetyd.service") echo "${TEST_SPEAKER_LOAD:-loaded}" ;;
+  "show -p Result --value speakersafetyd.service") echo "${TEST_SPEAKER_RESULT:-success}" ;;
   *) exit 1 ;;
 esac
 SH
@@ -206,6 +208,16 @@ for line in \
 done
 pass "failed units, Wi-Fi, boot check and kernel repository are reported as failures"
 
+TEST_REPOS="omarchy asahi-alarm core extra alarm" run_check || fail "a pending [asahi-alarm] cleanup is not a failure" "$(cat "$test_tmp/out")"
+grep -Fxq "WARN  repos            [asahi-alarm] cleanup pending: journalctl -u omarchy-mac-drop-asahi-alarm says why" "$test_tmp/out" ||
+  fail "the pending cleanup is a warning" "$(cat "$test_tmp/out")"
+mkdir -p "$fixture/var/lib/omarchy/mac-drop-asahi-alarm"
+: >"$fixture/var/lib/omarchy/mac-drop-asahi-alarm/done"
+TEST_REPOS="omarchy asahi-alarm core extra alarm" run_check || fail "[asahi-alarm] back after its cleanup is not a failure" "$(cat "$test_tmp/out")"
+grep -Fq "WARN  repos            [asahi-alarm] is back in pacman.conf after its cleanup" "$test_tmp/out" || fail "the returned repository is a warning" "$(cat "$test_tmp/out")"
+rm -r "$fixture/var/lib/omarchy/mac-drop-asahi-alarm"
+pass "[asahi-alarm] warns while its cleanup is pending and once it came back after it"
+
 rm "$fixture/boot/efi/EFI/Linux/omarchy_linux-aurora.efi" "$fixture/boot/efi/limine.conf"
 run_check && fail "a Limine Mac without its boot files fails"
 grep -Fxq "FAIL  boot-file        no unified kernel image under /boot/efi/EFI/Linux" "$test_tmp/out" || fail "a missing UKI is named" "$(cat "$test_tmp/out")"
@@ -219,6 +231,21 @@ fi
 grep -Fxq "FAIL  units            systemctl cannot list failed units" "$test_tmp/out" || fail "an unanswered systemctl is not a pass" "$(cat "$test_tmp/out")"
 grep -Fxq "FAIL  default-sink     the default sink is PipeWire's dummy output" "$test_tmp/out" || fail "a dummy sink is not a pass" "$(cat "$test_tmp/out")"
 pass "an unanswered systemctl and PipeWire's dummy sink fail"
+
+TEST_SPEAKER_STATE=inactive TEST_SPEAKER_RESULT=exec-condition run_check ||
+  fail "a speakersafetyd skipped for want of a profile is not a failure" "$(cat "$test_tmp/out")"
+grep -Fxq "SKIP  speakersafetyd   speakersafetyd was skipped: it has no profile for this Mac" "$test_tmp/out" ||
+  fail "a skipped speakersafetyd is reported as skipped" "$(cat "$test_tmp/out")"
+TEST_SPEAKER_STATE=inactive run_check && fail "a speakersafetyd that met its condition but is not running fails"
+grep -Fxq "FAIL  speakersafetyd   speakersafetyd is inactive" "$test_tmp/out" || fail "a stopped speakersafetyd is named" "$(cat "$test_tmp/out")"
+for load in masked not-found; do
+  TEST_SPEAKER_STATE=inactive TEST_SPEAKER_LOAD=$load TEST_SPEAKER_RESULT=exec-condition run_check &&
+    fail "a $load speakersafetyd fails"
+  grep -Fxq "FAIL  speakersafetyd   speakersafetyd is inactive" "$test_tmp/out" || fail "a $load speakersafetyd is named" "$(cat "$test_tmp/out")"
+done
+TEST_SPEAKER_STATE=failed TEST_SPEAKER_RESULT=exit-code run_check && fail "a failed speakersafetyd fails"
+grep -Fxq "FAIL  speakersafetyd   speakersafetyd is failed" "$test_tmp/out" || fail "a failed speakersafetyd is named" "$(cat "$test_tmp/out")"
+pass "a speakersafetyd skipped for want of a profile is skipped, and a stopped, masked, missing or failed one fails"
 
 TEST_USER_MANAGER_DOWN=1 run_check && fail "a user manager that does not answer fails"
 grep -Fxq "FAIL  units            failed: user manager did not answer" "$test_tmp/out" || fail "an unanswered user manager is named" "$(cat "$test_tmp/out")"
