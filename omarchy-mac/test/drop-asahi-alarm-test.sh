@@ -103,12 +103,14 @@ new_case() {
   chmod 640 "$case_dir/etc/pacman.conf"
   echo 'Server = https://arm-mirror.omarchy.org/$arch/$repo' >"$case_dir/mirrorlist"
   printf '%s\n' 'aurora-scripts 20261023-1' 'lzfse 1.0-2' 'speakersafetyd 2.0.1-2' 'bankstown 1.1.0-3' \
-    'widevine 4.10.2891.0-2' 'fex-emu 2604-1' 'asahi-alarm-keyring 20241216-1' 'omarchy-mac 0.2.7-1' \
-    'steam 20241231-4' 'fex-emu-rootfs-arch 20260318-1' >"$case_dir/installed"
+    'widevine 4.10.2891.0-2' 'fex-emu 2611.1.r20261128.d0165c3130-1' 'fex-emu-rootfs-arch 20261012-1' \
+    'asahi-alarm-keyring 20241216-1' 'omarchy-mac 0.2.7-1' 'steam 20241231-4' \
+    'asahi-wifisync 0.2.2-1' >"$case_dir/installed"
   printf '%s\n' asahi-scripts asahi-fwextract lzfse speakersafetyd bankstown triforce-lv2 widevine muvm FEX-Emu \
-    asahi-alarm-keyring steam fex-emu-rootfs-arch >"$case_dir/old-repo"
+    fex-emu-rootfs-arch asahi-alarm-keyring steam asahi-wifisync >"$case_dir/old-repo"
   printf '%s\n' 'aurora-scripts 20261023-1' 'aurora-fwextract 0.9.2-1' 'lzfse 1.0-2' 'speakersafetyd 2.0.1-2' \
-    'bankstown 1.1.0-3' 'triforce-lv2 0.3.2-2' 'widevine 4.10.2891.0-2' 'muvm 0.7.0-2' 'fex-emu 2604-1' \
+    'bankstown 1.1.0-3' 'triforce-lv2 0.3.2-2' 'widevine 4.10.2891.0-2' 'muvm 0.7.0-2' \
+    'fex-emu 2611.1.r20261128.d0165c3130-1' 'fex-emu-rootfs-arch 20261012-1' \
     'omarchy-mac 0.2.7-1' 'steam 1.0.0.87-2' >"$case_dir/synced"
   : >"$case_dir/elsewhere"
   echo None >"$case_dir/required-by"
@@ -158,9 +160,9 @@ grep -qx 'pacman -R --noconfirm -- asahi-alarm-keyring' "$case_dir/log" || fail 
 [[ -e $case_dir/state/done ]] || fail 'the machine is marked done'
 grep -qx 'steam 20241231-4: newer than omarchy.s 1.0.0.87-2, so pacman keeps it; switch with: pacman -S omarchy/steam' "$case_dir/out" ||
   fail "it names asahi-alarm's steam and the switch to Omarchy's" "$(cat "$case_dir/out")"
-grep -qx 'fex-emu-rootfs-arch 20260318-1: no repository carries it any more, so it gets no updates' "$case_dir/out" ||
+grep -qx 'asahi-wifisync 0.2.2-1: no repository carries it any more, so it gets no updates' "$case_dir/out" ||
   fail 'it names what no repository carries any more' "$(cat "$case_dir/out")"
-! grep -q '^lzfse\|^widevine\|^asahi-alarm-keyring' "$case_dir/state/report" || fail 'the imports Omarchy took over are not reported'
+! grep -q '^lzfse\|^widevine\|^fex-emu-rootfs-arch\|^asahi-alarm-keyring' "$case_dir/state/report" || fail 'the imports Omarchy took over are not reported'
 pass 'the helper drops [asahi-alarm], its keyring and its key, keeps everything else, and reports what Omarchy does not take over'
 
 # ── idempotency ──────────────────────────────────────────────────────────────
@@ -236,10 +238,18 @@ changed_nothing "$case_dir" "$original" || fail 'nothing changes while the chann
 pass 'the helper stays pending, changing nothing, while the channel lacks an Omarchy build'
 
 case_dir=$(new_case not-installed)
-sed -i '/^fex-emu /d' "$case_dir/synced"
-sed -i '/^fex-emu /d' "$case_dir/installed"
+sed -i '/^fex-emu /d;/^fex-emu-rootfs-arch /d' "$case_dir/synced"
+sed -i '/^fex-emu /d;/^fex-emu-rootfs-arch /d' "$case_dir/installed"
 run_helper "$case_dir" >/dev/null 2>&1 && [[ -e $case_dir/state/done ]] || fail 'the helper needs only the installed imports'
 pass 'the helper checks only the imports that are installed'
+
+case_dir=$(new_case unpublished-rootfs)
+sed -i '/^fex-emu-rootfs-arch /d' "$case_dir/synced"
+original=$(cat "$case_dir/etc/pacman.conf")
+run_helper "$case_dir" >"$case_dir/out" 2>&1 || fail 'a pending rootfs move is not a failure' "$(cat "$case_dir/out")"
+grep -q 'omarchy/fex-emu-rootfs-arch is not in this channel' "$case_dir/out" || fail 'it waits for omarchy/fex-emu-rootfs-arch' "$(cat "$case_dir/out")"
+changed_nothing "$case_dir" "$original" || fail 'nothing changes while omarchy/fex-emu-rootfs-arch is unpublished' "$(cat "$case_dir/log")"
+pass 'the helper waits when fex-emu-rootfs-arch is installed and unpublished in [omarchy]'
 
 for holder in required listed; do
   case_dir=$(new_case "still-$holder")
