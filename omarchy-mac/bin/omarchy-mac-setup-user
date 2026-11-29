@@ -72,8 +72,8 @@ setup_microphone
 # so a staging root skips them. Last, so a failure here leaves the browser
 # flags and microphone done.
 if [[ -z $root ]]; then
-  # Steam runs natively in 4K user pages with Aurora FEX (or legacy muvm if
-  # booted with user4k=off); --prepare writes the user's desktop entry.
+  # Steam runs natively in 4K user pages with Aurora FEX (legacy muvm fallback
+  # only if 4K is unavailable or forced); --prepare writes the desktop entry.
   if command -v omarchy-launch-steam >/dev/null && { pacman -Q steam >/dev/null 2>&1 || [[ -d $HOME/.local/share/Steam ]]; }; then
     omarchy-launch-steam --prepare
   fi

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Steam on Apple Silicon runs natively in 4K user pages with Aurora FEX via
-# omarchy-steam-fex (with legacy muvm fallback when booted with user4k=off).
+# omarchy-steam-fex (legacy muvm fallback only if 4K is unavailable or forced).
 # Offline first boot skips it; Steam is never part of an image anyway.
 set -euo pipefail
 omarchy-hw-apple-silicon || exit 0
