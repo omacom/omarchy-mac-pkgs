@@ -1,12 +1,13 @@
 # omvm for omarchy-mac-pkgs macos-vm: the owner's packaging/aur/PKGBUILD
-# (omvm branch omarchy/must-fix), built from omvm c633dde5 (macos-vm plus the
-# basic-tier profile), which finds qemu-vmapple and mesa-honeykrisp-vmapple. Named omvm; provides omvm-git.
+# (omvm branch macos-vm-beta), built from omvm 675d704e (macos-vm plus the
+# basic-tier profile, default local display mode, and opt-in apple-services
+# patch sources), which finds qemu-vmapple and mesa-honeykrisp-vmapple. Named omvm; provides omvm-git.
 # Maintainer: Izzy Mansurov <47342870+sapoepsilon@users.noreply.github.com>
 pkgname=omvm
-_commit=c633dde5966f6e05cb0056ab12e67786c4ab7127
+_commit=675d704e2d3e2f63619243cc2f5e4328408ae2de
 # 0.1.0.r<commits up to _commit>.<its 7-character hash>, counted once on a full
 # clone: a shallow mirror or core.abbrev must not change the version.
-pkgver=0.1.0.r200.c633dde
+pkgver=0.1.0.r202.675d704
 pkgrel=1
 pkgdesc="Run macOS guest VMs under KVM on Omarchy (Apple Silicon M1/M2); ships no Apple software"
 # The guests run under KVM on the host's own Apple Silicon CPU, so aarch64 only
@@ -46,8 +47,8 @@ provides=('omvm-git')
 conflicts=('omvm-git')
 backup=('etc/libvirt/hooks/qemu.d/50-omvm')
 install=omvm.install
-# omvm c633dde5 (basic-tier VM profile, on top of macos-vm 947787d5). Until it is pushed,
-# point OMVM_GIT at a local clone, e.g. git+file://$HOME/Work/omarchy-macos-vm-build/omvm
+# omvm 675d704e (macos-vm-beta: basic-tier + default local display mode + apple-services patch sources).
+# Until it is pushed, point OMVM_GIT at a local clone, e.g. git+file://$HOME/Work/omarchy-macos-vm-build/omvm
 source=("$pkgname::${OMVM_GIT:-git+$url.git}#commit=$_commit")
 sha256sums=('SKIP')
 
