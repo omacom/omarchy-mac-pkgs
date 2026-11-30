@@ -6,6 +6,7 @@
 #   5cff73a46900 KVM: arm64: Handle Apple PAuth virtualization state under VHE
 #   9ee27354d5ba KVM: arm64: Defer NISV MMIO writeback and respect KVM_CAP_ARM_NISV_TO_USER
 #   f874ff3fd1cf KVM: arm64: selftests: Fix mmio_nisv_wb ucall args and base registers
+#   730830dd3027 KVM: arm64: Emulate decodable NISV load/store aborts under KVM_CAP_ARM_NISV_TO_USER
 # All GPL-2.0. The first two are aquarat's (the PAuth one an independent
 # implementation; steelbrain's original is public domain since 2026-11-11,
 # steelbrain#1). A side kernel: its own pkgbase, UKI and Limine entry beside
@@ -18,11 +19,12 @@
 
 _auroraver=7.2.11
 _aurorarel=15vmapple
-pkgrel=2
+pkgrel=3
 
-# sapoepsilon/linux-aurora vmapple/kvm-macos-guest: 9ee27354 (NISV MMIO writeback) and its
-# selftest fix on 5cff73a4 (integration/aurora b798f2b + the two earlier KVM commits).
-_commit=f874ff3fd1cf362e3c39762d1a9db86fbc6bde4a
+# sapoepsilon/linux-aurora: 730830dd (emulate decodable NISV load/store aborts under
+# KVM_CAP_ARM_NISV_TO_USER) on f874ff3f (9ee27354 NISV MMIO writeback + selftest fix +
+# 5cff73a4 integration/aurora b798f2b + the two earlier KVM commits).
+_commit=730830dd30271687781e72073af28b71307c1525
 # tools/aurora-bindgen/sources.json's archive; build.py checks the same sha256.
 _bindgen_version=0.73.2
 _pkgs_commit=73931c9b8c728c13cf9348296f1e8bac4dcdcaa9
