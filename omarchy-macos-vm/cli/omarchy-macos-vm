@@ -45,6 +45,7 @@ vm_name=${OMVM_VM:-macos}
 # The side kernel exposes this KVM parameter; omvm setup needs it booted.
 side_kernel_param=${OMARCHY_MACOS_VM_KVM_PARAM:-/sys/module/kvm/parameters/emulate_nisv_ldst}
 boot_default_helper=${OMARCHY_MACOS_VM_BOOT_DEFAULT:-/usr/lib/omarchy-macos-vm/omarchy-macos-vm-boot-default}
+user_setup_helper=${OMARCHY_MACOS_VM_USER_SETUP:-}
 default_side_kernel=${OMARCHY_MAC_DEFAULT_SIDE_KERNEL:-/etc/omarchy-mac-boot/default-side-kernel}
 # The macOS restore makes a fixed 160 GB guest disk (sparse). The images, the
 # Xcode disk image and the setup layers need about this much free space.
@@ -404,6 +405,7 @@ show_progress() {
     case $stage in
     ready)
       printf '\n  macOS VM ready: open it from Super + Space (macOS).\n'
+      printf '  Controls: "macOS VM" in Super + Space (Start/Stop/Restart); Ctrl+Alt+M switches macOS <-> Omarchy, Ctrl+Alt+Super releases input.\n'
       if [[ $tier == apple-services ]] || apple_services_enabled; then
         printf '  Apple services: enabled\n'
       fi
@@ -486,6 +488,21 @@ EOF
     return 1
   fi
   verify_desktop_entry
+}
+
+wire_desktop_ui() {
+  local helper=$user_setup_helper repo_helper
+  if [[ -z $helper ]]; then
+    repo_helper=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)/bin/omarchy-macos-vm-user-setup
+    if [[ -x $repo_helper ]]; then
+      helper=$repo_helper
+    else
+      helper=/usr/lib/omarchy-macos-vm/omarchy-macos-vm-user-setup
+    fi
+  fi
+  if [[ -x $helper ]]; then
+    "$helper" --ui || echo "⚠️  Could not configure Hyprland bindings or macOS VM GUI." >&2
+  fi
 }
 
 apple_services_selection() {
@@ -836,6 +853,7 @@ install_macos() {
     echo "❌ Failed to create or verify the macOS launcher entry ($desktop_file)." >&2
     exit 1
   }
+  wire_desktop_ui
 
   if vm_ready; then
     echo ""
@@ -843,7 +861,8 @@ install_macos() {
     CPUS=$selected_cores RAM_GIB=${selected_ram%G} omvm virt "$vm_name" || exit 1
     echo ""
     echo "The new RAM and CPU settings apply from the VM's next start."
-    echo "Launch 'macOS' via Super + Space"
+    echo "Launch 'macOS' via Super + Space (or 'macOS VM' for Start/Stop/Restart controls)"
+    echo "Shortcuts: Ctrl+Alt+M switches macOS <-> Omarchy; Ctrl+Alt+Super releases input"
     return 0
   fi
 
@@ -865,7 +884,8 @@ install_macos() {
   notify -u critical -t 0 "macOS VM: one step in macOS" "$(pending_step)" \
     --exec "omarchy-launch-floating-terminal-with-presentation 'cat $state_dir/next-steps.txt'"
   echo ""
-  echo "Once finished, launch 'macOS' via Super + Space"
+  echo "Once finished, launch 'macOS' via Super + Space (or 'macOS VM' for Start/Stop/Restart controls)"
+  echo "Shortcuts: Ctrl+Alt+M switches macOS <-> Omarchy; Ctrl+Alt+Super releases input"
 }
 
 # --auto, at login with nobody at a terminal: the guest account is the one the
@@ -1161,7 +1181,8 @@ create_macos() {
     return 1
   fi
   echo ""
-  echo "macOS VM is ready! Launch 'macOS' via Super + Space"
+  echo "macOS VM is ready! Launch 'macOS' via Super + Space (or 'macOS VM' for Start/Stop/Restart controls)"
+  echo "Shortcuts: Ctrl+Alt+M switches macOS <-> Omarchy; Ctrl+Alt+Super releases input"
   [[ $tier == apple-services ]] && echo "Apple services: enabled"
   credential_lines
   notify "macOS VM ready — open it from Super+Space" "Opening it now; later, choose macOS in Super + Space"

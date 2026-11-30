@@ -1,13 +1,21 @@
 #!/bin/bash
 
 # omarchy-macos-vm-user.service: once per user, after the system step is done,
-# add the "macOS" launcher entry and prepare omvm for this user: its SSH key, the
-# pinned guest harness checkout and ~/.config/omvm/gui.env. No guest is created.
+# add the "macOS" launcher entry, prepare omvm for this user (SSH key, pinned
+# guest harness checkout, ~/.config/omvm/gui.env), wire Hyprland macOS VM
+# shortcuts (hypr-macos-vm.lua), and install the "macOS VM" GUI launcher
+# (omvm-gui --install). Pass --ui to apply only the Hyprland/GUI integration.
 
 set -uo pipefail
 
 state=${XDG_STATE_HOME:-$HOME/.local/state}/omarchy-macos-vm
+xdg_config=${XDG_CONFIG_HOME:-$HOME/.config}
 desktop_file=${XDG_DATA_HOME:-$HOME/.local/share}/applications/macos-vm.desktop
+bindings_file=$xdg_config/hypr/bindings.lua
+looknfeel_file=$xdg_config/hypr/looknfeel.lua
+
+hypr_changed=0
+gui_installed=0
 
 # The same entry omarchy-macos-vm install writes; omvm show where the runtime lacks it.
 verify_desktop_entry() {
@@ -35,6 +43,107 @@ write_desktop_entry() {
   verify_desktop_entry
 }
 
+resolve_hypr_bindings_src() {
+  local src omvm_path
+  if [[ -n ${OMARCHY_MACOS_VM_HYPR_BINDINGS:-} ]]; then
+    [[ -f $OMARCHY_MACOS_VM_HYPR_BINDINGS && -r $OMARCHY_MACOS_VM_HYPR_BINDINGS ]] || return 1
+    printf '%s\n' "$OMARCHY_MACOS_VM_HYPR_BINDINGS"
+    return 0
+  fi
+  src=${OMARCHY_MACOS_VM_HYPR_DEFAULT:-/usr/lib/omvm/share/hypr-macos-vm.lua}
+  if [[ -f $src && -r $src ]]; then
+    printf '%s\n' "$src"
+    return 0
+  fi
+  if omvm_path=$(type -P omvm 2>/dev/null); then
+    omvm_path=$(readlink -f "$omvm_path" 2>/dev/null || printf '%s' "$omvm_path")
+    src=${omvm_path%/*}/../share/hypr-macos-vm.lua
+    if [[ -f $src && -r $src ]]; then
+      printf '%s\n' "$src"
+      return 0
+    fi
+  fi
+  return 1
+}
+
+install_hypr_bindings() {
+  local src tmp
+  if ! src=$(resolve_hypr_bindings_src); then
+    echo "omarchy-macos-vm-user-setup: notice: hypr-macos-vm.lua not found; skipping Hyprland bindings"
+    return 0
+  fi
+  if [[ ! -f $bindings_file ]]; then
+    echo "omarchy-macos-vm-user-setup: notice: $bindings_file does not exist; skipping Hyprland bindings"
+    return 0
+  fi
+  if grep -Fiq 'CTRL + ALT + M' "$bindings_file" || grep -Fq 'hypr-macos-vm.lua' "$bindings_file"; then
+    return 0
+  fi
+  tmp=$(mktemp "${bindings_file%/*}/.bindings.lua.XXXXXX") || {
+    echo "omarchy-macos-vm-user-setup: warning: could not create temporary file for $bindings_file" >&2
+    return 0
+  }
+  if ! {
+    if [[ -s $bindings_file ]]; then
+      cat "$bindings_file"
+      (( $(tail -c 1 "$bindings_file" | wc -l) == 1 )) || printf '\n'
+      printf '\n'
+    fi
+    printf '%s\n' '-- omarchy-macos-vm: hypr-macos-vm.lua'
+    cat "$src"
+    if [[ -s $src ]]; then
+      (( $(tail -c 1 "$src" | wc -l) == 1 )) || printf '\n'
+    fi
+  } >"$tmp" ||
+    ! { chmod --reference="$bindings_file" "$tmp" 2>/dev/null || chmod 0644 "$tmp" 2>/dev/null || true; } ||
+    ! mv -fT "$tmp" "$bindings_file"; then
+    rm -f "$tmp"
+    echo "omarchy-macos-vm-user-setup: warning: could not update $bindings_file" >&2
+    return 0
+  fi
+  hypr_changed=1
+}
+
+install_omvm_gui() {
+  local before="" after=""
+  if ! command -v omvm-gui >/dev/null 2>&1; then
+    echo "omarchy-macos-vm-user-setup: notice: omvm-gui not found; skipping GUI launcher install"
+    return 0
+  fi
+  [[ -f $looknfeel_file ]] && before=$(cksum "$looknfeel_file" 2>/dev/null || true)
+  if ! omvm-gui --install; then
+    echo "omarchy-macos-vm-user-setup: warning: omvm-gui --install failed" >&2
+    return 0
+  fi
+  gui_installed=1
+  [[ -f $looknfeel_file ]] && after=$(cksum "$looknfeel_file" 2>/dev/null || true)
+  [[ $before == "$after" ]] || hypr_changed=1
+}
+
+reload_hyprland() {
+  local runtime_dir sig sock
+  ((hypr_changed || gui_installed)) || return 0
+  command -v hyprctl >/dev/null 2>&1 || return 0
+  sig=${HYPRLAND_INSTANCE_SIGNATURE:-}
+  if [[ -z $sig ]]; then
+    runtime_dir=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+    for sock in "$runtime_dir"/hypr/*/.socket.sock; do
+      [[ -S $sock || -e $sock ]] || continue
+      sig=${sock%/.socket.sock}
+      sig=${sig##*/}
+      break
+    done
+  fi
+  [[ -n $sig ]] || return 0
+  HYPRLAND_INSTANCE_SIGNATURE=$sig hyprctl reload >/dev/null 2>&1 || true
+}
+
+setup_desktop_ui() {
+  install_hypr_bindings
+  install_omvm_gui
+  reload_hyprland
+}
+
 fail_user_setup() {
   rm -f "$state/done"
   mkdir -p "$state" 2>/dev/null && printf '%s\n' "$1" >"$state/user-setup-error" || true
@@ -42,16 +151,28 @@ fail_user_setup() {
   exit 1
 }
 
-mkdir -p "$state" || fail_user_setup "could not create state directory $state"
-write_desktop_entry || fail_user_setup "could not create or verify launcher $desktop_file; retry at next login"
-if ! omvm prepare; then
-  fail_user_setup "omvm prepare failed; it runs again at the next login"
-fi
-omvm doctor || echo "omarchy-macos-vm-user-setup: omvm doctor lists what is still to do" >&2
-tmp_done=$(mktemp "$state/.done.XXXXXX") || fail_user_setup "could not create temporary done marker in $state"
-if ! date -u +%FT%TZ >"$tmp_done" || ! mv -f "$tmp_done" "$state/done"; then
-  rm -f "$tmp_done"
-  fail_user_setup "could not write $state/done"
-fi
-rm -f "$state/user-setup-error"
-echo "omarchy-macos-vm-user-setup: omvm is ready; next steps: /var/lib/omarchy/macos-vm/next-steps.txt"
+case ${1:-} in
+  "")
+    mkdir -p "$state" || fail_user_setup "could not create state directory $state"
+    write_desktop_entry || fail_user_setup "could not create or verify launcher $desktop_file; retry at next login"
+    if ! omvm prepare; then
+      fail_user_setup "omvm prepare failed; it runs again at the next login"
+    fi
+    setup_desktop_ui
+    omvm doctor || echo "omarchy-macos-vm-user-setup: omvm doctor lists what is still to do" >&2
+    tmp_done=$(mktemp "$state/.done.XXXXXX") || fail_user_setup "could not create temporary done marker in $state"
+    if ! date -u +%FT%TZ >"$tmp_done" || ! mv -f "$tmp_done" "$state/done"; then
+      rm -f "$tmp_done"
+      fail_user_setup "could not write $state/done"
+    fi
+    rm -f "$state/user-setup-error"
+    echo "omarchy-macos-vm-user-setup: omvm is ready; next steps: /var/lib/omarchy/macos-vm/next-steps.txt"
+    ;;
+  --ui)
+    setup_desktop_ui
+    ;;
+  *)
+    echo "Usage: omarchy-macos-vm-user-setup [--ui]" >&2
+    exit 64
+    ;;
+esac

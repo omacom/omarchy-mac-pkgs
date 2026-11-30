@@ -28,7 +28,7 @@ done_stamp=$state_dir/done
 next_steps=$state_dir/next-steps.txt
 esp=${OMARCHY_ESP:-/boot/efi}
 packages=(linux-aurora-vmapple qemu-vmapple mesa-honeykrisp-vmapple omvm)
-optional_packages=(virt-manager)
+optional_packages=(virt-manager python-gobject gtk4 libadwaita)
 side_kernel=linux-aurora-vmapple
 users_helper=${OMARCHY_MACOS_VM_USERS:-/usr/lib/omarchy-macos-vm/omarchy-macos-vm-users}
 credentials_helper=${OMARCHY_MACOS_VM_CREDENTIALS:-/usr/lib/omarchy-macos-vm/omarchy-macos-vm-credentials}
@@ -213,8 +213,12 @@ install_stack() {
   done
   (( ${#missing[@]} == 0 )) ||
     fail "required macOS VM packages are still missing after install: ${missing[*]}" 75
-  pacman -S --needed --noconfirm "${optional_packages[@]}" ||
-    say "could not install ${optional_packages[*]}; omvm works without it"
+  if ! pacman -S --needed --noconfirm "${optional_packages[@]}"; then
+    for package in "${optional_packages[@]}"; do
+      pacman -S --needed --noconfirm "$package" ||
+        say "could not install $package; omvm works without it"
+    done
+  fi
   set_stage_outcome stack ok
 }
 
@@ -290,7 +294,8 @@ stage_macos_step() {
       printf '1. Log in: Omarchy imports it in the background (omvm ingest, 10-20 minutes).\n'
       printf '2. Restart once: Omarchy starts %s by default (omvm setup needs it).\n' "$side_kernel"
       printf '3. Log in again: the VM is set up and defined (omvm setup, omvm virt; 10-30 minutes).\n\n'
-      printf 'Then open "macOS" from the launcher (Super + Space).\n'
+      printf 'Then open "macOS" from the launcher (Super + Space), or "macOS VM" for Start/Stop/Restart controls.\n'
+      printf 'Shortcuts: Ctrl+Alt+M switches macOS <-> Omarchy; Ctrl+Alt+Super releases input.\n'
       printf 'Progress: omarchy-macos-vm progress (opens by itself in a terminal)\n'
     } >"$next_steps" || fail "cannot write $next_steps"
     [[ -s $next_steps ]] || fail "$next_steps is empty"
@@ -302,6 +307,7 @@ stage_macos_step() {
   {
     printf '\nRestart to boot "%s" (set as default; stock linux-aurora stays in the Limine menu for recovery);\n' "$side_kernel"
     printf 'after the macOS step, the VM is finished at the next logins (omvm ingest, setup, virt).\n'
+    printf 'Then open "macOS" from Super + Space, or "macOS VM" for Start/Stop/Restart controls (Ctrl+Alt+M: switch macOS <-> Omarchy; Ctrl+Alt+Super: release input).\n'
   } >>"$next_steps" || fail "cannot append to $next_steps"
   [[ -s $next_steps ]] || fail "$next_steps is empty"
   say "next steps for the owner are in $next_steps"

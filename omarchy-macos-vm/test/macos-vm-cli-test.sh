@@ -85,7 +85,9 @@ grep -q '^notify macOS VM ready — open it from Super+Space' "$log" || fail "cr
 grep -q '^systemd-run --user --unit=omarchy-macos-vm-launch .*--setenv=WAYLAND_DISPLAY=wayland-1 --setenv=HYPRLAND_INSTANCE_SIGNATURE=sig-create-1 .*omarchy-macos-vm launch' "$log" ||
   fail "create --auto forwards Wayland/Hyprland env to omarchy-macos-vm-launch" "$(cat "$log")"
 run_cmd progress
-(( status == 0 )) && grep -Fq 'macOS VM ready: open it from Super + Space' "$test_tmp/out" || fail "the progress view ends at Ready" "$(cat "$test_tmp/out")"
+(( status == 0 )) && grep -Fq 'macOS VM ready: open it from Super + Space' "$test_tmp/out" &&
+  grep -Fq '"macOS VM"' "$test_tmp/out" && grep -Fq 'Ctrl+Alt+M' "$test_tmp/out" &&
+  grep -Fq 'Ctrl+Alt+Super' "$test_tmp/out" || fail "the progress view ends at Ready" "$(cat "$test_tmp/out")"
 pass "on the side kernel create records Setting up and Ready"
 
 # The account: create --auto without one stored uses this user's name and "macos",
@@ -170,3 +172,39 @@ grep -Fxq 'boot-default disable' "$log" || fail "remove calls boot-default disab
 [[ ! -e $default_side && ! -e $marker && ! -e $state/done && ! -e $state/oneshot-armed ]] ||
   fail "remove cleans up default-side-kernel, marker and state" "$(cat "$log")"
 pass "remove disables persistent side-kernel boot default and cleans up state"
+
+# install wires hypr-macos-vm.lua and omvm-gui --install (and reloads Hyprland) idempotently.
+reset
+touch "$marker" "$state/done"
+printf '1. Log in\n' >"$state/next-steps.txt"
+printf 'apple,t6001\n' >"$test_tmp/compatible"
+mkdir -p "$home/.config/hypr"
+printf '%s\n' '-- existing user binding' >"$home/.config/hypr/bindings.lua"
+hypr_fixture=$test_tmp/hypr-macos-vm.lua
+printf 'hl.bind("CTRL + ALT + M", function() end)\n' >"$hypr_fixture"
+stub omarchy-hw-apple 'exit 0'
+stub omarchy-pkg-missing 'exit 1'
+stub omarchy-pkg-add 'exit 0'
+stub free 'printf "Mem: 16Gi\nMem: 16Gi\n"'
+stub nproc 'echo 8'
+stub omvm-gui 'echo "omvm-gui $*" >>"$TEST_LOG"'
+stub hyprctl 'echo "hyprctl $*" >>"$TEST_LOG"'
+stub gum 'case $1 in
+  choose) echo "8G" ;;
+  input) if [[ $* == *CPU* ]]; then echo "4"; elif [[ $* == *password* ]]; then echo ""; else echo "izzy"; fi ;;
+  confirm) exit 0 ;;
+esac'
+OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible" OMARCHY_MACOS_VM_HYPR_BINDINGS="$hypr_fixture" \
+  HYPRLAND_INSTANCE_SIGNATURE=sig-install-1 run_cmd install
+(( status == 0 )) || fail "install succeeds" "$(cat "$test_tmp/out")"
+grep -Fxq -- '-- omarchy-macos-vm: hypr-macos-vm.lua' "$home/.config/hypr/bindings.lua" &&
+  grep -Fq 'CTRL + ALT + M' "$home/.config/hypr/bindings.lua" ||
+  fail "install wires hypr-macos-vm.lua into bindings.lua" "$(cat "$home/.config/hypr/bindings.lua")"
+grep -Fxq 'omvm-gui --install' "$log" && grep -Fxq 'hyprctl reload' "$log" ||
+  fail "install invokes omvm-gui --install and hyprctl reload" "$(cat "$log")"
+cp "$home/.config/hypr/bindings.lua" "$test_tmp/install-bindings.after1"
+OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible" OMARCHY_MACOS_VM_HYPR_BINDINGS="$hypr_fixture" \
+  HYPRLAND_INSTANCE_SIGNATURE=sig-install-1 run_cmd install
+(( status == 0 )) && cmp -s "$test_tmp/install-bindings.after1" "$home/.config/hypr/bindings.lua" ||
+  fail "re-running install is idempotent for bindings.lua" "$(cat "$home/.config/hypr/bindings.lua")"
+pass "install wires hypr-macos-vm.lua, runs omvm-gui --install, and reloads Hyprland idempotently"

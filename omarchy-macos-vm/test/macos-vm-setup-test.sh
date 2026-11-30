@@ -94,6 +94,8 @@ add_archives "$root/boot/efi/omarchy/macos-vm/repo"
 run_setup
 (( status == 0 )) || fail "a marker with packages on the ESP succeeds" "$(cat "$test_tmp/out")"
 grep -q '^pacman -U --needed --noconfirm .*linux-aurora-vmapple-1.0-1-aarch64.pkg.tar.zst' "$calls" || fail "the ESP packages are installed" "$(cat "$calls")"
+grep -Fxq 'pacman -S --needed --noconfirm virt-manager python-gobject gtk4 libadwaita' "$calls" ||
+  fail "the ESP path installs virt-manager and GTK4/libadwaita GUI packages" "$(cat "$calls")"
 ! grep -q 'headers' "$calls" || fail "a headers archive is not taken for the kernel" "$(cat "$calls")"
 sync_line=$(grep -n '^pacman -Sy' "$calls" | cut -d: -f1 | head -1)
 install_line=$(grep -n '^pacman -U' "$calls" | cut -d: -f1 | head -1)
@@ -172,7 +174,37 @@ run_setup
 grep -Fq 'Server = https://example.invalid/aarch64' "$root/etc/pacman.d/omarchy-macos-vm.conf" || fail "a repository URL is configured" "$(cat "$test_tmp/out")"
 grep -Fqx 'Include = /etc/pacman.d/omarchy-macos-vm.conf' "$root/etc/pacman.conf" || fail "pacman.conf includes it"
 grep -q '^pacman -S --needed --noconfirm linux-aurora-vmapple qemu-vmapple' "$calls" || fail "packages come from the repository" "$(cat "$calls")"
+grep -Fxq 'pacman -S --needed --noconfirm virt-manager python-gobject gtk4 libadwaita' "$calls" ||
+  fail "the remote repo path installs virt-manager and GTK4/libadwaita GUI packages" "$(cat "$calls")"
 pass "a marker's https repo becomes the omarchy-macos-vm pacman repository"
+
+new_root optional-missing
+printf '{"version":1,"requested_by":"installer"}\n' >"$root/etc/omarchy/macos-vm.enabled"
+add_archives "$root/boot/efi/omarchy/macos-vm/repo"
+stub pacman 'echo "pacman $*" >>"$TEST_CALLS"
+case $1 in
+  -Q) for p in "${@:2}"; do grep -Fxq "$p" "$TEST_INSTALLED" || exit 1; echo "$p 1-1"; done ;;
+  -U) for f in "${@:4}"; do b=${f##*/}; echo "${b%-*-*-*}" >>"$TEST_INSTALLED"; done ;;
+  -S) for p in "${@:4}"; do [[ $p == virt-manager ]] && exit 1; done
+      for p in "${@:4}"; do echo "$p" >>"$TEST_INSTALLED"; done ;;
+esac'
+run_setup
+(( status == 0 )) && [[ -e $root/var/lib/omarchy/macos-vm/done ]] &&
+  grep -Fxq 'python-gobject' "$test_tmp/installed" &&
+  grep -Fxq 'gtk4' "$test_tmp/installed" &&
+  grep -Fxq 'libadwaita' "$test_tmp/installed" ||
+  fail "unavailable optional package must not fail the stack and remaining GUI packages still install" "$(cat "$test_tmp/out"; cat "$test_tmp/installed")"
+stub pacman 'echo "pacman $*" >>"$TEST_CALLS"
+case $1 in
+  -Q) for p in "${@:2}"; do grep -Fxq "$p" "$TEST_INSTALLED" || exit 1; echo "$p 1-1"; done ;;
+  -U) [[ -z ${TEST_PACMAN_FAIL:-} ]] || exit 1
+      for f in "${@:4}"; do b=${f##*/}; echo "${b%-*-*-*}" >>"$TEST_INSTALLED"; done ;;
+  -S) [[ -z ${TEST_PACMAN_FAIL:-} ]] || exit 1
+      if [[ -z ${TEST_PACMAN_SKIP:-} ]]; then
+        for p in "${@:4}"; do echo "$p" >>"$TEST_INSTALLED"; done
+      fi ;;
+esac'
+pass "unavailable optional package does not fail the VM stack and still installs python-gobject, gtk4, libadwaita"
 
 # The installer already put the restored VM on VMXFER: next steps are one restart.
 new_root installer-vm
@@ -185,6 +217,7 @@ OMARCHY_MACOS_VM_VMXFER_DIR=$test_tmp/esp-xfer run_setup
 stub lsblk 'exit 0'
 next=$root/var/lib/omarchy/macos-vm/next-steps.txt
 (( status == 0 )) && grep -q 'restored macOS VM is on VMXFER' "$next" && grep -q 'Restart once' "$next" &&
+  grep -Fq '"macOS VM"' "$next" && grep -Fq 'Ctrl+Alt+M' "$next" && grep -Fq 'Ctrl+Alt+Super' "$next" &&
   ! grep -q '^omvm macos-step' "$calls" && ! grep -qi xcode "$next" ||
   fail "with the installer's VM on VMXFER the next steps are a login and one restart" "$(cat "$test_tmp/out" "$next")"
 pass "with the installer's VM on VMXFER there is no macOS step, only one restart"
@@ -197,16 +230,131 @@ pass "the system unit is gated on /etc/omarchy/macos-vm.enabled"
 
 user_setup=$package/bin/omarchy-macos-vm-user-setup
 user_home=$test_tmp/home
+no_gui_path=""
+IFS=':' read -r -a path_dirs <<<"$PATH"
+for idx in "${!path_dirs[@]}"; do
+  dir=${path_dirs[idx]}
+  if [[ -x $dir/omvm-gui ]]; then
+    clean_dir=$test_tmp/no-gui-bin-$idx
+    mkdir -p "$clean_dir"
+    for item in "$dir"/*; do
+      [[ -e $item && ${item##*/} != omvm-gui ]] && ln -sf "$item" "$clean_dir/${item##*/}"
+    done
+    dir=$clean_dir
+  fi
+  no_gui_path+="${no_gui_path:+:}$dir"
+done
+
 : >"$calls"
 stub omarchy-macos-vm 'exit 0'
-env -u XDG_STATE_HOME -u XDG_DATA_HOME HOME="$user_home" TEST_CALLS="$calls" PATH="$stub_bin:$PATH" \
-  bash "$user_setup" >"$test_tmp/out" 2>&1 || fail "the user step succeeds" "$(cat "$test_tmp/out")"
+stub hyprctl 'echo "hyprctl $*" >>"$TEST_CALLS"'
+hypr_fixture=$test_tmp/hypr-macos-vm.lua
+cat >"$hypr_fixture" <<'LUA'
+hl.bind("CTRL + ALT + M", function() end)
+for i = 1, 5 do
+  hl.bind("CTRL + ALT + " .. i, function() end)
+end
+LUA
+
+# Missing bindings.lua & absent omvm-gui: succeeds cleanly without creating bindings.lua or reloading Hyprland.
+env -u XDG_STATE_HOME -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u HYPRLAND_INSTANCE_SIGNATURE \
+  HOME="$user_home" XDG_RUNTIME_DIR="$test_tmp/no-hypr-run" OMARCHY_MACOS_VM_HYPR_BINDINGS="$hypr_fixture" \
+  TEST_CALLS="$calls" PATH="$stub_bin:$no_gui_path" \
+  bash "$user_setup" >"$test_tmp/out" 2>&1 || fail "the user step succeeds without bindings.lua or omvm-gui" "$(cat "$test_tmp/out")"
 entry=$user_home/.local/share/applications/macos-vm.desktop
 grep -Fxq 'Name=macOS' "$entry" && grep -Fxq 'Exec=uwsm app -- omarchy-macos-vm launch' "$entry" ||
   fail "the user step adds the macOS launcher entry" "$(cat "$entry" 2>&1)"
 grep -q '^omvm prepare' "$calls" && [[ -s $user_home/.local/state/omarchy-macos-vm/done ]] ||
   fail "the user step prepares omvm" "$(cat "$calls")"
-pass "the user step adds the macOS launcher entry and prepares omvm"
+[[ ! -e $user_home/.config/hypr/bindings.lua ]] || fail "bindings.lua must not be created when absent"
+! grep -q '^hyprctl reload' "$calls" || fail "hyprctl reload must not run when nothing changed" "$(cat "$calls")"
+pass "the user step adds the macOS launcher entry, prepares omvm, and skips absent bindings.lua / omvm-gui"
+
+# Existing bindings.lua (even without trailing newline) + omvm-gui + live Hyprland: wires shortcuts, runs GUI install after prepare, reloads Hyprland, and is idempotent.
+gui_home=$test_tmp/home-gui
+mkdir -p "$gui_home/.config/hypr" "$gui_home/.config/omvm"
+printf 'o.bind("SUPER + X", "Custom", "true")' >"$gui_home/.config/hypr/bindings.lua"
+printf 'o.window("^org\\.omarchy\\.demo$", { tag = "+floating-window" })\n' >"$gui_home/.config/hypr/looknfeel.lua"
+stub omvm-gui 'echo "omvm-gui $*" >>"$TEST_CALLS"
+mkdir -p "${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+printf "[Desktop Entry]\nName=macOS VM\n" >"${XDG_DATA_HOME:-$HOME/.local/share}/applications/omvm-gui.desktop"'
+: >"$calls"
+env -u XDG_STATE_HOME -u XDG_DATA_HOME -u XDG_CONFIG_HOME HOME="$gui_home" \
+  HYPRLAND_INSTANCE_SIGNATURE=sig-user-1 OMARCHY_MACOS_VM_HYPR_BINDINGS="$hypr_fixture" \
+  TEST_CALLS="$calls" PATH="$stub_bin:$PATH" \
+  bash "$user_setup" >"$test_tmp/out" 2>&1 || fail "user step with bindings.lua and omvm-gui succeeds" "$(cat "$test_tmp/out")"
+bindings=$gui_home/.config/hypr/bindings.lua
+grep -Fxq 'o.bind("SUPER + X", "Custom", "true")' "$bindings" &&
+  grep -Fxq -- '-- omarchy-macos-vm: hypr-macos-vm.lua' "$bindings" &&
+  grep -Fq 'CTRL + ALT + M' "$bindings" &&
+  grep -Fq 'CTRL + ALT + ' "$bindings" ||
+  fail "bindings.lua preserves user bindings and appends hypr-macos-vm.lua cleanly" "$(cat "$bindings")"
+prepare_line=$(grep -n '^omvm prepare' "$calls" | cut -d: -f1 | head -1)
+gui_line=$(grep -n '^omvm-gui --install$' "$calls" | cut -d: -f1 | head -1)
+reload_line=$(grep -n '^hyprctl reload$' "$calls" | cut -d: -f1 | head -1)
+[[ -n $prepare_line && -n $gui_line && -n $reload_line ]] && (( prepare_line < gui_line && gui_line < reload_line )) ||
+  fail "omvm-gui --install runs after omvm prepare and triggers hyprctl reload" "$(cat "$calls")"
+grep -Fxq 'Name=macOS VM' "$gui_home/.local/share/applications/omvm-gui.desktop" ||
+  fail "omvm-gui --install creates macOS VM desktop entry"
+cp "$bindings" "$test_tmp/bindings.after1"
+: >"$calls"
+env -u XDG_STATE_HOME -u XDG_DATA_HOME -u XDG_CONFIG_HOME HOME="$gui_home" \
+  HYPRLAND_INSTANCE_SIGNATURE=sig-user-1 OMARCHY_MACOS_VM_HYPR_BINDINGS="$hypr_fixture" \
+  TEST_CALLS="$calls" PATH="$stub_bin:$PATH" \
+  bash "$user_setup" >"$test_tmp/out" 2>&1 || fail "re-running user step succeeds" "$(cat "$test_tmp/out")"
+cmp -s "$test_tmp/bindings.after1" "$bindings" &&
+  (( $(grep -Fc 'hypr-macos-vm.lua' "$bindings") == 1 )) &&
+  (( $(grep -Fc 'CTRL + ALT + M' "$bindings") == 1 )) ||
+  fail "re-running user step is strictly idempotent for bindings.lua" "$(cat "$bindings")"
+
+# Lowercase/manual CTRL + ALT + M marker prevents duplicate append; socket detection triggers hyprctl reload; failing omvm-gui is non-fatal.
+manual_home=$test_tmp/home-manual
+mkdir -p "$manual_home/.config/hypr" "$test_tmp/hypr-run/hypr/sig-sock"
+printf 'hl.bind("ctrl + alt + m", function() end)\n' >"$manual_home/.config/hypr/bindings.lua"
+: >"$test_tmp/hypr-run/hypr/sig-sock/.socket.sock"
+stub omvm-gui 'echo "omvm-gui $*" >>"$TEST_CALLS"; exit 1'
+: >"$calls"
+env -u XDG_STATE_HOME -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u HYPRLAND_INSTANCE_SIGNATURE \
+  HOME="$manual_home" XDG_RUNTIME_DIR="$test_tmp/hypr-run" OMARCHY_MACOS_VM_HYPR_BINDINGS="$hypr_fixture" \
+  TEST_CALLS="$calls" PATH="$stub_bin:$PATH" \
+  bash "$user_setup" >"$test_tmp/out" 2>&1 || fail "failing omvm-gui --install must remain non-fatal" "$(cat "$test_tmp/out")"
+! grep -Fq 'hypr-macos-vm.lua' "$manual_home/.config/hypr/bindings.lua" ||
+  fail "existing ctrl + alt + m skips appending hypr-macos-vm.lua" "$(cat "$manual_home/.config/hypr/bindings.lua")"
+! grep -q '^hyprctl reload$' "$calls" ||
+  fail "hyprctl reload must not run when bindings were unchanged and omvm-gui failed" "$(cat "$calls")"
+stub omvm-gui 'echo "omvm-gui $*" >>"$TEST_CALLS"'
+: >"$calls"
+env -u XDG_STATE_HOME -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u HYPRLAND_INSTANCE_SIGNATURE \
+  HOME="$manual_home" XDG_RUNTIME_DIR="$test_tmp/hypr-run" OMARCHY_MACOS_VM_HYPR_BINDINGS="$hypr_fixture" \
+  TEST_CALLS="$calls" PATH="$stub_bin:$PATH" \
+  bash "$user_setup" >"$test_tmp/out" 2>&1 || fail "socket reload user step succeeds" "$(cat "$test_tmp/out")"
+grep -Fxq 'hyprctl reload' "$calls" ||
+  fail "live Hyprland socket triggers hyprctl reload when omvm-gui --install runs" "$(cat "$calls")"
+sib_home=$test_tmp/home-sib
+mkdir -p "$sib_home/.config/hypr" "$test_tmp/custom-omvm/bin" "$test_tmp/custom-omvm/share"
+cp "$stub_bin/omvm" "$test_tmp/custom-omvm/bin/omvm"
+chmod +x "$test_tmp/custom-omvm/bin/omvm"
+cp "$hypr_fixture" "$test_tmp/custom-omvm/share/hypr-macos-vm.lua"
+printf '%s\n' '-- existing' >"$sib_home/.config/hypr/bindings.lua"
+env -u XDG_STATE_HOME -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u OMARCHY_MACOS_VM_HYPR_BINDINGS \
+  HOME="$sib_home" OMARCHY_MACOS_VM_HYPR_DEFAULT="$test_tmp/no-default-hypr.lua" \
+  TEST_CALLS="$calls" PATH="$test_tmp/custom-omvm/bin:$stub_bin:$no_gui_path" \
+  bash "$user_setup" >"$test_tmp/out" 2>&1 || fail "sibling share fallback succeeds" "$(cat "$test_tmp/out")"
+grep -Fq 'CTRL + ALT + M' "$sib_home/.config/hypr/bindings.lua" ||
+  fail "falls back to omvm sibling ../share/hypr-macos-vm.lua" "$(cat "$sib_home/.config/hypr/bindings.lua")"
+
+def_home=$test_tmp/home-default-wins
+mkdir -p "$def_home/.config/hypr"
+printf '%s\n' '-- existing' >"$def_home/.config/hypr/bindings.lua"
+printf 'hl.bind("CTRL + ALT + M", function() -- default-wins\nend)\n' >"$test_tmp/default-hypr.lua"
+env -u XDG_STATE_HOME -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u OMARCHY_MACOS_VM_HYPR_BINDINGS \
+  HOME="$def_home" OMARCHY_MACOS_VM_HYPR_DEFAULT="$test_tmp/default-hypr.lua" \
+  TEST_CALLS="$calls" PATH="$test_tmp/custom-omvm/bin:$stub_bin:$no_gui_path" \
+  bash "$user_setup" >"$test_tmp/out" 2>&1 || fail "default path precedence check succeeds" "$(cat "$test_tmp/out")"
+grep -Fq 'default-wins' "$def_home/.config/hypr/bindings.lua" ||
+  fail "default path takes precedence over sibling fallback" "$(cat "$def_home/.config/hypr/bindings.lua")"
+rm -f "$stub_bin/omvm-gui" "$stub_bin/hyprctl"
+pass "omarchy-macos-vm-user-setup wires hypr-macos-vm.lua idempotently, installs omvm-gui non-fatally, and reloads Hyprland when live"
 
 # omarchy-macos-vm-vmxfer: keeps persistent default enabled and tracks VMXFER.
 vmxfer=$package/bin/omarchy-macos-vm-vmxfer
