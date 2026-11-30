@@ -1167,8 +1167,11 @@ create_macos() {
   notify "macOS VM ready — open it from Super+Space" "Opening it now; later, choose macOS in Super + Space"
   # Unattended: open it the way the "macOS" launcher entry does, once.
   if ((auto)) && [[ -z ${OMARCHY_MACOS_VM_NO_LAUNCH:-} ]]; then
+    local -a launch_env=()
+    [[ -n ${WAYLAND_DISPLAY:-} ]] && launch_env+=(--setenv="WAYLAND_DISPLAY=$WAYLAND_DISPLAY")
+    [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] && launch_env+=(--setenv="HYPRLAND_INSTANCE_SIGNATURE=$HYPRLAND_INSTANCE_SIGNATURE")
     systemd-run --user --unit=omarchy-macos-vm-launch --collect --quiet \
-      --description="Omarchy: open the macOS VM" omarchy-macos-vm launch ||
+      "${launch_env[@]}" --description="Omarchy: open the macOS VM" omarchy-macos-vm launch ||
       echo "Could not open the macOS VM; launch 'macOS' via Super + Space" >&2
   fi
 }

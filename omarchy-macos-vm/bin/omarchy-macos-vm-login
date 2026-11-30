@@ -132,9 +132,14 @@ if systemctl --user is-active --quiet "$unit.service"; then
   exit 0
 fi
 systemctl --user reset-failed "$unit.service" 2>/dev/null || true
+# Pass the graphical session's Wayland/Hyprland environment when present so
+# `omvm virt` inside the transient unit defines the VM in local window mode.
+run_env=()
+[[ -n ${WAYLAND_DISPLAY:-} ]] && run_env+=(--setenv="WAYLAND_DISPLAY=$WAYLAND_DISPLAY")
+[[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] && run_env+=(--setenv="HYPRLAND_INSTANCE_SIGNATURE=$HYPRLAND_INSTANCE_SIGNATURE")
 # create exits 2 when only the restart into the side kernel is left: a wait, not a failure.
 systemd-run --user --unit="$unit" --collect --quiet --description="Omarchy: create the macOS VM" \
-  --property=SuccessExitStatus=2 "$(command -v omarchy-macos-vm)" create --auto || exit 1
+  "${run_env[@]}" --property=SuccessExitStatus=2 "$(command -v omarchy-macos-vm)" create --auto || exit 1
 notify "Creating the macOS VM" "Finishing it in the background (10-40 minutes); click to see the progress." --exec "$progress_cmd"
 # The progress view, as the Windows VM install shows its own in a terminal.
 # Its own unit: this one ends in seconds, and would take the terminal with it.

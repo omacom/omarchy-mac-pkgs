@@ -277,9 +277,10 @@ grep -q "^systemd-run --user --unit=omarchy-macos-vm-creating .*SuccessExitStatu
   grep -q "^notify Creating the macOS VM .*--exec omarchy-launch-floating-terminal-with-presentation 'omarchy-macos-vm progress'" "$calls" &&
   ! grep -q 'progress-view' "$calls" ||
   fail "with the VM on VMXFER login runs omarchy-macos-vm create --auto in the background" "$(cat "$calls")"
-WAYLAND_DISPLAY=wayland-1 run_login
-grep -q '^systemd-run --user --unit=omarchy-macos-vm-progress-view .*omarchy-launch-floating-terminal-with-presentation omarchy-macos-vm progress' "$calls" ||
-  fail "in a graphical session login opens the progress view in a floating terminal" "$(cat "$calls")"
+WAYLAND_DISPLAY=wayland-1 HYPRLAND_INSTANCE_SIGNATURE=sig-test-1 run_login
+grep -q '^systemd-run --user --unit=omarchy-macos-vm-creating .*--setenv=WAYLAND_DISPLAY=wayland-1 --setenv=HYPRLAND_INSTANCE_SIGNATURE=sig-test-1 .*SuccessExitStatus=2' "$calls" &&
+  grep -q '^systemd-run --user --unit=omarchy-macos-vm-progress-view .*omarchy-launch-floating-terminal-with-presentation omarchy-macos-vm progress' "$calls" ||
+  fail "in a graphical session login forwards Wayland/Hyprland env and opens the progress view in a floating terminal" "$(cat "$calls")"
 TEST_ACTIVE=1 run_login
 ! grep -q '^systemd-run' "$calls" || fail "a create already running is not started twice" "$(cat "$calls")"
 mkdir -p "$limages/b-restore"; touch "$limages/b-restore/.ingested"

@@ -35,7 +35,7 @@ stub systemctl 'echo "systemctl $*" >>"$TEST_LOG"; [[ $* != *is-active* || -n ${
 stub virsh 'cat "$TEST_VMDIR/state" 2>/dev/null'
 stub omvm 'echo "omvm $*" >>"$TEST_LOG"
 case $1 in
-  mode) [[ -e $TEST_VMDIR/exists ]] && echo remote ;;
+  mode) [[ -e $TEST_VMDIR/exists ]] && echo local ;;
   ingest) echo "== verifying transfer checksums"; echo "== unpacking bundle"; echo "== wrote vm.env"
           mkdir -p "$OMVM_IMAGES/b-restore" && touch "$OMVM_IMAGES/b-restore/.ingested" ;;
   setup) echo "==> creating guest account x"; [[ -z ${TEST_SETUP_FAIL:-} ]] || exit 1; mkdir -p "$OMVM_IMAGES/b-v0" ;;
@@ -55,7 +55,7 @@ run_cmd() {
     OMVM_APPLE_QEMU="$test_tmp/no-apple-qemu" \
     OMARCHY_MACOS_VM_APPLE_HELPER="$test_tmp/no-apple-helper" \
     OMARCHY_MACOS_VM_KVM_PARAM="$kvm_param" OMARCHY_MACOS_VM_REQUIRED_GB=0 OMARCHY_MACOS_VM_NOTIFY_WAIT=0 \
-    OMARCHY_MACOS_VM_NO_LAUNCH=1 OMARCHY_MACOS_VM_PROGRESS_POLL=0 \
+    OMARCHY_MACOS_VM_NO_LAUNCH="${TEST_NO_LAUNCH-1}" OMARCHY_MACOS_VM_PROGRESS_POLL=0 \
     bash "$command" "$@" >"$test_tmp/out" 2>&1
   status=$?
   set -e
@@ -79,9 +79,11 @@ pass "create records Importing, then Restart needed, and the progress view says 
 
 # On the side kernel: Setting up, then Ready.
 touch "$kvm_param"
-run_cmd create --auto
+WAYLAND_DISPLAY=wayland-1 HYPRLAND_INSTANCE_SIGNATURE=sig-create-1 TEST_NO_LAUNCH="" run_cmd create --auto
 (( status == 0 )) && [[ $(value stage) == ready && $(value percent) == 100 ]] || fail "create ends Ready at 100%" "$(cat "$test_tmp/out")"
 grep -q '^notify macOS VM ready — open it from Super+Space' "$log" || fail "create says the VM is ready" "$(cat "$log")"
+grep -q '^systemd-run --user --unit=omarchy-macos-vm-launch .*--setenv=WAYLAND_DISPLAY=wayland-1 --setenv=HYPRLAND_INSTANCE_SIGNATURE=sig-create-1 .*omarchy-macos-vm launch' "$log" ||
+  fail "create --auto forwards Wayland/Hyprland env to omarchy-macos-vm-launch" "$(cat "$log")"
 run_cmd progress
 (( status == 0 )) && grep -Fq 'macOS VM ready: open it from Super + Space' "$test_tmp/out" || fail "the progress view ends at Ready" "$(cat "$test_tmp/out")"
 pass "on the side kernel create records Setting up and Ready"
