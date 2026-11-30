@@ -43,7 +43,7 @@ On the M1 MacBook Air and the 16-inch 2021 MacBook Pro with M1 Max, setup requir
 
 Fingerprint setup and fingerprint sign-in pause if the running M1 driver cannot confirm safe storage. This also affects an attached USB reader because the fingerprint service checks every reader when it starts. Use your password while the driver starts, or restart with a compatible kernel if setup still reports the problem.
 
-An interrupted first setup can leave a key store whose creation the Secure Enclave never confirmed. Setup preserves it and tells you when it needs inspection. A confirmed refusal can be retried automatically on the next guarded load if no shared record was pinned. Existing fingerprints and their key store are kept.
+An interrupted first setup can leave a key store whose creation the Secure Enclave never confirmed. If setup reports `unsupported:recovery`, use your password and leave the keybag and guard list in place. Contact Omarchy Mac support with the setup message and your kernel version from `uname -r`. If `journalctl -b -u omarchy-mac-touchid-load` shows a load error, include it. Keep the keybag, guard list and calibration files private. A confirmed refusal can be retried automatically on the next guarded load if no shared record was pinned. Existing fingerprints and their key store are kept.
 
 On a MacBook Neo or a 16-inch MacBook Pro with M4 Pro, setup also reads the sensor's key (and on the M4 Pro its calibration) from the factory records the installer left on the boot partition, into firmware files only root can read. Turning Touch ID off deletes those files, and turning it on again rebuilds them.
 

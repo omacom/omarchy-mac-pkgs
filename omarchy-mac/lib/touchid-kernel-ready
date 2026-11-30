@@ -22,7 +22,7 @@ checked_board=1
 if ! guarded_m1; then
   if other_touchid_board; then
     exit 0
-  elif [[ $mode == "reader" ]] && m1_family; then
+  elif [[ $mode == "reader" && -s $tree/compatible ]]; then
     checked_board=0
   else
     exit 1
@@ -57,6 +57,12 @@ if [[ -d $module ]]; then
   if (( ${#diagnostics[@]} == 1 )); then
     diag=${diagnostics[0]}
     if [[ $mode == "reader" && -r $diag/xart && $(<"$diag/xart") == "disabled" ]]; then
+      # Newer drivers can reopen a read-only store for writing during attach.
+      # If the running driver advertises its policy, require both controls off.
+      if [[ -e $diag/policy ]]; then
+        policy=$(cat "$diag/policy") || exit 2
+        [[ " $policy " == *" xart_writes=0 "* && " $policy " == *" provision_keybag=0 "* ]] || exit 2
+      fi
       exit 0
     elif [[ -r $diag/xart && $(<"$diag/xart") == "enabled" ]]; then
       (( checked_board )) || exit 2

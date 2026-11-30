@@ -103,7 +103,7 @@ echo "insmod $*" >>"$fixture/calls"
 [[ ! -d $fixture/module && ! -e $fixture/raced-load ]] || exit 1
 cmp -s "$image" "$fixture/expected-image" || exit 1
 mkdir -p "$fixture/module/notes" "$fixture/driver/test.sep/diag"
-echo guarded-build >"$fixture/module/notes/.note.gnu.build-id"
+[[ -e $fixture/no-build-id ]] || echo guarded-build >"$fixture/module/notes/.note.gnu.build-id"
 echo enabled >"$fixture/driver/test.sep/diag/xart"
 echo 1 >"$fixture/driver/test.sep/diag/xart_guard"
 echo 1 >"$fixture/driver/test.sep/diag/xart_guard_pins"
@@ -238,7 +238,7 @@ key_copies() {
 machine() {
   rm -rf "$tree" "$fixture/firmware" "$fixture/run" "$fixture/etc" "$fixture/sep-bio" "$fixture/keybag" "$fixture/calls" "$fixture/no-hook" "$fixture/no-node" "$fixture/no-keybag" "$fixture/options-at-load" "$fixture/module" \
     "$fixture/esp" "$fixture/modinfo-params" "$fixture/guard-list" "$fixture/list-at-load" "$fixture/mv-fails" "$fixture"/aurora-sep-touchid-retry-*
-  rm -rf "$fixture/driver" "$fixture/raced-load" "$fixture/replace-image" "$fixture/options-mv-fails" "$fixture/eligibility" "$fixture/real-activation"
+  rm -rf "$fixture/driver" "$fixture/raced-load" "$fixture/no-build-id" "$fixture/replace-image" "$fixture/options-mv-fails" "$fixture/eligibility" "$fixture/real-activation"
   : >"$fixture/admin-options"
   printf '%s\n' xart_guard_pins_abi=1 t6000_registration=1 depends=macsmc,ecdh_generic \
     param=xart_guard: param=xart_guard_pins: param=xart_writes: param=provision_keybag: >"$fixture/apple-sep.ko.zst"
@@ -312,13 +312,15 @@ for board in "apple,j313 apple,t8103" "apple,j316c apple,t6001"; do
   echo disabled >"$diag/xart"
   [[ $(eligibility) == available ]] && ! run touchid-kernel-ready activate || fail 'a read-only load can record consent only'
   echo enabled >"$diag/xart"
+  echo running >"$fixture/module/notes/.note.gnu.build-id"
+  cp "$fixture/module/notes/.note.gnu.build-id" "$fixture/run/touchid-guarded-build-id"
+  echo 1 >"$diag/xart_guard_pins"
   echo 0 >"$diag/xart_guard"
   [[ $(eligibility) == unsupported:restart ]] || fail "$model rejects writable, unguarded preloads"
   echo 1 >"$diag/xart_guard"
   echo 0 >"$diag/xart_guard_pins"
   [[ $(eligibility) == unsupported:restart ]] || fail "$model rejects writable preloads without pins"
   echo 1 >"$diag/xart_guard_pins"
-  echo running >"$fixture/module/notes/.note.gnu.build-id"
   echo previous >"$fixture/run/touchid-guarded-build-id"
   [[ $(eligibility) == unsupported:restart ]] && ! run touchid-kernel-ready activate || fail 'another running module cannot inherit authorization'
   cp "$fixture/module/notes/.note.gnu.build-id" "$fixture/run/touchid-guarded-build-id"
@@ -458,17 +460,19 @@ for board in "apple,j313 apple,t8103" "apple,j316c apple,t6001"; do
     [[ $(<"$fixture/apple-sep.ko.zst") == old ]] ||
     fail 'insertion uses the checked module bytes and one value for each parameter, including the existing identity' "$(<"$fixture/calls")"
 
-  for result in intent corrupt refused-with-pins missing-with-list; do
+  for result in intent corrupt refused-with-pins unknown-record missing-with-list; do
     machine "$model" "$chip"
     recovery_records
     case $result in
       intent) printf '\0' | dd of="$fixture/keybag" bs=1 seek=20 conv=notrunc status=none ;;
       corrupt) printf 'damaged' >>"$fixture/keybag" ;;
       refused-with-pins) printf 'earlier pin' >>"$fixture/guard-list" ;;
+      unknown-record) dd if=/dev/zero of="$fixture/guard-list" bs=32 count=1 status=none ;;
       missing-with-list) rm "$fixture/keybag" ;;
     esac
+    cp "$fixture/guard-list" "$work/original-list"
     [[ $(eligibility) == unsupported:recovery ]] && ! run touchid-enable >/dev/null 2>&1 &&
-      ! compgen -G "$fixture/aurora-sep-touchid-retry-*" >/dev/null && [[ -s $fixture/guard-list ]] ||
+      ! compgen -G "$fixture/aurora-sep-touchid-retry-*" >/dev/null && cmp -s "$fixture/guard-list" "$work/original-list" ||
       fail "$model preserves indeterminate state ($result)"
   done
   for state in 1 3; do
@@ -494,6 +498,21 @@ recovery_records
 run touchid-load --boot && grep -Fxq 'insmod xart_writes=0 provision_keybag=0' "$fixture/calls" &&
   [[ -s $fixture/guard-list && ! -e $fixture/run/touchid-guarded-build-id ]] && ! run touchid-kernel-ready activate ||
   fail 'an autoloading kernel without guarded setup can still boot SEP for the M1 microphones read-only'
+for control in xart_writes provision_keybag; do
+  machine apple,j316c apple,t6001
+  mkdir -p "$fixture/etc"
+  touch "$fixture/etc/touchid-on"
+  sed -i "/^param=$control:/d" "$fixture/apple-sep.ko.zst"
+  echo 'alias=of:N*T*Capple,sep' >>"$fixture/apple-sep.ko.zst"
+  cp "$fixture/apple-sep.ko.zst" "$fixture/expected-image"
+  ! run touchid-load --boot && ! grep -q insmod "$fixture/calls" || fail "passive boot needs a working $control switch"
+done
+machine apple,j316c apple,t6001
+touch "$fixture/no-build-id"
+! out=$(run touchid-enable 2>&1) && [[ $out == *'driver loaded, but its build ID could not be recorded'* &&
+  -d $fixture/module && -e $fixture/etc/touchid-on && ! -e $fixture/run/touchid-guarded-build-id ]] &&
+  ! run touchid-kernel-ready activate && ! run touchid-kernel-ready reader &&
+  ! grep -q 'systemctl start' "$fixture/calls" || fail 'an unidentified writable load keeps consent and blocks activation' "$out"
 machine apple,j313 apple,t8103
 echo 'options apple_sep xart_writes=0' >"$fixture/admin-options"
 ! out=$(run touchid-enable 2>&1) && [[ $out == *'cannot override'* ]] && ! grep -q insmod "$fixture/calls" ||
@@ -1018,6 +1037,17 @@ for board in "apple,j504 apple,t8122" "apple,j274 apple,t8103"; do
   mkdir -p "$fixture/module"
   rm -rf "$tree/soc"
   ask unsupported:board '' && run touchid-kernel-ready reader || fail 'a Mac with a sensorless SEP autoload can use USB'
+  mkdir -p "$fixture/driver/test.sep/diag"
+  touch "$fixture/sep-bio"
+  diag=$fixture/driver/test.sep/diag
+  echo disabled >"$diag/xart"
+  run touchid-kernel-ready reader || fail "$model with read-only SEP can use USB"
+  echo 'xart_writes=0 provision_keybag=1' >"$diag/policy"
+  ! run touchid-kernel-ready reader || fail "$model cannot treat a provisioning driver as read-only"
+  echo 'xart_writes=0 provision_keybag=0' >"$diag/policy"
+  run touchid-kernel-ready reader || fail "$model permits a confirmed passive reader"
+  echo enabled >"$diag/xart"
+  ! run touchid-kernel-ready reader || fail "$model cannot enumerate a writable SEP"
 done
 machine apple,j414c apple,t6021 apple,arm-platform
 mkdir -p "$fixture/etc"

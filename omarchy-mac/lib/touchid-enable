@@ -169,13 +169,17 @@ load_result=0
 if (( load_result == 2 )); then
   echo "The driver was already running. Restart this Mac to load Touch ID with the guarded options, then set up the fingerprint again." >&2
   exit 1
+elif (( load_result == 3 )); then
+  echo "Your Touch ID agreement was kept. Restart this Mac before trying again. If this repeats, check the kernel package for a missing build ID." >&2
+  exit 1
 elif (( load_result )); then
   fail "the Secure Enclave driver did not load; see the messages above"
 fi
 touch "$loaded" || fail "the driver load could not be recorded"
 
 # The node and keybag appear a few seconds after the driver binds. Their add
-# event starts the activation; starting it here too waits for its answer.
+# event can start activation before the build ID is saved. Start it again
+# now that the running driver can be checked, and wait for its answer.
 echo "Starting Touch ID..."
 for ((attempt = 0; attempt < 200; attempt++)); do
   if [[ -e $node_path && -e $keybag ]]; then

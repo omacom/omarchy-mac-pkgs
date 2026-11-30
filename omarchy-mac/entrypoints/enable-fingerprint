@@ -2,6 +2,11 @@
 # omarchy-lifecycle-dispatch enable-fingerprint: Omarchy's fingerprint setup runs
 # this as root before enrolling. It asks the owner before Touch ID is turned on,
 # since that leaves state in the Secure Enclave that can't be removed.
+recovery_help() {
+  echo "Touch ID kept the keybag and guard list. Leave both files in place and use your password."
+  echo "For help, report this setup message and your kernel version (uname -r). Include any error from journalctl -b -u omarchy-mac-touchid-load."
+}
+
 can_enumerate() {
   /usr/lib/omarchy-mac/touchid-kernel-ready reader && return 0
   echo "Fingerprint setup paused because the running Touch ID driver cannot confirm safe storage." >&2
@@ -57,7 +62,7 @@ if [[ -e /etc/omarchy-mac/touchid-on ]]; then
         echo "The running Touch ID driver cannot confirm guarded setup. Restart this Mac to load the checked driver."
         exit 0 ;;
       unsupported:recovery)
-        echo "Touch ID kept the previous keybag and guard list. Their state needs inspection before setup can retry."
+        recovery_help
         exit 0 ;;
     esac
     echo "Touch ID is turned on but isn't ready yet ($recorded_status)."
@@ -82,7 +87,7 @@ case $status in
     echo "any other fingerprint reader."
     # A driver that came up wrong this boot stays so until a restart.
     case $status in
-      unsupported:recovery) echo "The previous keybag and guard list need inspection before setup can retry." ;;
+      unsupported:recovery) recovery_help ;;
       failed | not-ready | unproven | blocked | unsupported:restart) echo "Restart this Mac, then set up the fingerprint again to retry Touch ID." ;;
     esac
     exit 0

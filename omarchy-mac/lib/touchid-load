@@ -109,5 +109,8 @@ insmod "$image" "${settings[@]}" || exit 1
 # The kernel rejects an already-loaded module. Tie activation to the build we
 # just inserted, even if a later package update changes the module on disk.
 note=$module/notes/.note.gnu.build-id
-[[ -s $note ]] && cp "$note" "$directory/build-id" &&
-  mv -T "$directory/build-id" "${status%/*}/touchid-guarded-build-id"
+if [[ ! -s $note ]] || ! cp "$note" "$directory/build-id" ||
+  ! mv -T "$directory/build-id" "${status%/*}/touchid-guarded-build-id"; then
+  echo "The writable Secure Enclave driver loaded, but its build ID could not be recorded. Fingerprint activation is blocked." >&2
+  exit 3
+fi
