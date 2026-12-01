@@ -419,7 +419,7 @@ def cmd_import(a):
         import_identity(homes, user)
         say('Imported. Per VM: omarchy-macos-vm apple-services enable')
         if reboot_reasons:
-            say('Restart Omarchy (linux-aurora-vmapple) to ' + ', '.join(dict.fromkeys(reboot_reasons)) + '.')
+            say('Restart Omarchy to ' + ', '.join(dict.fromkeys(reboot_reasons)) + '.')
 
     if a.src == 'old-root':
         with OldRoot() as old:

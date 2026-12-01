@@ -3,10 +3,9 @@
 # omarchy-macos-vm-create.service: at each graphical login until the macOS VM
 # exists. Once the restored VM is on VMXFER (or omvm ingest already imported
 # it), run `omarchy-macos-vm create --auto` in the background, as a transient
-# user unit: it imports the VM, and on linux-aurora-vmapple sets it up and
-# defines it, telling the owner in notifications. On the stock kernel it stops
-# after the import and asks for one restart (linux-aurora-vmapple is set as the
-# persistent default boot entry). Its log: journalctl --user -u omarchy-macos-vm-creating.
+# user unit: on unified linux-aurora it imports, sets up, and defines the VM in
+# one pass with no extra reboot, telling the owner in notifications. Its log:
+# journalctl --user -u omarchy-macos-vm-creating.
 # Like the Windows VM install, the progress shows in a floating terminal
 # (omarchy-macos-vm progress). omarchy-macos-vm-create.path also runs this
 # during a session, when the system side becomes ready after the login.
@@ -21,9 +20,7 @@ images=${OMVM_IMAGES:-${XDG_DATA_HOME:-$HOME/.local/share}/omvm/images}
 created=$user_state/vm-created
 progress_file=$user_state/progress
 stages_file=$user_state/stages
-side_kernel=linux-aurora-vmapple
-side_kernel_param=${OMARCHY_MACOS_VM_KVM_PARAM:-/sys/module/kvm/parameters/emulate_nisv_ldst}
-default_side_kernel=${OMARCHY_MAC_DEFAULT_SIDE_KERNEL:-/etc/omarchy-mac-boot/default-side-kernel}
+kvm_vmapple_param=${OMARCHY_MACOS_VM_KVM_PARAM:-/sys/module/kvm/parameters/emulate_nisv_ldst}
 vm_name=${OMVM_VM:-macos}
 unit=omarchy-macos-vm-creating
 progress_cmd="omarchy-launch-floating-terminal-with-presentation 'omarchy-macos-vm progress'"
@@ -94,6 +91,8 @@ notify() {
   notify-send "${args[@]}" 2>/dev/null || true
 }
 
+has_kvm_vmapple() { [[ -e $kvm_vmapple_param ]]; }
+
 if omvm mode "$vm_name" >/dev/null 2>&1; then
   if setup_incomplete_or_failed; then
     detail=$(progress_value detail)
@@ -111,14 +110,9 @@ if ((!ingested)) && [[ ! -e $state_dir/vmxfer-ready ]]; then
   exit 0
 fi
 
-if ((ingested)) && [[ ! -e $side_kernel_param ]]; then
-  if [[ -f $default_side_kernel ]] && grep -Fxq "$side_kernel" "$default_side_kernel" 2>/dev/null; then
-    notify -u critical "macOS VM: restart to finish" \
-      "Restart once: Omarchy starts $side_kernel by default and finishes the VM at the next login."
-  else
-    notify -u critical "macOS VM: restart to finish" \
-      "Boot $side_kernel from the Limine menu; the VM is finished at the next login."
-  fi
+if ! has_kvm_vmapple; then
+  notify -u critical "macOS VM: KVM support missing" \
+    "The running kernel lacks macOS VM KVM support ($kvm_vmapple_param missing); update linux-aurora and restart to finish the macOS VM."
   exit 0
 fi
 
@@ -137,7 +131,7 @@ systemctl --user reset-failed "$unit.service" 2>/dev/null || true
 run_env=()
 [[ -n ${WAYLAND_DISPLAY:-} ]] && run_env+=(--setenv="WAYLAND_DISPLAY=$WAYLAND_DISPLAY")
 [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] && run_env+=(--setenv="HYPRLAND_INSTANCE_SIGNATURE=$HYPRLAND_INSTANCE_SIGNATURE")
-# create exits 2 when only the restart into the side kernel is left: a wait, not a failure.
+# create exits 2 when installer credentials handover is still pending at the next boot.
 systemd-run --user --unit="$unit" --collect --quiet --description="Omarchy: create the macOS VM" \
   "${run_env[@]}" --property=SuccessExitStatus=2 "$(command -v omarchy-macos-vm)" create --auto || exit 1
 notify "Creating the macOS VM" "Finishing it in the background (10-40 minutes); click to see the progress." --exec "$progress_cmd"

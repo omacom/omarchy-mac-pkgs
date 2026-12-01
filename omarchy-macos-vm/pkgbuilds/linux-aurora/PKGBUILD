@@ -1,7 +1,7 @@
-# linux-aurora-vmapple: Omarchy's linux-aurora (omacom/omarchy-pkgs
-# pkgbuilds/linux-aurora at _pkgs_commit, linux-aurora commit b798f2b, its
-# _aurorarel 15) plus the KVM commits macOS guests need, from the owner's
-# fork sapoepsilon/linux-aurora branch vmapple/kvm-macos-guest:
+# AArch64 Apple Silicon (Aurora Silicon) — unified linux-aurora for macos-vm-beta.
+# Based on Omarchy's linux-aurora (omacom/omarchy-pkgs pkgbuilds/linux-aurora at
+# _pkgs_commit, omacom/linux-aurora commit b798f2b, _aurorarel 15) plus the KVM
+# commits macOS guests need, from sapoepsilon/linux-aurora (macos-vm-beta):
 #   ac4f53c7e704 KVM: arm64: Emulate MMIO load/store-immediate aborts without a syndrome
 #   5cff73a46900 KVM: arm64: Handle Apple PAuth virtualization state under VHE
 #   9ee27354d5ba KVM: arm64: Defer NISV MMIO writeback and respect KVM_CAP_ARM_NISV_TO_USER
@@ -9,21 +9,17 @@
 #   730830dd3027 KVM: arm64: Emulate decodable NISV load/store aborts under KVM_CAP_ARM_NISV_TO_USER
 # All GPL-2.0. The first two are aquarat's (the PAuth one an independent
 # implementation; steelbrain's original is public domain since 2026-11-11,
-# steelbrain#1). A side kernel: its own pkgbase, UKI and Limine entry beside
-# linux-aurora. Enabling the macOS VM stack makes it the persistent Limine
-# default (omarchy-macos-vm-boot-default), linux-aurora staying as recovery.
-#
-# Bumping: rebase vmapple/kvm-macos-guest onto the new linux-aurora pin, move
-# _commit to its tip, copy the new recipe's _auroraver/_aurorarel and sha256sums
-# here and move _pkgs_commit to that omarchy-pkgs commit.
+# steelbrain#1). Replaces stock linux-aurora + linux-aurora-headers directly
+# (version 7.2.11.aurora15-3 > stock 7.2.11.aurora14-1; kernelrelease
+# 7.2.11-15-3-ARCH), so no side kernel or extra Limine boot switching is needed.
 
 _auroraver=7.2.11
-_aurorarel=15vmapple
+_aurorarel=15
 pkgrel=3
 
-# sapoepsilon/linux-aurora: 730830dd (emulate decodable NISV load/store aborts under
-# KVM_CAP_ARM_NISV_TO_USER) on f874ff3f (9ee27354 NISV MMIO writeback + selftest fix +
-# 5cff73a4 integration/aurora b798f2b + the two earlier KVM commits).
+# sapoepsilon/linux-aurora (macos-vm-beta): 730830dd (emulate decodable NISV load/store
+# aborts under KVM_CAP_ARM_NISV_TO_USER) on f874ff3f (9ee27354 NISV MMIO writeback +
+# selftest fix + 5cff73a4 integration/aurora b798f2b + the two earlier KVM commits).
 _commit=730830dd30271687781e72073af28b71307c1525
 # tools/aurora-bindgen/sources.json's archive; build.py checks the same sha256.
 _bindgen_version=0.73.2
@@ -34,13 +30,14 @@ _pkgs=https://raw.githubusercontent.com/omacom/omarchy-pkgs/$_pkgs_commit/pkgbui
 # image, so the floor stays where M1 and M2 users' m1n1-aurora already meets it.
 _m1n1_version=1.6.1
 
-pkgbase=linux-aurora-vmapple
+pkgbase=linux-aurora
 _srcname=linux
 _kernelname=${pkgbase#linux}
-_desc="AArch64 Apple Silicon (Aurora kernel with KVM for macOS guests)"
+_desc="AArch64 Apple Silicon (Aurora kernel)"
 pkgver="${_auroraver}.aurora${_aurorarel}"
 arch=('aarch64')
-url="https://github.com/sapoepsilon/linux-aurora/tree/vmapple/kvm-macos-guest"
+groups=('omarchy-platform-apple-silicon')
+url="https://github.com/sapoepsilon/linux-aurora"
 license=('GPL2')
 
 makedepends=(
@@ -156,8 +153,8 @@ _package_kernel() {
               'python: extract-mesa-calibration, for Touch ID')
   # No generic linux provide: on a shared aarch64 repository it would compete
   # with linux-aarch64 for any dependency on linux.
-  # A side kernel: no linux-asahi provide, so it never stands in for the Apple kernel.
-  provides=(WIREGUARD-MODULE)
+  provides=(WIREGUARD-MODULE linux-asahi=${pkgver})
+  conflicts=(linux-asahi)
 
   local kernver="$(<$O/version)"
   local modulesdir="$pkgdir/usr/lib/modules/$kernver"
@@ -181,10 +178,7 @@ _package_kernel() {
   # of its own, so the platform package can run it without carrying a copy.
   echo "Installing the Mesa calibration extractor..."
   install -Dm755 tools/aurora-sep/extract-mesa-calibration.py \
-    "$pkgdir/usr/lib/$pkgbase/extract-mesa-calibration"
-
-  # Declares this a side kernel to omarchy-mac-boot's boot check (macos-vm branch).
-  install -Dm644 /dev/null "$pkgdir/usr/share/omarchy-mac-boot/side-kernels.d/$pkgbase"
+    "$pkgdir/usr/lib/linux-aurora/extract-mesa-calibration"
 
   # remove build and source links
   rm -f "$modulesdir"/{source,build}
@@ -296,7 +290,7 @@ _package-headers() {
 
 }
 
-pkgname=("$pkgbase")
+pkgname=("$pkgbase" "$pkgbase-headers")
 for _p in "${pkgname[@]}"; do
   eval "package_$_p() {
     $(declare -f "_package${_p#$pkgbase}")

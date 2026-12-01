@@ -56,14 +56,7 @@ stub systemctl 'echo "systemctl $*" >>"$TEST_CALLS"
 [[ ${TEST_HOST_FAIL:-} != vmxfer-service || $* != "enable omarchy-macos-vm-vmxfer.service" ]] || exit 1
 [[ $* != *is-active* || -n ${TEST_CREATING:-} ]]'
 stub systemd-run 'echo "systemd-run $*" >>"$TEST_CALLS"'
-stub omarchy-mac-limine-active 'exit 0'
-stub omarchy-mac-boot-update 'printf "/+Omarchy\n  //linux-aurora\n  //linux-aurora-vmapple\n" >"$OMARCHY_ESP/limine.conf"
-if [[ -z ${TEST_SKIP_UKI:-} ]]; then
-  mkdir -p "$OMARCHY_ESP/EFI/Linux"; echo uki >"$OMARCHY_ESP/EFI/Linux/omarchy_linux-aurora-vmapple.efi"
-fi'
-stub omarchy-apple-silicon-boot-check 'exit 0'
 stub users 'echo "users $*" >>"$TEST_CALLS"'
-stub boot-default '[[ -z ${TEST_BOOT_DEFAULT_FAIL:-} ]]'
 stub credentials 'echo "credentials $*" >>"$TEST_CALLS"'
 stub omvm 'echo "omvm $*" >>"$TEST_CALLS"
 case $1 in
@@ -128,7 +121,6 @@ printf '{"version":1,"requested_by":"installer"}\n' >"$root/etc/omarchy/macos-vm
 set +e
 env -u HOME OMARCHY_MACOS_VM_ROOT="$root" OMARCHY_ESP="$root/boot/efi" OMARCHY_MACOS_VM_SKIP_HW=1 \
   OMARCHY_MACOS_VM_USERS="$stub_bin/users" OMARCHY_MACOS_VM_CREDENTIALS="$stub_bin/credentials" \
-  OMARCHY_MACOS_VM_BOOT_DEFAULT="$stub_bin/boot-default" \
   OMARCHY_MACOS_VM_NETWORK_WAIT=0 TEST_CALLS="$calls" TEST_INSTALLED="$test_tmp/installed" \
   TEST_PACMAN_SKIP=1 PATH="$stub_bin:$PATH" bash "$setup_bin" >"$test_tmp/out" 2>&1
 status=$?
@@ -139,27 +131,7 @@ set -e
   fail "skipped pacman install fails closed without writing done" "status=$status $(cat "$test_tmp/out")"
 pass "stack install silent skip exits non-zero, records stack=failed and leaves no done stamp"
 
-# 1b. Missing side-kernel UKI fails closed
-root=$test_tmp/root-skip-uki
-mkdir -p "$root/etc/omarchy" "$root/var/lib/pacman" "$root/boot/efi"
-printf '[options]\n' >"$root/etc/pacman.conf"
-printf '{"version":1,"requested_by":"installer"}\n' >"$root/etc/omarchy/macos-vm.enabled"
-: >"$test_tmp/installed"
-set +e
-env -u HOME OMARCHY_MACOS_VM_ROOT="$root" OMARCHY_ESP="$root/boot/efi" OMARCHY_MACOS_VM_SKIP_HW=1 \
-  OMARCHY_MACOS_VM_USERS="$stub_bin/users" OMARCHY_MACOS_VM_CREDENTIALS="$stub_bin/credentials" \
-  OMARCHY_MACOS_VM_BOOT_DEFAULT="$stub_bin/boot-default" \
-  OMARCHY_MACOS_VM_NETWORK_WAIT=0 TEST_CALLS="$calls" TEST_INSTALLED="$test_tmp/installed" \
-  TEST_SKIP_UKI=1 PATH="$stub_bin:$PATH" bash "$setup_bin" >"$test_tmp/out" 2>&1
-status=$?
-set -e
-(( status == 1 )) && [[ ! -e $root/var/lib/omarchy/macos-vm/done ]] &&
-  grep -Fq 'boot=failed' "$root/var/lib/omarchy/macos-vm/stages" &&
-  grep -Fq 'missing linux-aurora-vmapple UKI' "$root/var/lib/omarchy/macos-vm/last-error" ||
-  fail "missing side-kernel UKI fails closed without writing done" "status=$status $(cat "$test_tmp/out")"
-pass "missing side-kernel UKI exits 1, records boot=failed and leaves no done stamp"
-
-# 1c. Failed omvm macos-step fails closed
+# 1b. Failed omvm macos-step fails closed
 root=$test_tmp/root-fail-step
 mkdir -p "$root/etc/omarchy" "$root/var/lib/pacman" "$root/boot/efi"
 printf '[options]\n' >"$root/etc/pacman.conf"
@@ -168,7 +140,6 @@ printf '{"version":1,"requested_by":"installer"}\n' >"$root/etc/omarchy/macos-vm
 set +e
 env -u HOME OMARCHY_MACOS_VM_ROOT="$root" OMARCHY_ESP="$root/boot/efi" OMARCHY_MACOS_VM_SKIP_HW=1 \
   OMARCHY_MACOS_VM_USERS="$stub_bin/users" OMARCHY_MACOS_VM_CREDENTIALS="$stub_bin/credentials" \
-  OMARCHY_MACOS_VM_BOOT_DEFAULT="$stub_bin/boot-default" \
   OMARCHY_MACOS_VM_NETWORK_WAIT=0 TEST_CALLS="$calls" TEST_INSTALLED="$test_tmp/installed" \
   TEST_MACOS_STEP_FAIL=1 PATH="$stub_bin:$PATH" bash "$setup_bin" >"$test_tmp/out" 2>&1
 status=$?
@@ -189,7 +160,7 @@ for host_failure in sysusers tmpfiles user-service vmxfer-service; do
   set +e
   env -u HOME OMARCHY_MACOS_VM_ROOT="$root" OMARCHY_ESP="$root/boot/efi" OMARCHY_MACOS_VM_SKIP_HW=1 \
     OMARCHY_MACOS_VM_USERS="$stub_bin/users" OMARCHY_MACOS_VM_CREDENTIALS="$stub_bin/credentials" \
-    OMARCHY_MACOS_VM_BOOT_DEFAULT="$stub_bin/boot-default" OMARCHY_MACOS_VM_NETWORK_WAIT=0 \
+    OMARCHY_MACOS_VM_NETWORK_WAIT=0 \
     TEST_HOST_FAIL="$host_failure" TEST_CALLS="$calls" TEST_INSTALLED="$test_tmp/installed" \
     PATH="$stub_bin:$PATH" bash "$setup_bin" >"$test_tmp/out" 2>&1
   status=$?
@@ -200,30 +171,7 @@ for host_failure in sysusers tmpfiles user-service vmxfer-service; do
   pass "$host_failure failure leaves host=failed and no completion stamp"
 done
 
-# A missing or failed persistent boot helper cannot be skipped.
-for boot_failure in missing failed; do
-  root=$test_tmp/root-boot-$boot_failure
-  mkdir -p "$root/etc/omarchy" "$root/var/lib/pacman" "$root/boot/efi"
-  printf '[options]\n' >"$root/etc/pacman.conf"
-  printf '{}\n' >"$root/etc/omarchy/macos-vm.enabled"
-  : >"$test_tmp/installed"
-  boot_helper=$stub_bin/boot-default
-  [[ $boot_failure != missing ]] || boot_helper=$stub_bin/no-boot-helper
-  set +e
-  env -u HOME OMARCHY_MACOS_VM_ROOT="$root" OMARCHY_ESP="$root/boot/efi" OMARCHY_MACOS_VM_SKIP_HW=1 \
-    OMARCHY_MACOS_VM_USERS="$stub_bin/users" OMARCHY_MACOS_VM_CREDENTIALS="$stub_bin/credentials" \
-    OMARCHY_MACOS_VM_BOOT_DEFAULT="$boot_helper" OMARCHY_MACOS_VM_NETWORK_WAIT=0 \
-    TEST_BOOT_DEFAULT_FAIL=1 TEST_CALLS="$calls" TEST_INSTALLED="$test_tmp/installed" \
-    PATH="$stub_bin:$PATH" bash "$setup_bin" >"$test_tmp/out" 2>&1
-  status=$?
-  set -e
-  (( status == 1 )) && [[ ! -e $root/var/lib/omarchy/macos-vm/done ]] &&
-    grep -Fxq 'boot=failed' "$root/var/lib/omarchy/macos-vm/stages" ||
-    fail "$boot_failure persistent boot helper must stop setup" "status=$status $(cat "$test_tmp/out")"
-  pass "$boot_failure persistent boot helper leaves boot=failed and no completion stamp"
-done
-
-# 1d. Per-user setup launcher failure fails closed
+# 1c. Per-user setup launcher failure fails closed
 uhome=$test_tmp/uhome-launcher-fail
 mkdir -p "$uhome/.local/share/applications/macos-vm.desktop"
 set +e
@@ -242,7 +190,7 @@ mkdir -p "$root/var/lib/omarchy/macos-vm"
 touch "$root/var/lib/omarchy/macos-vm/vmxfer-ready"
 set +e
 env OMARCHY_MACOS_VM_ROOT="$root" OMARCHY_MACOS_VM_VMXFER_MNT="$test_tmp/vmxfer-mnt" \
-  OMARCHY_MACOS_VM_CREDENTIALS="$stub_bin/credentials" OMARCHY_MACOS_VM_BOOT_DEFAULT="$stub_bin/boot-default" TEST_CALLS="$calls" \
+  OMARCHY_MACOS_VM_CREDENTIALS="$stub_bin/credentials" TEST_CALLS="$calls" \
   TEST_VMXFER_DEV=/dev/nvme0n1p3 TEST_MOUNT_FAIL=1 PATH="$stub_bin:$PATH" \
   bash "$vmxfer_bin" >"$test_tmp/out" 2>&1
 status=$?
@@ -363,17 +311,25 @@ TEST_INGEST_SKIP=1 run_cli create --auto
 assert_not_ready "ingest skip"
 pass "vmxfer ingest failure and silent skip both fail closed with ingest diagnostics"
 
-# 2c. Wrong kernel (not on side kernel)
+# 2c. Unpatched kernel (emulate_nisv_ldst missing) fails closed
 reset_cli
 touch "$state/done" "$state/vmxfer-ready"
 run_cli create --auto
-(( status == 2 )) && [[ $(pval stage) == restart-needed && $(sval kernel) == restart-needed ]] ||
-  fail "wrong kernel must stop non-zero with restart-needed" "status=$status $(cat "$test_tmp/out"; cat "$progress")"
-assert_not_ready "wrong kernel"
+(( status == 1 )) && [[ $(pval stage) == failed && $(pval failed_stage) == kernel && $(sval kernel) == failed ]] &&
+  grep -Fq 'KVM support' "$test_tmp/out" && ! grep -qi 'linux-aurora-vmapple\|limine' "$test_tmp/out" ||
+  fail "missing emulate_nisv_ldst must fail closed with kernel diagnostic" "status=$status $(cat "$test_tmp/out"; cat "$progress")"
+assert_not_ready "missing kvm support"
 run_cli progress
-(( status == 0 )) && grep -Fq 'Restart needed' "$test_tmp/out" && ! grep -Fq 'macOS VM ready' "$test_tmp/out" ||
-  fail "progress on wrong kernel must never claim ready" "$(cat "$test_tmp/out")"
-pass "wrong kernel exits non-zero (2), records kernel=restart-needed and never reports ready"
+(( status == 1 )) && grep -Fq 'Failed (kernel)' "$test_tmp/out" && ! grep -Fq 'macOS VM ready' "$test_tmp/out" ||
+  fail "progress on unpatched kernel must show Failed (kernel) and never claim ready" "$(cat "$test_tmp/out")"
+run_cli status
+(( status == 1 )) && grep -Fq 'stage: kernel' "$test_tmp/out" ||
+  fail "status on unpatched kernel must report stage: kernel" "$(cat "$test_tmp/out")"
+run_login_cli
+(( login_status == 0 )) && grep -q '^notify .*KVM support missing' "$calls" && ! grep -q '^systemd-run' "$calls" &&
+  [[ ! -e $vm_created ]] ||
+  fail "login on unpatched kernel must diagnose missing KVM support without launching create" "status=$login_status $(cat "$calls")"
+pass "unpatched kernel exits 1, records kernel=failed, diagnoses missing KVM support and never reports ready"
 
 # 2d. omvm setup failure & silent skip
 reset_cli

@@ -8,19 +8,17 @@
 # in omarchy-mac's macos-vm branch is where it started.
 #
 # The counterpart of omarchy-windows-vm for Apple Silicon. The macOS VM stack is
-# omvm (github.com/sapoepsilon/omvm): a side kernel with KVM for macOS guests,
-# the vmapple QEMU, a patched Honeykrisp and the omvm tool, from
-# omarchy-mac-pkgs's omarchy-macos-vm. The guest itself needs one boot into
-# macOS (the developer installer's "Set up a macOS VM" tick does it before the
-# first boot; otherwise omvm's run-on-macos.sh, the one-time macOS step):
+# omvm (github.com/sapoepsilon/omvm): the unified linux-aurora kernel with KVM
+# for macOS guests, the vmapple QEMU, a patched Honeykrisp and the omvm tool,
+# from omarchy-mac-pkgs's omarchy-macos-vm. The guest itself needs one boot
+# into macOS (the developer installer's "Set up a macOS VM" tick does it before
+# the first boot; otherwise omvm's run-on-macos.sh, the one-time macOS step):
 # Apple's Virtualization framework restores it onto the VMXFER partition.
 # Everything after that is automated: create (ingest -> setup -> virt) runs
 # from install when the restored VM is already on VMXFER, and otherwise at
 # each Omarchy login until it exists (omarchy-macos-vm-create.service, in the
-# omarchy-macos-vm package, runs `create --auto` in the background). setup
-# needs the side kernel; omarchy-macos-vm-boot-default keeps linux-aurora-vmapple
-# as the persistent default Limine entry (with stock linux-aurora selectable for
-# recovery), so all that is left to the owner is one restart.
+# omarchy-macos-vm package, runs `create --auto` in the background) with no
+# extra reboot required on unified linux-aurora.
 
 set -uo pipefail
 
@@ -38,15 +36,12 @@ DEFAULT_PASSWORD=macos
 omvm_cfg=${XDG_CONFIG_HOME:-$HOME/.config}/omvm/gui.env
 omvm_data=${OMVM_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/omvm}
 omvm_images=${OMVM_IMAGES:-$omvm_data/images}
-stack=(omvm qemu-vmapple mesa-honeykrisp-vmapple linux-aurora-vmapple)
-side_kernel=linux-aurora-vmapple
+stack=(omvm qemu-vmapple mesa-honeykrisp-vmapple)
 desktop_file=${XDG_DATA_HOME:-$HOME/.local/share}/applications/macos-vm.desktop
 vm_name=${OMVM_VM:-macos}
-# The side kernel exposes this KVM parameter; omvm setup needs it booted.
-side_kernel_param=${OMARCHY_MACOS_VM_KVM_PARAM:-/sys/module/kvm/parameters/emulate_nisv_ldst}
-boot_default_helper=${OMARCHY_MACOS_VM_BOOT_DEFAULT:-/usr/lib/omarchy-macos-vm/omarchy-macos-vm-boot-default}
+# Unified linux-aurora exposes this KVM parameter; omvm setup needs it active.
+kvm_vmapple_param=${OMARCHY_MACOS_VM_KVM_PARAM:-/sys/module/kvm/parameters/emulate_nisv_ldst}
 user_setup_helper=${OMARCHY_MACOS_VM_USER_SETUP:-}
-default_side_kernel=${OMARCHY_MAC_DEFAULT_SIDE_KERNEL:-/etc/omarchy-mac-boot/default-side-kernel}
 # The macOS restore makes a fixed 160 GB guest disk (sparse). The images, the
 # Xcode disk image and the setup layers need about this much free space.
 REQUIRED_SPACE_GB=${OMARCHY_MACOS_VM_REQUIRED_GB:-80}
@@ -211,11 +206,10 @@ bundle_ingested() { compgen -G "$omvm_images/*-restore/.ingested" >/dev/null; }
 # The omarchy-macos-vm-vmxfer.service (root, at boot or on demand) looks on
 # VMXFER for the macOS step's output and leaves this stamp when it is there.
 vmxfer_ready() { [[ -e $state_dir/vmxfer-ready ]]; }
-on_side_kernel() { [[ -e $side_kernel_param ]]; }
+has_kvm_vmapple() { [[ -e $kvm_vmapple_param ]]; }
 # omarchy-macos-vm-vmxfer.service keeps VMXFER mounted read-only here, so
 # omvm ingest needs no sudo password.
 vmxfer_mount() { sed -n 's/^mount=//p' "$state_dir/vmxfer-ready" 2>/dev/null | tail -1; }
-side_kernel_default() { [[ -f $default_side_kernel ]] && grep -Fxq "$side_kernel" "$default_side_kernel" 2>/dev/null; }
 
 # --- progress & readiness ----------------------------------------------------
 
@@ -236,7 +230,7 @@ set_progress() {
 }
 progress_value() { sed -n "s/^$1=//p" "$progress_file" 2>/dev/null | tail -1; }
 
-# Explicit per-stage outcome tracking (ok, failed, skipped, waiting, restart-needed, not-requested).
+# Explicit per-stage outcome tracking (ok, failed, skipped, waiting, not-requested).
 set_stage_outcome() {
   local stage=$1 outcome=$2 tmp
   mkdir -p "$user_state" || return 1
@@ -260,7 +254,7 @@ creating() { systemctl --user is-active --quiet "$creating_unit.service" 2>/dev/
 stage_name() {
   case $1 in
   waiting-for-internet) echo "Waiting for internet" ;;
-  installing | retrying | checking-boot | host-setup | staging-macos-step) echo "Installing the macOS VM stack" ;;
+  installing | retrying | host-setup | staging-macos-step) echo "Installing the macOS VM stack" ;;
   importing) echo "Importing" ;;
   restart-needed) echo "Restart needed" ;;
   setting-up) echo "Setting up" ;;
@@ -276,7 +270,7 @@ in_progress() {
   if [[ ! -e $state_dir/done ]]; then
     stage=$(system_stage)
     case $stage in
-    waiting-for-internet | installing | retrying | checking-boot | host-setup | staging-macos-step) echo "$stage" ;;
+    waiting-for-internet | installing | retrying | host-setup | staging-macos-step) echo "$stage" ;;
     esac
     return 0
   fi
@@ -334,7 +328,7 @@ progress_bar() {
 # The view: every stage with where it is, the current step and the last lines of output.
 show_progress() {
   local stage percent detail failed_stage tier problems mark name current_index=0 i
-  local -a stages=(importing restart-needed setting-up ready)
+  local -a stages=(importing setting-up ready)
   echo $$ >"$progress_pid" 2>/dev/null
   trap 'rm -f "$progress_pid"' EXIT
   while true; do
@@ -417,7 +411,7 @@ show_progress() {
       return 0
       ;;
     restart-needed)
-      printf '\n  Restart needed. %s\n' "$(restart_step)"
+      printf '\n  Restart needed. %s\n' "${detail:-Restart to continue.}"
       return 0
       ;;
     failed)
@@ -439,15 +433,6 @@ show_progress() {
     fi
     sleep "${OMARCHY_MACOS_VM_PROGRESS_POLL:-2}"
   done
-}
-
-# What to do on the stock kernel once the VM is imported.
-restart_step() {
-  if side_kernel_default; then
-    echo "Restart once: Omarchy starts $side_kernel by default and finishes the VM at the next login."
-  else
-    echo "Boot $side_kernel from the Limine menu; the VM is finished at the next login."
-  fi
 }
 
 # The VM exists once omvm virt defined it in libvirt; omvm mode names its display.
@@ -652,7 +637,7 @@ pending_step() {
   if [[ ! -e $state_dir/done ]]; then
     case $(system_stage) in
     waiting-for-internet) echo "Waiting for internet to set up the macOS VM: connect to Wi-Fi." ;;
-    installing | retrying | checking-boot | host-setup | staging-macos-step) echo "Installing the macOS VM stack; the VM is created next." ;;
+    installing | retrying | host-setup | staging-macos-step) echo "Installing the macOS VM stack; the VM is created next." ;;
     failed)
       detail=$(cat "$state_dir/last-error" 2>/dev/null)
       echo "Stack setup failed${detail:+: $detail}. See journalctl -u omarchy-macos-vm-setup."
@@ -663,8 +648,8 @@ pending_step() {
     detail=$(progress_value detail)
     echo "Setup failed${detail:+: $detail}. Retry: omarchy-macos-vm create"
   elif bundle_ingested || vmxfer_ready; then
-    if bundle_ingested && ! on_side_kernel; then
-      restart_step
+    if ! has_kvm_vmapple; then
+      echo "The running kernel lacks macOS VM KVM support ($kvm_vmapple_param missing); update linux-aurora and restart."
     else
       echo "Finish it: omarchy-macos-vm create (ingest, setup, virt)."
     fi
@@ -945,7 +930,7 @@ verify_create_readiness() {
     return 1
   }
   bundle_ingested || { echo "VMXFER bundle is not ingested"; return 1; }
-  on_side_kernel || { echo "side kernel $side_kernel is not active"; return 1; }
+  has_kvm_vmapple || { echo "running kernel lacks macOS VM KVM support ($kvm_vmapple_param missing)"; return 1; }
   account_created || { echo "guest image (*-v0) was not created by omvm setup"; return 1; }
   vm_exists || { echo "VM $vm_name is not defined in libvirt"; return 1; }
   if [[ $tier == apple-services ]]; then
@@ -1074,14 +1059,11 @@ create_macos() {
   fi
   set_stage_outcome ingest ok
 
-  if ! on_side_kernel; then
-    echo ""
-    echo "The rest needs the macOS VM kernel ($side_kernel)."
-    restart_step
-    set_stage_outcome kernel restart-needed
-    set_progress restart-needed 35 "$(restart_step)"
-    notify -u critical -t 0 "macOS VM: restart to finish" "$(restart_step)"
-    return 2
+  if ! has_kvm_vmapple; then
+    fail_create kernel 35 \
+      "The running kernel lacks macOS VM KVM support ($kvm_vmapple_param missing); update linux-aurora and restart before running omarchy-macos-vm create" \
+      "The running kernel lacks macOS VM KVM support; update linux-aurora and restart, then run omarchy-macos-vm create."
+    return 1
   fi
   set_stage_outcome kernel ok
 
@@ -1291,15 +1273,12 @@ remove_macos() {
   if ((${#installed[@]})); then
     omarchy-pkg-remove "${installed[@]}" || exit 1
   fi
-  if [[ -x $boot_default_helper ]]; then
-    sudo "$boot_default_helper" disable || exit 1
-  fi
   sudo rm -f "$marker" "$state_dir/done" "$state_dir/vmxfer-ready" "$state_dir/oneshot-armed" "$state_dir/oneshot-tries"
   rm -f "$desktop_file" "$config_file"
   rm -rf "$user_state"
 
   echo ""
-  echo "macOS VM removal completed! linux-aurora boots as before."
+  echo "macOS VM removal completed!"
 }
 
 launch_macos() {
@@ -1320,7 +1299,7 @@ launch_macos() {
       exit 0
     fi
     steps=$(pending_step)
-    if [[ -e $state_dir/done ]] && { bundle_ingested || vmxfer_ready; } && on_side_kernel; then
+    if [[ -e $state_dir/done ]] && { bundle_ingested || vmxfer_ready; } && has_kvm_vmapple; then
       open=(--exec "omarchy-launch-floating-terminal-with-presentation 'omarchy-macos-vm create'")
     elif [[ -s $state_dir/next-steps.txt ]]; then
       # The numbered steps fit a notification; a click shows the whole file.

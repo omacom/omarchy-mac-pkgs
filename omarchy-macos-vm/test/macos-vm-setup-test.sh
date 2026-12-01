@@ -40,22 +40,12 @@ stub lsblk 'exit 0'
 stub systemd-tmpfiles 'echo "systemd-tmpfiles $*" >>"$TEST_CALLS"'
 stub systemd-sysusers 'echo "systemd-sysusers $*" >>"$TEST_CALLS"'
 stub omvm 'echo "omvm $* home=${HOME:-}" >>"$TEST_CALLS"; echo "The one-time macOS step"'
-stub omarchy-mac-limine-active 'exit 0'
-stub omarchy-mac-boot-update 'echo "boot-update" >>"$TEST_CALLS"; printf "/+Omarchy\n  //linux-aurora\n  //linux-aurora-vmapple\n" >"$OMARCHY_ESP/limine.conf"; mkdir -p "$OMARCHY_ESP/EFI/Linux"; echo uki >"$OMARCHY_ESP/EFI/Linux/omarchy_linux-aurora-vmapple.efi"'
 # Online unless a test says otherwise: the mirrors resolve and answer.
 stub pacman-conf 'if [[ $1 == --repo-list ]]; then echo core; else echo "https://mirror.example.invalid/aarch64/core"; fi'
 stub getent 'echo "getent $*" >>"$TEST_CALLS"; [[ -z ${TEST_OFFLINE:-} ]]'
 stub curl 'printf 404'
 stub users 'echo "users $*" >>"$TEST_CALLS"'
 stub credentials 'echo "credentials $*" >>"$TEST_CALLS"'
-stub boot-default 'echo "boot-default $*" >>"$TEST_CALLS"
-if [[ $1 == enable ]]; then
-  mkdir -p "$OMARCHY_ESP/EFI/Linux" "$OMARCHY_MACOS_VM_ROOT/etc/omarchy-mac-boot"
-  printf "linux-aurora-vmapple\n" >"$OMARCHY_MACOS_VM_ROOT/etc/omarchy-mac-boot/default-side-kernel"
-  printf "default_entry: 2\n/+Omarchy\n  //linux-aurora-vmapple\n  //linux-aurora\n" >"$OMARCHY_ESP/limine.conf"
-  echo uki >"$OMARCHY_ESP/EFI/Linux/omarchy_linux-aurora-vmapple.efi"
-fi'
-stub omarchy-apple-silicon-boot-check 'echo "boot-check $* pending=$OMARCHY_BOOT_CHECK_ALLOW_PENDING_REBOOT" >>"$TEST_CALLS"; [[ -z ${TEST_BOOT_CHECK_FAIL:-} ]]'
 
 new_root() {
   root=$test_tmp/root-$1
@@ -66,16 +56,18 @@ new_root() {
 }
 add_archives() {
   local p
-  for p in linux-aurora-vmapple qemu-vmapple mesa-honeykrisp-vmapple omvm; do
+  for p in qemu-vmapple mesa-honeykrisp-vmapple omvm; do
     : >"$1/$p-1.0-1-aarch64.pkg.tar.zst"
   done
-  : >"$1/linux-aurora-vmapple-headers-1.0-1-aarch64.pkg.tar.zst"
+  : >"$1/linux-aurora-1.0-1-aarch64.pkg.tar.zst"
+  : >"$1/linux-aurora-headers-1.0-1-aarch64.pkg.tar.zst"
+  : >"$1/omvm-debug-1.0-1-aarch64.pkg.tar.zst"
 }
 run_setup() {
   set +e
   env -u HOME OMARCHY_MACOS_VM_ROOT="$root" OMARCHY_ESP="$root/boot/efi" OMARCHY_MACOS_VM_SKIP_HW=1 \
     OMARCHY_MACOS_VM_USERS="$stub_bin/users" OMARCHY_MACOS_VM_CREDENTIALS="$stub_bin/credentials" \
-    OMARCHY_MACOS_VM_BOOT_DEFAULT="$stub_bin/boot-default" OMARCHY_MACOS_VM_NETWORK_WAIT="${NETWORK_WAIT:-0}" \
+    OMARCHY_MACOS_VM_NETWORK_WAIT="${NETWORK_WAIT:-0}" \
     TEST_CALLS="$calls" TEST_INSTALLED="$test_tmp/installed" PATH="$stub_bin:$PATH" \
     bash "$setup" >"$test_tmp/out" 2>&1
   status=$?
@@ -93,28 +85,30 @@ printf '{"version":1,"requested_by":"installer"}\n' >"$root/etc/omarchy/macos-vm
 add_archives "$root/boot/efi/omarchy/macos-vm/repo"
 run_setup
 (( status == 0 )) || fail "a marker with packages on the ESP succeeds" "$(cat "$test_tmp/out")"
-grep -q '^pacman -U --needed --noconfirm .*linux-aurora-vmapple-1.0-1-aarch64.pkg.tar.zst' "$calls" || fail "the ESP packages are installed" "$(cat "$calls")"
+grep -q '^pacman -U --needed --noconfirm .*qemu-vmapple-1.0-1-aarch64.pkg.tar.zst.*mesa-honeykrisp-vmapple-1.0-1-aarch64.pkg.tar.zst.*omvm-1.0-1-aarch64.pkg.tar.zst' "$calls" ||
+  fail "the 3 VM stack ESP packages are installed" "$(cat "$calls")"
 grep -Fxq 'pacman -S --needed --noconfirm virt-manager python-gobject gtk4 libadwaita' "$calls" ||
   fail "the ESP path installs virt-manager and GTK4/libadwaita GUI packages" "$(cat "$calls")"
-! grep -q 'headers' "$calls" || fail "a headers archive is not taken for the kernel" "$(cat "$calls")"
+! grep -qE 'linux-aurora|boot-default|headers|debug' "$calls" ||
+  fail "linux-aurora-vmapple, boot-default, headers, and debug archives are not installed or invoked" "$(cat "$calls")"
 sync_line=$(grep -n '^pacman -Sy' "$calls" | cut -d: -f1 | head -1)
 install_line=$(grep -n '^pacman -U' "$calls" | cut -d: -f1 | head -1)
 [[ -n $sync_line ]] && (( sync_line < install_line )) || fail "the sync databases are refreshed before pacman -U" "$(cat "$calls")"
 grep -q '^omvm macos-step home=/' "$calls" || fail "omvm runs with HOME set" "$(cat "$calls")"
-grep -Fxq 'boot-default enable' "$calls" || fail "setup enables persistent default boot for linux-aurora-vmapple" "$(cat "$calls")"
-grep -q '^boot-check --boot-chain pending=1' "$calls" || fail "the boot chain is checked"
 grep -q 'systemctl --global enable omarchy-macos-vm-user.service' "$calls" || fail "the user step is enabled"
 ! grep -q 'systemctl enable .*oneshot-restore' "$calls" || fail "oneshot-restore is never enabled" "$(cat "$calls")"
 grep -q '^omvm macos-step' "$calls" || fail "the macOS step is staged"
 [[ ! -e $root/etc/libvirt/hooks/qemu ]] || fail "the libvirt hook is left to the omvm package"
-grep -q '^package=omvm' "$root/var/lib/omarchy/macos-vm/done" || fail "the done stamp names the packages" "$(cat "$root/var/lib/omarchy/macos-vm/done")"
+grep -q '^package=omvm' "$root/var/lib/omarchy/macos-vm/done" &&
+  ! grep -q 'linux-aurora-vmapple' "$root/var/lib/omarchy/macos-vm/done" ||
+  fail "the done stamp names the 3 stack packages without linux-aurora-vmapple" "$(cat "$root/var/lib/omarchy/macos-vm/done")"
 grep -q 'systemctl disable omarchy-macos-vm-setup.service' "$calls" || fail "the service disables itself"
 grep -q '^systemctl start --no-block omarchy-macos-vm-vmxfer.service' "$calls" || fail "the setup looks on VMXFER right away" "$(cat "$calls")"
 grep -q '^getent ahosts mirror.example.invalid' "$calls" || fail "the setup checks that the mirror resolves" "$(cat "$calls")"
 grep -Fxq 'users kick' "$calls" || fail "the setup starts the per-user steps in running sessions" "$(cat "$calls")"
 grep -Fxq 'credentials ' "$calls" || fail "the setup hands the installer's macOS account to the owner" "$(cat "$calls")"
 grep -Fxq 'stage=done' "$root/var/lib/omarchy/macos-vm/status" || fail "the status says done"
-pass "a marker installs the ESP packages, builds the side-kernel entry, checks the boot chain and stages the macOS step"
+pass "a marker installs the 3 VM ESP packages without linux-aurora-vmapple or boot-default and stages the macOS step"
 
 : >"$calls"
 run_setup
@@ -160,20 +154,15 @@ bash -n "$hook" && grep -q 'systemctl start --no-block omarchy-macos-vm-setup.se
   fail "the dispatcher hook is installed executable"
 pass "without internet the setup waits, tells the owner, and is restarted (and started by NetworkManager) until it is online"
 
-new_root boot-check
-: >"$root/etc/omarchy/macos-vm.enabled"
-add_archives "$root/boot/efi/omarchy/macos-vm/repo"
-TEST_BOOT_CHECK_FAIL=1 run_setup
-(( status == 1 )) && [[ ! -e $root/var/lib/omarchy/macos-vm/done ]] || fail "a failing boot check stops before done"
-pass "a failing boot check stops the setup before it is marked done"
-
 new_root repo
 printf '{"version":1,"requested_by":"installer","repo":"https://example.invalid/aarch64"}\n' >"$root/etc/omarchy/macos-vm.enabled"
 rm -rf "$root/boot/efi/omarchy/macos-vm/repo"
 run_setup
 grep -Fq 'Server = https://example.invalid/aarch64' "$root/etc/pacman.d/omarchy-macos-vm.conf" || fail "a repository URL is configured" "$(cat "$test_tmp/out")"
 grep -Fqx 'Include = /etc/pacman.d/omarchy-macos-vm.conf' "$root/etc/pacman.conf" || fail "pacman.conf includes it"
-grep -q '^pacman -S --needed --noconfirm linux-aurora-vmapple qemu-vmapple' "$calls" || fail "packages come from the repository" "$(cat "$calls")"
+grep -q '^pacman -S --needed --noconfirm qemu-vmapple mesa-honeykrisp-vmapple omvm$' "$calls" &&
+  ! grep -q 'linux-aurora-vmapple' "$calls" ||
+  fail "the 3 VM packages come from the repository without linux-aurora-vmapple" "$(cat "$calls")"
 grep -Fxq 'pacman -S --needed --noconfirm virt-manager python-gobject gtk4 libadwaita' "$calls" ||
   fail "the remote repo path installs virt-manager and GTK4/libadwaita GUI packages" "$(cat "$calls")"
 pass "a marker's https repo becomes the omarchy-macos-vm pacman repository"
@@ -206,7 +195,7 @@ case $1 in
 esac'
 pass "unavailable optional package does not fail the VM stack and still installs python-gobject, gtk4, libadwaita"
 
-# The installer already put the restored VM on VMXFER: next steps are one restart.
+# The installer already put the restored VM on VMXFER: next steps require no restart.
 new_root installer-vm
 : >"$root/etc/omarchy/macos-vm.enabled"
 add_archives "$root/boot/efi/omarchy/macos-vm/repo"
@@ -216,11 +205,13 @@ stub lsblk 'printf "/dev/nvme0n1p3 VMXFER\n"'
 OMARCHY_MACOS_VM_VMXFER_DIR=$test_tmp/esp-xfer run_setup
 stub lsblk 'exit 0'
 next=$root/var/lib/omarchy/macos-vm/next-steps.txt
-(( status == 0 )) && grep -q 'restored macOS VM is on VMXFER' "$next" && grep -q 'Restart once' "$next" &&
+(( status == 0 )) && grep -q 'restored macOS VM is on VMXFER' "$next" &&
+  grep -Fq 'omvm ingest, setup, virt' "$next" &&
+  ! grep -qi 'restart once' "$next" && ! grep -q 'linux-aurora-vmapple' "$next" &&
   grep -Fq '"macOS VM"' "$next" && grep -Fq 'Ctrl+Alt+M' "$next" && grep -Fq 'Ctrl+Alt+Super' "$next" &&
   ! grep -q '^omvm macos-step' "$calls" && ! grep -qi xcode "$next" ||
-  fail "with the installer's VM on VMXFER the next steps are a login and one restart" "$(cat "$test_tmp/out" "$next")"
-pass "with the installer's VM on VMXFER there is no macOS step, only one restart"
+  fail "with the installer's VM on VMXFER the next steps finish in one login with no restart" "$(cat "$test_tmp/out" "$next")"
+pass "with the installer's VM on VMXFER there is no macOS step and no restart needed"
 
 for unit in "$package"/files/usr/lib/systemd/system/*.service; do
   grep -Fq 'ConditionPathExists=/etc/omarchy/macos-vm.enabled' "$unit" || fail "$unit is gated on the marker"
@@ -356,7 +347,7 @@ grep -Fq 'default-wins' "$def_home/.config/hypr/bindings.lua" ||
 rm -f "$stub_bin/omvm-gui" "$stub_bin/hyprctl"
 pass "omarchy-macos-vm-user-setup wires hypr-macos-vm.lua idempotently, installs omvm-gui non-fatally, and reloads Hyprland when live"
 
-# omarchy-macos-vm-vmxfer: keeps persistent default enabled and tracks VMXFER.
+# omarchy-macos-vm-vmxfer: tracks VMXFER without side-kernel boot-default logic.
 vmxfer=$package/bin/omarchy-macos-vm-vmxfer
 xfer=$test_tmp/xfer
 mkdir -p "$xfer"
@@ -365,7 +356,7 @@ run_vmxfer() {
   : >"$calls"
   set +e
   env OMARCHY_MACOS_VM_ROOT="$root" OMARCHY_ESP="$root/boot/efi" OMARCHY_MACOS_VM_VMXFER_DIR="$xfer" PATH="$stub_bin:$PATH" \
-    OMARCHY_MACOS_VM_BOOT_DEFAULT="$stub_bin/boot-default" OMARCHY_MACOS_VM_USERS="$stub_bin/users" OMARCHY_MACOS_VM_CREDENTIALS="$stub_bin/credentials" TEST_CALLS="$calls" \
+    OMARCHY_MACOS_VM_USERS="$stub_bin/users" OMARCHY_MACOS_VM_CREDENTIALS="$stub_bin/credentials" TEST_CALLS="$calls" \
     bash "$vmxfer" >"$test_tmp/out" 2>&1
   status=$?
   set -e
@@ -375,14 +366,13 @@ stub lsblk 'printf "/dev/nvme0n1p2 \n/dev/nvme0n1p3 VMXFER\n"'
 run_vmxfer
 (( status == 0 )) && [[ ! -e $root/var/lib/omarchy/macos-vm/vmxfer-ready ]] ||
   fail "an empty VMXFER is not ready" "$(cat "$test_tmp/out")"
-grep -Fxq 'boot-default enable' "$calls" || fail "every boot ensures persistent default boot stays enabled" "$(cat "$calls")"
+! grep -q 'boot-default\|linux-aurora-vmapple' "$calls" || fail "vmxfer never invokes side-kernel boot-default" "$(cat "$calls")"
 grep -Fxq 'credentials ' "$calls" || fail "every boot retries handing the installer's macOS account over" "$(cat "$calls")"
 : >"$xfer/vmxfer.sha256"; : >"$xfer/tahoe-26.4-25E246-restore.tar.gz"
 run_vmxfer
 grep -q '^device=/dev/nvme0n1p3' "$root/var/lib/omarchy/macos-vm/vmxfer-ready" &&
   grep -Fxq "mount=$xfer" "$root/var/lib/omarchy/macos-vm/vmxfer-ready" ||
   fail "the macOS step's output makes VMXFER ready and names its mount" "$(cat "$test_tmp/out")"
-grep -Fxq 'boot-default enable' "$calls" || fail "a ready VMXFER keeps persistent default enabled" "$(cat "$calls")"
 grep -Fxq 'users kick' "$calls" || fail "a ready VMXFER starts the import in running sessions" "$(cat "$calls")"
 stub lsblk 'printf "/dev/nvme0n1p2 \n"'
 run_vmxfer
@@ -390,14 +380,13 @@ run_vmxfer
 grep -Fq 'ConditionPathExists=/var/lib/omarchy/macos-vm/done' "$package/files/usr/lib/systemd/system/omarchy-macos-vm-vmxfer.service" &&
   grep -Fxq 'enable omarchy-macos-vm-vmxfer.service' "$package/files/usr/lib/systemd/system-preset/80-omarchy-macos-vm.preset" ||
   fail "the VMXFER check runs at boot once the stack is installed"
-pass "omarchy-macos-vm-vmxfer keeps persistent default enabled and marks VMXFER ready only when the macOS step's VM is on it"
+pass "omarchy-macos-vm-vmxfer marks VMXFER ready only when the macOS step's VM is on it"
 
-# omarchy-macos-vm-login: at login, finish the VM in a terminal once it can be.
+# omarchy-macos-vm-login: at login, finish the VM in a terminal once KVM support is present.
 login=$package/bin/omarchy-macos-vm-login
 lstate=$test_tmp/lstate
 limages=$test_tmp/limages
 kvm=$test_tmp/kvm-param
-ldefault=$test_tmp/default-side-kernel
 stub omvm 'echo "omvm $*" >>"$TEST_CALLS"; [[ $1 != mode || -n ${TEST_VM:-} ]]'
 stub omarchy-notification-send 'echo "notify $*" >>"$TEST_CALLS"'
 stub omarchy-launch-floating-terminal-with-presentation 'echo "terminal $*" >>"$TEST_CALLS"'
@@ -405,7 +394,6 @@ run_login() {
   : >"$calls"
   set +e
   env -u XDG_STATE_HOME -u XDG_DATA_HOME HOME="$user_home" TEST_CALLS="$calls" PATH="$stub_bin:$PATH" \
-    OMARCHY_MAC_DEFAULT_SIDE_KERNEL="$ldefault" \
     OMARCHY_MACOS_VM_STATE="$lstate" OMARCHY_MACOS_VM_MARKER="$test_tmp/no-marker" \
     OMARCHY_MACOS_VM_APPLE_SEP_CONF="$test_tmp/no-sep-conf" \
     OMARCHY_MACOS_VM_APPLE_TEMPLATE="$test_tmp/no-apple-template" \
@@ -415,33 +403,36 @@ run_login() {
   status=$?
   set -e
 }
-rm -rf "$lstate" "$limages" "$kvm" "$ldefault" "$user_home/.local/state/omarchy-macos-vm/vm-created"
+rm -rf "$lstate" "$limages" "$kvm" "$user_home/.local/state/omarchy-macos-vm/vm-created"
 mkdir -p "$lstate"
 run_login
 (( status == 0 )) && ! grep -q '^\(notify\|terminal\)' "$calls" || fail "before the macOS step login does nothing" "$(cat "$calls")"
-touch "$lstate/vmxfer-ready"
+touch "$lstate/vmxfer-ready" "$kvm"
 run_login
 grep -q "^systemd-run --user --unit=omarchy-macos-vm-creating .*SuccessExitStatus=2 $stub_bin/omarchy-macos-vm create --auto" "$calls" &&
   grep -q "^notify Creating the macOS VM .*--exec omarchy-launch-floating-terminal-with-presentation 'omarchy-macos-vm progress'" "$calls" &&
+  ! grep -qi 'restart\|limine\|linux-aurora-vmapple' "$calls" &&
   ! grep -q 'progress-view' "$calls" ||
-  fail "with the VM on VMXFER login runs omarchy-macos-vm create --auto in the background" "$(cat "$calls")"
+  fail "with the VM on VMXFER and emulate_nisv_ldst present login runs create --auto immediately with no reboot prompt" "$(cat "$calls")"
 WAYLAND_DISPLAY=wayland-1 HYPRLAND_INSTANCE_SIGNATURE=sig-test-1 run_login
 grep -q '^systemd-run --user --unit=omarchy-macos-vm-creating .*--setenv=WAYLAND_DISPLAY=wayland-1 --setenv=HYPRLAND_INSTANCE_SIGNATURE=sig-test-1 .*SuccessExitStatus=2' "$calls" &&
   grep -q '^systemd-run --user --unit=omarchy-macos-vm-progress-view .*omarchy-launch-floating-terminal-with-presentation omarchy-macos-vm progress' "$calls" ||
   fail "in a graphical session login forwards Wayland/Hyprland env and opens the progress view in a floating terminal" "$(cat "$calls")"
 TEST_ACTIVE=1 run_login
 ! grep -q '^systemd-run' "$calls" || fail "a create already running is not started twice" "$(cat "$calls")"
+rm -f "$kvm"
+run_login
+(( status == 0 )) && grep -q '^notify .*KVM support missing' "$calls" &&
+  ! grep -qi 'linux-aurora-vmapple\|limine' "$calls" && ! grep -q '^systemd-run' "$calls" ||
+  fail "on an unpatched kernel without emulate_nisv_ldst login notifies about missing KVM support without side-kernel/Limine wording" "$(cat "$calls")"
 mkdir -p "$limages/b-restore"; touch "$limages/b-restore/.ingested"
 run_login
-grep -q '^notify .*restart to finish Boot linux-aurora-vmapple from the Limine menu' "$calls" && ! grep -q '^systemd-run' "$calls" ||
-  fail "imported on the stock kernel without default-side-kernel login asks for the Limine menu" "$(cat "$calls")"
-printf 'linux-aurora-vmapple\n' >"$ldefault"
-run_login
-grep -q '^notify .*restart to finish Restart once: Omarchy starts linux-aurora-vmapple by default' "$calls" ||
-  fail "with persistent default enabled login asks only for a restart" "$(cat "$calls")"
+(( status == 0 )) && grep -q '^notify .*KVM support missing' "$calls" &&
+  ! grep -qi 'linux-aurora-vmapple\|limine' "$calls" && ! grep -q '^systemd-run' "$calls" ||
+  fail "ingested on an unpatched kernel login notifies about missing KVM support" "$(cat "$calls")"
 touch "$kvm"
 run_login
-grep -q '^systemd-run .*create --auto' "$calls" || fail "on the side kernel login finishes the VM" "$(cat "$calls")"
+grep -q '^systemd-run .*create --auto' "$calls" || fail "with emulate_nisv_ldst present login finishes the VM" "$(cat "$calls")"
 TEST_VM=1 run_login
 (( status == 1 )) && [[ ! -e $user_home/.local/state/omarchy-macos-vm/vm-created ]] ||
   fail "an existing VM without readiness evidence must not get a completion marker" "$(cat "$calls")"
@@ -461,7 +452,7 @@ grep -Fxq 'PathChanged=/var/lib/omarchy/macos-vm/vmxfer-ready' "$path_unit" && g
   grep -Fxq 'Unit=omarchy-macos-vm-create.service' "$path_unit" && ! grep -q '^PathExists' "$path_unit" ||
   fail "during a session the login step runs when the system side becomes ready"
 grep -q 'global enable .*omarchy-macos-vm-create.path' "$setup" || fail "the path unit is enabled for every user"
-pass "omarchy-macos-vm-login finishes the VM in the background at login, asking only for one restart"
+pass "omarchy-macos-vm-login finishes the VM immediately when emulate_nisv_ldst is present and diagnoses missing KVM support cleanly"
 
 # omarchy-macos-vm-users: root reaches the sessions running now.
 users_helper=$package/bin/omarchy-macos-vm-users

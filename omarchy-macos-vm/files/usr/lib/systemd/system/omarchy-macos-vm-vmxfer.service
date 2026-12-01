@@ -1,5 +1,4 @@
-# At boot, once the stack is installed: ensure linux-aurora-vmapple stays the
-# persistent default Limine boot entry and check whether the macOS side (the
+# At boot, once the stack is installed: check whether the macOS side (the
 # installer's macOS VM step, or the one-time macOS step) left the restored VM
 # on VMXFER (/var/lib/omarchy/macos-vm/vmxfer-ready). If so it keeps VMXFER
 # mounted read-only for omvm ingest. omarchy-macos-vm-setup and
