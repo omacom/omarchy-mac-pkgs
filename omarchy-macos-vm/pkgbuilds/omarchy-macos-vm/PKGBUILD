@@ -6,7 +6,7 @@
 
 pkgname=omarchy-macos-vm
 pkgver=0.1.0
-pkgrel=12
+pkgrel=13
 pkgdesc="Omarchy Mac: install the macOS VM stack (omvm) when the installer asked for it"
 arch=('any')
 url="https://github.com/sapoepsilon/omarchy-mac-pkgs/tree/macos-vm/omarchy-macos-vm"
@@ -16,10 +16,10 @@ makedepends=(git)
 # The identity-enabled QEMU that apple-services import brings over links these.
 optdepends=('vte3: apple-services QEMU' 'virglrenderer: apple-services QEMU'
             'libcacard: apple-services QEMU' 'usbredir: apple-services QEMU')
-# omarchy-mac-pkgs cebe4da9 holds every file this package installs. A commit cannot
+# omarchy-mac-pkgs f2b0a7db holds every file this package installs. A commit cannot
 # name itself, so the pin trails this recipe by one commit; OMARCHY_MAC_PKGS_GIT may
 # point makepkg at another clone, which must hold the same commit.
-_commit=cebe4da925defdd683fddde19b12d8485b3ae694
+_commit=f2b0a7db7589a6d54dd57cb404a675dbb4fab764
 source=("omarchy-mac-pkgs::${OMARCHY_MAC_PKGS_GIT:-git+https://github.com/sapoepsilon/omarchy-mac-pkgs.git}#commit=$_commit")
 sha256sums=('SKIP')
 
