@@ -174,19 +174,6 @@ grep -qx 'asahi-wifisync 0.2.2-1: no repository carries it any more, so it gets 
 ! grep -q '^lzfse\|^widevine\|^fex-emu-rootfs-arch\|^asahi-alarm-keyring' "$case_dir/state/report" || fail 'the imports Omarchy took over are not reported'
 pass 'the helper drops [asahi-alarm], its keyring and its key, keeps everything else, and reports what Omarchy does not take over'
 
-# Before Omarchy's builds replaced them, asahi-alarm's audio and bless
-# packages stay installed under their own names.
-case_dir=$(new_case renamed)
-printf '%s\n' 'asahi-audio 3.4-1' 'alsa-ucm-conf-asahi 8-1' 'asahi-bless 0.4.2-1' >>"$case_dir/installed"
-run_helper "$case_dir" >"$case_dir/out" 2>&1 || fail 'the helper moves a Mac that still has the renamed builds' "$(cat "$case_dir/out")"
-for line in 'asahi-audio 3.4-1: replaced by omarchy/aurora-audio' 'alsa-ucm-conf-asahi 8-1: replaced by omarchy/alsa-ucm-conf-aurora' \
-  'asahi-bless 0.4.2-1: replaced by omarchy/aurora-bless'; do
-  grep -qx "$line at the next update" "$case_dir/state/report" || fail "it reports $line" "$(cat "$case_dir/out")"
-done
-! grep -Eq '^(asahi-audio|alsa-ucm-conf-asahi|asahi-bless) .*no repository carries it' "$case_dir/state/report" || fail 'a replaced build is not called unmaintained' "$(cat "$case_dir/out")"
-[[ -e $case_dir/state/done ]] || fail 'the machine is marked done'
-pass 'asahi-alarm builds that an Omarchy package replaces are reported with their replacement'
-
 # ── idempotency ──────────────────────────────────────────────────────────────
 
 moved=$(cat "$case_dir/etc/pacman.conf")
@@ -264,6 +251,19 @@ sed -i '/^asahi-alarm-keyring /d' "$case_dir/installed"
 run_helper "$case_dir" >/dev/null 2>&1 || fail 'the helper completes with only the key left'
 ! grep -qx "$key" "$case_dir/keys" && [[ -e $case_dir/state/done ]] || fail 'the key goes even when the repository and package are gone'
 pass "the asahi-alarm key is deleted by fingerprint when nothing else of it is left"
+
+# Before Omarchy's builds replaced them, asahi-alarm's audio and bless
+# packages stay installed under their own names.
+case_dir=$(new_case renamed)
+printf '%s\n' 'asahi-audio 3.4-1' 'alsa-ucm-conf-asahi 8-1' 'asahi-bless 0.4.2-1' >>"$case_dir/installed"
+run_helper "$case_dir" >"$case_dir/out" 2>&1 || fail 'the helper moves a Mac that still has the renamed builds' "$(cat "$case_dir/out")"
+for line in 'asahi-audio 3.4-1: replaced by omarchy/aurora-audio' 'alsa-ucm-conf-asahi 8-1: replaced by omarchy/alsa-ucm-conf-aurora' \
+  'asahi-bless 0.4.2-1: replaced by omarchy/aurora-bless'; do
+  grep -qx "$line at the next update" "$case_dir/state/report" || fail "it reports $line" "$(cat "$case_dir/out")"
+done
+! grep -Eq '^(asahi-audio|alsa-ucm-conf-asahi|asahi-bless) .*no repository carries it' "$case_dir/state/report" || fail 'a replaced build is not called unmaintained' "$(cat "$case_dir/out")"
+[[ -e $case_dir/state/done ]] || fail 'the machine is marked done'
+pass 'asahi-alarm builds that an Omarchy package replaces are reported with their replacement'
 
 # ── staying pending ──────────────────────────────────────────────────────────
 
