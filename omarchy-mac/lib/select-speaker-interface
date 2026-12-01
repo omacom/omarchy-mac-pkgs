@@ -1,0 +1,31 @@
+#!/bin/bash
+# Select the legacy Speaker Volume Unlock interface on built-in macaudio
+# cards before speakersafetyd takes ELEM_LOCK (aurora-silicon/linux#3479).
+# Leaves cards alone if the control is absent (older kernels) or already
+# set to "Speaker Protection" (v2 lease).
+if (( EUID == 0 )); then
+  PATH=/usr/sbin:/usr/bin:/sbin:/bin
+  sys=/sys
+  dev=/dev
+  amixer_bin=/usr/bin/amixer
+else
+  sys=${OMARCHY_SYS_ROOT:-/sys}
+  dev=${OMARCHY_DEV_ROOT:-/dev}
+  amixer_bin=${OMARCHY_AMIXER:-amixer}
+fi
+
+omarchy-hw-apple-silicon || exit 0
+command -v "$amixer_bin" >/dev/null 2>&1 || exit 0
+
+for card in "$sys"/bus/platform/devices/sound/sound/card[0-9]*; do
+  [[ -d $card && -r $card/id ]] || continue
+  num=${card##*card}
+  IFS= read -r id <"$card/id" || continue
+  [[ -n $id && -e $dev/snd/controlC$num ]] || continue
+  state=$("$amixer_bin" -D "hw:$num" cget "name=Speaker Protection Interface" 2>/dev/null) || continue
+  # Only confirm the legacy unlock interface when currently at item 0
+  # ("Speaker Volume Unlock"); never evict an active v2 ("Speaker Protection") lease.
+  grep -Eq '^[[:space:]]*:[[:space:]]*values=0([[:space:]]|$)' <<<"$state" || continue
+  "$amixer_bin" -D "hw:$num" cset "name=Speaker Protection Interface" "Speaker Volume Unlock" >/dev/null 2>&1 || true
+done
+exit 0
