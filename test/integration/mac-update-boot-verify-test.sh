@@ -14,8 +14,7 @@ require_command b2sum
 # omarchy update runs inside the runtime's sudo boundary fixture, as upstream's
 # update-boot-verify test runs it: every step but its boot check is a stub, and
 # the boot check runs the real omarchy-update-boot, dispatcher and detector.
-# The fixture puts its stand-ins, cp among them, first on this shell's PATH; only
-# the update gets them, so the fixture Mac and its boot check run real commands.
+# Only the update gets the fixture's stand-ins (cp among them), not this shell.
 host_path=$PATH
 source "$OMARCHY_TEST_RUNTIME/test/shell.d/fixtures/sudo-boundary-test.sh"
 PATH=$host_path
@@ -24,8 +23,7 @@ rm "$SUDO_TEST_ROOT/bin/omarchy-update-boot"
 for command in omarchy-update-boot omarchy-lifecycle-dispatch omarchy-hw-platform; do
   ln -sfn "$ROOT/bin/$command" "$SUDO_TEST_ROOT/bin/$command"
 done
-# The update marks its first run done; the fixture leaves that step to the host,
-# so it is a recorded stub here like the others.
+# The update marks its first run with omarchy-done, a recorded stub here.
 ln -sfn test-step "$SUDO_TEST_ROOT/bin/omarchy-done"
 export OMARCHY_UPDATE_LOGGED=1
 
