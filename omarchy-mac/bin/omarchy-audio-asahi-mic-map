@@ -908,7 +908,7 @@ class Subscription:
     EVENT = re.compile(rb"^Event '(new|remove)' on (sink|source|card|module) #|^Event 'change' on (card|module|server) #")
     SOURCE_CHANGE = re.compile(rb"^Event 'change' on source #([0-9]+)$")
 
-    def __init__(self, command=('pactl', 'subscribe'), quiet=0.5, settle=5.0, backstop=600.0, retry=2.0, stale=None, poll=2.0, changed=None):
+    def __init__(self, command=('pactl', 'subscribe'), quiet=0.5, settle=5.0, backstop=600.0, retry=2.0, stale=None, poll=10.0, changed=None):
         self.command = list(command)
         self.quiet, self.settle, self.backstop, self.retry = quiet, settle, backstop, retry
         # stale() is asked every poll seconds, across waits, whether to stop
