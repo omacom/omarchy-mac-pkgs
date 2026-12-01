@@ -1,4 +1,5 @@
 # The Omarchy runtime CI tests the packages against: a repository and a full commit.
-# Move it deliberately, like a recipe pin. At 2fca7fe0, upstream quattro's
-# "Update translations (#16604)"; fixtures follow its repositories and reset.
-omacom/omarchy 2fca7fe073e5ef71cd066ddb0d2294ad067deaf5
+# Move it deliberately, like a recipe pin. At b57422b3, upstream quattro's "Stop World
+# Clock from crashing the shell and hiding avatars (#21000)"; fixtures follow its
+# repositories and reset.
+omacom/omarchy b57422b36d47ac4d4accde8470c0f9a72b4b4dd5
