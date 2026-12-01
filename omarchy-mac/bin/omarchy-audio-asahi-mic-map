@@ -285,10 +285,20 @@ def failed_links(graph, output, input_):
             and obj['info'].get('state') == 'error']
 
 
+UNITY = 65536
+
+
 def gain(obj):
     values = [channel['value'] for channel in obj['volume'].values()]
     if len(values) != 2 or any(type(value) is not int or not 0 <= value < 2**32 - 1 for value in values) or type(obj['mute']) is not bool:
         raise ValueError('Invalid stereo mapping gain state')
+    return dict(volume=values, mute=obj['mute'])
+
+
+def dsp_gain(obj):
+    values = [channel['value'] for channel in obj['volume'].values()]
+    if not values or any(type(value) is not int or not 0 <= value < 2**32 - 1 for value in values) or type(obj['mute']) is not bool:
+        raise ValueError('Invalid DSP microphone gain state')
     return dict(volume=values, mute=obj['mute'])
 
 
@@ -327,6 +337,40 @@ def write_state(path, value):
     with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as temporary:
         temporary.write(data)
     os.replace(temporary.name, path)
+
+
+def normalize_dsp_volume(audio, dsp):
+    # audio.json hides the mono DSP source behind the stereo mapping, so leaving
+    # asahi-audio's 0.343 (-9.29 dB / 70%) default or a zero volume on the DSP
+    # silently attenuates the mapping. Only called once the mapping is confirmed
+    # as the active default source, or temporarily before probing a zero-volume
+    # hidden DSP (restored if the mapping is not selected).
+    sources = {obj['name']: obj for obj in audio.objects('sources')}
+    if dsp not in sources:
+        return None
+    dsp_state = dsp_gain(sources[dsp])
+    if any(value != UNITY for value in dsp_state['volume']):
+        audio.run('pactl', 'set-source-volume', dsp, *([str(UNITY)] * len(dsp_state['volume'])))
+        return dsp_state['volume']
+    return None
+
+
+def unmute_dsp(audio, path, dsp):
+    # Only called once the mapping is selected as the default source and its
+    # route is verified. Ensure the mapping holds the mute and persists it
+    # before unmuting the hidden DSP, and return True if this call unmuted the
+    # DSP so rollback can re-mute it.
+    sources = {obj['name']: obj for obj in audio.objects('sources')}
+    if dsp not in sources or MAPPING not in sources:
+        return False
+    if not dsp_gain(sources[dsp])['mute']:
+        return False
+    map_state = gain(sources[MAPPING])
+    if not map_state['mute']:
+        audio.run('pactl', 'set-source-mute', MAPPING, '1')
+    write_state(path, dict(volume=map_state['volume'], mute=True))
+    audio.run('pactl', 'set-source-mute', dsp, '0')
+    return True
 
 
 def legacy_gain(sink, monitor):
@@ -616,6 +660,9 @@ def reconcile(audio, state, save_only=False, checked=None):
     owner = uuid.uuid4().hex
     module = None
     changed_input = False
+    unmuted_dsp = False
+    copied_mute = False
+    raised_dsp_volume = None
     problem = None
     def restore_input():
         if original_input and audio.run('pactl', 'get-default-source') == MAPPING:
@@ -687,12 +734,43 @@ def reconcile(audio, state, save_only=False, checked=None):
             audio.pause()
         else:
             raise RuntimeError('Asahi microphone stereo links did not become ready')
-        current_input = audio.run('pactl', 'get-default-source')
         key = (output, *inputs)
         # A mapping the default route was seen to bypass is not selected again,
         # or the default would flip between it and the DSP on every event.
         misrouted = ('misroute',) + key in (checked or ())
-        select_mapping = (original_input in ('', dsp) or returning) and current_input == original_input and not misrouted
+        silent = ('silent',) + key in (checked or ())
+        current_input = audio.run('pactl', 'get-default-source')
+        live_sources = {obj['name']: obj for obj in audio.objects('sources')}
+        dsp_state = dsp_gain(live_sources[dsp]) if dsp in live_sources else None
+        map_state = gain(live_sources[MAPPING]) if MAPPING in live_sources else None
+        # While the DSP is serving directly as the default input because the
+        # mapping previously failed (misrouted or silent), or while an
+        # already-existing mapping was left unselected and the DSP is muted,
+        # treat the DSP as user-controlled and leave its level and mute alone.
+        dsp_serving = (
+            current_input == dsp
+            and (misrouted or silent or (module is None and bool(dsp_state and dsp_state['mute'])))
+        )
+        select_mapping = (
+            (original_input in ('', dsp) or returning)
+            and current_input == original_input
+            and not misrouted
+            and not (dsp_serving and bool(dsp_state and dsp_state['mute']))
+        )
+        if not dsp_serving and dsp_state and map_state and (select_mapping or current_input == MAPPING):
+            if dsp_state['mute']:
+                # Temporarily mirror a hidden DSP mute onto the mapping without
+                # persisting it yet, so signal probing does not see silence
+                # through the muted DSP and capture is never unmuted. Undone if
+                # selection or route confirmation does not complete.
+                if not map_state['mute']:
+                    audio.run('pactl', 'set-source-mute', MAPPING, '1')
+                    copied_mute = True
+            elif all(value == 0 for value in dsp_state['volume']):
+                # A hidden DSP left at volume 0 (unmuted) makes probing hear
+                # silence; raise it to unity before probing and restore if the
+                # mapping is not selected.
+                raised_dsp_volume = normalize_dsp_volume(audio, dsp)
         # Only a mapping that carries the microphone may be the default input: a
         # linked one can still carry digital silence (#505). A muted mapping is
         # the user's microphone mute (the mute key mutes the default source),
@@ -705,9 +783,12 @@ def reconcile(audio, state, save_only=False, checked=None):
         if (select_mapping or (current_input == MAPPING and key not in (checked or ()))) and audible_now():
             sampled = audio.signal(MAPPING)
             if sampled is True and checked is not None:
+                checked.discard(('silent',) + key)
                 checked.add(key)
             elif sampled is not True and not audible_now():
                 sampled = True
+            elif sampled is False and checked is not None:
+                checked.add(('silent',) + key)
         graph = audio.graph()
         validate_endpoints(graph)
         if not all(links(graph, output, input_) for input_ in inputs):
@@ -724,23 +805,49 @@ def reconcile(audio, state, save_only=False, checked=None):
         # returning mapping could not be confirmed live yet.
         if not muted_claim and not (select_mapping and returning and sampled is not True):
             fallback.unlink(missing_ok=True)
+        route_ok = ('route',) + key in (checked or ())
         if sampled is None:
             problem = 'Could not sample the Asahi microphone stereo mapping; the default input is unchanged'
         elif sampled is False:
             problem = 'Asahi microphone stereo mapping carries no signal; it is not the default input'
-        elif changed_input or (current_input == MAPPING and ('route',) + key not in (checked or ())):
+        elif changed_input or (current_input == MAPPING and not route_ok):
             # The explicit sample above cannot show where apps that name no
             # device are linked (#99). Check that route once per mapping.
             feeds = audio.route()
             if feeds is not None and checked is not None:
                 checked.add(('route',) + key)
+            route_ok = feeds == {MAPPING}
             if feeds is not None and feeds != {MAPPING} and audio.run('pactl', 'get-default-source') == MAPPING:
                 if checked is not None:
                     checked.add(('misroute',) + key)
                 audio.run('pactl', 'set-default-source', dsp)
                 problem = 'Apps recording from the default input reach ' + ', '.join(sorted(map(str, feeds))) + ', not the Asahi microphone mapping; the default input is the DSP'
-        # Existing DSP gain/mute is never reset. Save only the owned mapping so
-        # a new module after a daemon restart can recover it.
+        # If the hidden DSP is still muted and the default route could not be
+        # confirmed (e.g. route() returned None), keep the DSP as default rather
+        # than leaving the mapping selected behind a muted DSP.
+        if (not problem and not misrouted and not route_ok
+                and dsp_state and dsp_state['mute']
+                and audio.run('pactl', 'get-default-source') == MAPPING):
+            audio.run('pactl', 'set-default-source', dsp)
+        active_mapping = (
+            not problem and not misrouted
+            and audio.run('pactl', 'get-default-source') == MAPPING
+        )
+        if active_mapping and route_ok:
+            unmuted_dsp = unmute_dsp(audio, state, dsp)
+        if copied_mute and not unmuted_dsp:
+            # Selection, route confirmation, or a concurrent user choice did not
+            # hand capture to the mapping; undo the temporary mute before saving.
+            audio.run('pactl', 'set-source-mute', MAPPING, '0')
+            copied_mute = False
+        if active_mapping:
+            normalize_dsp_volume(audio, dsp)
+            raised_dsp_volume = None
+        elif raised_dsp_volume is not None:
+            audio.run('pactl', 'set-source-volume', dsp, *(str(value) for value in raised_dsp_volume))
+            raised_dsp_volume = None
+        # Save the owned mapping so a new module after a daemon restart recovers
+        # its gain and mute while the hidden DSP stays at unity.
         save_state(audio, state)
     except Exception:
         def cleanup(action):
@@ -748,6 +855,15 @@ def reconcile(audio, state, save_only=False, checked=None):
                 action()
             except Exception as error:
                 print('Asahi microphone rollback incomplete: ' + str(error), file=sys.stderr)
+        def restore_dsp_mute():
+            if unmuted_dsp:
+                audio.run('pactl', 'set-source-mute', dsp, '1')
+        def restore_dsp_volume():
+            if raised_dsp_volume is not None:
+                audio.run('pactl', 'set-source-volume', dsp, *(str(value) for value in raised_dsp_volume))
+        def restore_copied_mute():
+            if copied_mute and module is None:
+                audio.run('pactl', 'set-source-mute', MAPPING, '0')
         def restore_changed_input():
             if changed_input or module is not None:
                 restore_input()
@@ -762,7 +878,7 @@ def reconcile(audio, state, save_only=False, checked=None):
                         audio.run('pactl', 'unload-module', module)
         # A dead PipeWire graph must not prevent removing a module still owned
         # by PulseAudio, or restoring a default that this invocation changed.
-        for action in (restore_changed_input, remove_links, remove_module):
+        for action in (restore_dsp_mute, restore_dsp_volume, restore_copied_mute, restore_changed_input, remove_links, remove_module):
             cleanup(action)
         error = sys.exc_info()[1]
         if isinstance(error, RuntimeError) and str(error).startswith('pw-link') and 'Operation not permitted' in str(error):
