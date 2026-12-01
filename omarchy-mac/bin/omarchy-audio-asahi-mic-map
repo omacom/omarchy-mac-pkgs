@@ -285,11 +285,23 @@ def failed_links(graph, output, input_):
             and obj['info'].get('state') == 'error']
 
 
-def gain(obj):
+UNITY = 65536
+
+
+def channel_gain(obj, label, channels=None):
     values = [channel['value'] for channel in obj['volume'].values()]
-    if len(values) != 2 or any(type(value) is not int or not 0 <= value < 2**32 - 1 for value in values) or type(obj['mute']) is not bool:
-        raise ValueError('Invalid stereo mapping gain state')
+    valid_count = len(values) == channels if channels is not None else bool(values)
+    if not valid_count or any(type(value) is not int or not 0 <= value < 2**32 - 1 for value in values) or type(obj['mute']) is not bool:
+        raise ValueError(f'Invalid {label} gain state')
     return dict(volume=values, mute=obj['mute'])
+
+
+def gain(obj):
+    return channel_gain(obj, 'stereo mapping', channels=2)
+
+
+def dsp_gain(obj):
+    return channel_gain(obj, 'DSP microphone')
 
 
 def audible(obj):
@@ -327,6 +339,19 @@ def write_state(path, value):
     with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as temporary:
         temporary.write(data)
     os.replace(temporary.name, path)
+
+
+def normalize_dsp_volume(audio, dsp):
+    # Hold a non-zero, unmuted hidden DSP at unity while the mapping is default.
+    # Leave an all-zero or muted DSP alone; DSP mute is never modified.
+    sources = {obj['name']: obj for obj in audio.objects('sources')}
+    if dsp not in sources:
+        return None
+    dsp_state = dsp_gain(sources[dsp])
+    if not dsp_state['mute'] and any(dsp_state['volume']) and any(value != UNITY for value in dsp_state['volume']):
+        audio.run('pactl', 'set-source-volume', dsp, *([str(UNITY)] * len(dsp_state['volume'])))
+        return dsp_state['volume']
+    return None
 
 
 def legacy_gain(sink, monitor):
@@ -616,6 +641,7 @@ def reconcile(audio, state, save_only=False, checked=None):
     owner = uuid.uuid4().hex
     module = None
     changed_input = False
+    prior_dsp_volume = None
     problem = None
     def restore_input():
         if original_input and audio.run('pactl', 'get-default-source') == MAPPING:
@@ -704,9 +730,10 @@ def reconcile(audio, state, save_only=False, checked=None):
         sampled = True
         if (select_mapping or (current_input == MAPPING and key not in (checked or ()))) and audible_now():
             sampled = audio.signal(MAPPING)
-            if sampled is True and checked is not None:
-                checked.add(key)
-            elif sampled is not True and not audible_now():
+            if sampled is True:
+                if checked is not None:
+                    checked.add(key)
+            elif not audible_now():
                 sampled = True
         graph = audio.graph()
         validate_endpoints(graph)
@@ -739,8 +766,10 @@ def reconcile(audio, state, save_only=False, checked=None):
                     checked.add(('misroute',) + key)
                 audio.run('pactl', 'set-default-source', dsp)
                 problem = 'Apps recording from the default input reach ' + ', '.join(sorted(map(str, feeds))) + ', not the Asahi microphone mapping; the default input is the DSP'
-        # Existing DSP gain/mute is never reset. Save only the owned mapping so
-        # a new module after a daemon restart can recover it.
+        if not problem and not misrouted and audio.run('pactl', 'get-default-source') == MAPPING:
+            prior_dsp_volume = normalize_dsp_volume(audio, dsp)
+        # Save only the owned mapping so a new module after a daemon restart
+        # can recover its gain and mute while the hidden DSP stays at unity.
         save_state(audio, state)
     except Exception:
         def cleanup(action):
@@ -748,6 +777,9 @@ def reconcile(audio, state, save_only=False, checked=None):
                 action()
             except Exception as error:
                 print('Asahi microphone rollback incomplete: ' + str(error), file=sys.stderr)
+        def restore_dsp_volume():
+            if prior_dsp_volume is not None:
+                audio.run('pactl', 'set-source-volume', dsp, *(str(value) for value in prior_dsp_volume))
         def restore_changed_input():
             if changed_input or module is not None:
                 restore_input()
@@ -762,7 +794,7 @@ def reconcile(audio, state, save_only=False, checked=None):
                         audio.run('pactl', 'unload-module', module)
         # A dead PipeWire graph must not prevent removing a module still owned
         # by PulseAudio, or restoring a default that this invocation changed.
-        for action in (restore_changed_input, remove_links, remove_module):
+        for action in (restore_dsp_volume, restore_changed_input, remove_links, remove_module):
             cleanup(action)
         error = sys.exc_info()[1]
         if isinstance(error, RuntimeError) and str(error).startswith('pw-link') and 'Operation not permitted' in str(error):
