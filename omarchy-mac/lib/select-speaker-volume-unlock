@@ -1,0 +1,23 @@
+#!/bin/bash
+# Selects "Speaker Volume Unlock" on every card that has "Speaker Protection Interface", which a
+# kernel since aurora-silicon/linux#3479 needs from root before speakersafetyd may lock the
+# volume. A card without the control is left alone. A kernel before #3479 that has the control
+# already uses "Speaker Volume Unlock", so the write changes nothing there.
+set -u
+omarchy-hw-apple-silicon 2>/dev/null || exit 0
+
+asound=/proc/asound
+if (( EUID != 0 )); then
+  asound=${OMARCHY_ASOUND_ROOT:-/proc/asound}
+fi
+control="name=Speaker Protection Interface"
+
+for card in "$asound"/card[0-9]*; do
+  [[ -d $card ]] || continue
+  index=${card##*/card}
+  amixer -q -c "$index" cget "$control" >/dev/null 2>&1 || continue
+  if ! amixer -q -c "$index" cset "$control" "Speaker Volume Unlock"; then
+    echo "select-speaker-volume-unlock: could not select Speaker Volume Unlock on card $index" >&2
+  fi
+done
+exit 0
