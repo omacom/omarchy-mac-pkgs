@@ -1,0 +1,13 @@
+# Update an untouched earlier omarchy-mac /etc/mpv/mpv.conf default after an
+# omarchy-mac install or upgrade. Administrator edits and symlinks are preserved.
+[Trigger]
+Type = Package
+Operation = Install
+Operation = Upgrade
+Target = omarchy-mac
+
+[Action]
+Description = Updating untouched omarchy-mac mpv default...
+When = PostTransaction
+# Skipped in a chroot or an unbooted root; never fails the transaction.
+Exec = /usr/bin/sh -c 'systemd-detect-virt --quiet --chroot || ! systemd-notify --booted || /usr/lib/omarchy-mac/mpv-default-sync || true'
