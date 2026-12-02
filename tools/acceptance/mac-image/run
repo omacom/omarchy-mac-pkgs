@@ -361,6 +361,21 @@ limine_cmdline() {
 
 # ── the generic kernel, the Apple device tree and the image's own initramfs ──
 declare -A image_ships=()
+kmscon_xkb="us - - -"
+
+# Matches install/provisioning/kmscon.sh's omarchy_keymap_xkb for the default
+# "us" layout so keyboard_form does not ask kmscon to relaunch when running
+# directly on the headless serial console.
+kmscon_us_xkb() {
+  local row layout="" model=- variant=- options=- xkb
+  row=$(awk '$1 == "us" { print $2, $3, $4, $5; exit }') || return 1
+  if [[ -n $row ]]; then
+    read -r layout model variant options <<<"$row" || true
+  fi
+  xkb="${layout:-us} ${model:--} ${variant:--} ${options:--}"
+  [[ $xkb =~ ^[A-Za-z0-9_,+:./\ -]+$ ]] || return 1
+  printf '%s\n' "$xkb"
+}
 
 build_generic_kernel() {
   say "building the generic ALARM kernel and an initramfs from the image's mkinitcpio hooks"
@@ -395,6 +410,20 @@ build_generic_kernel() {
       factory-reset:/usr/lib/omarchy/mac-boot/reset-prepare; do
     ! sudo -n test -e "$lower${path#*:}" || image_ships[${path%%:*}]=${path#*:}
   done
+  local kbd_map="" kbd_map_status=0
+  kbd_map=$(sudo -n python3 -c 'import sys
+try:
+    sys.stdout.write(open(sys.argv[1], encoding="utf-8", errors="surrogateescape").read())
+except FileNotFoundError:
+    sys.exit(3)' "$lower/usr/share/systemd/kbd-model-map") || kbd_map_status=$?
+  if ((kbd_map_status == 0)); then
+    kmscon_xkb=$(kmscon_us_xkb <<<"$kbd_map") ||
+      fail "unexpected us entry in the image root's /usr/share/systemd/kbd-model-map"
+  elif ((kbd_map_status == 3)); then
+    kmscon_xkb="us - - -"
+  else
+    fail "could not read /usr/share/systemd/kbd-model-map from the image root"
+  fi
   local image_kernel
   image_kernel=$(ls "$lower/usr/lib/modules")
   [[ $(wc -l <<<"$image_kernel") == 1 ]] || fail "the image root holds more than one kernel: $image_kernel"
@@ -517,11 +546,25 @@ disk_cmdline() {
 # ── the guest ────────────────────────────────────────────────────────────────
 # Owner setup asks on tty1; the guest has no display, so credential drop-ins
 # move it to the serial console, and the serial login waits for it.
-provision_dropin=$'[Service]\nTTYPath=/dev/ttyAMA0\nTTYRows=40\nTTYColumns=120\n'
-getty_dropin=$'[Unit]\nAfter=omarchy-provision-owner.service\n'
-vm_append="console=ttyAMA0,115200 loglevel=7 systemd.show_status=true systemd.journald.forward_to_console=1 plymouth.enable=0"
-vm_append+=" systemd.set_credential_binary=systemd.unit-dropin.omarchy-provision-owner.service:$(printf '%s' "$provision_dropin" | base64 -w0)"
-vm_append+=" systemd.set_credential_binary=systemd.unit-dropin.serial-getty@ttyAMA0.service:$(printf '%s' "$getty_dropin" | base64 -w0)"
+# Since omacom/omarchy#19762, omarchy-provision-owner wraps itself in kmscon
+# unless OMARCHY_KMSCON=1 is set; kmscon needs a Linux VT and a framebuffer,
+# which this headless serial guest lacks. Passing the default us/en XKB and
+# font identity keeps setup on /dev/ttyAMA0 without triggering a kmscon
+# relaunch, and older images that predate kmscon ignore these variables.
+provision_dropin_text() {
+  local xkb=${1:-us - - -}
+  printf '[Service]\nTTYPath=/dev/ttyAMA0\nTTYRows=40\nTTYColumns=120\nEnvironment=OMARCHY_KMSCON=1\nEnvironment="OMARCHY_KMSCON_XKB=%s"\nEnvironment="OMARCHY_KMSCON_FACE=Noto Sans Mono CJK SC"\n' "$xkb"
+}
+
+vm_append_cmdline() {
+  local provision_dropin getty_dropin append
+  provision_dropin=$(provision_dropin_text "$kmscon_xkb")
+  getty_dropin=$'[Unit]\nAfter=omarchy-provision-owner.service\n'
+  append="console=ttyAMA0,115200 loglevel=7 systemd.show_status=true systemd.journald.forward_to_console=1 plymouth.enable=0"
+  append+=" systemd.set_credential_binary=systemd.unit-dropin.omarchy-provision-owner.service:$(printf '%s\n' "$provision_dropin" | base64 -w0)"
+  append+=" systemd.set_credential_binary=systemd.unit-dropin.serial-getty@ttyAMA0.service:$(printf '%s' "$getty_dropin" | base64 -w0)"
+  printf '%s' "$append"
+}
 
 serial_log=""
 serial_pos=0
@@ -530,13 +573,14 @@ serial_match=""
 # Boots a disk with the command line given; "offline" as the fourth argument
 # gives the guest no network device.
 boot_guest() {
-  local disk=$1 log=$2 cmdline=$3 net=(-netdev user,id=n0 -device virtio-net-pci,netdev=n0,romfile=)
+  local disk=$1 log=$2 cmdline=$3 net=(-netdev user,id=n0 -device virtio-net-pci,netdev=n0,romfile=) append
   [[ ${4:-} != offline ]] || net=(-nic none)
+  append=$(vm_append_cmdline)
   rm -f "$log" "$serial_sock"
   echo "$cmdline" >"${log%.log}.cmdline"
   qemu-system-aarch64 -M "$machine" -cpu host -m "$vm_memory_mb" -smp "$vm_cpus" \
     -bios "$work/generic/QEMU_EFI.fd" -dtb "$work/apple.dtb" -kernel "$work/generic/Image-generic" -initrd "$work/generic/initramfs-generic.img" \
-    -append "$cmdline $vm_append" \
+    -append "$cmdline $append" \
     -drive "file=$disk,format=raw,if=none,id=d0,cache=writeback" -device virtio-blk-pci,drive=d0,romfile= \
     "${net[@]}" \
     -device virtio-rng-pci -device qemu-xhci -device usb-kbd \
@@ -609,9 +653,24 @@ owner_setup() {
   serial_expect 'Press Return to Start Setup' "$what: owner setup greeter"
   boot_writable "$what"
   serial_send $'\r'
-  serial_expect 'Select keyboard layout' "$what: keyboard step" 120
+  # Current owner setup asks for the language before the keyboard; older
+  # images open on the keyboard.
+  serial_expect 'Language|Select keyboard layout' "$what: language or keyboard step" 120
+  if [[ $serial_match == Language ]]; then
+    serial_send $'\r'
+    serial_expect 'Select keyboard layout' "$what: keyboard step" 120
+  fi
   serial_send $'\r'
-  serial_expect 'Username> ' "$what: username" 120
+  # Current owner setup asks for the timezone first on the account screen,
+  # generates the hostname and goes straight to the review; older images ask
+  # for the timezone after the hostname.
+  local timezone_done=0
+  serial_expect 'Timezone|Username> ' "$what: timezone or username" 120
+  if [[ $serial_match == Timezone ]]; then
+    serial_send $'\r'
+    timezone_done=1
+    serial_expect 'Username> ' "$what: username" 120
+  fi
   serial_type "$owner_user"
   serial_expect 'Password> ' "$what: password" 60
   serial_type "$owner_password"
@@ -619,19 +678,22 @@ owner_setup() {
   serial_type "$owner_password"
   # Omarchy since omacom/omarchy#16288 asks for the git identity after first
   # login instead; older images still ask for it here.
-  serial_expect 'Full name> |Hostname> ' "$what: owner setup prompt Full name> or Hostname> " 120
+  serial_expect 'Full name> |Hostname> |Does this look right\?' "$what: owner setup prompt Full name>, Hostname> or the review" 120
   if [[ $serial_match == 'Full name> ' ]]; then
     serial_send $'\r'
     serial_expect 'Email address> ' "$what: owner setup prompt Email address> " 120
     serial_send $'\r'
     serial_expect 'Hostname> ' "$what: owner setup prompt Hostname> " 120
   fi
-  serial_send $'\r'
-  local prompt
-  for prompt in 'Timezone' 'Does this look right\?'; do
-    serial_expect "$prompt" "$what: owner setup prompt $prompt" 120
+  if [[ $serial_match == 'Hostname> ' ]]; then
     serial_send $'\r'
-  done
+    if ((!timezone_done)); then
+      serial_expect 'Timezone' "$what: owner setup prompt Timezone" 120
+      serial_send $'\r'
+    fi
+    serial_expect 'Does this look right\?' "$what: owner setup prompt Does this look right?" 120
+  fi
+  serial_send $'\r'
   serial_expect 'login: |Setup hit an error' "$what: owner setup finished and the console login" "$setup_timeout"
   [[ $serial_match == 'login: ' ]] || fail "$what: owner setup hit an error (its log is in the guest's /var/log/omarchy-provision-owner.log)"
   ! grep -aq 'recovery key' "$serial_log" || fail "$what: owner setup showed a disk recovery key"

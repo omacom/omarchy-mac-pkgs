@@ -13,11 +13,11 @@ for entry in setup-system setup-user; do
     fail "the $entry entrypoint is staged for omarchy-lifecycle-dispatch"
 done
 platform=$stage/usr/share/omarchy-platform
-for file in key-names display-cutouts.json displays.conf keyrings audio.json fingerprint-readers; do
+for file in key-names display-cutouts.json displays.conf audio.json fingerprint-readers; do
   [[ -f $platform/$file && ! -L $platform/$file ]] || fail "$file is staged in the platform root"
 done
-[[ $(grep -v '^#' "$platform/keyrings") == asahi-alarm-keyring ]] ||
-  fail 'the platform names the [asahi-alarm] keyring for omarchy update to refresh'
+[[ ! -e $platform/keyrings ]] ||
+  fail 'the platform names no keyring: a Mac adds no signed repository to Arch Linux ARM and Omarchy'
 [[ $(grep -v '^#' "$platform/fingerprint-readers") == $'/run/omarchy-mac/touchid ready\n/run/omarchy-mac/touchid available' ]] ||
   fail 'the platform names Touch ID by its status: ready to enrol and match, or available to turn on'
 python3 -c 'import json, sys; json.load(open(sys.argv[1]))' "$platform/display-cutouts.json" ||
@@ -181,8 +181,22 @@ OMARCHY_MAC_ROOT=$stage "$stage/usr/lib/omarchy/mac/setup-user" || fail 'the set
 [[ -L $HOME/.config/systemd/user/graphical-session.target.wants/omarchy-asahi-mic.service ]] || fail 'the setup-user entrypoint sets up the microphone'
 OMARCHY_MAC_ROOT=$stage "$stage/usr/lib/omarchy/mac/setup-system" image-first-boot || fail 'the setup-system entrypoint runs system setup'
 ! grep -q '^wrap' "$CALLS" || fail 'a staging root skips the Electron launchers'
-env -i PATH="$PATH" CALLS="$CALLS" OMARCHY_MAC_ROOT="$stage" "$stage/usr/lib/omarchy/mac/setup-user" ||
+# Resolve the cleared environment's account through the fixture, never the
+# account running this test: its real home must not become a setup target.
+cat >"$work/bin/getent" <<'STUB'
+#!/bin/bash
+[[ $1 == "passwd" && $2 == "$EUID" ]] || exit 2
+printf 'fixture:x:%s:%s::%s:/bin/bash\n' "$EUID" "$(id -g)" "$(dirname "$CALLS")/home"
+STUB
+chmod +x "$work/bin/getent"
+microphone_link="$HOME/.config/systemd/user/graphical-session.target.wants/omarchy-asahi-mic.service"
+rm -f "$microphone_link" "$HOME/.local/state/omarchy/mac-microphone-configured"
+env -i PATH="$PATH" CALLS="$CALLS" XDG_RUNTIME_DIR="$work/no-session" OMARCHY_MAC_ROOT="$stage" "$stage/usr/lib/omarchy/mac/setup-user" ||
   fail 'the setup-user entrypoint finds the home of a caller that emptied its environment'
+[[ -L $microphone_link && $(readlink "$microphone_link") == "/usr/lib/systemd/user/omarchy-asahi-mic.service" ]] ||
+  fail 'cleared-environment setup recreates the microphone link in the fixture home'
+[[ -f $HOME/.local/state/omarchy/mac-microphone-configured ]] ||
+  fail 'cleared-environment setup records microphone configuration in the fixture home'
 grep -q '^systemctl --root=.* enable omarchy-wifi-resume-fix.service' "$CALLS" || fail 'the setup-system entrypoint sets up the Mac services' "$(cat "$CALLS")"
 status=0
 "$stage/usr/lib/omarchy/mac/setup-system" first-boot 2>/dev/null || status=$?
