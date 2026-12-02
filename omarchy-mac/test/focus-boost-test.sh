@@ -16,6 +16,11 @@ fixture="$work/omarchy_mac_focus_boost.py"
 sed -e "s|/run/user/\*/hypr|$work/run/user/*/hypr|" -e "s|/sys/fs/cgroup|$work/cgroup|" \
   -e "s|/proc/bus/input/devices|$work/input-devices|" -e "s|\"/dev/input\"|\"$work/input\"|" \
   -e "s|\"/proc\"|\"$work/proc\"|" \
+  -e "s|/sys/class/platform-profile/\*/profile|$work/platform-profile/*/profile|" \
+  -e "s|/sys/firmware/acpi/platform_profile|$work/acpi-platform-profile|" \
+  -e "s|/sys/bus/platform/devices/\*.gpu/idle_off_delay_ms|$work/gpu/*.gpu/idle_off_delay_ms|" \
+  -e "s|/run/omarchy-mac-focus-boost-gpu-idle|$work/gpu-idle-state|" \
+  -e "s|/sys/kernel/debug/aurora-g17/power|$work/g17-power|" \
   "$ROOT/bin/omarchy-mac-focus-boost" >"$fixture"
 uid=$(id -u)
 mkdir -p "$work/run/user/$uid/hypr/old" "$work/run/user/$uid/hypr/new" "$work/run/user/$uid/hypr/dead" "$work/run/user/99999/hypr/wrong" "$work/target"
@@ -271,3 +276,168 @@ assert calls.count((20, 0)) == 2, f"stopping resets the boosted app: {calls}"
 assert not any(pid in (13, 30) for pid, value in calls), f"another user's processes stay untouched: {calls}"
 PY
 pass 'moves the boost between apps at once, never to another user, and takes it back on stop'
+
+mkdir -p "$work/platform-profile/apple" "$work/gpu/test.gpu"
+printf 'balanced\n' >"$work/platform-profile/apple/profile"
+printf '2\n' >"$work/gpu/test.gpu/idle_off_delay_ms"
+printf 'effort_full=false\n' >"$work/g17-power"
+
+python3 -I - "$work" <<'PY'
+import importlib.util
+import json
+import os
+import signal
+import socket
+import sys
+import threading
+import time
+work = sys.argv[1]
+spec = importlib.util.spec_from_file_location("focus", f"{work}/omarchy_mac_focus_boost.py")
+focus = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(focus)
+
+profile_path = f"{work}/platform-profile/apple/profile"
+idle_path = f"{work}/gpu/test.gpu/idle_off_delay_ms"
+power_path = f"{work}/g17-power"
+cpu_path = f"{work}/cgroup/user.slice/app.slice/app-other-1.scope/cpu.stat"
+
+# Unit checks for GpuIdleHold + crash recovery + low-power + external sysfs override preservation.
+hold = focus.GpuIdleHold()
+hold.set(True, low_power=False)
+assert open(idle_path).read().strip() == "16", "raises 2 ms -> 16 ms in Balanced"
+# Simulate SIGKILL/OOM leaving state file behind; startup recover_stale() must restore 2 ms.
+focus.GpuIdleHold.recover_stale()
+assert open(idle_path).read().strip() == "2", "recover_stale() restores GPU idle hold after unclean exit"
+assert not os.path.exists(f"{work}/gpu-idle-state"), "recover_stale() clears state file"
+hold.saved = None
+hold.set(True, low_power=False)
+assert open(idle_path).read().strip() == "16"
+# External write to 50 ms must not be clobbered by restore().
+with open(idle_path, "w") as f:
+    f.write("50\n")
+hold.restore()
+assert open(idle_path).read().strip() == "50", "preserves external sysfs override on restore"
+with open(idle_path, "w") as f:
+    f.write("2\n")
+with open(profile_path, "w") as f:
+    f.write("low-power\n")
+assert focus.is_low_power_profile()
+hold.set(True, low_power=True)
+assert open(idle_path).read().strip() == "2", "never raises GPU idle hold in low-power"
+with open(profile_path, "w") as f:
+    f.write("balanced\n")
+assert not focus.is_low_power_profile()
+
+# Live loop: windowed 3D game keeps boost past HOLD_SECONDS and raises GPU idle hold,
+# then low-power drops both immediately, and SIGTERM exercises finally: restore().
+focus.HOLD_SECONDS = 0.35
+focus.RESCAN_SECONDS = 0.12
+focus.PROFILE_RESCAN_SECONDS = 0.05
+boost = focus.BOOST
+directory = f"{work}/session-windowed"
+os.makedirs(directory)
+calls = []
+changed = threading.Condition()
+
+
+def record(pid, value):
+    with changed:
+        calls.append((pid, value))
+        changed.notify_all()
+
+
+def wait_cond(pred, timeout=2.5):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if pred():
+            return True
+        time.sleep(0.02)
+    return pred()
+
+
+focus.uclampset = record
+focus.user_pids = lambda uid: set()
+requests = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+requests.bind(f"{directory}/.socket.sock")
+requests.listen()
+events = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+events.bind(f"{directory}/.socket2.sock")
+events.listen()
+
+state = {"pid": 20, "fullscreen": 0, "cpu": 0, "rate": 1.2, "stop_tick": False}
+with open(cpu_path, "w") as f:
+    f.write("usage_usec 0\n")
+
+
+def cpu_ticker():
+    last = time.monotonic()
+    while not state["stop_tick"]:
+        time.sleep(0.02)
+        now = time.monotonic()
+        dt = now - last
+        last = now
+        state["cpu"] += int(state["rate"] * 1_000_000 * dt)
+        tmp = f"{cpu_path}.tmp"
+        with open(tmp, "w") as f:
+            f.write(f"usage_usec {state['cpu']}\n")
+        os.replace(tmp, cpu_path)
+
+
+def answer():
+    while True:
+        connection, _ = requests.accept()
+        with connection:
+            connection.recv(64)
+            connection.sendall(json.dumps({"pid": state["pid"], "fullscreen": state["fullscreen"]}).encode())
+
+
+steps = {}
+
+
+def drive():
+    stream, _ = events.accept()
+    try:
+        steps["initial focus"] = wait_cond(lambda: (20, boost) in calls)
+        # 1. Windowed CPU-only heavy app (~1.2 cores, effort_full=false): stays boosted past HOLD, GPU stays 2 ms.
+        time.sleep(0.50)
+        steps["windowed heavy cpu held"] = (20, 0) not in calls
+        steps["cpu-only keeps gpu 2ms"] = open(idle_path).read().strip() == "2"
+
+        # 2. Windowed 3D game (effort_full=true, ~0.40 cores): keeps boost AND raises GPU idle hold to 16 ms.
+        with open(power_path, "w") as f:
+            f.write("effort_full=true\n")
+        state["rate"] = 0.40
+        steps["windowed 3d raises gpu hold"] = wait_cond(lambda: open(idle_path).read().strip() == "16")
+        steps["windowed 3d stays boosted"] = (20, 0) not in calls
+
+        # 3. Switching to low-power profile drops both CPU boost and GPU idle hold immediately.
+        with open(profile_path, "w") as f:
+            f.write("low-power\n")
+        steps["low-power drops boost and gpu hold"] = wait_cond(
+            lambda: (20, 0) in calls and open(idle_path).read().strip() == "2"
+        )
+
+        # 4. Returning to balanced re-engages GPU idle hold so SIGTERM exercises finally: restore().
+        with open(profile_path, "w") as f:
+            f.write("balanced\n")
+        steps["balanced re-engages gpu hold"] = wait_cond(lambda: open(idle_path).read().strip() == "16")
+    finally:
+        state["stop_tick"] = True
+        os.kill(os.getpid(), signal.SIGTERM)
+
+
+threading.Thread(target=cpu_ticker, daemon=True).start()
+threading.Thread(target=answer, daemon=True).start()
+threading.Thread(target=drive, daemon=True).start()
+focus.stop_on_signals()
+try:
+    assert focus.run(os.getuid(), directory)
+except SystemExit:
+    pass
+for step, done in steps.items():
+    assert done, f"{step}: calls={calls} idle={open(idle_path).read().strip()}"
+assert len(steps) == 7, steps
+assert open(idle_path).read().strip() == "2", "GPU idle hold restored on stop"
+assert not os.path.exists(f"{work}/gpu-idle-state"), "state file cleaned up on stop"
+PY
+pass 'boosts windowed and fullscreen workloads, adapts GPU idle hold for 3D work, and respects low-power mode'

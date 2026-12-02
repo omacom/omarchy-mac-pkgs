@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 # While you type, click or switch windows, the focused app on the 16-inch M4 Max gets a fast CPU; the rest stay cheap.
-# It raises the app's uclamp.min through uclampset, and a fullscreen game keeps the boost without input.
+# It raises the app's uclamp.min through uclampset. Focused windowed or fullscreen workloads keep the boost without
+# input (and lift a short GPU idle hold during active 3D work), while Low Power mode stays untouched.
 # Runs as root: reading input and raising uclamp.min both need it. Input events are only timed, never kept.
 import glob
 import json
@@ -19,8 +20,13 @@ import time
 BOOST = 822
 HOLD_SECONDS = 3.0
 RESCAN_SECONDS = 2.0
+PROFILE_RESCAN_SECONDS = 1.0
 DEVICE_RESCAN_SECONDS = 10.0
 GAME_CORES = 0.75
+GAME_CORES_EXIT = 0.50
+GPU_GAME_CORES = 0.25
+GPU_GAME_CORES_EXIT = 0.15
+GAME_GPU_IDLE_MS = 16
 REPLY_BYTES = 65536
 REPLY_SECONDS = 1.0
 EVENT_LINE_BYTES = 65536
@@ -29,6 +35,11 @@ CGROUP_ROOT = "/sys/fs/cgroup"
 PROC_ROOT = "/proc"
 INPUT_LIST = "/proc/bus/input/devices"
 INPUT_ROOT = "/dev/input"
+PLATFORM_PROFILE_GLOB = "/sys/class/platform-profile/*/profile"
+ACPI_PLATFORM_PROFILE = "/sys/firmware/acpi/platform_profile"
+GPU_IDLE_GLOB = "/sys/bus/platform/devices/*.gpu/idle_off_delay_ms"
+GPU_IDLE_STATE = "/run/omarchy-mac-focus-boost-gpu-idle"
+GPU_POWER_DEBUG = "/sys/kernel/debug/aurora-g17/power"
 WANTED_INPUT = re.compile(r"keyboard|touch|trackpad|touchpad|mouse", re.I)
 SKIPPED_INPUT = re.compile(r"jack|lid|power|button|switch|accel|als", re.I)
 
@@ -265,6 +276,106 @@ class Inputs:
                     os.close(self.descriptors.pop(path))
 
 
+def is_low_power_profile():
+    """Whether the system platform profile is set to low-power."""
+    paths = glob.glob(PLATFORM_PROFILE_GLOB) + [ACPI_PLATFORM_PROFILE]
+    for path in paths:
+        try:
+            with open(path) as file:
+                if file.read().strip() == "low-power":
+                    return True
+        except OSError:
+            pass
+    return False
+
+
+def gpu_effort_full():
+    """Whether the G17 GPU driver reports sustained full-effort 3D/compute work."""
+    try:
+        with open(GPU_POWER_DEBUG) as file:
+            return "effort_full=true" in file.read()
+    except OSError:
+        return False
+
+
+def gpu_idle_path():
+    for path in sorted(glob.glob(GPU_IDLE_GLOB)):
+        if os.path.exists(path):
+            return path
+    return None
+
+
+class GpuIdleHold:
+    """Temporarily raises a short GPU idle_off_delay_ms during active 3D workloads and restores it on exit."""
+
+    def __init__(self):
+        self.saved = None
+
+    @staticmethod
+    def _restore_pair(path, original):
+        try:
+            with open(path) as file:
+                current = int(file.read().strip())
+            if current == GAME_GPU_IDLE_MS:
+                with open(path, "w") as file:
+                    file.write(f"{original}\n")
+                log(f"GPU idle hold restored: {original} ms")
+        except (OSError, ValueError):
+            pass
+
+    @staticmethod
+    def _clear_state():
+        try:
+            os.unlink(GPU_IDLE_STATE)
+        except OSError:
+            pass
+
+    @classmethod
+    def recover_stale(cls):
+        """Restores a GPU idle hold left behind if an earlier instance died without running cleanup."""
+        try:
+            with open(GPU_IDLE_STATE) as file:
+                data = json.loads(file.read())
+            path, original = data["path"], int(data["original"])
+        except (OSError, ValueError, KeyError, TypeError):
+            cls._clear_state()
+            return
+        cls._restore_pair(path, original)
+        cls._clear_state()
+
+    def set(self, want, low_power=False):
+        if want and not low_power:
+            if self.saved is not None:
+                return
+            path = gpu_idle_path()
+            if not path:
+                return
+            try:
+                with open(path) as file:
+                    current = int(file.read().strip())
+                if current < GAME_GPU_IDLE_MS:
+                    tmp = f"{GPU_IDLE_STATE}.tmp"
+                    with open(tmp, "w") as file:
+                        json.dump({"path": path, "original": current}, file)
+                    os.replace(tmp, GPU_IDLE_STATE)
+                    with open(path, "w") as file:
+                        file.write(f"{GAME_GPU_IDLE_MS}\n")
+                    self.saved = (path, current)
+                    log(f"GPU idle hold: {current} ms -> {GAME_GPU_IDLE_MS} ms")
+            except (OSError, ValueError):
+                self._clear_state()
+        else:
+            self.restore()
+
+    def restore(self):
+        if self.saved is None:
+            return
+        path, original = self.saved
+        self.saved = None
+        self._restore_pair(path, original)
+        self._clear_state()
+
+
 def release(cgroups, boosted, uid):
     """Resets every tracked process and any children spawned in the app's cgroups since the last scan."""
     clamp(boosted | app_pids(cgroups), 0, uid)
@@ -278,33 +389,35 @@ def run(uid, directory):
     log(f"following uid {uid}, boost {BOOST} for {HOLD_SECONDS} s after input")
     boosted = set()
     cgroups = []
+    gpu_hold = GpuIdleHold()
     try:
+        GpuIdleHold.recover_stale()
         clamp(user_pids(uid), 0, uid)
-        follow(uid, directory, events, boosted, cgroups)
+        follow(uid, directory, events, boosted, cgroups, gpu_hold)
     finally:
-        # Every way out, a stop signal included, puts the boosted app back to 0.
+        # Every way out, a stop signal included, puts the boosted app and GPU hold back.
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         signal.signal(signal.SIGINT, signal.SIG_IGN)
+        gpu_hold.restore()
         release(cgroups, boosted, uid)
         events.close()
     return True
 
 
-def follow(uid, directory, events, boosted, cgroups):
+def follow(uid, directory, events, boosted, cgroups, gpu_hold):
     """The event loop. It records a process in boosted before raising it, so a stop always undoes it."""
     inputs = Inputs()
     buffer, active = b"", False
-    fullscreen, game, cpu_sample = False, False, None
+    fullscreen, heavy_focus, cpu_sample = False, False, None
     last_input = last_scan = time.monotonic()
+    low_power, profile_checked = is_low_power_profile(), last_input
     focus_changed = True
     while True:
         inputs.refresh()
         now = time.monotonic()
-        timeout = RESCAN_SECONDS if active else DEVICE_RESCAN_SECONDS
-        if active and not game:
+        timeout = RESCAN_SECONDS if (active or heavy_focus or fullscreen) else DEVICE_RESCAN_SECONDS
+        if active and not heavy_focus:
             timeout = min(timeout, max(0.05, last_input + HOLD_SECONDS - now))
-        if fullscreen:
-            timeout = min(timeout, RESCAN_SECONDS)
         if focus_changed:
             timeout = 0
         ready, _, _ = select.select([events] + list(inputs.descriptors.values()), [], [], timeout)
@@ -324,22 +437,37 @@ def follow(uid, directory, events, boosted, cgroups):
             else:
                 inputs.drain(source)
                 last_input = now
+        if now - profile_checked >= PROFILE_RESCAN_SECONDS:
+            low_power, profile_checked = is_low_power_profile(), now
         if focus_changed:
             focus_changed = False
             pid, fullscreen = focused(directory, uid)
             new_cgroups = app_cgroups(cgroup_of(pid)) if pid and owned(pid, uid) else []
             if new_cgroups != cgroups:
+                gpu_hold.restore()
                 release(cgroups, boosted, uid)
                 cgroups[:] = new_cgroups
                 active = False
-            if not fullscreen or cpu_sample is None or cpu_sample[2] != cgroups:
-                cpu_sample = (now, app_cpu_usec(cgroups), list(cgroups)) if fullscreen else None
-                game = False
-        if fullscreen and cpu_sample and now - cpu_sample[0] >= RESCAN_SECONDS:
+                heavy_focus = False
+                cpu_sample = (now, app_cpu_usec(cgroups), list(cgroups)) if cgroups else None
+            elif cgroups and cpu_sample is None:
+                cpu_sample = (now, app_cpu_usec(cgroups), list(cgroups))
+        if cgroups and cpu_sample and now - cpu_sample[0] >= RESCAN_SECONDS:
             usec = app_cpu_usec(cgroups)
-            game = (usec - cpu_sample[1]) / 1e6 / (now - cpu_sample[0]) >= GAME_CORES
+            cores = (usec - cpu_sample[1]) / 1e6 / (now - cpu_sample[0])
             cpu_sample = (now, usec, list(cgroups))
-        if now - last_input < HOLD_SECONDS or game:
+            gpu_full = gpu_effort_full()
+            if heavy_focus:
+                heavy_focus = (cores >= GAME_CORES_EXIT) or (gpu_full and cores >= GPU_GAME_CORES_EXIT)
+            else:
+                heavy_focus = (cores >= GAME_CORES) or (gpu_full and cores >= GPU_GAME_CORES)
+            gpu_hold.set(heavy_focus and gpu_full, low_power=low_power)
+        if low_power:
+            gpu_hold.restore()
+            if active:
+                release(cgroups, boosted, uid)
+                active = False
+        elif now - last_input < HOLD_SECONDS or heavy_focus:
             if not active or now - last_scan >= RESCAN_SECONDS:
                 current = app_pids(cgroups)
                 added = current - boosted
@@ -348,6 +476,7 @@ def follow(uid, directory, events, boosted, cgroups):
                 clamp(added, BOOST, uid)
                 active, last_scan = True, now
         elif active:
+            gpu_hold.restore()
             release(cgroups, boosted, uid)
             active = False
 
