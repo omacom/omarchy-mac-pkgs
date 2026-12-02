@@ -56,6 +56,10 @@ fi
 # Delegate to mpv-default-sync so setup and the pacman hook share one list.
 "$root/usr/lib/omarchy-mac/mpv-default-sync" "${root:-/}"
 
+# Keep untouched released /etc/helium-browser-flags.conf copies in sync with
+# the current vendor default (shared with 92-omarchy-mac-helium-default.hook).
+"$root/usr/lib/omarchy-mac/helium-default-sync" "${root:-/}"
+
 unit=omarchy-wifi-resume-fix.service
 marker="$root/var/lib/omarchy-mac/wifi-configured"
 if "$root/usr/lib/omarchy-mac/wifi-supported" && [[ ! -f $marker ]]; then
