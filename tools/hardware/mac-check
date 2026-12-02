@@ -147,7 +147,9 @@ else
   boot_files=("$root/boot/vmlinuz-$kernel" "$root/boot/grub/grub.cfg")
 fi
 # aura's Mach-O Stage 1 (M4 and later) boots m1n1/boot-ctxr.bin, with or without
-# a boot.bin beside it, so hash each one present.
+# a boot.bin beside it, so hash each one present. Files are picked by presence,
+# not by Mac, so a lone boot-ctxr.bin still leaves the missing boot.bin in the
+# report.
 if [[ -n $esp ]]; then
   stage2=()
   for name in boot.bin boot-ctxr.bin; do
@@ -157,6 +159,9 @@ if [[ -n $esp ]]; then
   done
   if (( ${#stage2[@]} )); then
     boot_files+=("${stage2[@]}")
+    if [[ ${stage2[*]} != *"/m1n1/boot.bin"* ]]; then
+      report INFO boot-file "no m1n1/boot.bin; only m1n1/boot-ctxr.bin is present"
+    fi
   else
     boot_files+=("$esp/m1n1/boot.bin")
   fi
