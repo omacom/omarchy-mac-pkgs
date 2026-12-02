@@ -1,6 +1,6 @@
 #!/bin/bash
 # Turns Touch ID on once the owner has agreed: installs this Mac's calibration
-# and, on the Neo and the M4 Macs, its sensor root key if missing, records the
+# and, on the Neo and the sealed boards, its sensor root key if missing, records the
 # agreement so the driver loads at every boot, and loads it now.
 
 tree=${OMARCHY_MAC_TOUCHID_TREE:-/proc/device-tree}
@@ -30,7 +30,7 @@ lock_held=0
 tmp_modprobe_dir=""
 rebuilt=0
 rebuilt_calibration=0
-# The sensor root key's name; the M4 Macs' sensor nodes name their own.
+# The sensor root key's name; the sealed boards' sensor nodes name their own.
 root_key=apple/msrk-j700.bin
 cleanup_tmp_modprobe_dir() {
   if [[ -n $tmp_modprobe_dir ]]; then
