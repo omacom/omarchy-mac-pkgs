@@ -274,3 +274,16 @@ printf 'GRUB_VIDEO_BACKEND="efi_gop"\nGRUB_CMDLINE_LINUX=""\n' >"$test_tmp/grub"
 MKINITCPIO_CONF=$busybox_conf run
 grep -Fxq 'GRUB_CMDLINE_LINUX="user4k=on"' "$test_tmp/grub" || fail "busybox Aurora gets user4k without the systemd root wait"
 pass "user4k is Aurora-specific and works with a busybox initramfs"
+
+# An Aurora M4 gets the user4k word and both display switches in one line.
+printf 'apple,j604\0apple,t8132\0apple,arm-platform\0' >"$test_tmp/compatible"
+printf 'GRUB_VIDEO_BACKEND="efi_gop"\nGRUB_CMDLINE_LINUX="rd.luks.uuid=luks-id rootflags=subvol=@"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n' >"$test_tmp/grub"
+TEST_KERNEL=linux-aurora run
+grep -Fxq "GRUB_CMDLINE_LINUX=\"rd.luks.uuid=luks-id rootflags=subvol=@,x-systemd.device-timeout=0 user4k=on $display\"" "$test_tmp/grub" ||
+  fail "an Aurora M4 gets user4k=on, then both display switches" "$(cat "$test_tmp/grub")"
+cp "$test_tmp/grub" "$test_tmp/aurora-m4"
+calls=$(wc -l <"$TEST_CALLS")
+TEST_KERNEL=linux-aurora run
+cmp -s "$test_tmp/grub" "$test_tmp/aurora-m4" || fail "a second Aurora M4 run changes nothing" "$(cat "$test_tmp/grub")"
+[[ $(wc -l <"$TEST_CALLS") == "$calls" ]] || fail "a configured Aurora M4 is not rebuilt again"
+pass "an Aurora M4 gets user4k and the display switches together, and a second run is a no-op"

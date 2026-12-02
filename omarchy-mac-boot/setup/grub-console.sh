@@ -112,10 +112,9 @@ omarchy-hw-apple-silicon || return 0
   cmdline=$(grub_console_get GRUB_CMDLINE_LINUX)
   read -ra words <<<"$cmdline"
   wanted_cmdline=$(grub_console_device_wait "$(omarchy-mac-initramfs-hooks 2>/dev/null || true)" "$cmdline")
-  # Aurora's native ARM64 Steam launcher requests inherited 4K user pages.
-  # The kernel keeps this support off until boot enables it. GRUB defaults
-  # also feed Limine, so set it here for both loaders. Keep an owner's
-  # explicit user4k= choice in either variable, including user4k=off.
+  # Aurora's kernel keeps 4K user pages off until user4k=on, which its native
+  # Steam needs. GRUB defaults feed Limine too. Any user4k= of the owner's,
+  # in either variable, wins, user4k=off included.
   if [[ $(omarchy-mac-kernel 2>/dev/null) == linux-aurora ]]; then
     read -ra default_words <<<"$(grub_console_get GRUB_CMDLINE_LINUX_DEFAULT)"
     has_user4k=0
