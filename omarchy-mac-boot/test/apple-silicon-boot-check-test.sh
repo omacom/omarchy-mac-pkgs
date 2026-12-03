@@ -1471,3 +1471,90 @@ mv "$root/var/lib/aurora-stage2/attempts/${sha%% *}" "$root/var/lib/aurora-stage
 run_check --boot-chain
 expect_fail "an orphaned trial with a kernel-named attempt record" "update-m1n1 has already tried this image (/var/lib/aurora-stage2/attempts/$kver)"
 pass "a configured DTBS reaches bootchain.py, kernel-named attempt records count, and an image update-m1n1 already tried is not advised a rebuild"
+
+# linux-aurora 7.3+ requires mesa-aurora and vulkan-aurora when Mesa/Vulkan is installed (#234).
+setup_kver_system() {
+  local target_kver=$1
+  system linux-aurora
+  local old_kver=$kver
+  kver=$target_kver
+  mv "$root/usr/lib/modules/$old_kver" "$root/usr/lib/modules/$kver"
+  sed -i "s|$old_kver|$kver|g" "$test_tmp/files/linux-aurora" "$test_tmp/initramfs"
+  modules="$root/usr/lib/modules/$kver"
+  dtbs=("/usr/lib/modules/$kver/dtbs/t6000-j314s.dtb" "/usr/lib/modules/$kver/dtbs/t6020-j414s.dtb" "/usr/lib/modules/$kver/dtbs/t8103-j274.dtb")
+  write_boot_bin "${dtbs[@]}"
+}
+
+setup_kver_system 7.3.0-2-2-ARCH
+printf 'mesa\nvulkan-asahi\n' >>"$test_tmp/files/installed"
+run_check --boot-chain
+expect_fail "linux-aurora 7.3 with stock mesa and vulkan-asahi" \
+  "linux-aurora 7.3.0-2-2-ARCH needs mesa-aurora and vulkan-aurora, but stock mesa vulkan-asahi is installed; swap before rebooting: sudo pacman -S --needed --ask=4 omarchy/mesa-aurora omarchy/vulkan-aurora"
+
+setup_kver_system 7.3.0-2-2-ARCH
+printf 'mesa-aurora\nvulkan-asahi\n' >>"$test_tmp/files/installed"
+run_check --boot-chain
+expect_fail "linux-aurora 7.3 with mesa-aurora but stock vulkan-asahi" \
+  "but stock vulkan-asahi is installed"
+
+setup_kver_system 7.3.0-2-2-ARCH
+printf 'mesa-aurora\nvulkan-aurora\n' >>"$test_tmp/files/installed"
+run_check --boot-chain
+expect_pass "linux-aurora 7.3 with mesa-aurora and vulkan-aurora"
+
+setup_kver_system 7.3.0-2-2-ARCH
+run_check --boot-chain
+expect_pass "linux-aurora 7.3 headless without Mesa or Vulkan"
+
+setup_kver_system 7.2.11-10-1-ARCH
+printf 'mesa\nvulkan-asahi\n' >>"$test_tmp/files/installed"
+run_check --boot-chain
+expect_pass "linux-aurora 7.2 with stock mesa and vulkan-asahi"
+
+# PostTransaction hook warns manual pacman -Syu users, stays silent under omarchy update, and stages cleanly.
+bash "$ROOT/install" "$test_tmp/mesa-stage"
+[[ -x $test_tmp/mesa-stage/usr/share/libalpm/scripts/omarchy-mac-boot-mesa-check &&
+   -f $test_tmp/mesa-stage/usr/share/libalpm/hooks/94-omarchy-mac-boot-mesa-check.hook ]] ||
+  fail "install stages the 94 Mesa check hook and script"
+
+mesa_hook_script=$ROOT/files/usr/share/libalpm/scripts/omarchy-mac-boot-mesa-check
+mesa_root=$test_tmp/mesa-hook-root
+mkdir -p "$mesa_root" "$test_tmp/mesa-bin"
+cat >"$test_tmp/mesa-bin/pacman" <<'SH'
+#!/bin/bash
+while (($#)); do
+  case $1 in
+    --root|--dbpath) shift 2 ;;
+    -Q)
+      [[ ${2:-} == linux-aurora && -n ${TEST_AURORA_VER:-} ]] || exit 1
+      echo "linux-aurora $TEST_AURORA_VER"
+      exit 0
+      ;;
+    -Qq)
+      printf '%s\n' $TEST_INSTALLED
+      exit 0
+      ;;
+    *) shift ;;
+  esac
+done
+SH
+chmod +x "$test_tmp/mesa-bin/pacman"
+
+TEST_AURORA_VER=7.3.0.aurora2-2 TEST_INSTALLED="linux-aurora mesa vulkan-asahi" \
+  OMARCHY_MAC_BOOT_ROOT=$mesa_root PATH="$test_tmp/mesa-bin:$PATH" \
+  bash "$mesa_hook_script" 2>"$test_tmp/mesa-hook.err" || fail "mesa check hook exits 0 on mismatch"
+grep -Fq 'sudo pacman -S --needed --ask=4 omarchy/mesa-aurora omarchy/vulkan-aurora' "$test_tmp/mesa-hook.err" ||
+  fail "mesa check hook warns on 7.3 + stock mesa" "$(cat "$test_tmp/mesa-hook.err")"
+
+OMARCHY_UPDATE_PACMAN=1 TEST_AURORA_VER=7.3.0.aurora2-2 TEST_INSTALLED="linux-aurora mesa vulkan-asahi" \
+  OMARCHY_MAC_BOOT_ROOT=$mesa_root PATH="$test_tmp/mesa-bin:$PATH" \
+  bash "$mesa_hook_script" 2>"$test_tmp/mesa-hook.err" || fail "mesa check hook exits 0 during omarchy update"
+[[ ! -s $test_tmp/mesa-hook.err ]] ||
+  fail "mesa check hook stays quiet during omarchy update" "$(cat "$test_tmp/mesa-hook.err")"
+
+TEST_AURORA_VER=7.3.0.aurora2-2 TEST_INSTALLED="linux-aurora mesa-aurora vulkan-aurora" \
+  OMARCHY_MAC_BOOT_ROOT=$mesa_root PATH="$test_tmp/mesa-bin:$PATH" \
+  bash "$mesa_hook_script" 2>"$test_tmp/mesa-hook.err" || fail "mesa check hook exits 0 when paired"
+[[ ! -s $test_tmp/mesa-hook.err ]] ||
+  fail "mesa check hook stays quiet once mesa-aurora/vulkan-aurora are installed"
+pass "linux-aurora 7.3 boot check and pacman hook catch stock mesa/vulkan-asahi while allowing paired and headless installs"

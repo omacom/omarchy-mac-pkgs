@@ -1,0 +1,20 @@
+[Trigger]
+Type = Package
+Operation = Install
+Operation = Upgrade
+Target = linux-aurora
+
+[Trigger]
+Type = Package
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Target = mesa
+Target = vulkan-asahi
+Target = mesa-aurora
+Target = vulkan-aurora
+
+[Action]
+Description = Checking Apple Silicon Mesa/Vulkan pairing for linux-aurora...
+When = PostTransaction
+Exec = /usr/share/libalpm/scripts/omarchy-mac-boot-mesa-check
