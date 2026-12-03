@@ -1,0 +1,2 @@
+# Tell the Apple ISP camera's auto exposure the mains frequency of the system timezone's country.
+ACTION=="add", SUBSYSTEM=="video4linux", DRIVERS=="apple-isp", RUN+="/usr/lib/omarchy-mac/camera-mains $devnode"
