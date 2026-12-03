@@ -1,12 +1,12 @@
 # omvm for omarchy-mac-pkgs macos-vm: the owner's packaging/aur/PKGBUILD
-# (omvm branch macos-vm-beta), built from omvm db5648de (macos-vm-beta),
+# (omvm branch macos-vm-beta), built from omvm 61d4167a (macos-vm-beta),
 # which finds qemu-vmapple and mesa-honeykrisp-vmapple. Named omvm; provides omvm-git.
 # Maintainer: Izzy Mansurov <47342870+sapoepsilon@users.noreply.github.com>
 pkgname=omvm
-_commit=db5648de061f82b3a318f8531188acd95451c392
+_commit=61d4167aba5b51d92c87403f85ab8dfa48833f26
 # 0.1.0.r<commits up to _commit>.<its 7-character hash>, counted once on a full
 # clone: a shallow mirror or core.abbrev must not change the version.
-pkgver=0.1.0.r205.db5648d
+pkgver=0.1.0.r206.61d4167
 pkgrel=1
 pkgdesc="Run macOS guest VMs under KVM on Omarchy (Apple Silicon M1/M2); ships no Apple software"
 # The guests run under KVM on the host's own Apple Silicon CPU, so aarch64 only
@@ -45,7 +45,7 @@ provides=('omvm-git')
 conflicts=('omvm-git')
 backup=('etc/libvirt/hooks/qemu.d/50-omvm')
 install=omvm.install
-# omvm db5648de (macos-vm-beta).
+# omvm 61d4167a (macos-vm-beta).
 # Until it is pushed, point OMVM_GIT at a local clone, e.g. git+file://$HOME/Work/omarchy-macos-vm-build/omvm
 source=("$pkgname::${OMVM_GIT:-git+$url.git}#commit=$_commit")
 sha256sums=('SKIP')
