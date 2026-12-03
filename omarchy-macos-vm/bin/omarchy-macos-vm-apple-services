@@ -11,11 +11,13 @@ omvm's Linux SEP signer, UID1 provider and FairPlay helpers (omvm
 docs/apple-services.md, apple-helpers.md) need per-owner material that cannot
 ship in a package: the enclave keybag and machine ref-key this Mac's SEP made
 for a Linux install, the Apple-issued certificate chain for that key, the
-reviewed provider/backend builds, Apple's FairPlay assets and the
-identity-enabled QEMU. `import` copies them from another Linux install on this
-Mac (SRC is its mounted root; `old-root` opens the other Omarchy install on
-this disk read-only and imports from it). `enable` adds one stopped VM with its
-own identifier (its IOPlatformUUID) and an empty FairPlay checkpoint.
+reviewed helper binaries/assets, and (when not already provided by the unified
+linux-aurora and qemu-vmapple packages) the UID1 module, SEP module, AES
+device tree, and identity-enabled QEMU. `import` copies them from another Linux
+install on this Mac (SRC is its mounted root; `old-root` opens the other
+Omarchy install on this disk read-only and imports from it). `enable` adds one
+stopped VM with its own identifier (its IOPlatformUUID) and an empty FairPlay
+checkpoint.
 
 Secrets are copied with their modes and never printed. Nothing is written to
 SRC. A file that already exists here with other contents is never replaced.
@@ -26,8 +28,8 @@ import glob
 import hashlib
 import json
 import os
-import platform
 from pathlib import Path
+import platform
 import pwd
 import re
 import shutil
@@ -38,24 +40,50 @@ import tempfile
 import uuid
 import xml.etree.ElementTree as ET
 
-OMVM_SHARE = Path(os.environ.get('OMVM_SHARE', '/usr/lib/omvm/share'))
-LIBEXEC = Path('/usr/local/libexec')
-HELPERS = LIBEXEC / 'omvm-apple-helpers'
-MANIFEST = Path('/etc/omvm/apple-helpers.json')
-TEMPLATE = Path('/etc/omvm/apple-helpers.template.json')
-SEP_CONF = Path('/etc/omvm/sep-identity.conf')
-SEP_MODPROBE = Path('/etc/modprobe.d/omvm-apple-sep.conf')
 SEP_STATE = ['aurora-sep-keybag.bin', 'aurora-sep-refkey.bin', 'aurora-sep-refkey-v2.bin',
              'aurora-sep-host-state.bin', 'aurora-sep-xart-owned.bin']
-IDENTIFIERS = Path('/var/lib/omvm/apple-services/identifiers')
-STAGE = Path('/var/lib/omvm/private-stage')
-QEMU_DIR = Path('/usr/lib/omvm-apple-services')
-PKG_QEMU_BUNDLE = Path('/usr/lib/qemu-vmapple/qemu-bundle')
 # Shared libraries the lab QEMU links that the packaged stack does not pull in.
 QEMU_LIBS = {'libvte-2.91': 'vte3', 'libvirglrenderer': 'virglrenderer',
              'libcacard': 'libcacard', 'libusbredirparser': 'usbredir'}
 STAMP = datetime.date.today().strftime('%Y%m%d')
 reboot_reasons = []
+
+
+def sys_path(path):
+    root = os.environ.get('OMARCHY_MACOS_VM_ROOT', '').rstrip('/')
+    p = str(path)
+    if not root:
+        return Path(p)
+    return Path(root + (p if p.startswith('/') else '/' + p))
+
+
+def env_path(var, default):
+    val = os.environ.get(var)
+    return Path(val) if val else sys_path(default)
+
+
+def omvm_share():
+    return env_path('OMVM_SHARE', '/usr/lib/omvm/share')
+
+
+def pkg_uid1_ko():
+    return env_path('OMVM_APPLE_UID1_KO', '/usr/lib/omvm-apple-services/omvm-uid1-provider.ko')
+
+
+def apple_qemu_path():
+    return env_path('OMVM_APPLE_QEMU', '/usr/lib/omvm-apple-services/qemu-system-aarch64')
+
+
+def aes_board_dir():
+    return env_path('OMVM_AES_BOARD_DIR', '/sys/bus/platform/devices/39b060000.crypto')
+
+
+def device_tree_dir():
+    return env_path('OMVM_DEVICE_TREE', '/proc/device-tree')
+
+
+def update_m1n1_conf():
+    return env_path('OMVM_UPDATE_M1N1_DEFAULT', '/etc/default/update-m1n1')
 
 
 class Failure(Exception):
@@ -142,6 +170,79 @@ def under(src, path):
     return Path(str(src) + str(path))
 
 
+def modinfo_vermagic(path):
+    return run(['modinfo', '-F', 'vermagic', str(path)]).strip()
+
+
+def dt_status_okay(path):
+    try:
+        raw = path.read_bytes().split(b'\0', 1)[0].decode('ascii', errors='strict').strip()
+    except (OSError, UnicodeDecodeError):
+        return False
+    return raw in ('okay', 'ok')
+
+
+def dt_crypto_nodes():
+    dt = device_tree_dir()
+    if not dt.is_dir():
+        return []
+    candidates = []
+    seen = set()
+    for node in [
+        dt / 'crypto@39b060000',
+        dt / 'soc' / 'crypto@39b060000',
+        *dt.glob('*/crypto@39b060000'),
+        *dt.glob('*/*/crypto@39b060000'),
+    ]:
+        if node not in seen and node.is_dir():
+            seen.add(node)
+            candidates.append(node)
+    return candidates
+
+
+def native_aes_dt_present():
+    board = aes_board_dir()
+    if board.is_dir():
+        for status_path in (board / 'of_node' / 'status', board / 'status'):
+            if status_path.exists():
+                return dt_status_okay(status_path)
+        nodes = dt_crypto_nodes()
+        status_paths = [node / 'status' for node in nodes if (node / 'status').exists()]
+        if status_paths:
+            return any(dt_status_okay(status_path) for status_path in status_paths)
+        return True
+    for node in dt_crypto_nodes():
+        status_path = node / 'status'
+        if status_path.exists() and dt_status_okay(status_path):
+            return True
+    return False
+
+
+def clear_stale_update_m1n1():
+    """Remove any stale aes-snapshot override left in /etc/default/update-m1n1."""
+    conf = update_m1n1_conf()
+    if not conf.is_file():
+        return
+    text = conf.read_text(errors='replace')
+    if 'aes-snapshot' not in text and '/var/lib/omvm/' not in text:
+        return
+    backups = sorted(conf.parent.glob(conf.name + '.pre-apple-services-*'))
+    for backup in backups:
+        btext = backup.read_text(errors='replace')
+        if 'aes-snapshot' not in btext and '/var/lib/omvm/' not in btext:
+            os.replace(backup, conf)
+            for extra in backups:
+                if extra.exists():
+                    extra.unlink()
+            return
+    kept = [line for line in text.splitlines(keepends=True)
+            if 'aes-snapshot' not in line and '/var/lib/omvm/' not in line]
+    if any(line.strip() and not line.lstrip().startswith('#') for line in kept):
+        write_private(conf, ''.join(kept).encode(), mode=0o644)
+    else:
+        conf.unlink()
+
+
 # --- the other install's preboot UUID (apple_sep's xART OS UUID) -------------
 
 def apfs_volumes(device):
@@ -164,7 +265,7 @@ def apfs_volumes(device):
 def detect_os_uuid():
     """The Data volume of the one other Linux stub (m1n1 passes it as
     /chosen/apfs-preboot-uuid, which apple_sep keys its xART session on)."""
-    current = Path('/proc/device-tree/chosen/apfs-preboot-uuid').read_bytes().rstrip(b'\0').decode().upper()
+    current = (device_tree_dir() / 'chosen/apfs-preboot-uuid').read_bytes().rstrip(b'\0').decode().upper()
     disks = json.loads(run(['lsblk', '-J', '-b', '-o', 'PATH,FSTYPE,SIZE']))
     candidates = []
 
@@ -249,34 +350,37 @@ def import_sep(src, uid, os_uuid):
     require('aurora-sep-keybag.bin' in present and 'aurora-sep-refkey.bin' in present,
             'the source install has no SEP identity (/var/lib/aurora-sep-keybag.bin, -refkey.bin)')
     for n in present:
-        copy_file(under(src, '/var/lib/' + n), '/var/lib/' + n, mode=0o600)
-    conf = under(src, SEP_CONF).read_text()
+        copy_file(under(src, '/var/lib/' + n), sys_path('/var/lib/' + n), mode=0o600)
+    conf = under(src, '/etc/omvm/sep-identity.conf').read_text()
     key = re.search(r'^SEP_IDENTITY_PUBLIC_KEY=(\S+)$', conf, re.M)
     require(key, 'the source sep-identity.conf names no public key')
-    copy_tree(under(src, Path(key.group(1)).parent), Path(key.group(1)).parent)
+    key_dir = Path(key.group(1)).parent
+    copy_tree(under(src, key_dir), sys_path(key_dir))
     conf = re.sub(r'^SEP_IDENTITY_ALLOW_UID=.*$', f'SEP_IDENTITY_ALLOW_UID={uid}', conf, flags=re.M)
-    if not SEP_CONF.exists() or SEP_CONF.read_text() != conf:
-        write_private(SEP_CONF, conf.encode())
-    os.chmod(SEP_CONF.parent, 0o755)
-    # The source's own apple-sep build: the in-tree one lacks the attestation
-    # export the signer verifies its key with.
+    sep_conf = sys_path('/etc/omvm/sep-identity.conf')
+    if not sep_conf.exists() or sep_conf.read_text() != conf:
+        write_private(sep_conf, conf.encode())
+    os.chmod(sep_conf.parent, 0o755)
+    # Unified linux-aurora builds refkey_attest_acl directly into apple_sep.
     release = platform.release()
-    theirs = under(src, f'/usr/lib/modules/{release}/kernel/drivers/soc/apple/apple-sep.ko')
-    ours = run(['modinfo', '-n', 'apple_sep']).strip()
-    params = lambda path: run(['modinfo', '-F', 'parm', str(path)])
-    if theirs.is_file() and 'refkey_attest_acl' in params(theirs):
-        require(run(['modinfo', '-F', 'vermagic', str(theirs)]).split()[0] == release,
+    try:
+        ours_parms = run(['modinfo', '-F', 'parm', 'apple_sep'])
+    except subprocess.CalledProcessError:
+        ours_parms = ''
+    if 'refkey_attest_acl' not in ours_parms:
+        theirs = under(src, f'/usr/lib/modules/{release}/kernel/drivers/soc/apple/apple-sep.ko')
+        require(theirs.is_file() and 'refkey_attest_acl' in run(['modinfo', '-F', 'parm', str(theirs)]),
+                'neither this kernel nor the source install has the SEP attestation-export module')
+        require(modinfo_vermagic(theirs).split()[0] == release,
                 'the source apple-sep module is for another kernel')
+        ours = run(['modinfo', '-n', 'apple_sep']).strip()
         if not same(theirs, ours):
-            target = f'/usr/lib/modules/{release}/updates/apple-sep.ko'
-            if Path(target).exists() and not same(theirs, target):
+            target = sys_path(f'/usr/lib/modules/{release}/updates/apple-sep.ko')
+            if target.exists() and not same(theirs, target):
                 raise Failure(f'{target} already holds another apple-sep build')
             copy_file(theirs, target, mode=0o644)
             run(['depmod', release])
             reboot_reasons.append('load the imported apple-sep module')
-    else:
-        require('refkey_attest_acl' in params(ours),
-                'neither this kernel nor the source install has the SEP attestation-export module')
     options = []
     for path in sorted(glob.glob(str(under(src, '/etc/modprobe.d/*.conf')))):
         for line in Path(path).read_text().splitlines():
@@ -292,56 +396,95 @@ def import_sep(src, uid, os_uuid):
             '# (Data volume) UUID, which keys its xART session; the enclave must be able\n'
             '# to write its anti-replay record when it loads the keybag.\n'
             'options apple_sep ' + ' '.join(dict.fromkeys(options)) + '\n')
-    if not SEP_MODPROBE.exists() or SEP_MODPROBE.read_text() != text:
-        write_private(SEP_MODPROBE, text.encode(), mode=0o644)
+    sep_modprobe = sys_path('/etc/modprobe.d/omvm-apple-sep.conf')
+    if not sep_modprobe.exists() or sep_modprobe.read_text() != text:
+        write_private(sep_modprobe, text.encode(), mode=0o644)
         reboot_reasons.append('attach the SEP with the imported identity')
-    if not (LIBEXEC / 'omvm-sep-identity-provider.py').exists():
-        copy_file(OMVM_SHARE / 'sep-identity-provider.py', LIBEXEC / 'omvm-sep-identity-provider.py', mode=0o755)
-    unit = Path('/etc/systemd/system/omvm-sep-identity.service')
+    libexec = sys_path('/usr/local/libexec')
+    share = omvm_share()
+    if not (libexec / 'omvm-sep-identity-provider.py').exists():
+        copy_file(share / 'sep-identity-provider.py', libexec / 'omvm-sep-identity-provider.py', mode=0o755)
+    unit = sys_path('/etc/systemd/system/omvm-sep-identity.service')
     if not unit.exists():
-        copy_file(OMVM_SHARE / 'omvm-sep-identity.service', unit, mode=0o644)
+        copy_file(share / 'omvm-sep-identity.service', unit, mode=0o644)
     run(['systemctl', 'daemon-reload'])
     run(['systemctl', 'enable', 'omvm-sep-identity.service'])
 
 
 def import_helpers(src, uid):
     say('UID1 provider, FairPlay backend and Apple asset cache:')
-    cfg = json.loads(under(src, MANIFEST).read_text())
+    cfg = json.loads(under(src, '/etc/omvm/apple-helpers.json').read_text())
     p = cfg['provider']
-    dirs = {str(Path(p[k]['path']).parent) for k in ('module', 'diagnostic', 'seeds')}
-    dirs.add(str(Path(cfg['backend']['path']).parent))
-    for d in sorted(dirs):
-        copy_tree(under(src, d), d)
-    copy_tree(under(src, cfg['cache']['path']), cfg['cache']['path'])
-    os.chmod('/var/lib/omvm', 0o700)
-    # m1n1 must carry the board's AES node; the reviewed config pins it.
-    config = under(src, p['update_m1n1']['path'])
-    require(sha256(config) == p['update_m1n1']['sha256'], 'the source m1n1 config is not the pinned one')
-    for d in sorted(set(re.findall(r'/var/lib/omvm/[A-Za-z0-9._-]+', config.read_text()))):
-        copy_tree(under(src, d), d)
-    target = Path(p['update_m1n1']['path'])
-    if not same(config, target):
-        if target.exists():
-            shutil.copy2(target, f'{target}.pre-apple-services-{STAMP}')
-        copy_file(config, f'{target}.apple-services', mode=0o644)
-        os.replace(f'{target}.apple-services', target)
-    boot = Path(p['boot']['path'])
-    if not boot.is_file() or sha256(boot) != p['boot']['sha256']:
-        with tempfile.TemporaryDirectory() as tmp:
-            built = Path(tmp) / 'boot.bin'
-            run(['update-m1n1', str(built)])
-            require(sha256(built) == p['boot']['sha256'],
-                    'update-m1n1 did not reproduce the reviewed boot image; restore '
-                    f'{target}.pre-apple-services-{STAMP} and check the kernel/m1n1 packages')
-            if boot.exists():
-                shutil.copy2(boot, f'{boot}.pre-apple-services-{STAMP}')
-            shutil.copy2(built, f'{boot}.new')
-            os.sync()
-            os.replace(f'{boot}.new', boot)
-            os.sync()
-        reboot_reasons.append('boot m1n1 with the AES device tree')
+    release = platform.release()
+
+    ko = pkg_uid1_ko()
+    if ko.is_file():
+        vermagic = modinfo_vermagic(ko)
+        require(vermagic.startswith(f'{release} '),
+                f'packaged {ko} vermagic ({vermagic}) does not match running kernel {release}')
+        module_record = {'path': str(ko), 'sha256': sha256(ko)}
+        fallback_mod = None
+    else:
+        mod_path = p['module']['path']
+        old_mod = under(src, mod_path)
+        require(old_mod.is_file(), f'missing in the source install: {old_mod}')
+        vermagic = modinfo_vermagic(old_mod)
+        require(vermagic.startswith(f'{release} '),
+                f'the source UID1 module vermagic ({vermagic}) does not match running kernel {release}')
+        fallback_mod = (old_mod, mod_path)
+        module_record = None
+
+    for rec in (p['diagnostic'], p['seeds'], cfg['backend']):
+        copy_file(under(src, rec['path']), sys_path(rec['path']))
+    copy_tree(under(src, cfg['cache']['path']), sys_path(cfg['cache']['path']))
+    var_omvm = sys_path('/var/lib/omvm')
+    if var_omvm.is_dir():
+        os.chmod(var_omvm, 0o700)
+
+    if fallback_mod is not None:
+        old_mod, mod_path = fallback_mod
+        dst_mod = sys_path(mod_path)
+        copy_file(old_mod, dst_mod)
+        module_record = {'path': mod_path, 'sha256': sha256(dst_mod)}
+    p['module'] = module_record
+    p['kernel'] = release
+
+    if native_aes_dt_present():
+        clear_stale_update_m1n1()
+        p['boot'] = {'mode': 'native-dt'}
+        p.pop('update_m1n1', None)
+    else:
+        require('update_m1n1' in p and 'boot' in p,
+                'live device tree lacks native AES and source manifest has no legacy update_m1n1/boot config')
+        config = under(src, p['update_m1n1']['path'])
+        require(sha256(config) == p['update_m1n1']['sha256'], 'the source m1n1 config is not the pinned one')
+        for d in sorted(set(re.findall(r'/var/lib/omvm/[A-Za-z0-9._-]+', config.read_text()))):
+            copy_tree(under(src, d), sys_path(d))
+        target = update_m1n1_conf() if p['update_m1n1']['path'] == '/etc/default/update-m1n1' else sys_path(p['update_m1n1']['path'])
+        if not same(config, target):
+            if target.exists():
+                shutil.copy2(target, f'{target}.pre-apple-services-{STAMP}')
+            copy_file(config, f'{target}.apple-services', mode=0o644)
+            os.replace(f'{target}.apple-services', target)
+        boot = sys_path(p['boot']['path'])
+        if not boot.is_file() or sha256(boot) != p['boot']['sha256']:
+            with tempfile.TemporaryDirectory() as tmp:
+                built = Path(tmp) / 'boot.bin'
+                run(['update-m1n1', str(built)])
+                require(sha256(built) == p['boot']['sha256'],
+                        'update-m1n1 did not reproduce the reviewed boot image; restore '
+                        f'{target}.pre-apple-services-{STAMP} and check the kernel/m1n1 packages')
+                boot.parent.mkdir(parents=True, exist_ok=True)
+                if boot.exists():
+                    shutil.copy2(boot, f'{boot}.pre-apple-services-{STAMP}')
+                shutil.copy2(built, f'{boot}.new')
+                os.sync()
+                os.replace(f'{boot}.new', boot)
+                os.sync()
+            reboot_reasons.append('boot m1n1 with the AES device tree')
+
     template = dict(cfg, vms={}, allow_uid=uid, max_active_vms=1)
-    write_private(TEMPLATE, (json.dumps(template, indent=2) + '\n').encode())
+    write_private(sys_path('/etc/omvm/apple-helpers.template.json'), (json.dumps(template, indent=2) + '\n').encode())
 
 
 def find_qemu(src, homes):
@@ -363,17 +506,29 @@ def find_qemu(src, homes):
 
 def import_qemu(src, homes, qemu):
     say('Identity-enabled QEMU:')
+    pkg_qemu = apple_qemu_path()
+    pkg_bundle = sys_path('/usr/lib/qemu-vmapple/qemu-bundle')
+    if not qemu and pkg_qemu.is_file():
+        try:
+            help_text = run([str(pkg_qemu), '-device', 'help'])
+        except subprocess.CalledProcessError:
+            help_text = ''
+        if 'apple-fairplay-pci' in help_text:
+            bundle = pkg_qemu.parent / 'qemu-bundle'
+            if not bundle.exists() and pkg_bundle.is_dir():
+                shutil.copytree(pkg_bundle, bundle, symlinks=False)
+            return
     qemu = Path(qemu) if qemu else find_qemu(src, homes)
     require(qemu and qemu.is_file(), 'no identity-enabled QEMU in the source install; pass --qemu')
-    copy_file(qemu, QEMU_DIR / 'qemu-system-aarch64', mode=0o755)
-    bundle = QEMU_DIR / 'qemu-bundle'
+    copy_file(qemu, pkg_qemu, mode=0o755)
+    bundle = pkg_qemu.parent / 'qemu-bundle'
     if not bundle.exists():
-        shutil.copytree(PKG_QEMU_BUNDLE, bundle, symlinks=False)
-    missing = [l for l in run(['ldd', str(QEMU_DIR / 'qemu-system-aarch64')]).splitlines() if 'not found' in l]
+        shutil.copytree(pkg_bundle, bundle, symlinks=False)
+    missing = [l for l in run(['ldd', str(pkg_qemu)]).splitlines() if 'not found' in l]
     pkgs = sorted({pkg for lib, pkg in QEMU_LIBS.items() for l in missing if l.strip().startswith(lib)})
     if pkgs:
         run(['pacman', '-S', '--needed', '--noconfirm'] + pkgs)
-    help_text = run([str(QEMU_DIR / 'qemu-system-aarch64'), '-device', 'help'])
+    help_text = run([str(pkg_qemu), '-device', 'help'])
     require('apple-fairplay-pci' in help_text, 'the imported QEMU has no FairPlay device')
 
 
@@ -387,10 +542,10 @@ def import_identity(homes, user):
             files = {k: Path(path).parent / provider[k] for k in ('certificate_chain', 'public_key', 'trust_root')}
             if not all(f.is_file() for f in files.values()):
                 continue
-            dest = Path(user.pw_dir) / '.config/omvm/apple-services'
+            dest = sys_path(Path(user.pw_dir) / '.config/omvm/apple-services')
             for d in (dest.parent.parent, dest.parent, dest, dest / 'identity-issued'):
                 if not d.exists():
-                    d.mkdir()
+                    d.mkdir(parents=True)
                     os.chown(d, user.pw_uid, user.pw_gid)
             for d in (dest, dest / 'identity-issued'):
                 os.chmod(d, 0o700)
@@ -433,38 +588,44 @@ def cmd_import(a):
 
 def cmd_enable(a):
     require(re.fullmatch(r'[A-Za-z0-9_-]{1,32}', a.vm), 'invalid VM name')
-    require(TEMPLATE.is_file(), 'import the Apple services first: omarchy-macos-vm apple-services import')
+    template = sys_path('/etc/omvm/apple-helpers.template.json')
+    manifest = sys_path('/etc/omvm/apple-helpers.json')
+    identifiers = sys_path('/var/lib/omvm/apple-services/identifiers')
+    stage = sys_path('/var/lib/omvm/private-stage')
+    helpers = sys_path('/usr/local/libexec/omvm-apple-helpers')
+    require(template.is_file(), 'import the Apple services first: omarchy-macos-vm apple-services import')
     identifier = uuid.UUID(a.uuid).bytes
-    cfg = json.loads(TEMPLATE.read_text())
-    if MANIFEST.is_file():
-        cfg['vms'] = json.loads(MANIFEST.read_text()).get('vms', {})
-    path = IDENTIFIERS / f'{a.vm}.identifier'
-    IDENTIFIERS.mkdir(parents=True, exist_ok=True)
-    os.chmod(IDENTIFIERS, 0o700)
-    os.chmod(IDENTIFIERS.parent, 0o700)
+    cfg = json.loads(template.read_text())
+    if manifest.is_file():
+        cfg['vms'] = json.loads(manifest.read_text()).get('vms', {})
+    path = identifiers / f'{a.vm}.identifier'
+    identifiers.mkdir(parents=True, exist_ok=True)
+    os.chmod(identifiers, 0o700)
+    os.chmod(identifiers.parent, 0o700)
     if a.vm in cfg['vms']:
-        old = Path(cfg['vms'][a.vm]['identifier']['path'])
+        old = sys_path(cfg['vms'][a.vm]['identifier']['path'])
         require(old.read_bytes() == identifier, f'{a.vm} is enrolled with another identifier; left as it is')
         path = old
     elif not path.exists():
         write_private(path, identifier)
     require(path.read_bytes() == identifier, f'{path} holds another identifier')
-    cfg['vms'][a.vm] = {'identifier': {'path': str(path), 'sha256': hashlib.sha256(identifier).hexdigest()}}
-    STAGE.mkdir(parents=True, exist_ok=True)
-    os.chmod(STAGE, 0o700)
-    staged = STAGE / 'apple-helpers.json'
+    cfg['vms'][a.vm] = {'identifier': {'path': f'/var/lib/omvm/apple-services/identifiers/{a.vm}.identifier',
+                                       'sha256': hashlib.sha256(identifier).hexdigest()}}
+    stage.mkdir(parents=True, exist_ok=True)
+    os.chmod(stage, 0o700)
+    staged = stage / 'apple-helpers.json'
     write_private(staged, (json.dumps(cfg, indent=2) + '\n').encode())
-    installer = OMVM_SHARE / 'install-apple-helpers.py'
+    installer = omvm_share() / 'install-apple-helpers.py'
     require(installer.is_file(), f'missing Apple helpers installer: {installer}')
     run([sys.executable, str(installer), str(staged)])
-    require(MANIFEST.is_file(), f'Apple helpers manifest was not installed: {MANIFEST}')
-    installed_vms = json.loads(MANIFEST.read_text()).get('vms', {})
-    require(a.vm in installed_vms, f'{a.vm} was not registered in {MANIFEST}')
-    state_bin = Path(f'/var/lib/omvm/apple-helpers/vms/{a.vm}/state.bin')
+    require(manifest.is_file(), f'Apple helpers manifest was not installed: {manifest}')
+    installed_vms = json.loads(manifest.read_text()).get('vms', {})
+    require(a.vm in installed_vms, f'{a.vm} was not registered in {manifest}')
+    state_bin = sys_path(f'/var/lib/omvm/apple-helpers/vms/{a.vm}/state.bin')
     if not state_bin.exists():
-        require(HELPERS.is_file() and os.access(HELPERS, os.X_OK),
-                f'missing executable Apple helpers binary: {HELPERS}')
-        run([str(HELPERS), 'enroll', a.vm])
+        require(helpers.is_file() and os.access(helpers, os.X_OK),
+                f'missing executable Apple helpers binary: {helpers}')
+        run([str(helpers), 'enroll', a.vm])
         require(state_bin.is_file() and state_bin.stat().st_size > 0,
                 f'{a.vm}: enrollment did not create a valid FairPlay checkpoint ({state_bin})')
         say(f'{a.vm}: enrolled with its own identifier and an empty FairPlay checkpoint')
@@ -476,24 +637,35 @@ def cmd_enable(a):
 
 def cmd_status(_a):
     ok = lambda b: 'yes' if b else 'no'
-    has_template = TEMPLATE.is_file()
-    has_sep = all(Path('/var/lib/' + n).is_file() for n in SEP_STATE[:2])
-    sep_running = Path('/run/omvm-identity/sep.sock').exists()
-    has_qemu = (QEMU_DIR / 'qemu-system-aarch64').is_file()
-    has_uid1 = Path('/dev/omvm-uid1-provider').exists()
+    template = sys_path('/etc/omvm/apple-helpers.template.json')
+    manifest = sys_path('/etc/omvm/apple-helpers.json')
+    has_template = template.is_file()
+    has_sep = all(sys_path('/var/lib/' + n).is_file() for n in SEP_STATE[:2])
+    sep_running = sys_path('/run/omvm-identity/sep.sock').exists()
+    has_qemu = apple_qemu_path().is_file()
+    has_uid1 = sys_path('/dev/omvm-uid1-provider').exists()
     boot_ok = False
     say(f'imported prerequisites: {ok(has_template)}')
     say(f'SEP identity:           {ok(has_sep)}')
     say(f'SEP signer running:     {ok(sep_running)}')
     say(f'identity QEMU:          {ok(has_qemu)}')
     if has_template:
-        boot = json.loads(TEMPLATE.read_text())['provider']['boot']
-        boot_ok = Path(boot['path']).is_file() and sha256(boot['path']) == boot['sha256']
-        say(f'AES boot image staged:  {ok(boot_ok)}')
+        provider = json.loads(template.read_text()).get('provider', {})
+        boot = provider.get('boot')
+        if boot is None or boot == {'mode': 'native-dt'}:
+            boot_ok = native_aes_dt_present()
+            say(f'AES boot image / DT:    {ok(boot_ok)}' + (' (native DT)' if boot_ok else ' (native DT missing)'))
+        elif isinstance(boot, dict) and 'path' in boot and 'sha256' in boot:
+            boot_path = sys_path(boot['path'])
+            boot_ok = boot_path.is_file() and sha256(boot_path) == boot['sha256']
+            say(f'AES boot image staged:  {ok(boot_ok)}')
+        else:
+            boot_ok = False
+            say('AES boot image staged:  no')
     say(f'UID1 provider READY:    {ok(has_uid1)}')
     enrolled = []
-    if MANIFEST.is_file():
-        enrolled = sorted(json.loads(MANIFEST.read_text()).get('vms', {}))
+    if manifest.is_file():
+        enrolled = sorted(json.loads(manifest.read_text()).get('vms', {}))
         say('enrolled VMs:           ' + ' '.join(enrolled))
     ready = has_template and has_sep and sep_running and has_qemu and boot_ok and has_uid1 and bool(enrolled)
     say(f'apple-services ready:   {ok(ready)}')

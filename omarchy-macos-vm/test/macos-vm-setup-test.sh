@@ -87,8 +87,8 @@ run_setup
 (( status == 0 )) || fail "a marker with packages on the ESP succeeds" "$(cat "$test_tmp/out")"
 grep -q '^pacman -U --needed --noconfirm .*qemu-vmapple-1.0-1-aarch64.pkg.tar.zst.*mesa-honeykrisp-vmapple-1.0-1-aarch64.pkg.tar.zst.*omvm-1.0-1-aarch64.pkg.tar.zst' "$calls" ||
   fail "the 3 VM stack ESP packages are installed" "$(cat "$calls")"
-grep -Fxq 'pacman -S --needed --noconfirm virt-manager python-gobject gtk4 libadwaita' "$calls" ||
-  fail "the ESP path installs virt-manager and GTK4/libadwaita GUI packages" "$(cat "$calls")"
+grep -Fxq 'pacman -S --needed --noconfirm virt-manager python-gobject gtk4 libadwaita usbutils' "$calls" ||
+  fail "the ESP path installs virt-manager, GTK4/libadwaita GUI, and usbutils packages" "$(cat "$calls")"
 ! grep -qE 'linux-aurora|boot-default|headers|debug' "$calls" ||
   fail "linux-aurora-vmapple, boot-default, headers, and debug archives are not installed or invoked" "$(cat "$calls")"
 sync_line=$(grep -n '^pacman -Sy' "$calls" | cut -d: -f1 | head -1)
@@ -163,8 +163,8 @@ grep -Fqx 'Include = /etc/pacman.d/omarchy-macos-vm.conf' "$root/etc/pacman.conf
 grep -q '^pacman -S --needed --noconfirm qemu-vmapple mesa-honeykrisp-vmapple omvm$' "$calls" &&
   ! grep -q 'linux-aurora-vmapple' "$calls" ||
   fail "the 3 VM packages come from the repository without linux-aurora-vmapple" "$(cat "$calls")"
-grep -Fxq 'pacman -S --needed --noconfirm virt-manager python-gobject gtk4 libadwaita' "$calls" ||
-  fail "the remote repo path installs virt-manager and GTK4/libadwaita GUI packages" "$(cat "$calls")"
+grep -Fxq 'pacman -S --needed --noconfirm virt-manager python-gobject gtk4 libadwaita usbutils' "$calls" ||
+  fail "the remote repo path installs virt-manager, GTK4/libadwaita GUI, and usbutils packages" "$(cat "$calls")"
 pass "a marker's https repo becomes the omarchy-macos-vm pacman repository"
 
 new_root optional-missing
@@ -181,7 +181,8 @@ run_setup
 (( status == 0 )) && [[ -e $root/var/lib/omarchy/macos-vm/done ]] &&
   grep -Fxq 'python-gobject' "$test_tmp/installed" &&
   grep -Fxq 'gtk4' "$test_tmp/installed" &&
-  grep -Fxq 'libadwaita' "$test_tmp/installed" ||
+  grep -Fxq 'libadwaita' "$test_tmp/installed" &&
+  grep -Fxq 'usbutils' "$test_tmp/installed" ||
   fail "unavailable optional package must not fail the stack and remaining GUI packages still install" "$(cat "$test_tmp/out"; cat "$test_tmp/installed")"
 stub pacman 'echo "pacman $*" >>"$TEST_CALLS"
 case $1 in
@@ -193,7 +194,7 @@ case $1 in
         for p in "${@:4}"; do echo "$p" >>"$TEST_INSTALLED"; done
       fi ;;
 esac'
-pass "unavailable optional package does not fail the VM stack and still installs python-gobject, gtk4, libadwaita"
+pass "unavailable optional package does not fail the VM stack and still installs python-gobject, gtk4, libadwaita, usbutils"
 
 # The installer already put the restored VM on VMXFER: next steps require no restart.
 new_root installer-vm

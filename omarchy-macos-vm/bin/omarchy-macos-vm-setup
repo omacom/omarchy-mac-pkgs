@@ -28,7 +28,7 @@ done_stamp=$state_dir/done
 next_steps=$state_dir/next-steps.txt
 esp=${OMARCHY_ESP:-/boot/efi}
 packages=(qemu-vmapple mesa-honeykrisp-vmapple omvm)
-optional_packages=(virt-manager python-gobject gtk4 libadwaita)
+optional_packages=(virt-manager python-gobject gtk4 libadwaita usbutils)
 users_helper=${OMARCHY_MACOS_VM_USERS:-/usr/lib/omarchy-macos-vm/omarchy-macos-vm-users}
 credentials_helper=${OMARCHY_MACOS_VM_CREDENTIALS:-/usr/lib/omarchy-macos-vm/omarchy-macos-vm-credentials}
 # How long one run waits for internet before it exits 75 and the unit restarts.

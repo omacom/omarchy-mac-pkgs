@@ -4,7 +4,10 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 destination=${1:?Usage: ./install DESTDIR}
 [[ $destination == /* && $destination != "/" ]] || { echo "Use an absolute staging directory" >&2; exit 1; }
-for file in bin/*; do install -Dm755 "$file" "$destination/usr/lib/omarchy-macos-vm/${file##*/}"; done
+for file in bin/*; do
+  [[ -f $file ]] || continue
+  install -Dm755 "$file" "$destination/usr/lib/omarchy-macos-vm/${file##*/}"
+done
 while IFS= read -r -d '' file; do
   if [[ $file == */dispatcher.d/* ]]; then
     install -Dm755 "$file" "$destination/${file#files/}"
