@@ -72,8 +72,22 @@ grub_path_exists() {
   fi
 }
 
-# Parse linux/linuxefi/initrd/initrdefi paths from a grub.cfg and verify each
-# referenced image exists. Requires at least one linux and one initrd entry.
+# grub-mkconfig puts this installation's entries inside 10_linux; os-prober
+# and custom sections can reference kernels on other partitions. When section
+# markers are present, scope local path and drift checks to 10_linux.
+grub_cfg_local_entries() {
+  awk '
+    /^### BEGIN \/etc\/grub\.d\/10_linux ###$/ { sections = 1; inside = 1; next }
+    /^### END \/etc\/grub\.d\/10_linux ###$/ { inside = 0; next }
+    /^### BEGIN / { sections = 1; inside = 0; next }
+    { line[++n] = $0; linux[n] = inside }
+    END { for (i = 1; i <= n; i++) if (!sections || linux[i]) print line[i] }
+  ' "$1"
+}
+
+# Parse linux/linuxefi/initrd/initrdefi paths from this installation's grub.cfg
+# entries and verify each referenced image exists. Requires at least one linux
+# and one initrd entry.
 grub_cfg_paths_valid() {
   local cfg=$1 line token
   local -a tokens=()
@@ -105,7 +119,7 @@ grub_cfg_paths_valid() {
         done
         ;;
     esac
-  done <"$cfg"
+  done < <(grub_cfg_local_entries "$cfg")
 
   if (( linux_count == 0 )); then
     echo "no linux entries found in generated grub.cfg" >&2
@@ -118,14 +132,15 @@ grub_cfg_paths_valid() {
 }
 
 grub_cfg_is_drifted() {
-  local cfg=$1 image name
+  local cfg=$1 image name local_entries
   if ! grub_cfg_paths_valid "$cfg" 2>/dev/null; then
     return 0
   fi
+  local_entries=$(grub_cfg_local_entries "$cfg")
   for image in "$grub_root"/boot/vmlinuz-linux-aurora "$grub_root"/boot/vmlinuz-linux-asahi; do
     [[ -f $image ]] || continue
     name=${image##*/}
-    if ! grep -Eq "(^|[[:space:]/])$name([[:space:]]|$)" "$cfg"; then
+    if ! grep -Eq "(^|[[:space:]/])$name([[:space:]]|$)" <<<"$local_entries"; then
       return 0
     fi
   done
