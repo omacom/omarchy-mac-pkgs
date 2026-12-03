@@ -16,6 +16,41 @@ grep -Fq 'cp -a' "$late_sh" || fail 'late helper preserves hardlinks with cp -a'
 grep -Fq 'mount --bind' "$late_sh" || fail 'late helper reuses staged tmpfs with mount --bind'
 grep -Fq 'umount "$extract"' "$late_sh" || fail 'late helper unmounts staged tmpfs to avoid leaking it in /run'
 
+# Case 1b: a driver still holds /vendorfw (umount reports busy) -> detach it lazily, keep going.
+busy_calls=$work/busy-calls
+busy_stub=$work/busy-bin
+mkdir -p "$busy_stub" "$work/busy-extract/apple" "$work/busy-dst" "$work/busy-vendorfw"
+touch "$work/staged"
+printf 'blob\n' >"$work/busy-extract/apple/fw.bin"
+printf 'omarchy-vendorfw-extract %s tmpfs rw 0 0\nomarchy-vendorfw-extract %s tmpfs rw 0 0\n' \
+  "$work/busy-extract" "$work/busy-vendorfw" >"$work/busy-mounts"
+cat >"$busy_stub/mount" <<SH
+#!/bin/sh
+printf 'mount %s\n' "\$*" >>"$busy_calls"
+exit 0
+SH
+cat >"$busy_stub/umount" <<SH
+#!/bin/sh
+printf 'umount %s\n' "\$*" >>"$busy_calls"
+[ "\$1" = -l ] && exit 0
+[ "\$1" = "$work/busy-vendorfw" ] && { echo "umount: \$1: target is busy." >&2; exit 32; }
+exit 0
+SH
+chmod +x "$busy_stub"/{mount,umount}
+: >"$busy_calls"
+PATH="$busy_stub:$PATH" \
+  OMARCHY_VENDORFW_EXTRACT="$work/busy-extract" \
+  OMARCHY_VENDORFW_STAGED="$work/staged" \
+  OMARCHY_VENDORFW_SYSROOT_DEST="$work/busy-dst" \
+  OMARCHY_VENDORFW_PROC_MOUNTS="$work/busy-mounts" \
+  OMARCHY_VENDORFW_DIR="$work/busy-vendorfw" \
+  sh "$late_sh" || fail 'late helper survives a busy /vendorfw' "$(cat "$busy_calls")"
+grep -Fxq "umount -l $work/busy-vendorfw" "$busy_calls" ||
+  fail 'late helper detaches a busy /vendorfw lazily' "$(cat "$busy_calls")"
+grep -Fxq "umount $work/busy-extract" "$busy_calls" ||
+  fail 'late helper still unmounts the staged extract after a busy /vendorfw' "$(cat "$busy_calls")"
+
+
 # Case 1: staged + both extract and /vendorfw bind-mounted -> bind-mount into sysroot and unmount both.
 calls=$work/calls
 stub=$work/bin
