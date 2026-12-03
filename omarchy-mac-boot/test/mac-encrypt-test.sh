@@ -242,7 +242,7 @@ printf '%s\n' "$*" >>"$OPEN_TMP/cryptsetup.log"
 STUB
 printf '#!/bin/bash\n' >"$open_tmp/bin/udevadm"
 chmod +x "$open_tmp/bin/cryptsetup" "$open_tmp/bin/udevadm"
-OPEN_TMP=$open_tmp PATH="$open_tmp/bin:$PATH" bash -c '
+OPEN_TMP=$open_tmp OMARCHY_MAC_ENCRYPT_MAPPER_ROOT="$open_tmp/mapper-root" PATH="$open_tmp/bin:$PATH" bash -c '
   set -euo pipefail
   source "$1"
   ROOT_DEV=/dev/fake-root

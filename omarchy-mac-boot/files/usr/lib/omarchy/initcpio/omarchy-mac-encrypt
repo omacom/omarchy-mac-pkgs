@@ -642,8 +642,8 @@ omarchy_mac_encrypt_reencrypt() {
 }
 
 omarchy_mac_encrypt_open() {
-    local backing
-    if [[ -e /dev/mapper/root ]]; then
+    local backing mapper_root=${OMARCHY_MAC_ENCRYPT_MAPPER_ROOT:-/dev/mapper/root}
+    if [[ -e $mapper_root ]]; then
         backing=$(cryptsetup status root 2>/dev/null | awk '/^ *device:/ { print $2; exit }' || true)
         if [[ -n $backing && $(readlink -f "$backing") == $(readlink -f "$ROOT_DEV") ]]; then
             omarchy_mac_encrypt_say "reusing existing /dev/mapper/root"
