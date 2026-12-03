@@ -11,6 +11,7 @@ Operation = Upgrade
 Operation = Remove
 Target = mesa
 Target = vulkan-asahi
+Target = vulkan-asahi-aurora
 Target = mesa-aurora
 Target = vulkan-aurora
 

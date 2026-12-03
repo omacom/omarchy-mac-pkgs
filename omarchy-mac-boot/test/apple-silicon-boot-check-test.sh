@@ -1516,6 +1516,8 @@ bash "$ROOT/install" "$test_tmp/mesa-stage"
 [[ -x $test_tmp/mesa-stage/usr/share/libalpm/scripts/omarchy-mac-boot-mesa-check &&
    -f $test_tmp/mesa-stage/usr/share/libalpm/hooks/94-omarchy-mac-boot-mesa-check.hook ]] ||
   fail "install stages the 94 Mesa check hook and script"
+grep -Fxq 'Target = vulkan-asahi-aurora' "$test_tmp/mesa-stage/usr/share/libalpm/hooks/94-omarchy-mac-boot-mesa-check.hook" ||
+  fail "94 Mesa check hook watches vulkan-asahi-aurora"
 
 mesa_hook_script=$ROOT/files/usr/share/libalpm/scripts/omarchy-mac-boot-mesa-check
 mesa_root=$test_tmp/mesa-hook-root
