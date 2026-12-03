@@ -233,6 +233,29 @@ with_splash 'omarchy_mac_encrypt_progress_creep 42 52; wait "$PROGRESS_CREEP"; o
 rm -rf "$progress_tmp"
 echo 'ok - cryptsetup JSON progress drives the splash bar and its line; nothing is sent without a splash'
 
+# ── persistent LUKS2 discards on open ──────────────────────────────────────
+open_tmp=$(mktemp -d)
+mkdir -p "$open_tmp/bin"
+cat >"$open_tmp/bin/cryptsetup" <<'STUB'
+#!/bin/bash
+printf '%s\n' "$*" >>"$OPEN_TMP/cryptsetup.log"
+STUB
+printf '#!/bin/bash\n' >"$open_tmp/bin/udevadm"
+chmod +x "$open_tmp/bin/cryptsetup" "$open_tmp/bin/udevadm"
+OPEN_TMP=$open_tmp PATH="$open_tmp/bin:$PATH" bash -c '
+  set -euo pipefail
+  source "$1"
+  ROOT_DEV=/dev/fake-root
+  BOOT_KEY="$OPEN_TMP/key"
+  KEY_BYTES=64
+  omarchy_mac_encrypt_open
+' bash "$SCRIPT" || fail "omarchy_mac_encrypt_open failed with stubbed cryptsetup"
+open_line=$(cat "$open_tmp/cryptsetup.log")
+[[ $open_line == *"open "* && $open_line == *" --allow-discards "* && $open_line == *" --persistent "* ]] ||
+  fail "omarchy_mac_encrypt_open must open LUKS2 with --allow-discards --persistent: $open_line"
+rm -rf "$open_tmp"
+echo 'ok - omarchy_mac_encrypt_open enables and persists LUKS2 allow-discards'
+
 if [[ ${OMARCHY_DISPOSABLE_BOOT_TESTS:-0} != "1" && ${OMARCHY_MAC_ENCRYPT_TEST_INNER:-0} != "1" ]]; then
   echo 'ok - source checks passed; disposable initramfs/block tests not run (OMARCHY_DISPOSABLE_BOOT_TESTS=1 opts in)'
   exit 0
@@ -966,6 +989,10 @@ grep -Fq -- "--device-size $((fs_before - REDUCE_BYTES))" "$tmp/cryptsetup.log" 
 fs_after=$(findmnt -bno SIZE "$tmp/mnt-mapped")
 (( fs_after <= fs_before - REDUCE_BYTES + 1048576 )) || fail "btrfs was shrunk by 32 MiB and not grown back"
 cryptsetup status root >/dev/null || fail "the LUKS mapping is active"
+cryptsetup status root | grep -Eq '^[[:space:]]*flags:.*discards' ||
+  fail "the opened LUKS mapping enables discards"
+cryptsetup luksDump "$ROOT_PART" | grep -Eq '^Flags:.*allow-discards' ||
+  fail "the LUKS2 header persists allow-discards"
 map_bytes=$(cryptsetup status root | awk '/^ *size:/ { print $2 * 512; exit }')
 (( map_bytes > fs_after )) || fail "cryptsetup resize grew LUKS past the shrunk btrfs (partition → LUKS → btrfs growfs)"
 umount "$tmp/mnt-mapped"

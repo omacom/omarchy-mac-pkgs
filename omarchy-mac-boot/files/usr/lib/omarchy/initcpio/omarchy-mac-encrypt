@@ -652,7 +652,8 @@ omarchy_mac_encrypt_open() {
         omarchy_mac_encrypt_fail "/dev/mapper/root already exists; refusing to replace it"
     fi
     udevadm settle 2>/dev/null || true
-    cryptsetup open --batch-mode --key-file "$BOOT_KEY" --keyfile-size "$KEY_BYTES" \
+    # Persist allow-discards in the LUKS2 header so sd-encrypt passes TRIM through.
+    cryptsetup open --batch-mode --allow-discards --persistent --key-file "$BOOT_KEY" --keyfile-size "$KEY_BYTES" \
         "$ROOT_DEV" root || { omarchy_mac_encrypt_say "could not open LUKS root with the throwaway key"; return 1; }
     udevadm settle 2>/dev/null || true
 }
