@@ -56,6 +56,12 @@ fi
 # Delegate to mpv-default-sync so setup and the pacman hook share one list.
 "$root/usr/lib/omarchy-mac/mpv-default-sync" "${root:-/}"
 
+# Sync kernel-dependent modprobe defaults for appledrm and apple_sep.
+"$root/usr/lib/omarchy-mac/notch-modprobe-sync" "${root:-/}"
+if [[ -e $root/etc/omarchy-mac/touchid-on ]]; then
+  "$root/usr/lib/omarchy-mac/touchid-options" --sync "${root:-/}"
+fi
+
 unit=omarchy-wifi-resume-fix.service
 marker="$root/var/lib/omarchy-mac/wifi-configured"
 if "$root/usr/lib/omarchy-mac/wifi-supported" && [[ ! -f $marker ]]; then
