@@ -996,6 +996,166 @@ TEST_EXISTING_MOUNT="$existing" run_check --boot-chain
 expect_fail "an m1n1 left to its owner beside another loader on the system ESP" "/boot/efi/EFI/BOOT/BOOTAA64.EFI is not the one on the system ESP"
 pass "a Limine Mac boots the Limine, menu and UKI on the system ESP"
 
+# On an M4 or later with stock update-m1n1, a regular m1n1/boot-ctxr.bin on the
+# system ESP is checked beside m1n1/boot.bin against the same built image.
+system linux-aurora
+ctxr_match="Apple Silicon boot check: running linux-aurora $kver; installed boot files match"
+ctxr_mismatch="is not m1n1, linux-aurora $kver's device trees, U-Boot and /etc/m1n1.conf as installed"
+cp "$esp/m1n1/boot.bin" "$esp/m1n1/boot-ctxr.bin"
+for mode in --boot-chain ""; do
+  run_check ${mode:+"$mode"}
+  expect_pass "matching boot.bin and boot-ctxr.bin (${mode:-full})"
+  [[ $(<"$test_tmp/out") == "$ctxr_match" ]] ||
+    fail "matching boot-ctxr.bin prints the standard match summary (${mode:-full})" "$(<"$test_tmp/out")"
+done
+# Device trees in another order pass via dtb_order; a missing device tree fails.
+write_boot_bin "${dtbs[1]}" "${dtbs[2]}" "${dtbs[0]}"
+mv "$esp/m1n1/boot.bin" "$esp/m1n1/boot-ctxr.bin"
+write_boot_bin "${dtbs[2]}" "${dtbs[0]}" "${dtbs[1]}"
+run_check --boot-chain
+expect_pass "boot.bin and boot-ctxr.bin holding the expected device trees in different orders"
+write_boot_bin "${dtbs[@]:0:2}"
+mv "$esp/m1n1/boot.bin" "$esp/m1n1/boot-ctxr.bin"
+write_boot_bin "${dtbs[@]}"
+for mode in --boot-chain ""; do
+  run_check ${mode:+"$mode"}
+  expect_fail "a stale boot-ctxr.bin missing a device tree (${mode:-full})" \
+    "m1n1/boot-ctxr.bin on the system ESP (/boot/efi) $ctxr_mismatch; run sudo /usr/share/libalpm/scripts/omarchy-mac-boot-ctxr, then omarchy update"
+done
+# Stand-downs leave the stale boot-ctxr.bin above alone and name it in their note.
+OMARCHY_BOOT_CHECK_ROLLBACK_ESP=1 run_check --boot-chain
+expect_pass "OMARCHY_BOOT_CHECK_ROLLBACK_ESP=1 with a stale boot-ctxr.bin"
+grep -Fxq "Apple Silicon boot check: m1n1/boot.bin, m1n1/boot-ctxr.bin and Limine on the system ESP are the ones that booted this snapshot" "$test_tmp/out" ||
+  fail "rollback-ESP mode names boot-ctxr.bin when present" "$(<"$test_tmp/out")"
+printf 'M1N1_UPDATE_DISABLED=1\n' >"$root/etc/default/update-m1n1"
+run_check --boot-chain
+expect_pass "M1N1_UPDATE_DISABLED with a stale boot-ctxr.bin"
+grep -Fxq "Apple Silicon boot check: M1N1_UPDATE_DISABLED is set in /etc/default/update-m1n1, so m1n1/boot.bin and m1n1/boot-ctxr.bin are their owner's and are not checked" "$test_tmp/out" ||
+  fail "M1N1_UPDATE_DISABLED names both images when boot-ctxr.bin is present" "$(<"$test_tmp/out")"
+rm "$esp/m1n1/boot-ctxr.bin"
+run_check --boot-chain
+expect_pass "M1N1_UPDATE_DISABLED without boot-ctxr.bin"
+grep -Fxq "Apple Silicon boot check: M1N1_UPDATE_DISABLED is set in /etc/default/update-m1n1, so m1n1/boot.bin is its owner's and is not checked" "$test_tmp/out" ||
+  fail "M1N1_UPDATE_DISABLED without boot-ctxr.bin keeps today's note" "$(<"$test_tmp/out")"
+rm "$root/etc/default/update-m1n1"
+# Inverses: no boot-ctxr.bin or a symlinked boot-ctxr.bin keeps today's behaviour.
+run_check --boot-chain
+expect_pass "no boot-ctxr.bin (pre-M4) with matching boot.bin"
+[[ $(<"$test_tmp/out") == "$ctxr_match" ]] ||
+  fail "without boot-ctxr.bin stdout stays identical" "$(<"$test_tmp/out")"
+OMARCHY_BOOT_CHECK_ROLLBACK_ESP=1 run_check --boot-chain
+expect_pass "rollback-ESP mode without boot-ctxr.bin"
+grep -Fxq "Apple Silicon boot check: m1n1/boot.bin and Limine on the system ESP are the ones that booted this snapshot" "$test_tmp/out" ||
+  fail "rollback-ESP mode without boot-ctxr.bin keeps today's note" "$(<"$test_tmp/out")"
+printf 'stale target\n' >"$test_tmp/stale-ctxr.bin"
+ln -s "$test_tmp/stale-ctxr.bin" "$esp/m1n1/boot-ctxr.bin"
+run_check --boot-chain
+expect_pass "a symlinked boot-ctxr.bin is left alone"
+[[ $(<"$test_tmp/out") == "$ctxr_match" ]] ||
+  fail "a symlinked boot-ctxr.bin keeps today's stdout" "$(<"$test_tmp/out")"
+# System ESP named by the device tree and mounted elsewhere: read that ESP, not /boot/efi.
+rm "$esp/m1n1/boot-ctxr.bin"
+cp "$esp/m1n1/boot.bin" "$esp/m1n1/boot-ctxr.bin"
+mkdir -p "$root/proc/device-tree/chosen" "$existing"
+printf '%s\0' "$partuuid" >"$root/proc/device-tree/chosen/asahi,efi-system-partition"
+cp -a "$esp/." "$existing/"
+printf 'stale on system esp\n' >"$existing/m1n1/boot-ctxr.bin"
+TEST_EXISTING_MOUNT="$existing" run_check --boot-chain
+expect_fail "stale boot-ctxr.bin on the system ESP beside a matching one in /boot/efi" \
+  "m1n1/boot-ctxr.bin on the system ESP (PARTUUID=$partuuid) $ctxr_mismatch; run sudo /usr/share/libalpm/scripts/omarchy-mac-boot-ctxr, then omarchy update"
+# Stale boot.bin beside boot-ctxr.bin advises both commands; without it, today's message.
+rm -rf "$root/proc/device-tree"
+write_boot_bin "${dtbs[@]:0:2}"
+run_check --boot-chain
+expect_fail "stale boot.bin beside boot-ctxr.bin" \
+  "m1n1/boot.bin on the system ESP (/boot/efi) $ctxr_mismatch; run sudo update-m1n1 and sudo /usr/share/libalpm/scripts/omarchy-mac-boot-ctxr, then omarchy update"
+rm "$esp/m1n1/boot-ctxr.bin"
+run_check --boot-chain
+expect_fail "stale boot.bin without boot-ctxr.bin" \
+  "m1n1/boot.bin on the system ESP (/boot/efi) $ctxr_mismatch; run sudo update-m1n1, then omarchy update"
+# A build_image failure during the reordered fallback aborts via set -e rather
+# than reporting a stale image.
+write_boot_bin "${dtbs[1]}" "${dtbs[2]}" "${dtbs[0]}"
+mv "$esp/m1n1/boot.bin" "$esp/m1n1/boot-ctxr.bin"
+write_boot_bin "${dtbs[@]}"
+cat >"$stub_bin/gzip" <<SH
+#!/bin/bash
+[[ ! -f "$test_tmp/gzip-once" ]] || exit 2
+: >"$test_tmp/gzip-once"
+exec "$(command -v gzip)" "\$@"
+SH
+chmod +x "$stub_bin/gzip"
+run_check --boot-chain
+rm -f "$stub_bin/gzip" "$test_tmp/gzip-once"
+(( status == 2 )) || fail "a failed reordered rebuild stops the check" "status $status: $(<"$test_tmp/err")"
+! grep -Fq 'is not m1n1' "$test_tmp/err" ||
+  fail "a failed reordered rebuild does not report a stale image" "$(<"$test_tmp/err")"
+mounts_were_read_only "a failed reordered rebuild"
+pass "stock update-m1n1 checks a regular m1n1/boot-ctxr.bin on the system ESP beside m1n1/boot.bin"
+
+# Aura's 16 MiB slot for m1n1/boot-ctxr.bin: fail on size before comparing
+# either image so neither mismatch path advises omarchy-mac-boot-ctxr in a loop.
+size_m1n1_for_image() {
+  local target_size=$1 tail_size
+  : >"$root/usr/lib/asahi-boot/m1n1.bin"
+  write_boot_bin "${dtbs[@]}"
+  tail_size=$(stat -c %s "$esp/m1n1/boot.bin")
+  truncate -s $(( target_size - tail_size )) "$root/usr/lib/asahi-boot/m1n1.bin"
+  write_boot_bin "${dtbs[@]}"
+  (( $(stat -c %s "$esp/m1n1/boot.bin") == target_size )) ||
+    fail "rebuilt fixture image is $target_size bytes" "$(stat -c %s "$esp/m1n1/boot.bin")"
+}
+system linux-aurora
+ctxr_slot=$((16 << 20))
+ctxr_over=$(( ctxr_slot + 1 ))
+ctxr_slot_fail="the rebuilt m1n1 image is $ctxr_over bytes, larger than aura's 16 MiB slot for m1n1/boot-ctxr.bin"
+expect_slot_fail() {
+  expect_fail "$1" "$ctxr_slot_fail"
+  ! grep -Fq 'omarchy-mac-boot-ctxr' "$test_tmp/err" ||
+    fail "$1 does not advise omarchy-mac-boot-ctxr" "$(<"$test_tmp/err")"
+}
+size_m1n1_for_image "$ctxr_over"
+printf 'stale ctxr\n' >"$esp/m1n1/boot-ctxr.bin"
+for mode in --boot-chain ""; do
+  run_check ${mode:+"$mode"}
+  expect_slot_fail "rebuilt image over 16 MiB with matching boot.bin and stale boot-ctxr.bin (${mode:-full})"
+done
+cp "$esp/m1n1/boot.bin" "$esp/m1n1/boot-ctxr.bin"
+run_check --boot-chain
+expect_slot_fail "rebuilt image over 16 MiB with matching boot.bin and boot-ctxr.bin"
+printf 'stale boot\n' >"$esp/m1n1/boot.bin"
+printf 'stale ctxr\n' >"$esp/m1n1/boot-ctxr.bin"
+run_check --boot-chain
+expect_slot_fail "rebuilt image over 16 MiB with stale boot.bin and stale boot-ctxr.bin"
+OMARCHY_BOOT_CHECK_ROLLBACK_ESP=1 run_check --boot-chain
+expect_pass "OMARCHY_BOOT_CHECK_ROLLBACK_ESP=1 stands down over 16 MiB when boot-ctxr.bin is present"
+grep -Fxq "Apple Silicon boot check: m1n1/boot.bin, m1n1/boot-ctxr.bin and Limine on the system ESP are the ones that booted this snapshot" "$test_tmp/out" ||
+  fail "rollback-ESP stand-down over 16 MiB keeps its note" "$(<"$test_tmp/out")"
+printf 'M1N1_UPDATE_DISABLED=1\n' >"$root/etc/default/update-m1n1"
+run_check --boot-chain
+expect_pass "M1N1_UPDATE_DISABLED stands down over 16 MiB when boot-ctxr.bin is present"
+grep -Fxq "Apple Silicon boot check: M1N1_UPDATE_DISABLED is set in /etc/default/update-m1n1, so m1n1/boot.bin and m1n1/boot-ctxr.bin are their owner's and are not checked" "$test_tmp/out" ||
+  fail "M1N1_UPDATE_DISABLED stand-down over 16 MiB keeps its note" "$(<"$test_tmp/out")"
+rm "$root/etc/default/update-m1n1"
+write_boot_bin "${dtbs[@]}"
+rm "$esp/m1n1/boot-ctxr.bin"
+run_check --boot-chain
+expect_pass "rebuilt image over 16 MiB without boot-ctxr.bin"
+printf 'stale target\n' >"$test_tmp/stale-ctxr.bin"
+ln -s "$test_tmp/stale-ctxr.bin" "$esp/m1n1/boot-ctxr.bin"
+run_check --boot-chain
+expect_pass "rebuilt image over 16 MiB with a symlinked boot-ctxr.bin"
+rm "$esp/m1n1/boot-ctxr.bin"
+size_m1n1_for_image "$ctxr_slot"
+cp "$esp/m1n1/boot.bin" "$esp/m1n1/boot-ctxr.bin"
+run_check --boot-chain
+expect_pass "rebuilt image of exactly 16 MiB with matching boot.bin and boot-ctxr.bin"
+printf 'stale ctxr\n' >"$esp/m1n1/boot-ctxr.bin"
+run_check --boot-chain
+expect_fail "rebuilt image of exactly 16 MiB with stale boot-ctxr.bin" \
+  "m1n1/boot-ctxr.bin on the system ESP (/boot/efi) $ctxr_mismatch; run sudo /usr/share/libalpm/scripts/omarchy-mac-boot-ctxr, then omarchy update"
+pass "stock update-m1n1 enforces aura's 16 MiB slot for m1n1/boot-ctxr.bin before stale advice, without affecting pre-M4 Macs or stand-downs"
+
 # Aurora's update-m1n1 (asahi-scripts 20261023-9, test/fixtures/aurora) builds
 # Stage 2 with bootchain.py. On an M4 with aura's monitor-free marker that is
 # m1n1/boot-ctxr.bin with only this board's device tree, tried once (aura-try).
@@ -1311,6 +1471,95 @@ mv "$root/var/lib/aurora-stage2/attempts/${sha%% *}" "$root/var/lib/aurora-stage
 run_check --boot-chain
 expect_fail "an orphaned trial with a kernel-named attempt record" "update-m1n1 has already tried this image (/var/lib/aurora-stage2/attempts/$kver)"
 pass "a configured DTBS reaches bootchain.py, kernel-named attempt records count, and an image update-m1n1 already tried is not advised a rebuild"
+
+# linux-aurora 7.3+ requires mesa-aurora and vulkan-aurora when Mesa/Vulkan is installed (#234).
+setup_kver_system() {
+  local target_kver=$1
+  system linux-aurora
+  local old_kver=$kver
+  kver=$target_kver
+  mv "$root/usr/lib/modules/$old_kver" "$root/usr/lib/modules/$kver"
+  sed -i "s|$old_kver|$kver|g" "$test_tmp/files/linux-aurora" "$test_tmp/initramfs"
+  modules="$root/usr/lib/modules/$kver"
+  dtbs=("/usr/lib/modules/$kver/dtbs/t6000-j314s.dtb" "/usr/lib/modules/$kver/dtbs/t6020-j414s.dtb" "/usr/lib/modules/$kver/dtbs/t8103-j274.dtb")
+  write_boot_bin "${dtbs[@]}"
+}
+
+setup_kver_system 7.3.0-2-2-ARCH
+printf 'mesa\nvulkan-asahi\n' >>"$test_tmp/files/installed"
+run_check --boot-chain
+expect_fail "linux-aurora 7.3 with stock mesa and vulkan-asahi" \
+  "linux-aurora 7.3.0-2-2-ARCH needs mesa-aurora and vulkan-aurora, but stock mesa vulkan-asahi is installed; swap before rebooting: sudo pacman -S --needed --ask=4 omarchy/mesa-aurora omarchy/vulkan-aurora"
+
+setup_kver_system 7.3.0-2-2-ARCH
+printf 'mesa-aurora\nvulkan-asahi\n' >>"$test_tmp/files/installed"
+run_check --boot-chain
+expect_fail "linux-aurora 7.3 with mesa-aurora but stock vulkan-asahi" \
+  "but stock vulkan-asahi is installed"
+
+setup_kver_system 7.3.0-2-2-ARCH
+printf 'mesa-aurora\nvulkan-aurora\n' >>"$test_tmp/files/installed"
+run_check --boot-chain
+expect_pass "linux-aurora 7.3 with mesa-aurora and vulkan-aurora"
+
+setup_kver_system 7.3.0-2-2-ARCH
+run_check --boot-chain
+expect_pass "linux-aurora 7.3 headless without Mesa or Vulkan"
+
+setup_kver_system 7.2.11-10-1-ARCH
+printf 'mesa\nvulkan-asahi\n' >>"$test_tmp/files/installed"
+run_check --boot-chain
+expect_pass "linux-aurora 7.2 with stock mesa and vulkan-asahi"
+
+# PostTransaction hook warns manual pacman -Syu users, stays silent under omarchy update, and stages cleanly.
+bash "$ROOT/install" "$test_tmp/mesa-stage"
+[[ -x $test_tmp/mesa-stage/usr/share/libalpm/scripts/omarchy-mac-boot-mesa-check &&
+   -f $test_tmp/mesa-stage/usr/share/libalpm/hooks/94-omarchy-mac-boot-mesa-check.hook ]] ||
+  fail "install stages the 94 Mesa check hook and script"
+grep -Fxq 'Target = vulkan-asahi-aurora' "$test_tmp/mesa-stage/usr/share/libalpm/hooks/94-omarchy-mac-boot-mesa-check.hook" ||
+  fail "94 Mesa check hook watches vulkan-asahi-aurora"
+
+mesa_hook_script=$ROOT/files/usr/share/libalpm/scripts/omarchy-mac-boot-mesa-check
+mesa_root=$test_tmp/mesa-hook-root
+mkdir -p "$mesa_root" "$test_tmp/mesa-bin"
+cat >"$test_tmp/mesa-bin/pacman" <<'SH'
+#!/bin/bash
+while (($#)); do
+  case $1 in
+    --root|--dbpath) shift 2 ;;
+    -Q)
+      [[ ${2:-} == linux-aurora && -n ${TEST_AURORA_VER:-} ]] || exit 1
+      echo "linux-aurora $TEST_AURORA_VER"
+      exit 0
+      ;;
+    -Qq)
+      printf '%s\n' $TEST_INSTALLED
+      exit 0
+      ;;
+    *) shift ;;
+  esac
+done
+SH
+chmod +x "$test_tmp/mesa-bin/pacman"
+
+TEST_AURORA_VER=7.3.0.aurora2-2 TEST_INSTALLED="linux-aurora mesa vulkan-asahi" \
+  OMARCHY_MAC_BOOT_ROOT=$mesa_root PATH="$test_tmp/mesa-bin:$PATH" \
+  bash "$mesa_hook_script" 2>"$test_tmp/mesa-hook.err" || fail "mesa check hook exits 0 on mismatch"
+grep -Fq 'sudo pacman -S --needed --ask=4 omarchy/mesa-aurora omarchy/vulkan-aurora' "$test_tmp/mesa-hook.err" ||
+  fail "mesa check hook warns on 7.3 + stock mesa" "$(cat "$test_tmp/mesa-hook.err")"
+
+OMARCHY_UPDATE_PACMAN=1 TEST_AURORA_VER=7.3.0.aurora2-2 TEST_INSTALLED="linux-aurora mesa vulkan-asahi" \
+  OMARCHY_MAC_BOOT_ROOT=$mesa_root PATH="$test_tmp/mesa-bin:$PATH" \
+  bash "$mesa_hook_script" 2>"$test_tmp/mesa-hook.err" || fail "mesa check hook exits 0 during omarchy update"
+[[ ! -s $test_tmp/mesa-hook.err ]] ||
+  fail "mesa check hook stays quiet during omarchy update" "$(cat "$test_tmp/mesa-hook.err")"
+
+TEST_AURORA_VER=7.3.0.aurora2-2 TEST_INSTALLED="linux-aurora mesa-aurora vulkan-aurora" \
+  OMARCHY_MAC_BOOT_ROOT=$mesa_root PATH="$test_tmp/mesa-bin:$PATH" \
+  bash "$mesa_hook_script" 2>"$test_tmp/mesa-hook.err" || fail "mesa check hook exits 0 when paired"
+[[ ! -s $test_tmp/mesa-hook.err ]] ||
+  fail "mesa check hook stays quiet once mesa-aurora/vulkan-aurora are installed"
+pass "linux-aurora 7.3 boot check and pacman hook catch stock mesa/vulkan-asahi while allowing paired and headless installs"
 
 # On an Aurora Limine Mac, the Aurora Stage 2 path exits before the stock
 # check, so it must compare Limine, its menu and UKI against the system ESP.

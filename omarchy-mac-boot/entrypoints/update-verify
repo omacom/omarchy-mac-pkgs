@@ -19,6 +19,7 @@ set -uo pipefail
 
 owner_boot_chain=${OMARCHY_BOOT_CHECK_ROOT:-}/etc/omarchy-mac-boot/owner-boot-chain
 rollback_marker=${OMARCHY_BOOT_CHECK_ROOT:-}/boot/.omarchy-mac-rolled-back
+grub_failed_marker=${OMARCHY_BOOT_CHECK_ROOT:-}/var/lib/omarchy-mac-boot/grub-refresh-failed
 
 if [[ -f $owner_boot_chain ]]; then
   sudo rm -f "$rollback_marker"
@@ -35,8 +36,9 @@ if [[ -f $owner_boot_chain ]]; then
 fi
 
 echo -e "\e[32m\nVerify the Apple Silicon boot files\e[0m"
-# The marker stays until the check passes and every rebuild finished. The check
-# can't see boot-ctxr.bin, so that rebuild runs while the marker is there.
+# The marker stays until the check passes and every rebuild finishes. Even when
+# the check passes, --verify still runs under the marker so an unmounted ESP or
+# a boot-ctxr.bin rebuild failure (such as a configured TARGET) keeps the marker.
 # OMARCHY_MAC_BOOT_CTXR is a test seam; it expands in this shell and runs under sudo.
 boot_ctxr=${OMARCHY_MAC_BOOT_CTXR:-/usr/share/libalpm/scripts/omarchy-mac-boot-ctxr}
 repair_failed="" ctxr_failed="" ctxr_unchecked=""
@@ -65,6 +67,10 @@ if sudo test -f "$rollback_marker"; then
   esac
 fi
 if ! OMARCHY_BOOT_CHECK_ALLOW_PENDING_REBOOT=1 omarchy-apple-silicon-boot-check --boot-chain; then
+  if sudo test -s "$grub_failed_marker"; then
+    printf '\nThe GRUB configuration refresh failed during the update: %s\n' "$(sudo head -n 1 "$grub_failed_marker")" >&2
+    printf 'To refresh GRUB alone once that is fixed: sudo omarchy-mac-boot-update --grub\n' >&2
+  fi
   cat >&2 <<'MESSAGE'
 
 This Mac might not boot what the update installed, so do not reboot yet.
@@ -74,7 +80,7 @@ Then run omarchy update again: it checks the boot files before it offers the reb
 MESSAGE
   exit 1
 elif [[ -n $repair_failed ]]; then
-  # The check cannot see boot-ctxr.bin, so a failed rebuild keeps the marker.
+  # A failed rebuild keeps the marker even when the boot check itself passes.
   cat >&2 <<MESSAGE
 
 The boot files were not all rebuilt, so do not reboot yet.
