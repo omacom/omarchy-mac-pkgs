@@ -1,0 +1,13 @@
+[Unit]
+Description=Tune Btrfs async discard limits for Apple ANS2 NVMe
+After=local-fs.target
+ConditionPathExists=/sys/fs/btrfs
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/bin/omarchy-hw-apple-silicon
+ExecStart=/usr/lib/omarchy-mac/btrfs-discard-tune
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
