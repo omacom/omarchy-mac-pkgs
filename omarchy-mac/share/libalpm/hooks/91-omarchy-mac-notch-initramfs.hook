@@ -1,0 +1,13 @@
+# Rebuild the boot image once when an omarchy-mac upgrade retires the old
+# static /usr/lib/modprobe.d/asahi-notch.conf on a kernel without show_notch,
+# so the retired option does not stay embedded in the existing initramfs.
+[Trigger]
+Type = Path
+Operation = Remove
+Target = usr/lib/modprobe.d/asahi-notch.conf
+
+[Action]
+Description = Rebuilding boot image after retiring static Apple notch modprobe config...
+When = PostTransaction
+# Skipped in a chroot or an unbooted root; never fails the transaction.
+Exec = /usr/bin/sh -c 'systemd-detect-virt --quiet --chroot || ! systemd-notify --booted || /usr/lib/omarchy-mac/notch-modprobe-sync --rebuild-if-retired || true'

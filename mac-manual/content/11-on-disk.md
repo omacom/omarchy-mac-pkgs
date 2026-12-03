@@ -29,7 +29,7 @@ A pacman hook in `omarchy-settings` refuses a transaction that would install a p
 
 ## Overriding a Mac default
 
-`omarchy-mac` installs its defaults where each tool keeps vendor configuration: `/usr/lib/NetworkManager/conf.d`, `/usr/lib/systemd`, `/usr/lib/modprobe.d` and `/usr/share/wireplumber/wireplumber.conf.d`. A file of the same name under `/etc`, or in your own configuration, takes precedence, and updates never rewrite it. Services you mask stay masked.
+`omarchy-mac` installs its static defaults where each tool keeps vendor configuration: `/usr/lib/NetworkManager/conf.d`, `/usr/lib/systemd` and `/usr/share/wireplumber/wireplumber.conf.d`. A file of the same name under `/etc`, or in your own configuration, takes precedence, and updates never rewrite it. Services you mask stay masked. For kernel-dependent modprobe options (`/etc/modprobe.d/asahi-notch.conf` on kernels whose `appledrm` exposes `show_notch`, and `/etc/modprobe.d/omarchy-mac-touchid.conf` for `apple_sep` parameters the installed kernel declares), `omarchy-mac` manages only its own generated files and leaves administrator edits and symlinks alone.
 
 ## Things not to do
 
