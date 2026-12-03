@@ -210,8 +210,10 @@ STATE_FILE=$tmp/state
 FINALIZE_WARNING_FLAG=$tmp/finalize-warning
 username=owner hostname="" timezone=""
 create_user() { :; }
+record_eula() { :; }
 install_authorized_keys() { :; }
 configure_login() { :; }
+configure_language() { :; }
 configure_hostname() { :; }
 configure_timezone() { :; }
 finalize_user() { :; }

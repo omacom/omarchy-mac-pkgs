@@ -112,6 +112,19 @@ omarchy-hw-apple-silicon || return 0
   cmdline=$(grub_console_get GRUB_CMDLINE_LINUX)
   read -ra words <<<"$cmdline"
   wanted_cmdline=$(grub_console_device_wait "$(omarchy-mac-initramfs-hooks 2>/dev/null || true)" "$cmdline")
+  # Aurora's kernel keeps 4K user pages off until user4k=on, which its native
+  # Steam needs. GRUB defaults feed Limine too. Any user4k= of the owner's,
+  # in either variable, wins, user4k=off included.
+  if [[ $(omarchy-mac-kernel 2>/dev/null) == linux-aurora ]]; then
+    read -ra default_words <<<"$(grub_console_get GRUB_CMDLINE_LINUX_DEFAULT)"
+    has_user4k=0
+    for word in "${words[@]}" "${default_words[@]}"; do
+      [[ $word != user4k=* ]] || has_user4k=1
+    done
+    if (( ! has_user4k )); then
+      wanted_cmdline="${wanted_cmdline:+$wanted_cmdline }user4k=on"
+    fi
+  fi
   display=$(grub_console_t8132_display "$cmdline $(grub_console_get GRUB_CMDLINE_LINUX_DEFAULT)")
   wanted_cmdline="$wanted_cmdline${wanted_cmdline:+${display:+ }}$display"
   # Words unchanged: the line stays as the Mac wrote it, spacing and all.
