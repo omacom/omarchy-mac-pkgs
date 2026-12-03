@@ -157,32 +157,26 @@ fi
 { mkdir -p -m 0755 "${agreed%/*}" &&
   printf '%s\n' "# The owner turned on Touch ID; omarchy-mac's disable-fingerprint removes this." >"$agreed" &&
   chmod 0644 "$agreed"; } || fail "the owner's agreement could not be recorded in $agreed"
-# The driver's options say so too. Today's kernels write by default, so this
-# changes nothing yet; a kernel that loads apple_sep read-only by default
-# (omacom/linux-aurora#180) writes only with it. A driver already running
-# keeps the options it was loaded with until the next boot.
+# Write only the options the installed kernel's apple_sep module declares
+# (kernels from aurora-silicon/linux#2591 dropped xart_writes and
+# provision_keybag) for future boots, while checking the running kernel for
+# immediate activation and the restart decision. A driver already running keeps
+# the options it loaded with until the next boot.
+running_options=$("$helpers/touchid-options" --running --print) || running_options=""
+installed_options=$("$helpers/touchid-options" --print) || installed_options=""
 preloaded=0
-if [[ -d $module && ! -e $options && ! -e $loaded ]]; then
+if [[ -n $running_options && -d $module && ! -e $options && ! -e $loaded ]]; then
   preloaded=1
 fi
-# The 16-inch M4 Max's kernel profile leaves the xART guard off (aurora
-# 7.3.0.aurora1-40), and Touch ID was tried there only with it on, so keep
-# Linux to its own xART records. Other Macs keep the kernel's level: the guard
-# blocks matching on M1-family Macs.
-driver_options="xart_writes=1 provision_keybag=1"
-if tr '\0' '\n' <"$tree/compatible" | grep -Fxq apple,j616c; then
-  driver_options+=" xart_guard=1"
-fi
-# A write that fails partway never replaces the options, since a file without
-# them would load a read-only driver at every boot.
-{ mkdir -p -m 0755 "${options%/*}" &&
-  printf '%s\n' "# The owner turned on Touch ID; omarchy-mac's disable-fingerprint removes this." \
-    "options apple_sep $driver_options" >"$options.new" &&
-  chmod 0644 "$options.new" && mv -fT "$options.new" "$options"; } ||
-  { rm -f "$options.new" 2>/dev/null; fail "the driver's options could not be written to $options"; }
+"$helpers/touchid-options" --write --locked >/dev/null 2>&1 ||
+  fail "the driver's options could not be written to $options"
 mkdir -p -m 0755 "${loaded%/*}"
 touch "$loaded"
-modprobe apple-sep || fail "the Secure Enclave driver did not load"
+modprobe_opts=()
+if [[ -n $running_options && $running_options != "$installed_options" ]]; then
+  read -r -a modprobe_opts <<<"$running_options"
+fi
+modprobe apple-sep "${modprobe_opts[@]}" || fail "the Secure Enclave driver did not load"
 
 # The node and keybag appear a few seconds after the driver binds. Their add
 # event starts the activation; starting it here too waits for its answer.

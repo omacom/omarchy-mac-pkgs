@@ -1,0 +1,12 @@
+# Remove the package-managed /etc/modprobe.d/asahi-notch.conf when omarchy-mac
+# is removed. Administrator-owned files and symlinks stay untouched.
+[Trigger]
+Type = Package
+Operation = Remove
+Target = omarchy-mac
+
+[Action]
+Description = Removing package-managed Apple notch modprobe configuration...
+When = PreTransaction
+# Skipped in a chroot or an unbooted root; never fails the transaction.
+Exec = /usr/bin/sh -c 'systemd-detect-virt --quiet --chroot || ! systemd-notify --booted || /usr/lib/omarchy-mac/notch-modprobe-sync --remove || true'
