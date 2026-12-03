@@ -77,24 +77,32 @@ if sudo test -f "$rollback_marker"; then
 fi
 if [[ -z $repair_failed ]]; then
   system_esp="" stuck_esp="" stale_firmware=""
-  for candidate in /boot/efi /boot; do
-    for sign in vendorfw vendorfw.new asahi/all_firmware.tar.gz EFI/Linux; do
-      if sudo test -e "${OMARCHY_BOOT_CHECK_ROOT:-}$candidate/$sign"; then
-        system_esp=$candidate
-        break 2
-      fi
+  if [[ -z ${OMARCHY_BOOT_CHECK_ROOT:-} ]]; then
+    system_esp=$(omarchy-mac-esp 2>/dev/null || true)
+  else
+    for candidate in /boot/efi /boot; do
+      for sign in vendorfw vendorfw.new asahi/all_firmware.tar.gz EFI/Linux; do
+        if sudo test -e "${OMARCHY_BOOT_CHECK_ROOT}$candidate/$sign"; then
+          system_esp=$candidate
+          break 2
+        fi
+      done
     done
-  done
+  fi
   if [[ -n $system_esp ]]; then
     if sudo test -e "${OMARCHY_BOOT_CHECK_ROOT:-}$system_esp/vendorfw.new" || sudo test -e "$firmware_pending"; then
       stuck_esp=$system_esp stale_firmware=1
     elif sudo test -e "$esp_rebuild_marker"; then
       stuck_esp=$system_esp
     fi
-  fi
-  # Without the ESP nothing is rebuilt, so a recorded rebuild stays recorded.
-  if [[ -z $system_esp ]] && sudo test -e "$esp_rebuild_marker"; then
-    ctxr_unchecked=1
+  elif sudo test -e "$firmware_pending"; then
+    repair_failed="sudo omarchy-mac-esp-space --boot-image --firmware && sudo asahi-fwupdate && sudo mkinitcpio -P && sudo update-m1n1 && sudo omarchy-mac-boot-update && sudo /usr/share/libalpm/scripts/omarchy-mac-boot-ctxr"
+    esp_rebuild=$repair_failed
+    echo "The system ESP is not mounted at /boot/efi or /boot, so the unfinished firmware update could not finish; mount it first" >&2
+  elif sudo test -e "$esp_rebuild_marker"; then
+    repair_failed="sudo mkinitcpio -P && sudo update-m1n1 && sudo omarchy-mac-boot-update && sudo /usr/share/libalpm/scripts/omarchy-mac-boot-ctxr"
+    esp_rebuild=$repair_failed
+    echo "The system ESP is not mounted at /boot/efi or /boot, so the unfinished boot-file rebuild could not finish; mount it first" >&2
   fi
   if [[ -n $system_esp && -z $stuck_esp ]] && ! check_errors=$(OMARCHY_BOOT_CHECK_ALLOW_PENDING_REBOOT=1 omarchy-apple-silicon-boot-check --boot-chain 2>&1 >/dev/null) &&
     grep -Eq '^Apple Silicon boot check: /boot(/efi)?/EFI/Linux/[^ ]+\.efi \(the Limine UKI\) is missing' <<<"$check_errors"; then

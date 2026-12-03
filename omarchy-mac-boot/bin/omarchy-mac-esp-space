@@ -31,12 +31,16 @@ say() { echo "omarchy-mac-esp-space: $*" >&2; }
 esp="" firmware=0 boot_image=0 pacman=0 print_need=0 firmware_pending=/var/lib/omarchy/mac-boot/firmware-pending
 while (( $# )); do
   case $1 in
-    --esp) esp=${2:-}; shift ;;
+    --esp)
+      (( $# >= 2 )) && [[ -n $2 && $2 != -* ]] || { usage >&2; exit 2; }
+      esp=$2; shift ;;
     --firmware) firmware=1 ;;
     --boot-image) boot_image=1 ;;
     --pacman) pacman=1 ;;
     --print-need) print_need=1 ;;
-    --firmware-pending) firmware_pending=${2:-}; shift ;;
+    --firmware-pending)
+      (( $# >= 2 )) && [[ -n $2 && $2 != -* ]] || { usage >&2; exit 2; }
+      firmware_pending=$2; shift ;;
     -h | --help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
   esac
@@ -59,10 +63,11 @@ if [[ -z $esp ]]; then
 fi
 [[ -d $esp ]] || { say "$esp is not a directory"; exit 1; }
 
-margin=$((16 << 10))
+firmware_margin=$((4 << 10))
+boot_margin=$((8 << 10))
 # Stand in for a missing UKI whose kernel or initramfs, or missing firmware whose size, cannot be measured.
 unknown_uki=$((64 << 10))
-unknown_firmware=$((100 << 10))
+unknown_firmware=$((128 << 10))
 boot=${OMARCHY_MAC_BOOT_DIR:-/boot}
 limine_default=${OMARCHY_LIMINE_DEFAULT:-/etc/default/limine}
 kib() { du -sk -- "$1" 2>/dev/null | awk '{ print $1; exit }'; }
@@ -110,7 +115,9 @@ if (( firmware )) && [[ -e $esp/asahi/all_firmware.tar.gz ]]; then
     in_use=$unknown_firmware added=$unknown_firmware
     needed_for="the missing vendor firmware"
   fi
-  need=$(( in_use + in_use / 10 + margin ))
+  # asahi-fwupdate re-extracts the fixed all_firmware.tar.gz beside the live copy, so
+  # vendorfw.new stays close to the live vendorfw size; keep a small FAT/growth margin.
+  need=$(( in_use + firmware_margin ))
 fi
 if (( boot_image )); then
   largest=0
@@ -132,9 +139,9 @@ if (( boot_image )); then
       largest=$size staged_beside="of about $(( size >> 10 )) MiB in place of the missing EFI/Linux/omarchy_$kernel.efi"
     fi
   fi
-  # A new kernel or initramfs can be larger than the one it replaces.
-  if (( largest )) && (( added + largest + largest / 4 + margin > need )); then
-    need=$(( added + largest + largest / 4 + margin ))
+  # A new kernel or initramfs can grow slightly over the one it replaces.
+  if (( largest )) && (( added + largest + largest / 10 + boot_margin > need )); then
+    need=$(( added + largest + largest / 10 + boot_margin ))
     needed_for="a new boot image $staged_beside"
   fi
 fi
@@ -148,25 +155,17 @@ fi
 available=$(free_kib)
 [[ $available =~ ^[0-9]+$ ]] || { say "cannot read the free space on $esp"; exit 1; }
 # Whether older snapshots' images free enough to get under limine-esp-limit's limit: limine-snapper-sync
-# trims until it is, the entry this update rolls back to too. An entry on a Limine Mac is one UKI.
+# trims until it is, the entry this update rolls back to too. Delegate to limine-esp-limit so the
+# manifest order, newest-entry floor and limit share a single source of truth.
+limine_esp_limit=${OMARCHY_LIMINE_ESP_LIMIT:-/usr/lib/omarchy/mac-boot/limine-esp-limit}
 trim_keeps_newest() {
-  local history size reserve percent older
-  history=$esp/$(cat "${OMARCHY_MACHINE_ID:-/etc/machine-id}" 2>/dev/null)/limine_history
-  [[ -d $history ]] || return 1
-  older=$(find "$history" -type f -name '*.efi*' -exec du -k {} + 2>/dev/null | awk '{ sum += $1; if ($1 > largest) largest = $1 } END { print sum - largest }')
-  size=$(df -Pk -- "$esp" 2>/dev/null | awk 'NR == 2 { print $2 }')
-  reserve=$(bash "$0" --esp "$esp" --firmware --boot-image --print-need) || return 1
-  [[ $older =~ ^[0-9]+$ && $size =~ ^[0-9]+$ ]] && (( size > 0 )) || return 1
-  percent=$(( (size - reserve) * 100 / size ))
-  (( percent <= 85 )) || percent=85
-  (( available + older >= size - size * percent / 100 ))
+  "$limine_esp_limit" --trim-keeps-newest "$esp"
 }
 
 # The limit limine-esp-limit keeps; an owner's own is left alone, and nothing trimmed for it.
 set_snapshot_limit() {
-  "${OMARCHY_LIMINE_ESP_LIMIT:-/usr/lib/omarchy/mac-boot/limine-esp-limit}" "$limine_default" "$esp" &&
-    grep -q '^# omarchy-mac-boot: snapshot boot entries leave room' "$limine_default" &&
-    (( $(grep -Ec '^[[:space:]]*(MAX_SNAPSHOT_ENTRIES|LIMIT_USAGE_PERCENT)[[:space:]]*=' "$limine_default") == 2 ))
+  "$limine_esp_limit" "$limine_default" "$esp" &&
+    "$limine_esp_limit" --is-managed "$limine_default"
 }
 
 if (( available < need )) && omarchy-mac-limine-active 2>/dev/null && trim_keeps_newest; then
@@ -183,7 +182,7 @@ if (( available < need )); then
   say "the EFI system partition at $esp has $(( available >> 10 )) MiB free, and this update needs $(( need >> 10 )) MiB there to stage $needed_for."
   unchanged=""
   (( ! pacman )) || unchanged="No package was changed. "
-  say "${unchanged}Free space on $esp (sudo limine-snapper-remove removes older snapshot boot entries), then run omarchy update again."
+  say "${unchanged}Free space on $esp (remove older snapshot boot entries with sudo limine-snapper-remove, keeping the newest entry so you can still roll back, or clear other unused files on $esp), then run omarchy update again."
   exit 1
 fi
 exit 0

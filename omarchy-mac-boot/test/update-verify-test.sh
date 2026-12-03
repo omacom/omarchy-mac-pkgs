@@ -600,8 +600,8 @@ expect_verified "the next update"
 pass "update-verify finishes a firmware update that ran out of room on the ESP, and rebuilds the boot files"
 
 stuck_firmware
-TEST_ESP_FREE=10240 TEST_REBUILDS=$stubs verify
-(( status == 1 )) && grep -Fq "has 10 MiB free" "$tmp/err" && grep -Fq "do not reboot yet" "$tmp/err" ||
+TEST_ESP_FREE=2048 TEST_REBUILDS=$stubs verify
+(( status == 1 )) && grep -Fq "has 2 MiB free" "$tmp/err" && grep -Fq "do not reboot yet" "$tmp/err" ||
   fail "a Mac still short of room is refused" "status $status: $(cat "$tmp/err")"
 grep -Fxq "  sudo omarchy-mac-esp-space --boot-image --firmware && sudo asahi-fwupdate && sudo mkinitcpio -P && sudo update-m1n1 && sudo omarchy-mac-boot-update && sudo /usr/share/libalpm/scripts/omarchy-mac-boot-ctxr" "$tmp/err" ||
   fail "a Mac still short of room is told the whole repair" "$(cat "$tmp/err")"
@@ -676,3 +676,25 @@ rm "$ESP_UKI"
 GOOD_UKI="" TEST_REBUILDS=$stubs verify
 expect_refused "a missing UKI the rebuild does not bring back" "(the Limine UKI) is missing"
 pass "update-verify rebuilds a UKI an update removed, and refuses when the rebuild does not bring it back"
+
+# Pending firmware or boot-file repair with no system ESP mounted must fail and keep its marker,
+# even if the boot check itself passes (e.g. via its own read-only ESP mount).
+mkdir -p "$tmp/unmounted-stubs"
+cp "$stubs"/* "$tmp/unmounted-stubs/"
+printf '#!/bin/bash\nexit 0\n' >"$tmp/unmounted-stubs/omarchy-apple-silicon-boot-check"
+chmod +x "$tmp/unmounted-stubs/omarchy-apple-silicon-boot-check"
+limine_mac
+rm -rf "$mac_esp"
+mkdir -p "${pending%/*}"
+: >"$pending"
+: >"$REBUILD_LOG"
+TEST_REBUILDS=$tmp/unmounted-stubs verify
+(( status == 1 )) && [[ -e $pending && ! -s $REBUILD_LOG ]] && grep -Fq "unfinished firmware update could not finish" "$tmp/err" ||
+  fail "pending firmware repair without a mounted ESP fails and keeps the marker" "status $status: $(cat "$tmp/err")"
+rm -f "$pending"
+: >"$esp_rebuild"
+: >"$REBUILD_LOG"
+TEST_REBUILDS=$tmp/unmounted-stubs verify
+(( status == 1 )) && [[ -e $esp_rebuild && ! -s $REBUILD_LOG ]] && grep -Fq "unfinished boot-file rebuild could not finish" "$tmp/err" ||
+  fail "pending boot-file rebuild without a mounted ESP fails and keeps the marker" "status $status: $(cat "$tmp/err")"
+pass "update-verify refuses pending ESP repairs when the system ESP is not mounted"

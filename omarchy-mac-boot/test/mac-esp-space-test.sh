@@ -54,34 +54,46 @@ bash "$ROOT/install" "$tmp/stage"
   -x $tmp/stage/usr/lib/omarchy/mac-boot/limine-esp-limit ]] || fail "the package ships the command, the hook and the limit helper"
 pass "the hook checks the ESP before a firmware, kernel, initramfs or Limine transaction and can abort it"
 
-# Room for a whole new vendorfw beside the live one, plus a tenth and 16 MiB.
+# Room for a whole new vendorfw beside the live one plus 4 MiB, or the largest boot image plus 10% and 8 MiB.
 fresh_esp
 fw=$(du -sk "$esp/vendorfw" | cut -f1)
 uki=$(du -sk "$esp/EFI/Linux/omarchy_linux-aurora.efi" | cut -f1)
-[[ $(bash "$space" --esp "$esp" --firmware --print-need) == $(( fw + fw / 10 + 16384 )) ]] || fail "the firmware needs its own size again"
-[[ $(bash "$space" --esp "$esp" --boot-image --print-need) == $(( uki + uki / 4 + 16384 )) ]] || fail "a boot image needs the largest one's size and a quarter"
-[[ $(bash "$space" --esp "$esp" --firmware --boot-image --print-need) == $(( fw + fw / 10 + 16384 )) ]] || fail "steps that free their room in turn need the largest"
+[[ $(bash "$space" --esp "$esp" --firmware --print-need) == $(( fw + 4096 )) ]] || fail "the firmware needs its own size plus 4 MiB"
+[[ $(bash "$space" --esp "$esp" --boot-image --print-need) == $(( uki + uki / 10 + 8192 )) ]] || fail "a boot image needs the largest one's size, a tenth and 8 MiB"
+[[ $(bash "$space" --esp "$esp" --firmware --boot-image --print-need) == $(( fw + 4096 )) ]] || fail "steps that free their room in turn need the largest"
 mv "$esp/vendorfw" "$esp/elsewhere"
 mkdir "$esp/vendorfw"
-[[ $(bash "$space" --esp "$esp" --firmware --print-need) == $(( 102400 + 10240 + 16384 )) ]] || fail "missing firmware counts 100 MiB"
-[[ $(bash "$space" --esp "$esp" --firmware --boot-image --print-need) == $(( 102400 + uki + uki / 4 + 16384 )) ]] || fail "missing firmware stays on the ESP while the boot image is staged"
+[[ $(bash "$space" --esp "$esp" --firmware --print-need) == $(( 131072 + 4096 )) ]] || fail "missing firmware counts 128 MiB plus 4 MiB"
+[[ $(bash "$space" --esp "$esp" --firmware --boot-image --print-need) == $(( 131072 + uki + uki / 10 + 8192 )) ]] || fail "missing firmware stays on the ESP while the boot image is staged"
 rmdir "$esp/vendorfw"
 mv "$esp/elsewhere" "$esp/vendorfw"
 rm "$esp/asahi/all_firmware.tar.gz"
 [[ $(bash "$space" --esp "$esp" --firmware --print-need) == 0 ]] || fail "a Mac without the firmware tarball stages no firmware"
-pass "the room needed is the largest staged copy with a margin"
+# Missing option values fail argument validation instead of falling back to the host ESP.
+mkdir "$esp/vendorfw.new"
+for bad_args in "--esp" "--esp ''" "--esp --firmware" "--firmware-pending" "--firmware-pending ''"; do
+  set +e
+  eval "bash \"\$space\" $bad_args" >"$tmp/out" 2>"$tmp/err"
+  status=$?
+  set -e
+  (( status == 2 )) || fail "bad args ($bad_args) fail argument validation" "status $status"
+done
+[[ -d $esp/vendorfw.new ]] || fail "failed argument validation never cleans the ESP"
+rm -rf "$esp/vendorfw.new"
+pass "the room needed is the largest staged copy with a tight margin"
 
 fresh_esp
 run --pacman <<<'aurora-fwextract'
 (( status == 0 )) || fail "a firmware update with room passes" "$(<"$tmp/err")"
-TEST_ESP_FREE=$((50 << 10))
+TEST_ESP_FREE=$((40 << 10))
 run --pacman <<<'aurora-fwextract'
 (( status == 1 )) || fail "a firmware update without room fails"
-grep -Fq "has 50 MiB free, and this update needs $(( (fw + fw / 10 + 16384) >> 10 )) MiB there to stage the new vendor firmware" "$tmp/err" &&
-  grep -Fq "No package was changed" "$tmp/err" || fail "the lack of room is explained" "$(<"$tmp/err")"
+grep -Fq "has 40 MiB free, and this update needs $(( (fw + 4096) >> 10 )) MiB there to stage the new vendor firmware" "$tmp/err" &&
+  grep -Fq "No package was changed" "$tmp/err" &&
+  grep -Fq "keeping the newest entry so you can still roll back" "$tmp/err" || fail "the lack of room and safe cleanup hint are explained" "$(<"$tmp/err")"
 run --pacman <<<'usr/lib/modules/7.3.0-0testedgeC-1-ARCH/vmlinuz'
 (( status == 0 )) || fail "a kernel update that fits passes though the firmware would not" "$(<"$tmp/err")"
-TEST_ESP_FREE=$((30 << 10))
+TEST_ESP_FREE=$((25 << 10))
 run --pacman <<<'usr/lib/modules/7.3.0-0testedgeC-1-ARCH/vmlinuz'
 (( status == 1 )) && grep -Fq "to stage a new boot image beside the 20 MiB one" "$tmp/err" || fail "a kernel update without room for the UKI fails" "$(<"$tmp/err")"
 [[ -s $esp/EFI/Linux/omarchy_linux-aurora.efi && -d $esp/vendorfw ]] || fail "a refused update changes nothing"
@@ -146,10 +158,10 @@ mib "$tmp/boot/initramfs-linux-aurora.img" 25
 rm "$esp/EFI/Linux/omarchy_linux-aurora.efi"
 loader=$(du -sk "$esp/EFI/BOOT/BOOTAA64.EFI" | cut -f1)
 parts=$(( $(du -sk "$tmp/boot/vmlinuz-linux-aurora" | cut -f1) + $(du -sk "$tmp/boot/initramfs-linux-aurora.img" | cut -f1) ))
-[[ $(TEST_LIMINE=1 bash "$space" --esp "$esp" --boot-image --print-need) == $(( parts + parts / 4 + 16384 )) ]] || fail "a missing UKI needs its kernel's and initramfs's size"
+[[ $(TEST_LIMINE=1 bash "$space" --esp "$esp" --boot-image --print-need) == $(( parts + parts / 10 + 8192 )) ]] || fail "a missing UKI needs its kernel's and initramfs's size"
 rm "$tmp/boot/initramfs-linux-aurora.img"
-[[ $(TEST_LIMINE=1 bash "$space" --esp "$esp" --boot-image --print-need) == $(( 65536 + 65536 / 4 + 16384 )) ]] || fail "a missing UKI that cannot be measured counts 64 MiB"
-[[ $(bash "$space" --esp "$esp" --boot-image --print-need) == $(( loader + loader / 4 + 16384 )) ]] || fail "a GRUB Mac has no UKI to size"
+[[ $(TEST_LIMINE=1 bash "$space" --esp "$esp" --boot-image --print-need) == $(( 65536 + 65536 / 10 + 8192 )) ]] || fail "a missing UKI that cannot be measured counts 64 MiB"
+[[ $(bash "$space" --esp "$esp" --boot-image --print-need) == $(( loader + loader / 10 + 8192 )) ]] || fail "a GRUB Mac has no UKI to size"
 TEST_ESP_FREE=$((50 << 10)) TEST_LIMINE=1 run --boot-image
 (( status == 1 )) && grep -Fq "in place of the missing EFI/Linux/omarchy_linux-aurora.efi" "$tmp/err" && ! grep -Fq "No package was changed" "$tmp/err" ||
   fail "a missing UKI without room is refused" "$(<"$tmp/err")"
@@ -163,35 +175,102 @@ free=$TEST_ESP_FREE
 [[ -z ${TEST_ESP_USED_FILE:-} ]] || free=$(( TEST_ESP_SIZE - $(<"$TEST_ESP_USED_FILE") ))
 printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/nvme0n1p4 %s 0 %s 0%% %s\n' "$TEST_ESP_SIZE" "$free" "${@: -1}"
 SH
-# limine-snapper-sync's auto-prune: the oldest snapshot kernel goes while the ESP is over the limit.
+# limine-snapper-sync's auto-prune: drops oldest snapshotEntries[0] from snapshots.json first
+# while (used + 1 byte) exceeds LIMIT_USAGE_PERCENT, deleting images no remaining entry uses.
 cat >"$tmp/bin/limine-snapper-sync" <<'SH'
 #!/bin/bash
 echo sync >>"$TEST_SYNCS"
 [[ -z ${TEST_SYNC_FAILS:-} ]] || exit 1
 grep -Fxq MAX_SNAPSHOT_ENTRIES=auto "$OMARCHY_LIMINE_DEFAULT" || exit 0
 percent=$(sed -n 's/^LIMIT_USAGE_PERCENT=//p' "$OMARCHY_LIMINE_DEFAULT")
-for image in "$TEST_HISTORY"/*; do
-  used=$(<"$TEST_ESP_USED_FILE")
-  (( used * 100 > percent * TEST_ESP_SIZE )) || break
-  echo $(( used - $(du -k "$image" | cut -f1) )) >"$TEST_ESP_USED_FILE"
-  rm "$image"
-done
+python3 - "$TEST_HISTORY" "$TEST_ESP_USED_FILE" "$TEST_ESP_SIZE" "$percent" <<'PY'
+import json, os, subprocess, sys
+
+history, used_file, size_kib, percent = sys.argv[1], sys.argv[2], int(sys.argv[3]), float(sys.argv[4])
+manifest_path = os.path.join(history, "snapshots.json")
+entries = []
+if os.path.isfile(manifest_path):
+    with open(manifest_path, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    entries = data.get("snapshotEntries") or []
+else:
+    data = {"snapshotEntries": entries}
+
+def entry_files(entry):
+    out = set()
+    def walk(kernels):
+        for k in kernels or []:
+            for img in k.get("imageDetails") or []:
+                name = img.get("fileHashName")
+                if name:
+                    out.add(name)
+            walk(k.get("subKernels"))
+    walk(entry.get("kernelEntries"))
+    return out
+
+def kib(path):
+    return int(subprocess.check_output(["du", "-sk", path]).split()[0])
+
+used = int(open(used_file).read().strip())
+while entries and (used * 1024 + 1) * 100 > percent * size_kib * 1024:
+    dropped = entry_files(entries.pop(0))
+    kept = set()
+    for e in entries:
+        kept |= entry_files(e)
+    for name in dropped - kept:
+        p = os.path.join(history, name)
+        if os.path.isfile(p):
+            used -= kib(p)
+            os.remove(p)
+
+open(used_file, "w").write(f"{max(used, 0)}\n")
+if os.path.isfile(manifest_path):
+    data["snapshotEntries"] = entries
+    with open(manifest_path, "w", encoding="utf-8") as fh:
+        json.dump(data, fh)
+PY
 SH
 chmod +x "$tmp/bin"/*
 echo 0123456789abcdef >"$tmp/machine-id"
 history=$esp/0123456789abcdef/limine_history
 export TEST_SYNCS=$tmp/syncs TEST_HISTORY=$history OMARCHY_LIMINE_DEFAULT=$tmp/limine OMARCHY_LIMINE_ESP_LIMIT=$limit OMARCHY_MACHINE_ID=$tmp/machine-id
+write_manifest() {
+  python3 - "$history/snapshots.json" "$@" <<'PY'
+import json, sys
+
+path = sys.argv[1]
+entries = []
+for idx, spec in enumerate(sys.argv[2:], start=1):
+    images = [{"fileHashName": name} for name in spec.split(",") if name]
+    entries.append({
+        "snapperID": {"snapshotID": idx},
+        "kernelEntries": [{"kernelVersion": "linux-aurora", "imageDetails": images}],
+    })
+with open(path, "w", encoding="utf-8") as fh:
+    json.dump({"snapshotEntries": entries}, fh)
+PY
+}
 near_limit() {
-  local snapshot
+  local snapshot files=()
   fresh_esp
   mib "$esp/EFI/Linux/omarchy_linux-aurora.efi" 64
   mkdir -p "$history"
-  for (( snapshot = 1; snapshot <= ${1:-3}; snapshot++ )); do mib "$history/omarchy_linux-aurora.efi_sha256_$snapshot" 64; done
+  for (( snapshot = 1; snapshot <= ${1:-3}; snapshot++ )); do
+    mib "$history/omarchy_linux-aurora.efi_sha256_$snapshot" 64
+    files+=("omarchy_linux-aurora.efi_sha256_$snapshot")
+  done
+  write_manifest "${files[@]}"
   printf 'ESP_PATH="/boot/efi"\n' >"$tmp/limine"
   echo $(( TEST_ESP_SIZE * 85 / 100 )) >"$tmp/used"
   : >"$tmp/syncs"
 }
-snapshots() { ls "$history" 2>/dev/null | sed 's/.*_/uki_/' | tr '\n' ' '; }
+snapshots() {
+  local f
+  for f in "$history"/*.efi*; do
+    [[ -f $f ]] || continue
+    printf 'uki_%s ' "${f##*_}"
+  done
+}
 kernel_update() { PATH="$tmp/bin:$ROOT/bin:$PATH" TEST_LIMINE=1 TEST_ESP_USED_FILE=$tmp/used run --pacman <<<'usr/lib/modules/7.3.0-1-1-ARCH/vmlinuz'; }
 near_limit
 kernel_update
@@ -211,10 +290,45 @@ PATH="$tmp/bin:$ROOT/bin:$PATH" bash "$limit" "$tmp/limine" "$esp"
 echo 'LIMIT_USAGE_PERCENT=40' >>"$tmp/limine"
 kernel_update
 (( status == 1 )) && [[ ! -s $tmp/syncs ]] || fail "an owner's limit added after the block trims nothing" "$(<"$tmp/err")"
+# An owner comment splitting the managed block + custom LIMIT_USAGE_PERCENT must NOT authorize pruning.
+near_limit
+cat >"$tmp/limine" <<'EOF'
+ESP_PATH="/boot/efi"
+# omarchy-mac-boot: snapshot boot entries leave room on the EFI system partition for firmware and boot image updates.
+MAX_SNAPSHOT_ENTRIES=auto
+# owner override below
+LIMIT_USAGE_PERCENT=10
+EOF
+cp "$tmp/limine" "$tmp/limine.before"
+kernel_update
+(( status == 1 )) && [[ ! -s $tmp/syncs ]] && cmp -s "$tmp/limine" "$tmp/limine.before" ||
+  fail "a split managed block with an owner LIMIT_USAGE_PERCENT is left alone and never triggers pruning" "$(<"$tmp/err")"
+# An owner changing MAX_SNAPSHOT_ENTRIES=auto in place under the marker is also left alone.
+near_limit
+cat >"$tmp/limine" <<'EOF'
+ESP_PATH="/boot/efi"
+# omarchy-mac-boot: snapshot boot entries leave room on the EFI system partition for firmware and boot image updates.
+MAX_SNAPSHOT_ENTRIES=5
+LIMIT_USAGE_PERCENT=80
+EOF
+cp "$tmp/limine" "$tmp/limine.before"
+kernel_update
+(( status == 1 )) && [[ ! -s $tmp/syncs ]] && cmp -s "$tmp/limine" "$tmp/limine.before" ||
+  fail "an owner edit to MAX_SNAPSHOT_ENTRIES under the marker is left alone" "$(<"$tmp/err")"
 # Other files fill the ESP: trimming to the limit would take the newest entry, this update's way back.
 near_limit 1
 kernel_update
 (( status == 1 )) && [[ ! -s $tmp/syncs && $(snapshots) == "uki_1 " ]] || fail "the newest snapshot entry is never trimmed" "$(snapshots)"
+# Two snapshot entries sharing the exact same UKI file: dropping the older entry frees 0 bytes, so never trim.
+near_limit 1
+write_manifest "omarchy_linux-aurora.efi_sha256_1" "omarchy_linux-aurora.efi_sha256_1"
+kernel_update
+(( status == 1 )) && [[ ! -s $tmp/syncs && $(snapshots) == "uki_1 " ]] || fail "snapshots sharing the newest UKI never trigger pruning" "$(snapshots)"
+# Missing snapshots.json: never trim blindly without knowing which entry is newest.
+near_limit 2
+rm "$history/snapshots.json"
+kernel_update
+(( status == 1 )) && [[ ! -s $tmp/syncs ]] || fail "missing snapshots.json refuses to trim" "$(<"$tmp/err")"
 near_limit
 TEST_SYNC_FAILS=1 kernel_update
 (( status == 1 )) && grep -Fq "could not be trimmed" "$tmp/err" && grep -Fq "No package was changed" "$tmp/err" || fail "a failed trim refuses the update" "$(<"$tmp/err")"
@@ -245,7 +359,7 @@ PATH="$ROOT/bin:$PATH" bash "$limit" "$tmp/limine" "$esp"
 reserve=$(bash "$space" --esp "$esp" --firmware --boot-image --print-need)
 [[ $(grep -c '^LIMIT_USAGE_PERCENT=' "$tmp/limine") == 1 && $(tail -n 1 "$tmp/limine") == "LIMIT_USAGE_PERCENT=$(( ((200 << 10) - reserve) * 100 / (200 << 10) ))" ]] ||
   fail "a larger firmware moves the limit, once" "$(cat "$tmp/limine")"
-TEST_ESP_SIZE=$((4 << 20)) PATH="$ROOT/bin:$PATH" bash "$limit" "$tmp/limine" "$esp"
+TEST_ESP_SIZE=$((4 << 20)) TEST_ESP_FREE=$((3 << 20)) PATH="$ROOT/bin:$PATH" bash "$limit" "$tmp/limine" "$esp"
 [[ $(tail -n 1 "$tmp/limine") == LIMIT_USAGE_PERCENT=85 ]] || fail "a large ESP keeps limine-snapper-sync's 85%" "$(cat "$tmp/limine")"
 pass "snapshot kernels are limited to what leaves room for the next firmware and boot image"
 
@@ -258,3 +372,82 @@ done
 rm "$tmp/limine"
 PATH="$ROOT/bin:$PATH" bash "$limit" "$tmp/limine" "$esp" && [[ ! -e $tmp/limine ]] || fail "a Mac without Limine defaults gets none"
 pass "an owner's own snapshot limits, or a Mac without Limine, are left alone"
+
+# M4 Pro (scottjones's real numbers): 499 MiB ESP, 64% bare (~317-319 MiB), 117 MiB vendorfw,
+# 60 MiB live UKI + 60 MiB newest snapshot = 76% used (~377-379 MiB, ~120-122 MiB free).
+# 1) limine-esp-limit (including from a repin scriptlet) must keep room for at least that one
+#    newest snapshot entry plus 1 MiB headroom (76-77%, not 70%) so limine-snapper-sync never wipes it.
+# 2) Both firmware and kernel updates fit alongside that single rollback entry.
+# 3) With two snapshot entries (88% used), even when the manifest-newest entry has an OLDER mtime,
+#    the hook trims only the manifest-oldest entry and keeps the manifest-newest entry.
+# 4) Pre-snapshot (0 snapshots) on 64%-bare M4 Pro reserves room for 1 live UKI + 1 MiB headroom.
+# 5) On an ESP whose bare usage + 1 snapshot exceeds 85% (e.g. 74% bare + 12% = 86.2%),
+#    limine-esp-limit raises the floor above 85% (to 87%) so routine limine-snapper-sync keeps it.
+export OMARCHY_LIMINE_DEFAULT=$tmp/limine OMARCHY_LIMINE_ESP_LIMIT=$limit OMARCHY_MACHINE_ID=$tmp/machine-id
+export TEST_ESP_SIZE=$((499 << 10))
+fresh_esp
+mib "$esp/vendorfw/firmware.cpio" 117
+mib "$esp/EFI/Linux/omarchy_linux-aurora.efi" 60
+mkdir -p "$history"
+mib "$history/omarchy_linux-aurora.efi_sha256_1" 60
+write_manifest "omarchy_linux-aurora.efi_sha256_1"
+printf 'ESP_PATH="/boot/efi"\n' >"$tmp/limine"
+echo $(( 377 << 10 )) >"$tmp/used" # 122 MiB free (~75.6% used; bare 317 MiB + 60 MiB snapshot)
+: >"$tmp/syncs"
+PATH="$tmp/bin:$ROOT/bin:$PATH" TEST_ESP_USED_FILE=$tmp/used bash "$limit" "$tmp/limine" "$esp" || fail "limine-esp-limit runs on M4 Pro"
+m4_percent=$(sed -n 's/^LIMIT_USAGE_PERCENT=//p' "$tmp/limine")
+(( m4_percent >= 76 && m4_percent <= 85 )) || fail "M4 Pro limit leaves room for the newest snapshot entry" "got $m4_percent%"
+PATH="$tmp/bin:$ROOT/bin:$PATH" TEST_LIMINE=1 TEST_ESP_USED_FILE=$tmp/used run --pacman <<<$'aurora-fwextract\nusr/lib/modules/7.3.0-6-1-ARCH/vmlinuz'
+(( status == 0 )) && [[ ! -s $tmp/syncs && $(snapshots) == "uki_1 " ]] || fail "M4 Pro firmware+kernel update succeeds with 1 snapshot entry kept" "$(<"$tmp/err")"
+
+# With 2 snapshot entries on M4 Pro (437 MiB used = 87.6%, 62 MiB free), where the manifest-newest
+# entry (uki_a) has an OLDER mtime and alphabetically sorts BEFORE the older entry (uki_z):
+# manifest order still wins, trimming uki_z and keeping uki_a.
+rm -rf "$history"
+mkdir -p "$history"
+mib "$history/omarchy_linux-aurora.efi_sha256_z" 60
+mib "$history/omarchy_linux-aurora.efi_sha256_a" 60
+touch -t 202612020000 "$history/omarchy_linux-aurora.efi_sha256_z"
+touch -t 202612010000 "$history/omarchy_linux-aurora.efi_sha256_a"
+write_manifest "omarchy_linux-aurora.efi_sha256_z" "omarchy_linux-aurora.efi_sha256_a"
+echo $(( 437 << 10 )) >"$tmp/used"
+printf 'ESP_PATH="/boot/efi"\n' >"$tmp/limine"
+: >"$tmp/syncs"
+PATH="$tmp/bin:$ROOT/bin:$PATH" TEST_LIMINE=1 TEST_ESP_USED_FILE=$tmp/used run --pacman <<<$'aurora-fwextract\nusr/lib/modules/7.3.0-6-1-ARCH/vmlinuz'
+(( status == 0 )) && [[ $(wc -l <"$tmp/syncs") == 1 && $(snapshots) == "uki_a " ]] || fail "M4 Pro trims by manifest order and keeps the manifest-newest rollback entry" "$(snapshots) / $(<"$tmp/err")"
+
+# Even before any snapshot exists (fresh install / repin on a 64%-bare M4 Pro), limine-esp-limit reserves room for 1 UKI + 1 MiB.
+rm -rf "$history"
+echo $(( 319 << 10 )) >"$tmp/used"
+printf 'ESP_PATH="/boot/efi"\n' >"$tmp/limine"
+PATH="$tmp/bin:$ROOT/bin:$PATH" TEST_ESP_USED_FILE=$tmp/used bash "$limit" "$tmp/limine" "$esp" || fail "limine-esp-limit runs before snapshots exist"
+m4_pre_percent=$(sed -n 's/^LIMIT_USAGE_PERCENT=//p' "$tmp/limine")
+(( m4_pre_percent == 77 )) || fail "pre-snapshot limit leaves room for 1 snapshot UKI + 1 MiB on M4 Pro" "got $m4_pre_percent%"
+
+# Tighter ESP (70% bare = 350 MiB + 1 snapshot 60 MiB = 410 MiB = 82.2%, 89 MiB free):
+# limine-esp-limit keeps room for that 1 snapshot + 1 MiB (83%), kernel update (74 MiB) passes, firmware (121 MiB) refuses cleanly without trimming it.
+mkdir -p "$history"
+mib "$history/omarchy_linux-aurora.efi_sha256_1" 60
+write_manifest "omarchy_linux-aurora.efi_sha256_1"
+echo $(( 410 << 10 )) >"$tmp/used"
+printf 'ESP_PATH="/boot/efi"\n' >"$tmp/limine"
+: >"$tmp/syncs"
+PATH="$tmp/bin:$ROOT/bin:$PATH" TEST_ESP_USED_FILE=$tmp/used bash "$limit" "$tmp/limine" "$esp"
+tight_percent=$(sed -n 's/^LIMIT_USAGE_PERCENT=//p' "$tmp/limine")
+(( tight_percent == 83 )) || fail "tight ESP limit keeps the sole snapshot entry at 83%" "got $tight_percent%"
+PATH="$tmp/bin:$ROOT/bin:$PATH" TEST_LIMINE=1 TEST_ESP_USED_FILE=$tmp/used run --pacman <<<'usr/lib/modules/7.3.0-6-1-ARCH/vmlinuz'
+(( status == 0 )) && [[ ! -s $tmp/syncs && $(snapshots) == "uki_1 " ]] || fail "kernel update still fits on an 82%-full ESP" "$(<"$tmp/err")"
+PATH="$tmp/bin:$ROOT/bin:$PATH" TEST_LIMINE=1 TEST_ESP_USED_FILE=$tmp/used run --pacman <<<'aurora-fwextract'
+(( status == 1 )) && [[ ! -s $tmp/syncs && $(snapshots) == "uki_1 " ]] || fail "firmware update refuses cleanly without deleting the sole rollback entry" "$(snapshots) / $(<"$tmp/err")"
+
+# Over-85% ESP (74% bare = 370 MiB + 1 snapshot 60 MiB = 430 MiB = 86.2%):
+# limine-esp-limit raises LIMIT_USAGE_PERCENT to 87% (>85%) so routine limine-snapper-sync never wipes the sole rollback entry.
+echo $(( 430 << 10 )) >"$tmp/used"
+printf 'ESP_PATH="/boot/efi"\n' >"$tmp/limine"
+PATH="$tmp/bin:$ROOT/bin:$PATH" TEST_ESP_USED_FILE=$tmp/used bash "$limit" "$tmp/limine" "$esp"
+over85_percent=$(sed -n 's/^LIMIT_USAGE_PERCENT=//p' "$tmp/limine")
+(( over85_percent == 87 )) || fail "over-85% ESP floor protects the sole rollback entry at 87%" "got $over85_percent%"
+PATH="$tmp/bin:$ROOT/bin:$PATH" TEST_ESP_USED_FILE=$tmp/used "$tmp/bin/limine-snapper-sync"
+[[ $(snapshots) == "uki_1 " ]] || fail "routine limine-snapper-sync keeps the sole rollback entry above 85%" "$(snapshots)"
+unset OMARCHY_LIMINE_DEFAULT OMARCHY_LIMINE_ESP_LIMIT OMARCHY_MACHINE_ID
+pass "M4 Pro reserve sizing and newest-entry floor keep at least one rollback entry"

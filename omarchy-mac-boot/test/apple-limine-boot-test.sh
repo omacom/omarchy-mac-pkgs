@@ -22,7 +22,7 @@ printf '#!/bin/bash\nexit 0\n' >"$stub_bin/omarchy-hw-apple-silicon"
 printf '#!/bin/bash\necho linux-aurora\n' >"$stub_bin/omarchy-mac-kernel"
 printf '#!/bin/bash\necho "systemctl $*" >>"$TEST_CALLS"\n' >"$stub_bin/systemctl"
 printf '#!/bin/bash\necho "limine-snapper-sync $*" >>"$TEST_CALLS"\n' >"$stub_bin/limine-snapper-sync"
-printf '#!/bin/bash\necho "$*" >>"$TEST_ESP_LIMIT_CALLS"\n' >"$stub_bin/limine-esp-limit"
+printf '#!/bin/bash\necho "$*" >>"$TEST_ESP_LIMIT_CALLS"\n[[ -s $TEST_ESP/EFI/Linux/omarchy_linux-aurora.efi ]] && echo "uki-present" >>"$TEST_ESP_LIMIT_CALLS" || echo "uki-missing" >>"$TEST_ESP_LIMIT_CALLS"\n' >"$stub_bin/limine-esp-limit"
 cat >"$stub_bin/findmnt" <<'SH'
 #!/bin/bash
 case "$*" in
@@ -167,7 +167,8 @@ pass "GRUB keeps the slot until the Limine menu boots the kernel"
 : >"$calls"
 rm -f "$test_tmp/esp-limit-calls"
 run || fail "the leaf activates Limine"
-[[ $(<"$test_tmp/esp-limit-calls") == "$etc/limine $esp" ]] || fail "snapshot kernels are limited to what leaves the ESP room for updates"
+[[ $(<"$test_tmp/esp-limit-calls") == "$(printf '%s %s\nuki-present' "$etc/limine" "$esp")" ]] ||
+  fail "snapshot kernels are limited after limine-update creates the live UKI" "$(cat "$test_tmp/esp-limit-calls")"
 grep -Fxq "TARGET=\"$test_tmp/boot/grub/grub-aa64.efi\"" "$etc/update-grub" || fail "update-grub is retargeted away from the U-Boot slot"
 [[ $(cat "$test_tmp/boot/grub/grub-aa64.efi") == "GRUB image" ]] || fail "update-grub wrote its image to the unused target"
 [[ ! -e $esp/EFI/BOOT/grub-aa64.efi ]] || fail "no GRUB image is left on the ESP"
