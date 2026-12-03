@@ -212,8 +212,15 @@ tmp=$(mktemp "$limine_default.XXXXXX") || exit 1
 trap 'rm -f "$tmp"' EXIT
 awk -v marker="$marker" '
   $0 == marker {
-    if ((getline l1) > 0 && l1 == "MAX_SNAPSHOT_ENTRIES=auto") {
-      if ((getline l2) > 0 && l2 ~ /^LIMIT_USAGE_PERCENT=[0-9]+$/) next
+    if ((getline l1) > 0) {
+      if (l1 == "MAX_SNAPSHOT_ENTRIES=auto") {
+        if ((getline l2) > 0) {
+          if (l2 ~ /^LIMIT_USAGE_PERCENT=[0-9]+$/) next
+          print l2
+        }
+        next
+      }
+      print l1
     }
     next
   }

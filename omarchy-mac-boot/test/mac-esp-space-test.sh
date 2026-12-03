@@ -46,7 +46,7 @@ run() {
 
 grep -Fxq 'When = PreTransaction' "$hook" && grep -Fxq 'AbortOnFail' "$hook" && grep -Fxq 'NeedsTargets' "$hook" &&
   grep -Fxq 'Exec = /usr/bin/omarchy-mac-esp-space --pacman' "$hook" || fail "the hook checks before the transaction and aborts it"
-for target in aurora-fwextract asahi-fwextract usr/lib/modules/*/vmlinuz usr/lib/initcpio/* usr/share/limine/BOOTAA64.EFI; do
+for target in aurora-fwextract asahi-fwextract usr/lib/modules/*/vmlinuz usr/lib/initcpio/* etc/initcpio/* etc/mkinitcpio.conf.d/* usr/lib/omarchy/initcpio/* usr/lib/udev/rules.d/90-omarchy-mac-kbd-backlight.rules usr/share/limine/BOOTAA64.EFI; do
   grep -Fxq "Target = $target" "$hook" || fail "the hook runs for $target"
 done
 bash "$ROOT/install" "$tmp/stage"
@@ -361,6 +361,17 @@ reserve=$(bash "$space" --esp "$esp" --firmware --boot-image --print-need)
   fail "a larger firmware moves the limit, once" "$(cat "$tmp/limine")"
 TEST_ESP_SIZE=$((4 << 20)) TEST_ESP_FREE=$((3 << 20)) PATH="$ROOT/bin:$PATH" bash "$limit" "$tmp/limine" "$esp"
 [[ $(tail -n 1 "$tmp/limine") == LIMIT_USAGE_PERCENT=85 ]] || fail "a large ESP keeps limine-snapper-sync's 85%" "$(cat "$tmp/limine")"
+# An incomplete managed block followed by another setting must preserve that unrelated setting.
+cat >"$tmp/limine" <<'EOF'
+TARGET_OS_NAME="Omarchy"
+# omarchy-mac-boot: snapshot boot entries leave room on the EFI system partition for firmware and boot image updates.
+MAX_SNAPSHOT_ENTRIES=auto
+ESP_PATH="/boot/efi"
+EOF
+TEST_ESP_SIZE=$((4 << 20)) TEST_ESP_FREE=$((3 << 20)) PATH="$ROOT/bin:$PATH" bash "$limit" "$tmp/limine" "$esp" ||
+  fail "limine-esp-limit repairs an incomplete managed block"
+grep -Fxq 'ESP_PATH="/boot/efi"' "$tmp/limine" && grep -Fxq 'LIMIT_USAGE_PERCENT=85' "$tmp/limine" ||
+  fail "rewriting an incomplete managed block preserves unrelated settings" "$(cat "$tmp/limine")"
 pass "snapshot kernels are limited to what leaves room for the next firmware and boot image"
 
 for owner in 'LIMIT_USAGE_PERCENT=90' 'MAX_SNAPSHOT_ENTRIES=3' '  LIMIT_USAGE_PERCENT = 70'; do
