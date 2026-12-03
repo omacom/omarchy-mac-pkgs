@@ -47,11 +47,12 @@ dev_is_apple_nvme() {
   fi
 
   if [[ -d $bdev/slaves ]]; then
+    local found_slave=0
     for slave in "$bdev/slaves/"*; do
-      if dev_is_apple_nvme "${slave##*/}" $((depth + 1)); then
-        return 0
-      fi
+      found_slave=1
+      dev_is_apple_nvme "${slave##*/}" $((depth + 1)) || return 1
     done
+    (( found_slave )) && return 0
   fi
 
   return 1
