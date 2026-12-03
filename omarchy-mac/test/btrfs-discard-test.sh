@@ -68,7 +68,8 @@ fi
 # - uuid-luks-delay: dm-0 -> slave nvme0n1p6 -> nvme0n1 -> driver nvme-apple (with delay knobs)
 # - uuid-luks-stock: dm-1 -> slave nvme0n1p7 -> nvme0n1 -> driver nvme-apple (stock kernel, no delay knobs)
 # - uuid-usb:        sda1 -> sda -> driver usb-storage (must stay untouched)
-# - uuid-mixed:      dm-0 + sda1 (mixed Apple NVMe + USB, must stay untouched)
+# - uuid-mixed:      dm-0 + sda1 (mixed Apple NVMe + USB Btrfs devices, must stay untouched)
+# - uuid-mixed-dm:   dm-2 -> slaves nvme0n1p6 + sda1 (stacked LVM/RAID spanning Apple NVMe + USB, must stay untouched)
 mock_sys=$stage/mock-sys
 mock_bin=$stage/mock-bin
 mkdir -p "$mock_bin" \
@@ -76,6 +77,7 @@ mkdir -p "$mock_bin" \
   "$mock_sys/bus/usb/drivers/usb-storage" \
   "$mock_sys/class/block/dm-0/slaves" \
   "$mock_sys/class/block/dm-1/slaves" \
+  "$mock_sys/class/block/dm-2/slaves" \
   "$mock_sys/class/block/nvme0n1/device/device" \
   "$mock_sys/class/block/nvme0n1p6" \
   "$mock_sys/class/block/nvme0n1p7" \
@@ -88,7 +90,9 @@ mkdir -p "$mock_bin" \
   "$mock_sys/fs/btrfs/uuid-usb/devices" \
   "$mock_sys/fs/btrfs/uuid-usb/discard" \
   "$mock_sys/fs/btrfs/uuid-mixed/devices" \
-  "$mock_sys/fs/btrfs/uuid-mixed/discard"
+  "$mock_sys/fs/btrfs/uuid-mixed/discard" \
+  "$mock_sys/fs/btrfs/uuid-mixed-dm/devices" \
+  "$mock_sys/fs/btrfs/uuid-mixed-dm/discard"
 
 printf '#!/bin/bash\necho aarch64-apple\n' >"$mock_bin/omarchy-hw-platform"
 chmod +x "$mock_bin/omarchy-hw-platform"
@@ -98,13 +102,16 @@ ln -s "$mock_sys/bus/platform/drivers/nvme-apple" "$mock_sys/class/block/nvme0n1
 ln -s "$mock_sys/bus/usb/drivers/usb-storage" "$mock_sys/class/block/sda/device/driver"
 ln -s "$mock_sys/class/block/nvme0n1p6" "$mock_sys/class/block/dm-0/slaves/nvme0n1p6"
 ln -s "$mock_sys/class/block/nvme0n1p7" "$mock_sys/class/block/dm-1/slaves/nvme0n1p7"
+ln -s "$mock_sys/class/block/nvme0n1p6" "$mock_sys/class/block/dm-2/slaves/nvme0n1p6"
+ln -s "$mock_sys/class/block/sda1" "$mock_sys/class/block/dm-2/slaves/sda1"
 ln -s "$mock_sys/class/block/dm-0" "$mock_sys/fs/btrfs/uuid-luks-delay/devices/dm-0"
 ln -s "$mock_sys/class/block/dm-1" "$mock_sys/fs/btrfs/uuid-luks-stock/devices/dm-1"
 ln -s "$mock_sys/class/block/sda1" "$mock_sys/fs/btrfs/uuid-usb/devices/sda1"
 ln -s "$mock_sys/class/block/dm-0" "$mock_sys/fs/btrfs/uuid-mixed/devices/dm-0"
 ln -s "$mock_sys/class/block/sda1" "$mock_sys/fs/btrfs/uuid-mixed/devices/sda1"
+ln -s "$mock_sys/class/block/dm-2" "$mock_sys/fs/btrfs/uuid-mixed-dm/devices/dm-2"
 
-for u in uuid-luks-delay uuid-luks-stock uuid-usb uuid-mixed; do
+for u in uuid-luks-delay uuid-luks-stock uuid-usb uuid-mixed uuid-mixed-dm; do
   printf '1000\n' >"$mock_sys/fs/btrfs/$u/discard/iops_limit"
   printf '1024\n' >"$mock_sys/fs/btrfs/$u/discard/kbps_limit"
   printf '67108864\n' >"$mock_sys/fs/btrfs/$u/discard/max_discard_size"
@@ -125,7 +132,7 @@ PATH="$mock_bin:$PATH" OMARCHY_SYS_ROOT=$mock_sys "$helper"
 [[ $(<"$mock_sys/fs/btrfs/uuid-luks-stock/discard/kbps_limit") == 0 ]] || fail 'stock uuid kbps_limit not 0'
 [[ $(<"$mock_sys/fs/btrfs/uuid-luks-stock/discard/max_discard_size") == 0 ]] || fail 'stock uuid max_discard_size not 0'
 
-for u in uuid-usb uuid-mixed; do
+for u in uuid-usb uuid-mixed uuid-mixed-dm; do
   [[ $(<"$mock_sys/fs/btrfs/$u/discard/iops_limit") == 1000 ]] || fail "$u iops_limit modified"
   [[ $(<"$mock_sys/fs/btrfs/$u/discard/kbps_limit") == 1024 ]] || fail "$u kbps_limit modified"
   [[ $(<"$mock_sys/fs/btrfs/$u/discard/max_discard_size") == 67108864 ]] || fail "$u max_discard_size modified"
