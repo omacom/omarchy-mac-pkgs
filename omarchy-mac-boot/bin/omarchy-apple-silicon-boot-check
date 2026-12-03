@@ -196,6 +196,34 @@ mapfile -t images < <(grep -E '^/usr/lib/modules/[^/]+/vmlinuz$' "$workdir/kerne
 kver=${images[0]#/usr/lib/modules/}
 kver=${kver%/vmlinuz}
 
+# linux-aurora 7.3+ names its DRM GPU driver "aurora", which stock mesa and
+# vulkan-asahi lack aurora_dri.so for (omacom/omarchy-mac-pkgs#234). Headless
+# Macs with neither stock Mesa nor vulkan-asahi installed pass untouched.
+if [[ $kernel == "linux-aurora" ]]; then
+  kver_base=${kver%%-*}
+  kver_ge_73=0
+  if command -v vercmp >/dev/null 2>&1; then
+    (( $(vercmp "$kver_base" 7.3) >= 0 )) && kver_ge_73=1
+  elif [[ $(printf '%s\n' "7.3" "$kver_base" | sort -V | head -n 1) == "7.3" ]]; then
+    kver_ge_73=1
+  fi
+  if (( kver_ge_73 )); then
+    stock_gpu=()
+    if is_installed mesa && ! is_installed mesa-aurora; then
+      stock_gpu+=(mesa)
+    fi
+    if is_installed vulkan-asahi && ! is_installed vulkan-aurora; then
+      stock_gpu+=(vulkan-asahi)
+    fi
+    if is_installed vulkan-asahi-aurora && ! is_installed vulkan-aurora; then
+      stock_gpu+=(vulkan-asahi-aurora)
+    fi
+    if (( ${#stock_gpu[@]} > 0 )); then
+      fail "linux-aurora $kver needs mesa-aurora and vulkan-aurora, but stock ${stock_gpu[*]} is installed; swap before rebooting: sudo pacman -S --needed --ask=4 omarchy/mesa-aurora omarchy/vulkan-aurora"
+    fi
+  fi
+fi
+
 sudo cmp -s "$(path "/boot/vmlinuz-$kernel")" "$(path "${images[0]}")" ||
   fail "/boot/vmlinuz-$kernel is not the $kver kernel $kernel installed"
 boot_sha=$(sudo sha256sum "$(path "/boot/vmlinuz-$kernel")" | cut -d' ' -f1)
