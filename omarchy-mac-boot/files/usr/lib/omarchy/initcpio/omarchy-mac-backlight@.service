@@ -1,0 +1,13 @@
+[Unit]
+Description=Restore the saved brightness of backlight %i before the passphrase prompt
+DefaultDependencies=no
+# Started by the initrd's udev rule as the backlight appears; does nothing
+# unless Omarchy saved a brightness to the ESP (either copy of the credential).
+ConditionPathExists=|/.extra/global_credentials/omarchy-backlight.cred
+ConditionPathExists=|/run/credentials/@encrypted/omarchy-backlight
+Before=initrd-switch-root.target
+Conflicts=initrd-switch-root.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/omarchy/initcpio/omarchy-mac-backlight %i
