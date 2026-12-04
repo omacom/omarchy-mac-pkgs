@@ -662,6 +662,71 @@ omarchy_mac_encrypt_resize_luks() {
         omarchy_mac_encrypt_fail "cryptsetup resize failed"
 }
 
+omarchy_mac_encrypt_resize_btrfs() {
+    btrfs filesystem resize max "$ROOT_MNT" ||
+        omarchy_mac_encrypt_fail "btrfs filesystem resize max failed"
+}
+
+# Remove x-systemd.growfs from / in fstab once btrfs has grown to fill the LUKS
+# volume: systemd-growfs calls crypt_resize() without loading the LUKS2 keyring
+# key, which fails with EPERM on every subsequent boot.
+omarchy_mac_encrypt_drop_growfs() {
+    local fstab=$ROOT_MNT/etc/fstab tmp
+    [[ -e $fstab || -L $fstab ]] || return 0
+    [[ -f $fstab && ! -L $fstab ]] ||
+        omarchy_mac_encrypt_fail "$fstab is not a regular file"
+    awk '$1 !~ /^#/ && $2 == "/" && ("," $4 ",") ~ /,x-systemd\.growfs,/ { found = 1; exit } END { exit !found }' "$fstab" ||
+        return 0
+    tmp=$fstab.tmp.$$
+    if awk '
+        function replace_field4(line, new_val,    pos, rest, fld, s, l) {
+            pos = 1
+            rest = line
+            for (fld = 1; fld <= 4; fld++) {
+                if (!match(rest, /[^ \t]+/)) return line
+                s = pos + RSTART - 1
+                l = RLENGTH
+                if (fld == 4) {
+                    return substr(line, 1, s - 1) new_val substr(line, s + l)
+                }
+                pos = s + l
+                rest = substr(line, pos)
+            }
+            return line
+        }
+        $1 !~ /^#/ && $2 == "/" {
+            n = split($4, opts, ",")
+            out = ""
+            removed = 0
+            for (i = 1; i <= n; i++) {
+                if (opts[i] == "x-systemd.growfs") {
+                    removed = 1
+                    continue
+                }
+                if (opts[i] != "") {
+                    out = (out == "" ? opts[i] : out "," opts[i])
+                }
+            }
+            if (removed) {
+                if (out == "") out = "defaults"
+                print replace_field4($0, out)
+                next
+            }
+        }
+        { print }
+    ' "$fstab" >"$tmp" && [[ -s $tmp ]] &&
+        ! awk '$1 !~ /^#/ && $2 == "/" && ("," $4 ",") ~ /,x-systemd\.growfs,/ { found = 1; exit } END { exit !found }' "$tmp" &&
+        chmod --reference="$fstab" "$tmp" &&
+        { sync "$tmp" 2>/dev/null || sync; } &&
+        mv -f "$tmp" "$fstab"; then
+        sync "${fstab%/*}" 2>/dev/null || sync
+        omarchy_mac_encrypt_say "removed x-systemd.growfs from /etc/fstab"
+        return 0
+    fi
+    rm -f "$tmp"
+    omarchy_mac_encrypt_fail "could not remove x-systemd.growfs from /etc/fstab"
+}
+
 omarchy_mac_encrypt_mount_opened() {
     ROOT_MNT=/omarchy-mac-encrypt/root
     mkdir -p "$ROOT_MNT"
@@ -779,6 +844,8 @@ omarchy_mac_encrypt_finish() {
     omarchy_mac_encrypt_open
     omarchy_mac_encrypt_resize_luks
     omarchy_mac_encrypt_mount_opened
+    omarchy_mac_encrypt_resize_btrfs
+    omarchy_mac_encrypt_drop_growfs
     omarchy_mac_encrypt_progress 42
 
     # A Limine image must have its complete boot-update path before anything

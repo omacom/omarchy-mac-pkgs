@@ -1,0 +1,3 @@
+# Use mq-deadline with a 1024-request queue on Apple ANS2 NVMe controllers.
+# Uses RUN+= so it runs strictly after 60-omarchy-io-scheduler.rules.
+ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", KERNEL=="nvme[0-9]*n[0-9]*", DRIVERS=="nvme-apple", RUN+="/usr/lib/omarchy-mac/nvme-scheduler-apply %k"
