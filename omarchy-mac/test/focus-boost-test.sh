@@ -16,6 +16,7 @@ fixture="$work/omarchy_mac_focus_boost.py"
 sed -e "s|/run/user/\*/hypr|$work/run/user/*/hypr|" -e "s|/sys/fs/cgroup|$work/cgroup|" \
   -e "s|/proc/bus/input/devices|$work/input-devices|" -e "s|\"/dev/input\"|\"$work/input\"|" \
   -e "s|\"/proc\"|\"$work/proc\"|" \
+  -e "s|/sys/class/power_supply/\*|$work/power-supply/*|" \
   -e "s|/sys/class/platform-profile/\*/profile|$work/platform-profile/*/profile|" \
   -e "s|/sys/firmware/acpi/platform_profile|$work/acpi-platform-profile|" \
   -e "s|/sys/bus/platform/devices/\*.gpu/idle_off_delay_ms|$work/gpu/*.gpu/idle_off_delay_ms|" \
@@ -174,10 +175,10 @@ for name, reply in (("endless", endless), ("silent", lambda connection: None)):
     os.makedirs(f"{work}/{name}")
     serve(listen(f"{work}/{name}/.socket.sock"), reply)
     started = time.monotonic()
-    assert focus.focused(f"{work}/{name}", os.getuid()) == (None, False), f"a {name} reply names no window"
+    assert focus.focused(f"{work}/{name}", os.getuid()) == (None, False, ""), f"a {name} reply names no window"
     assert time.monotonic() - started < 2, f"a {name} reply is cut off in time"
-assert focus.focused(f"{work}/endless", os.getuid() + 1) == (None, False), "wrong owner uid is rejected"
-assert focus.focused(f"{work}/missing", os.getuid()) == (None, False), "no socket names no window"
+assert focus.focused(f"{work}/endless", os.getuid() + 1) == (None, False, ""), "wrong owner uid is rejected"
+assert focus.focused(f"{work}/missing", os.getuid()) == (None, False, ""), "no socket names no window"
 PY
 pass 'bounds what it reads from the session sockets'
 
@@ -277,10 +278,12 @@ assert not any(pid in (13, 30) for pid, value in calls), f"another user's proces
 PY
 pass 'moves the boost between apps at once, never to another user, and takes it back on stop'
 
-mkdir -p "$work/platform-profile/apple" "$work/gpu/test.gpu"
+mkdir -p "$work/platform-profile/apple" "$work/gpu/test.gpu" "$work/power-supply/ac"
+printf 'Mains\n' >"$work/power-supply/ac/type"
+printf '0\n' >"$work/power-supply/ac/online"
 printf 'balanced\n' >"$work/platform-profile/apple/profile"
 printf '2\n' >"$work/gpu/test.gpu/idle_off_delay_ms"
-printf 'effort_full=false\n' >"$work/g17-power"
+printf 'effort_full=false cores_powered=false host_hold=false\n' >"$work/g17-power"
 
 python3 -I - "$work" <<'PY'
 import importlib.util
@@ -328,10 +331,24 @@ with open(profile_path, "w") as f:
     f.write("balanced\n")
 assert not focus.is_low_power_profile()
 
+# gpu_effort_full() requires active GPU cores or host_hold, not bare effort_full during idle video.
+with open(power_path, "w") as f:
+    f.write("effort_full=true cores_powered=false host_hold=false\n")
+assert not focus.gpu_effort_full(), "bare effort_full without powered cores must not count as active 3D work"
+with open(power_path, "w") as f:
+    f.write("effort_full=true cores_powered=true host_hold=false\n")
+assert focus.gpu_effort_full(), "effort_full + cores_powered counts as active 3D work"
+with open(power_path, "w") as f:
+    f.write("effort_full=false cores_powered=false host_hold=true\n")
+assert focus.gpu_effort_full(), "host_hold counts as active 3D work"
+with open(power_path, "w") as f:
+    f.write("effort_full=false cores_powered=false host_hold=false\n")
+assert not focus.ac_online(), "battery fixture reports AC offline"
+
 # Live loop: windowed 3D game keeps boost past HOLD_SECONDS and raises GPU idle hold,
-# then low-power drops both immediately, and SIGTERM exercises finally: restore().
-focus.HOLD_SECONDS = 0.35
-focus.RESCAN_SECONDS = 0.12
+# a browser on battery never latches game boost, low-power drops both immediately, and SIGTERM restores.
+focus.HOLD_SECONDS = 0.45
+focus.RESCAN_SECONDS = 0.10
 focus.PROFILE_RESCAN_SECONDS = 0.05
 boost = focus.BOOST
 directory = f"{work}/session-windowed"
@@ -364,7 +381,7 @@ events = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 events.bind(f"{directory}/.socket2.sock")
 events.listen()
 
-state = {"pid": 20, "fullscreen": 0, "cpu": 0, "rate": 1.2, "stop_tick": False}
+state = {"pid": 20, "fullscreen": 0, "class": "steam_app_1091500", "cpu": 0, "rate": 1.2, "stop_tick": False}
 with open(cpu_path, "w") as f:
     f.write("usage_usec 0\n")
 
@@ -388,7 +405,7 @@ def answer():
         connection, _ = requests.accept()
         with connection:
             connection.recv(64)
-            connection.sendall(json.dumps({"pid": state["pid"], "fullscreen": state["fullscreen"]}).encode())
+            connection.sendall(json.dumps({"pid": state["pid"], "fullscreen": state["fullscreen"], "class": state["class"]}).encode())
 
 
 steps = {}
@@ -399,14 +416,14 @@ def drive():
     try:
         steps["initial focus"] = wait_cond(lambda: (20, boost) in calls)
         # 1. Windowed CPU-only heavy app (~1.2 cores, effort_full=false): stays boosted past HOLD, GPU stays 2 ms.
-        time.sleep(0.50)
+        time.sleep(0.60)
         steps["windowed heavy cpu held"] = (20, 0) not in calls
         steps["cpu-only keeps gpu 2ms"] = open(idle_path).read().strip() == "2"
 
-        # 2. Windowed 3D game (effort_full=true, ~0.40 cores): keeps boost AND raises GPU idle hold to 16 ms.
+        # 2. Windowed 3D game (effort_full=true + cores_powered=true, ~0.55 cores): keeps boost AND raises GPU hold to 16 ms.
         with open(power_path, "w") as f:
-            f.write("effort_full=true\n")
-        state["rate"] = 0.40
+            f.write("effort_full=true cores_powered=true host_hold=false\n")
+        state["rate"] = 0.55
         steps["windowed 3d raises gpu hold"] = wait_cond(lambda: open(idle_path).read().strip() == "16")
         steps["windowed 3d stays boosted"] = (20, 0) not in calls
 
@@ -417,9 +434,21 @@ def drive():
             lambda: (20, 0) in calls and open(idle_path).read().strip() == "2"
         )
 
-        # 4. Returning to balanced re-engages GPU idle hold so SIGTERM exercises finally: restore().
+        # 4. Switching to a focused browser on battery Balanced must NOT latch game boost or raise GPU idle hold.
         with open(profile_path, "w") as f:
             f.write("balanced\n")
+        time.sleep(0.10)
+        state["pid"] = 10
+        state["class"] = "helium"
+        stream.sendall(b"activewindowv2>>browser\n")
+        steps["browser gets input boost"] = wait_cond(lambda: (10, boost) in calls)
+        steps["browser drops after hold on battery"] = wait_cond(lambda: (10, 0) in calls)
+        steps["browser keeps gpu 2ms on battery"] = open(idle_path).read().strip() == "2"
+
+        # 5. Returning to the 3D game re-engages GPU idle hold so SIGTERM exercises finally: restore().
+        state["pid"] = 20
+        state["class"] = "steam_app_1091500"
+        stream.sendall(b"activewindowv2>>game\n")
         steps["balanced re-engages gpu hold"] = wait_cond(lambda: open(idle_path).read().strip() == "16")
     finally:
         state["stop_tick"] = True
@@ -436,7 +465,7 @@ except SystemExit:
     pass
 for step, done in steps.items():
     assert done, f"{step}: calls={calls} idle={open(idle_path).read().strip()}"
-assert len(steps) == 7, steps
+assert len(steps) == 10, steps
 assert open(idle_path).read().strip() == "2", "GPU idle hold restored on stop"
 assert not os.path.exists(f"{work}/gpu-idle-state"), "state file cleaned up on stop"
 PY

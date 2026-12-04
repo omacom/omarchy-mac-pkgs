@@ -22,10 +22,11 @@ HOLD_SECONDS = 3.0
 RESCAN_SECONDS = 2.0
 PROFILE_RESCAN_SECONDS = 1.0
 DEVICE_RESCAN_SECONDS = 10.0
-GAME_CORES = 0.75
-GAME_CORES_EXIT = 0.50
-GPU_GAME_CORES = 0.25
-GPU_GAME_CORES_EXIT = 0.15
+GAME_CORES = 1.00
+GAME_CORES_EXIT = 0.65
+GPU_GAME_CORES = 0.50
+GPU_GAME_CORES_EXIT = 0.30
+GAME_ENTER_HITS = 2
 GAME_GPU_IDLE_MS = 16
 REPLY_BYTES = 65536
 REPLY_SECONDS = 1.0
@@ -35,6 +36,7 @@ CGROUP_ROOT = "/sys/fs/cgroup"
 PROC_ROOT = "/proc"
 INPUT_LIST = "/proc/bus/input/devices"
 INPUT_ROOT = "/dev/input"
+POWER_SUPPLY_GLOB = "/sys/class/power_supply/*"
 PLATFORM_PROFILE_GLOB = "/sys/class/platform-profile/*/profile"
 ACPI_PLATFORM_PROFILE = "/sys/firmware/acpi/platform_profile"
 GPU_IDLE_GLOB = "/sys/bus/platform/devices/*.gpu/idle_off_delay_ms"
@@ -42,6 +44,12 @@ GPU_IDLE_STATE = "/run/omarchy-mac-focus-boost-gpu-idle"
 GPU_POWER_DEBUG = "/sys/kernel/debug/aurora-g17/power"
 WANTED_INPUT = re.compile(r"keyboard|touch|trackpad|touchpad|mouse", re.I)
 SKIPPED_INPUT = re.compile(r"jack|lid|power|button|switch|accel|als", re.I)
+NON_GAME_CLASSES = re.compile(
+    r"^(helium|chromium|google-chrome|firefox|zen|brave|vivaldi|com\.t3tools\.t3code|"
+    r"io\.github\.yapfast\.yapfast|discord|vesktop|slack|telegram|code|kitty|"
+    r"alacritty|ghostty|foot|wezterm|mpv|vlc|obsidian)$",
+    re.I,
+)
 
 
 def log(message):
@@ -192,10 +200,10 @@ def app_cpu_usec(cgroups):
 
 
 def focused(directory, uid):
-    """(pid, fullscreen) of the focused window; a reply over REPLY_BYTES or REPLY_SECONDS counts as none."""
+    """(pid, fullscreen, window_class) of the focused window; a reply over REPLY_BYTES or REPLY_SECONDS counts as none."""
     sock_path = f"{directory}/.socket.sock"
     if not safe_path(directory, uid, stat.S_IFDIR) or not safe_path(sock_path, uid, stat.S_IFSOCK):
-        return None, False
+        return None, False, ""
     connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     deadline = time.monotonic() + REPLY_SECONDS
     data = b""
@@ -203,7 +211,7 @@ def focused(directory, uid):
         connection.settimeout(REPLY_SECONDS)
         connection.connect(sock_path)
         if peer_uid(connection) != uid:
-            return None, False
+            return None, False, ""
         connection.sendall(b"j/activewindow")
         while True:
             connection.settimeout(max(0.001, deadline - time.monotonic()))
@@ -212,16 +220,16 @@ def focused(directory, uid):
                 break
             data += chunk
             if len(data) > REPLY_BYTES or time.monotonic() >= deadline:
-                return None, False
+                return None, False, ""
     except OSError:
-        return None, False
+        return None, False, ""
     finally:
         connection.close()
     try:
         window = json.loads(data or b"{}")
-        return int(window.get("pid", 0)) or None, bool(window.get("fullscreen", 0))
+        return int(window.get("pid", 0)) or None, bool(window.get("fullscreen", 0)), str(window.get("class", "") or "")
     except ValueError:
-        return None, False
+        return None, False, ""
 
 
 def split_events(pending, chunk):
@@ -289,11 +297,24 @@ def is_low_power_profile():
     return False
 
 
+def ac_online():
+    """Whether mains AC power is connected."""
+    for supply in glob.glob(POWER_SUPPLY_GLOB):
+        try:
+            with open(f"{supply}/type") as type_file, open(f"{supply}/online") as online_file:
+                if type_file.read().strip() == "Mains" and online_file.read().strip() == "1":
+                    return True
+        except OSError:
+            pass
+    return False
+
+
 def gpu_effort_full():
-    """Whether the G17 GPU driver reports sustained full-effort 3D/compute work."""
+    """Whether the G17 GPU driver reports active 3D/compute work rather than idle video/compositing."""
     try:
         with open(GPU_POWER_DEBUG) as file:
-            return "effort_full=true" in file.read()
+            text = file.read()
+        return ("host_hold=true" in text) or ("effort_full=true" in text and "cores_powered=true" in text)
     except OSError:
         return False
 
@@ -408,7 +429,7 @@ def follow(uid, directory, events, boosted, cgroups, gpu_hold):
     """The event loop. It records a process in boosted before raising it, so a stop always undoes it."""
     inputs = Inputs()
     buffer, active = b"", False
-    fullscreen, heavy_focus, cpu_sample = False, False, None
+    fullscreen, heavy_focus, cpu_sample, window_class, heavy_hits = False, False, None, "", 0
     last_input = last_scan = time.monotonic()
     low_power, profile_checked = is_low_power_profile(), last_input
     focus_changed = True
@@ -441,7 +462,7 @@ def follow(uid, directory, events, boosted, cgroups, gpu_hold):
             low_power, profile_checked = is_low_power_profile(), now
         if focus_changed:
             focus_changed = False
-            pid, fullscreen = focused(directory, uid)
+            pid, fullscreen, window_class = focused(directory, uid)
             new_cgroups = app_cgroups(cgroup_of(pid)) if pid and owned(pid, uid) else []
             if new_cgroups != cgroups:
                 gpu_hold.restore()
@@ -449,6 +470,7 @@ def follow(uid, directory, events, boosted, cgroups, gpu_hold):
                 cgroups[:] = new_cgroups
                 active = False
                 heavy_focus = False
+                heavy_hits = 0
                 cpu_sample = (now, app_cpu_usec(cgroups), list(cgroups)) if cgroups else None
             elif cgroups and cpu_sample is None:
                 cpu_sample = (now, app_cpu_usec(cgroups), list(cgroups))
@@ -457,10 +479,18 @@ def follow(uid, directory, events, boosted, cgroups, gpu_hold):
             cores = (usec - cpu_sample[1]) / 1e6 / (now - cpu_sample[0])
             cpu_sample = (now, usec, list(cgroups))
             gpu_full = gpu_effort_full()
-            if heavy_focus:
+            if NON_GAME_CLASSES.match(window_class) and not ac_online():
+                heavy_focus = False
+                heavy_hits = 0
+            elif heavy_focus:
                 heavy_focus = (cores >= GAME_CORES_EXIT) or (gpu_full and cores >= GPU_GAME_CORES_EXIT)
+                if not heavy_focus:
+                    heavy_hits = 0
             else:
-                heavy_focus = (cores >= GAME_CORES) or (gpu_full and cores >= GPU_GAME_CORES)
+                candidate = (cores >= GAME_CORES) or (gpu_full and cores >= GPU_GAME_CORES)
+                heavy_hits = (heavy_hits + 1) if candidate else 0
+                if heavy_hits >= GAME_ENTER_HITS:
+                    heavy_focus = True
             gpu_hold.set(heavy_focus and gpu_full, low_power=low_power)
         if low_power:
             gpu_hold.restore()
