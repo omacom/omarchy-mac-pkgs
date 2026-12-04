@@ -1110,4 +1110,16 @@ assert 'PartOf=pipewire.service' not in unit and 'After=graphical-session.target
 print('ok - transactional Asahi mapping preserves choices/gain, rolls back failures and recovers lifecycle loss')
 print('ok - the mapping is a typed stereo remap source that replaces the 0.1.2 virtual source on upgrade')
 print('ok - the watcher subscribes before each pass, so a late DSP is mapped, and runs its program once an upgrade replaced it')
+
+# K-series regression (M5 Max class): the same mapper must accept the
+# k114 DSP source name and the AppleK114HPAI ALSA card, not just the
+# j-generation names.
+assert m.DSP.fullmatch('effect_output.k114-mic'), 'K-series DSP name'
+assert not m.DSP.fullmatch('effect_output.x999-mic'), 'other families stay out'
+assert m.ARRAY.search(' 0 [AppleK114HPAI  ]: aop_audio - MacBook K114 HPAI'), 'K HPAI card'
+assert m.ARRAY.search(' 0 [AppleK114AOP   ]: aop_audio - MacBook K114 AOP'), 'K AOP card'
+assert m.ARRAY.search(' 0 [AppleJ416HPAI  ]: aop_audio - MacBook Pro J416 HPAI'), 'J cards still match'
+assert not m.ARRAY.search(' 0 [AppleX999HPAI  ]: aop_audio - unknown letter'), 'other letters stay out'
+print('ok - the K-series DSP and AppleK114HPAI card match the mapper')
+
 PY
