@@ -74,3 +74,12 @@ for service in sudo polkit-1; do
     fail "removing the fingerprint and turning Touch ID off leave $service as the runtime alone would" "$(<"$tmp/pam.d/$service")"
 done
 pass "the runtime's fingerprint removal and turning Touch ID off leave what the runtime alone would"
+
+# The runtime's omarchy-login and greetd-greeter wrappers pass greetd's placement check.
+cp "$ROOT/etc/pam.d/omarchy-login" "$ROOT/etc/pam.d/greetd-greeter" "$tmp/pam.d/"
+printf '#%%PAM-1.0\nauth       required     pam_securetty.so\nauth       requisite    pam_nologin.so\nauth       include      system-local-login\naccount    include      system-local-login\nsession    include      system-local-login\n' >"$tmp/pam.d/greetd"
+touch "$tmp/etc/touchid-on"
+sync
+grep -Fq -- '-auth      optional                    pam_aurora_touchid.so' "$tmp/pam.d/greetd" ||
+  fail "greetd receives the re-arm block alongside the runtime's omarchy-login and greetd-greeter wrappers" "$(<"$tmp/pam.d/greetd")"
+pass "the runtime's greetd wrappers stay compatible with greetd's re-arm block"

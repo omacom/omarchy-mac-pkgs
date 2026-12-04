@@ -176,6 +176,7 @@ fixture() {
   printf 'format=1\nencrypt=1\n' >"$root/var/lib/omarchy/mac-first-boot/install.conf"
   : >"$root/dev/luks"
   printf 'GRUB_CMDLINE_LINUX="quiet"\n' >"$next/etc/default/grub"
+  printf 'UUID=root-fs  /  btrfs  noatime,compress=zstd,x-systemd.growfs,subvol=@  0 0\nUUID=root-fs  /home  btrfs  noatime,compress=zstd,subvol=@home  0 0\n' >"$next/etc/fstab"
   echo "$new_id" >"$next/etc/machine-id"
   printf 'timeout: 3\n' >"$next/usr/share/omarchy/default/limine/limine.conf"
   first_boot_state "$next"
@@ -242,6 +243,9 @@ fixture
 before=$(boot_tree)
 run reset-prepare "$next" "$root/dev/luks" || fail "reset-prepare stages an encrypted GRUB Mac" "$(cat "$test_tmp/err")"
 [[ $(cat "$next/etc/crypttab") == "root UUID=$luks_uuid none luks" ]] || fail "the factory root gets the live crypttab"
+grep -Fxq 'UUID=root-fs  /  btrfs  noatime,compress=zstd,subvol=@  0 0' "$next/etc/fstab" &&
+  grep -Fxq 'UUID=root-fs  /home  btrfs  noatime,compress=zstd,subvol=@home  0 0' "$next/etc/fstab" ||
+  fail "an encrypted reset drops x-systemd.growfs from / in the factory fstab and keeps everything else" "$(cat "$next/etc/fstab")"
 grep -Fxq "GRUB_CMDLINE_LINUX=\"quiet rd.luks.name=$luks_uuid=root $token\"" "$next/etc/default/grub" ||
   fail "the factory root's GRUB defaults are the live ones with the unlock added" "$(cat "$next/etc/default/grub")"
 grep -Fq "linux /vmlinuz-linux-aurora quiet rd.luks.name=$luks_uuid=root $token" "$root/boot/grub/grub.cfg" ||
@@ -416,6 +420,7 @@ fixture
 printf 'format=1\nphase=declined\npartition=unknown\nluks_uuid=\n' >"$root/boot/omarchy/encrypt.state"
 run reset-prepare "$next" || fail "reset-prepare stages an unencrypted Mac" "$(cat "$test_tmp/err")"
 [[ ! -e $next/etc/crypttab ]] && ! grep -q 'rd.luks' "$next/etc/default/grub" || fail "no unlock is staged without a LUKS device"
+grep -Fq 'x-systemd.growfs' "$next/etc/fstab" || fail "an unencrypted reset leaves x-systemd.growfs in the factory fstab" "$(cat "$next/etc/fstab")"
 grep -Fxq 'phase=declined' "$root/boot/omarchy/encrypt.state" || fail "a declined encryption stays declined"
 run reset-verify "$next" || fail "an unencrypted factory root verifies" "$(cat "$test_tmp/err")"
 printf 'unexpected' | run reset-commit || fail "commit" "$(cat "$test_tmp/err")"

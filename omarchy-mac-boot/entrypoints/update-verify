@@ -19,6 +19,7 @@ set -uo pipefail
 
 owner_boot_chain=${OMARCHY_BOOT_CHECK_ROOT:-}/etc/omarchy-mac-boot/owner-boot-chain
 rollback_marker=${OMARCHY_BOOT_CHECK_ROOT:-}/boot/.omarchy-mac-rolled-back
+grub_failed_marker=${OMARCHY_BOOT_CHECK_ROOT:-}/var/lib/omarchy-mac-boot/grub-refresh-failed
 
 if [[ -f $owner_boot_chain ]]; then
   sudo rm -f "$rollback_marker"
@@ -66,6 +67,10 @@ if sudo test -f "$rollback_marker"; then
   esac
 fi
 if ! OMARCHY_BOOT_CHECK_ALLOW_PENDING_REBOOT=1 omarchy-apple-silicon-boot-check --boot-chain; then
+  if sudo test -s "$grub_failed_marker"; then
+    printf '\nThe GRUB configuration refresh failed during the update: %s\n' "$(sudo head -n 1 "$grub_failed_marker")" >&2
+    printf 'To refresh GRUB alone once that is fixed: sudo omarchy-mac-boot-update --grub\n' >&2
+  fi
   cat >&2 <<'MESSAGE'
 
 This Mac might not boot what the update installed, so do not reboot yet.
