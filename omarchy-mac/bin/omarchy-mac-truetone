@@ -1,0 +1,280 @@
+#!/bin/bash
+
+# omarchy:summary=Match the built-in display's white to the room light (True Tone)
+# omarchy:args=[on|off|status]
+# omarchy:examples=omarchy mac truetone status | omarchy mac truetone off | omarchy mac truetone on
+
+# The ambient light sensor's colour temperature moves the display's white point as macOS's True Tone
+# does: STRENGTH of the way from the panel's white toward the room's colour, as a full 3x3 colour
+# matrix sent to the panel's own white-point adaptation (the display driver's panel_adaptation).
+# The driver multiplies it with the compositor's colour matrix, so Omarchy's night light keeps its
+# own matrix and the two add up (adaptation x night light), as macOS adds up True Tone and Night
+# Shift. Each change runs macOS's ramp: one matrix per frame along its eased 1.9 s curve.
+# Runs as a system service only on a Mac with a table in /usr/share/omarchy-mac/truetone (named after
+# the device tree's first compatible), an ambient light sensor with a colour temperature channel and a
+# display driver with panel_adaptation.
+
+set -u
+
+omarchy-hw-apple-silicon 2>/dev/null || exit 0
+
+table_dir=${OMARCHY_MAC_TRUETONE_DIR:-/usr/share/omarchy-mac/truetone}
+iio_root=${OMARCHY_MAC_IIO_ROOT:-/sys/bus/iio/devices}
+compatible_file=${OMARCHY_MAC_DT_COMPATIBLE:-/proc/device-tree/compatible}
+adapt_glob=${OMARCHY_MAC_PANEL_ADAPTATION:-/sys/bus/platform/drivers/apple-dcp/*/panel_adaptation}
+panel_glob=${OMARCHY_MAC_PANEL_CONNECTOR:-/sys/class/drm/card*-eDP-1/enabled}
+off_file=${OMARCHY_MAC_TRUETONE_OFF:-/etc/omarchy-mac/truetone-off}
+white_file=${OMARCHY_MAC_TRUETONE_WHITE:-/run/omarchy-mac/truetone-white}
+once=${OMARCHY_MAC_TRUETONE_ONCE:-}
+frame_sleep=${OMARCHY_MAC_TRUETONE_FRAME_SLEEP:-}
+identity="4294967296 0 0 0 4294967296 0 0 0 4294967296"
+
+model() { tr '\0' '\n' <"$compatible_file" 2>/dev/null | head -n1; }
+
+load_table() {
+  local file
+  file="$table_dir/$(model).conf"
+  [[ -r $file ]] || return 1
+  # shellcheck disable=SC1090
+  source "$file"
+}
+
+sensor() {
+  local dir
+  for dir in "$iio_root"/iio:device*; do
+    [[ -r $dir/in_colortemp_input && -r $dir/in_illuminance_input ]] && { echo "$dir"; return 0; }
+  done
+  return 1
+}
+
+adapt_file() {
+  local f
+  for f in $adapt_glob; do [[ -e $f ]] && { echo "$f"; return 0; }; done
+  return 1
+}
+
+# The white "x y" for a room at $1 K: STRENGTH of the way from the panel's white to the room's colour
+# in CIE xy (the room on the Planckian locus, Kim et al.).
+room_white() {
+  awk -v T="$1" -v rx="$REFERENCE_X" -v ry="$REFERENCE_Y" -v s="$STRENGTH" 'BEGIN {
+    if (T < 1667) T = 1667
+    if (T > 25000) T = 25000
+    if (T <= 4000) x = -0.2661239e9 / T^3 - 0.2343589e6 / T^2 + 0.8776956e3 / T + 0.179910
+    else x = -3.0258469e9 / T^3 + 2.1070379e6 / T^2 + 0.2226347e3 / T + 0.240390
+    if (T <= 2222) y = -1.1063814 * x^3 - 1.34811020 * x^2 + 2.18555832 * x - 0.20219683
+    else if (T <= 4000) y = -0.9549476 * x^3 - 1.37418593 * x^2 + 2.09137015 * x - 0.16748867
+    else y = 3.0817580 * x^3 - 5.87338670 * x^2 + 3.75112997 * x - 0.37001483
+    printf "%.6f %.6f\n", rx + s * (x - rx), ry + s * (y - ry)
+  }'
+}
+
+# One panel_adaptation line (nine S31.32 values) per frame from white "$1 $2" to white "$3 $4", along
+# RAMP_CURVE (the share of the matrix's move still to go against seconds); the last line is the target.
+ramp_lines() {
+  awk -v x0="$1" -v y0="$2" -v x1="$3" -v y1="$4" -v rx="$REFERENCE_X" -v ry="$REFERENCE_Y" \
+      -v lms="$ADAPT_LMS" -v pm="$ADAPT_P" -v qm="$ADAPT_Q" -v curve="$RAMP_CURVE" \
+      -v total="$RAMP_SECONDS" -v frame="$FRAME_SECONDS" -v id="$identity" '
+    function left(t,   i) {
+      if (t <= ct[1]) return cv[1]
+      for (i = 2; i <= nc; i++) if (t <= ct[i]) return cv[i-1] + (cv[i] - cv[i-1]) * (t - ct[i-1]) / (ct[i] - ct[i-1])
+      return 0
+    }
+    function cone(x, y, o,   X, Z) {
+      X = x / y; Z = (1 - x - y) / y
+      o[1] = L[1] * X + L[2] + L[3] * Z; o[2] = L[4] * X + L[5] + L[6] * Z; o[3] = L[7] * X + L[8] + L[9] * Z
+    }
+    # The adaptation for white x y into r[1..9] (plain numbers).
+    function mat(x, y, r,   c, g, i, j, k, v, m, rs, top) {
+      if ((x - rx)^2 + (y - ry)^2 < 1e-10) { for (i = 1; i <= 9; i++) r[i] = (i % 4 == 1) ? 1 : 0; return }
+      cone(x, y, c)
+      for (k = 1; k <= 3; k++) g[k] = c[k] / d[k]
+      top = 0
+      for (i = 1; i <= 3; i++) {
+        rs = 0
+        for (j = 1; j <= 3; j++) {
+          v = 0
+          for (k = 1; k <= 3; k++) v += P[(i-1)*3+k] * g[k] * Q[(k-1)*3+j]
+          m[i, j] = v; rs += v
+        }
+        if (rs > top) top = rs
+      }
+      for (i = 1; i <= 3; i++) for (j = 1; j <= 3; j++) r[(i-1)*3+j] = m[i, j] / top
+    }
+    function fmt(r,   i, out) {
+      out = sprintf("%.0f", r[1] * 4294967296)
+      for (i = 2; i <= 9; i++) out = out sprintf(" %.0f", r[i] * 4294967296)
+      return out
+    }
+    BEGIN {
+      split(lms, L, " "); split(pm, P, " "); split(qm, Q, " ")
+      cone(rx, ry, d)
+      nc = split(curve, cp, " ")
+      for (i = 1; i <= nc; i++) { split(cp[i], kv, ":"); ct[i] = kv[1]; cv[i] = kv[2] }
+      mat(x0, y0, a); mat(x1, y1, b)
+      n = int(total / frame + 0.5); if (n < 1) n = 1
+      # macOS moves the matrix itself along the curve (MEASURED on its red gain per frame).
+      for (s = 1; s < n; s++) {
+        f = 1 - left(s * frame)
+        for (i = 1; i <= 9; i++) r[i] = a[i] + (b[i] - a[i]) * f
+        print fmt(r)
+      }
+      if ((x1 - rx)^2 + (y1 - ry)^2 < 1e-10) print id; else print fmt(b)
+    }'
+}
+
+white_now() { cat "$white_file" 2>/dev/null || echo "$REFERENCE_X $REFERENCE_Y"; }
+
+# The built-in panel is lit (its connector enabled). While it is off nothing is written: the driver may
+# have powered the display down, and the next lit poll moves to the white the room has then.
+panel_on() {
+  local f val
+  for f in $panel_glob; do
+    [[ -r $f ]] || return 0
+    IFS= read -r val <"$f" 2>/dev/null || return 0
+    [[ $val == enabled ]]
+    return
+  done
+  return 0
+}
+
+as_root() { if (( EUID == 0 )); then "$@"; else sudo "$@"; fi; }
+
+case ${1:-run} in
+  status)
+    load_table >/dev/null 2>&1; REFERENCE_X=${REFERENCE_X:-0.3127}; REFERENCE_Y=${REFERENCE_Y:-0.3290}
+    echo "True Tone: $([[ -e $off_file ]] && echo off || echo on), white x y $(white_now)"; exit 0 ;;
+  off) as_root /usr/bin/install -D -m 0644 /dev/null "$off_file" && echo "True Tone: off (the panel's own white within 2 s)"; exit 0 ;;
+  on) as_root /usr/bin/rm -f "$off_file" && echo "True Tone: on"; exit 0 ;;
+  # The matrices one move would send, one per frame (for checking the ramp): ramp x0 y0 x1 y1
+  ramp) load_table || exit 1; ramp_lines "$2" "$3" "$4" "$5"; exit 0 ;;
+  run) ;;
+  *) echo "Usage: omarchy-mac-truetone [on|off|status]" >&2; exit 2 ;;
+esac
+
+load_table || exit 0
+dir=$(sensor) || exit 0
+out=$(adapt_file) || exit 0
+[[ -n $frame_sleep ]] || frame_sleep=$FRAME_SECONDS
+mkdir -p "$(dirname "$white_file")" 2>/dev/null
+
+# The white this loop starts from: the one it last set, or the panel's own if the driver holds none.
+read -r cx cy < <(white_now)
+if [[ $(<"$out") == "$identity" && ( $cx != "$REFERENCE_X" || $cy != "$REFERENCE_Y" ) ]]; then
+  cx=$REFERENCE_X; cy=$REFERENCE_Y
+  printf '%s %s\n' "$cx" "$cy" >"$white_file" 2>/dev/null
+fi
+
+# Hold an idle read-only pipe fd so read -t sleeps without forking /usr/bin/sleep.
+exec {nap_fd}<> <(:)
+
+move_to() { # x y: run the ramp, then remember the white
+  local l _nap
+  while read -r l; do
+    panel_on || return 1
+    printf '%s\n' "$l" >"$out" 2>/dev/null || return 1
+    [[ $frame_sleep == 0 ]] || read -r -t "$frame_sleep" -u "$nap_fd" _nap || :
+  done < <(ramp_lines "$cx" "$cy" "$1" "$2")
+  cx=$1; cy=$2
+  echo "$cx $cy" >"$white_file" 2>/dev/null
+}
+
+far() { awk -v a="$1" -v b="$2" -v c="$3" -v d="$4" -v e="$DEADBAND_XY" 'BEGIN { exit !((a - c)^2 + (b - d)^2 > e^2) }'; }
+
+# Integer-prefix check matching awk numeric comparison for plain non-negative lux/room values.
+steady_room_ok() {
+  local l=$1 r=$2 li ri
+  [[ $MIN_LUX =~ ^[0-9]+$ && $l =~ ^[0-9]+(\.[0-9]+)?$ && $r =~ ^[0-9]+(\.[0-9]+)?$ ]] || return 1
+  li=${l%%.*}
+  ri=${r%%.*}
+  (( 10#$li >= 10#$MIN_LUX && 10#$ri > 0 ))
+}
+
+# True when integer Kelvin $1 is within 14 K of $2 (always inside DEADBAND_XY=0.0015).
+room_within_jitter() {
+  local r=$1 ref=$2 d
+  [[ -n $ref && $r =~ ^[0-9]+$ && $ref =~ ^[0-9]+$ ]] || return 1
+  d=$(( 10#$r - 10#$ref ))
+  (( d < 0 )) && d=$(( -d ))
+  (( d < 15 ))
+}
+
+last_room=""
+checked_room=""
+steady_ticks=0
+steady_poll=$POLL_SECONDS
+if [[ $POLL_SECONDS =~ ^[1-9][0-9]*$ ]] && (( POLL_SECONDS < 5 )); then
+  steady_poll=5
+fi
+
+while :; do
+  did_change=0
+  if ! panel_on; then
+    last_room=""
+    checked_room=""
+  elif [[ -e $off_file ]]; then
+    IFS= read -r cur_adapt <"$out" 2>/dev/null || cur_adapt=""
+    if [[ $cx != "$REFERENCE_X" || $cy != "$REFERENCE_Y" || $cur_adapt != "$identity" ]]; then
+      if [[ $cur_adapt != "$identity" ]] && far "$cx" "$cy" "$REFERENCE_X" "$REFERENCE_Y"; then
+        move_to "$REFERENCE_X" "$REFERENCE_Y" && did_change=1
+      elif [[ $cur_adapt == "$identity" ]] || printf '%s\n' "$identity" >"$out" 2>/dev/null; then
+        [[ $cur_adapt != "$identity" ]] && did_change=1
+        cx=$REFERENCE_X; cy=$REFERENCE_Y
+        printf '%s %s\n' "$cx" "$cy" >"$white_file" 2>/dev/null
+      fi
+      last_room=""
+      checked_room=""
+    fi
+  else
+    IFS= read -r lux <"$dir/in_illuminance_input" 2>/dev/null || lux=""
+    IFS= read -r room <"$dir/in_colortemp_input" 2>/dev/null || room=""
+    # Fast path: when illuminance is above MIN_LUX and rounded Kelvin is within 14 K
+    # of the settled or last-checked sub-deadband baseline, skip all awk/subshell forks.
+    if steady_room_ok "$lux" "$room"; then
+      room_int=$(( 10#${room%%.*} ))
+      if ! room_within_jitter "$room_int" "$last_room" && ! room_within_jitter "$room_int" "$checked_room"; then
+        read -r tx ty < <(room_white "$room_int")
+        if far "$cx" "$cy" "$tx" "$ty"; then
+          if move_to "$tx" "$ty"; then
+            did_change=1
+            last_room=$room_int
+            checked_room=""
+          else
+            last_room=""
+            checked_room=""
+          fi
+        else
+          [[ -z $last_room ]] && last_room=$room_int
+          checked_room=$room_int
+        fi
+      fi
+    elif [[ -n $lux && -n $room ]] && awk -v l="$lux" -v m="$MIN_LUX" -v r="$room" 'BEGIN { exit !(l >= m && r > 0) }'; then
+      room_int=${room%.*}
+      read -r tx ty < <(room_white "$room_int")
+      if far "$cx" "$cy" "$tx" "$ty"; then
+        if move_to "$tx" "$ty"; then
+          did_change=1
+          last_room=$room_int
+          checked_room=""
+        else
+          last_room=""
+          checked_room=""
+        fi
+      else
+        [[ -z $last_room ]] && last_room=$room_int
+        checked_room=$room_int
+      fi
+    else
+      last_room=""
+      checked_room=""
+    fi
+  fi
+  [[ -n $once ]] && exit 0
+  if (( did_change )); then
+    steady_ticks=0
+    sleep_s=$POLL_SECONDS
+  else
+    (( steady_ticks < 10 )) && (( steady_ticks++ ))
+    (( steady_ticks >= 10 )) && sleep_s=$steady_poll || sleep_s=$POLL_SECONDS
+  fi
+  read -r -t "$sleep_s" -u "$nap_fd" || :
+done
