@@ -109,6 +109,25 @@ omarchy-hw-apple-silicon || return 0
     printf '%s' 'apple_dart.j713_dcp=1 apple_dart.j713_display=1'
   }
 
+  # The M4 Max sleeps in s2idle: its kernel enters deep only with the Secure
+  # Enclave driver loaded, as Touch ID loads it, and otherwise refuses the lid.
+  # Only a booted M4 Max gets it; an owner's mem_sleep_default= of either kind wins.
+  grub_console_t6041_sleep() {
+    local compatible=${OMARCHY_DEVICE_TREE_COMPATIBLE:-/proc/device-tree/compatible}
+    local word name
+    local -a line
+    [[ -d ${OMARCHY_SYSTEMD_RUN:-/run/systemd/system} ]] || return 0
+    ! systemd-detect-virt --quiet --chroot 2>/dev/null || return 0
+    [[ -r $compatible ]] && tr '\0' '\n' <"$compatible" | grep -Fxq 'apple,t6041' || return 0
+    read -ra line <<<"$1"
+    for word in "${line[@]}"; do
+      name=${word%%=*}
+      name=${name//-/_}
+      [[ $name != "mem_sleep_default" ]] || return 0
+    done
+    printf '%s' 'mem_sleep_default=s2idle'
+  }
+
   cmdline=$(grub_console_get GRUB_CMDLINE_LINUX)
   read -ra words <<<"$cmdline"
   wanted_cmdline=$(grub_console_device_wait "$(omarchy-mac-initramfs-hooks 2>/dev/null || true)" "$cmdline")
@@ -127,6 +146,8 @@ omarchy-hw-apple-silicon || return 0
   fi
   display=$(grub_console_t8132_display "$cmdline $(grub_console_get GRUB_CMDLINE_LINUX_DEFAULT)")
   wanted_cmdline="$wanted_cmdline${wanted_cmdline:+${display:+ }}$display"
+  sleep_mode=$(grub_console_t6041_sleep "$cmdline $(grub_console_get GRUB_CMDLINE_LINUX_DEFAULT)")
+  wanted_cmdline="$wanted_cmdline${wanted_cmdline:+${sleep_mode:+ }}$sleep_mode"
   # Words unchanged: the line stays as the Mac wrote it, spacing and all.
   [[ $wanted_cmdline == "${words[*]}" ]] && wanted_cmdline=$cmdline
   grub_console_set GRUB_CMDLINE_LINUX "$wanted_cmdline" || exit 1
