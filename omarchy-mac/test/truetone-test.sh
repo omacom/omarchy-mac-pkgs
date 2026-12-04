@@ -112,7 +112,10 @@ PATH="$t/spybin:$t/bin:$PATH" BASH_XTRACEFD=9 OMARCHY_MAC_TRUETONE_FRAME_SLEEP=0
   OMARCHY_MAC_PANEL_CONNECTOR="$t/eDP-1-enabled" \
   bash -x "$root/bin/omarchy-mac-truetone" &
 spid=$!
-/usr/bin/sleep 0.25
+for _ in $(seq 1 60); do
+  grep -q 'checked_room=3000$' "$t/tt-xtrace" && break
+  /usr/bin/sleep 0.05
+done
 # Clear spy log after initial settle; apply +/-10 K jitter and verify 0 awk, 0 sleep, 0 did_change resets.
 : >"$t/tt-steady-execs"
 for k in 3010 2992 3008 2995 3004 2998; do
@@ -125,7 +128,10 @@ tt_sleeps=$(grep -c '^sleep$' "$t/tt-steady-execs" || true)
 # Sub-deadband 30 K shift must not move the panel or reset steady_ticks (did_change stays 0).
 cp "$t/dcp/panel_adaptation" "$t/jitter-before"
 echo 3030 >"$t/iio/iio:device0/in_colortemp_input"
-/usr/bin/sleep 0.25
+for _ in $(seq 1 60); do
+  grep -q 'checked_room=3030$' "$t/tt-xtrace" && break
+  /usr/bin/sleep 0.05
+done
 cmp -s "$t/jitter-before" "$t/dcp/panel_adaptation" || { kill "$spid" 2>/dev/null || true; wait "$spid" 2>/dev/null || true; fail "sub-deadband 30 K shift moved panel"; }
 # After checking 3030 once, +/-10 K jitter around 3030 spawns 0 awk and 0 sleep.
 : >"$t/tt-steady-execs"
@@ -198,6 +204,117 @@ off_awks=$(grep -c '^awk$' "$t/tt-steady-execs" || true)
 off_sleeps=$(grep -c '^sleep$' "$t/tt-steady-execs" || true)
 rm -f "$t/etc/truetone-off" "$t/eDP-1-enabled"
 (( off_awks == 0 && off_sleeps == 0 )) || fail "steady-state off spawned awk=$off_awks sleep=$off_sleeps"
+
+# Interrupted ramp recovery: closing the lid mid-ramp updates white_file to the last written
+# frame and marks the ramp unfinished so turning True Tone back on in the same warm room still
+# restores the exact target white when the lid reopens.
+echo "$id" >"$t/dcp/panel_adaptation"
+rm -f "$t/white" "$t/etc/truetone-off"
+echo enabled >"$t/eDP-1-enabled"
+run 150 3000
+warm_mat=$(m)
+warm_white=$(cat "$t/white")
+PATH="$t/bin:$PATH" OMARCHY_MAC_TRUETONE_FRAME_SLEEP=0.02 \
+  OMARCHY_MAC_TRUETONE_DIR="$t/ttfast" OMARCHY_MAC_IIO_ROOT="$t/iio" \
+  OMARCHY_MAC_DT_COMPATIBLE="$t/compatible" OMARCHY_MAC_PANEL_ADAPTATION="$t/dcp/panel_adaptation" \
+  OMARCHY_MAC_TRUETONE_OFF="$t/etc/truetone-off" OMARCHY_MAC_TRUETONE_WHITE="$t/white" \
+  OMARCHY_MAC_PANEL_CONNECTOR="$t/eDP-1-enabled" \
+  bash "$root/bin/omarchy-mac-truetone" &
+spid=$!
+/usr/bin/sleep 0.15
+touch "$t/etc/truetone-off"
+for _ in $(seq 1 400); do
+  cur=$(<"$t/dcp/panel_adaptation")
+  [[ -n $cur && $cur != "$warm_mat" ]] && break
+  /usr/bin/sleep 0.005
+done
+echo disabled >"$t/eDP-1-enabled"
+/usr/bin/sleep 0.15
+mid_mat=$(m)
+mid_white=$(cat "$t/white")
+if [[ $mid_mat == "$warm_mat" || $mid_mat == "$id" ]]; then
+  kill "$spid" 2>/dev/null || true; wait "$spid" 2>/dev/null || true
+  fail "ramp was not interrupted mid-way: $mid_mat"
+fi
+if [[ $mid_white == "$warm_white" || $mid_white == "0.3127 0.3290" ]]; then
+  kill "$spid" 2>/dev/null || true; wait "$spid" 2>/dev/null || true
+  fail "interrupted ramp left stale white_file: $mid_white (expected intermediate)"
+fi
+rm -f "$t/etc/truetone-off"
+/usr/bin/sleep 0.15
+echo enabled >"$t/eDP-1-enabled"
+for _ in $(seq 1 120); do
+  [[ $(<"$t/white") == "$warm_white" && $(<"$t/dcp/panel_adaptation") == "$warm_mat" ]] && break
+  /usr/bin/sleep 0.05
+done
+kill "$spid" 2>/dev/null || true
+wait "$spid" 2>/dev/null || true
+w=$(diff9 "$want"); awk -v w="$w" 'BEGIN { exit !(w <= 0.0002) }' ||
+  fail "interrupted ramp did not recover warm matrix in same room: $w"
+[[ $(cat "$t/white") == "$warm_white" ]] ||
+  fail "interrupted ramp did not restore warm white_file: $(cat "$t/white")"
+
+# Slow-poll off/on responsiveness: after 10 unchanged ticks enter steady_poll=5, toggling
+# truetone-off on or off still responds within <= 2 s without spawning /usr/bin/sleep.
+echo "$warm_mat" >"$t/dcp/panel_adaptation"
+echo "$warm_white" >"$t/white"
+echo 150 >"$t/iio/iio:device0/in_illuminance_input"
+echo 3000 >"$t/iio/iio:device0/in_colortemp_input"
+echo enabled >"$t/eDP-1-enabled"
+rm -f "$t/etc/truetone-off"
+: >"$t/tt-steady-execs"
+: >"$t/tt-p2-xtrace"
+exec 9>"$t/tt-p2-xtrace"
+PATH="$t/spybin:$t/bin:$PATH" BASH_XTRACEFD=9 OMARCHY_MAC_TRUETONE_FRAME_SLEEP=0 \
+  OMARCHY_MAC_TRUETONE_STEADY_POLL=5 \
+  OMARCHY_MAC_TRUETONE_DIR="$t/ttfast" OMARCHY_MAC_IIO_ROOT="$t/iio" \
+  OMARCHY_MAC_DT_COMPATIBLE="$t/compatible" OMARCHY_MAC_PANEL_ADAPTATION="$t/dcp/panel_adaptation" \
+  OMARCHY_MAC_TRUETONE_OFF="$t/etc/truetone-off" OMARCHY_MAC_TRUETONE_WHITE="$t/white" \
+  OMARCHY_MAC_PANEL_CONNECTOR="$t/eDP-1-enabled" \
+  bash -x "$root/bin/omarchy-mac-truetone" &
+spid=$!
+for _ in $(seq 1 80); do
+  grep -q 'sleep_s=5$' "$t/tt-p2-xtrace" && break
+  /usr/bin/sleep 0.05
+done
+if ! grep -q 'sleep_s=5$' "$t/tt-p2-xtrace"; then
+  kill "$spid" 2>/dev/null || true; wait "$spid" 2>/dev/null || true; exec 9>&-
+  fail "daemon did not enter steady_poll=5 slow-poll backoff"
+fi
+/usr/bin/sleep 0.15
+: >"$t/tt-steady-execs"
+touch "$t/etc/truetone-off"
+for _ in $(seq 1 36); do
+  [[ $(<"$t/dcp/panel_adaptation") == "$id" ]] && break
+  /usr/bin/sleep 0.05
+done
+if [[ $(m) != "$id" ]]; then
+  kill "$spid" 2>/dev/null || true; wait "$spid" 2>/dev/null || true; exec 9>&-
+  fail "truetone-off during steady_poll=5 took > 1.8 s to restore identity: $(m)"
+fi
+[[ $(cat "$t/white") == "0.3127 0.3290" ]] || {
+  kill "$spid" 2>/dev/null || true; wait "$spid" 2>/dev/null || true; exec 9>&-
+  fail "truetone-off during steady_poll=5 did not reset white_file: $(cat "$t/white")"
+}
+# Wait for off steady-state to re-enter steady_poll=5, then turn back on and verify <= 1.8 s wake.
+for _ in $(seq 1 80); do
+  (( $(grep -c 'sleep_s=5$' "$t/tt-p2-xtrace" || true) >= 2 )) && break
+  /usr/bin/sleep 0.05
+done
+/usr/bin/sleep 0.15
+rm -f "$t/etc/truetone-off"
+for _ in $(seq 1 36); do
+  [[ $(<"$t/dcp/panel_adaptation") == "$warm_mat" ]] && break
+  /usr/bin/sleep 0.05
+done
+p2_sleeps=$(grep -c '^sleep$' "$t/tt-steady-execs" || true)
+kill "$spid" 2>/dev/null || true
+wait "$spid" 2>/dev/null || true
+exec 9>&-
+rm -f "$t/etc/truetone-off" "$t/eDP-1-enabled"
+w=$(diff9 "$want"); awk -v w="$w" 'BEGIN { exit !(w <= 0.0002) }' ||
+  fail "truetone-on during steady_poll=5 took > 1.8 s to resume: $w"
+(( p2_sleeps == 0 )) || fail "slow-poll off/on spawned sleep=$p2_sleeps"
 
 # No table, no sensor or no panel_adaptation (an older kernel): nothing happens.
 echo "$id" >"$t/dcp/panel_adaptation"

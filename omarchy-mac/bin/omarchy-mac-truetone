@@ -70,8 +70,9 @@ room_white() {
 
 # One panel_adaptation line (nine S31.32 values) per frame from white "$1 $2" to white "$3 $4", along
 # RAMP_CURVE (the share of the matrix's move still to go against seconds); the last line is the target.
+# When $5 is non-empty, each line is prefixed with the interpolated white "x y ".
 ramp_lines() {
-  awk -v x0="$1" -v y0="$2" -v x1="$3" -v y1="$4" -v rx="$REFERENCE_X" -v ry="$REFERENCE_Y" \
+  awk -v x0="$1" -v y0="$2" -v x1="$3" -v y1="$4" -v with_xy="${5:-}" -v rx="$REFERENCE_X" -v ry="$REFERENCE_Y" \
       -v lms="$ADAPT_LMS" -v pm="$ADAPT_P" -v qm="$ADAPT_Q" -v curve="$RAMP_CURVE" \
       -v total="$RAMP_SECONDS" -v frame="$FRAME_SECONDS" -v id="$identity" '
     function left(t,   i) {
@@ -116,9 +117,12 @@ ramp_lines() {
       for (s = 1; s < n; s++) {
         f = 1 - left(s * frame)
         for (i = 1; i <= 9; i++) r[i] = a[i] + (b[i] - a[i]) * f
-        print fmt(r)
+        if (with_xy) printf "%.6f %.6f %s\n", x0 + (x1 - x0) * f, y0 + (y1 - y0) * f, fmt(r)
+        else print fmt(r)
       }
-      if ((x1 - rx)^2 + (y1 - ry)^2 < 1e-10) print id; else print fmt(b)
+      end_m = ((x1 - rx)^2 + (y1 - ry)^2 < 1e-10) ? id : fmt(b)
+      if (with_xy) printf "%s %s %s\n", x1, y1, end_m
+      else print end_m
     }'
 }
 
@@ -143,7 +147,7 @@ case ${1:-run} in
   status)
     load_table >/dev/null 2>&1; REFERENCE_X=${REFERENCE_X:-0.3127}; REFERENCE_Y=${REFERENCE_Y:-0.3290}
     echo "True Tone: $([[ -e $off_file ]] && echo off || echo on), white x y $(white_now)"; exit 0 ;;
-  off) as_root /usr/bin/install -D -m 0644 /dev/null "$off_file" && echo "True Tone: off (the panel's own white within 2 s)"; exit 0 ;;
+  off) as_root /usr/bin/install -D -m 0644 /dev/null "$off_file" && echo "True Tone: off (ramping to the panel's own white)"; exit 0 ;;
   on) as_root /usr/bin/rm -f "$off_file" && echo "True Tone: on"; exit 0 ;;
   # The matrices one move would send, one per frame (for checking the ramp): ramp x0 y0 x1 y1
   ramp) load_table || exit 1; ramp_lines "$2" "$3" "$4" "$5"; exit 0 ;;
@@ -167,15 +171,56 @@ fi
 # Hold an idle read-only pipe fd so read -t sleeps without forking /usr/bin/sleep.
 exec {nap_fd}<> <(:)
 
-move_to() { # x y: run the ramp, then remember the white
-  local l _nap
-  while read -r l; do
-    panel_on || return 1
-    printf '%s\n' "$l" >"$out" 2>/dev/null || return 1
+ramp_incomplete=0
+
+move_to() { # x y [for_off]: run the ramp, updating cx/cy/white_file on every written frame
+  local tx=$1 ty=$2 for_off=${3:-0} wx wy l _nap wrote=0
+  while read -r wx wy l; do
+    if ! panel_on; then
+      (( wrote )) && ramp_incomplete=1
+      return 1
+    fi
+    if (( for_off )); then
+      if [[ ! -e $off_file ]]; then
+        (( wrote )) && ramp_incomplete=1
+        return 1
+      fi
+    elif [[ -e $off_file ]]; then
+      (( wrote )) && ramp_incomplete=1
+      return 1
+    fi
+    if ! printf '%s\n' "$l" >"$out" 2>/dev/null; then
+      (( wrote )) && ramp_incomplete=1
+      return 1
+    fi
+    cx=$wx; cy=$wy
+    wrote=1
+    printf '%s %s\n' "$cx" "$cy" >"$white_file" 2>/dev/null
     [[ $frame_sleep == 0 ]] || read -r -t "$frame_sleep" -u "$nap_fd" _nap || :
-  done < <(ramp_lines "$cx" "$cy" "$1" "$2")
-  cx=$1; cy=$2
-  echo "$cx $cy" >"$white_file" 2>/dev/null
+  done < <(ramp_lines "$cx" "$cy" "$tx" "$ty" 1)
+  (( wrote )) || return 1
+  cx=$tx; cy=$ty
+  ramp_incomplete=0
+  printf '%s %s\n' "$cx" "$cy" >"$white_file" 2>/dev/null
+}
+
+# Sleep for $1 seconds without forking /usr/bin/sleep, checking off_file every <= 1 s
+# during longer steady_poll waits so toggling True Tone off/on responds within <= 1 s.
+nap_wait() {
+  local rem=$1 was_off=$2
+  if [[ $rem =~ ^[0-9]+$ ]] && (( rem > 1 )); then
+    while (( rem > 0 )); do
+      read -r -t 1 -u "$nap_fd" || :
+      (( rem-- ))
+      if (( was_off )); then
+        [[ ! -e $off_file ]] && return 0
+      else
+        [[ -e $off_file ]] && return 0
+      fi
+    done
+  else
+    read -r -t "$rem" -u "$nap_fd" || :
+  fi
 }
 
 far() { awk -v a="$1" -v b="$2" -v c="$3" -v d="$4" -v e="$DEADBAND_XY" 'BEGIN { exit !((a - c)^2 + (b - d)^2 > e^2) }'; }
@@ -201,24 +246,28 @@ room_within_jitter() {
 last_room=""
 checked_room=""
 steady_ticks=0
-steady_poll=$POLL_SECONDS
-if [[ $POLL_SECONDS =~ ^[1-9][0-9]*$ ]] && (( POLL_SECONDS < 5 )); then
+steady_poll=${OMARCHY_MAC_TRUETONE_STEADY_POLL:-$POLL_SECONDS}
+if [[ -z ${OMARCHY_MAC_TRUETONE_STEADY_POLL:-} && $POLL_SECONDS =~ ^[1-9][0-9]*$ ]] && (( POLL_SECONDS < 5 )); then
   steady_poll=5
 fi
 
 while :; do
   did_change=0
+  was_off=0
   if ! panel_on; then
+    [[ -e $off_file ]] && was_off=1
     last_room=""
     checked_room=""
   elif [[ -e $off_file ]]; then
+    was_off=1
     IFS= read -r cur_adapt <"$out" 2>/dev/null || cur_adapt=""
-    if [[ $cx != "$REFERENCE_X" || $cy != "$REFERENCE_Y" || $cur_adapt != "$identity" ]]; then
+    if (( ramp_incomplete )) || [[ $cx != "$REFERENCE_X" || $cy != "$REFERENCE_Y" || $cur_adapt != "$identity" ]]; then
       if [[ $cur_adapt != "$identity" ]] && far "$cx" "$cy" "$REFERENCE_X" "$REFERENCE_Y"; then
-        move_to "$REFERENCE_X" "$REFERENCE_Y" && did_change=1
+        move_to "$REFERENCE_X" "$REFERENCE_Y" 1 && did_change=1
       elif [[ $cur_adapt == "$identity" ]] || printf '%s\n' "$identity" >"$out" 2>/dev/null; then
         [[ $cur_adapt != "$identity" ]] && did_change=1
         cx=$REFERENCE_X; cy=$REFERENCE_Y
+        ramp_incomplete=0
         printf '%s %s\n' "$cx" "$cy" >"$white_file" 2>/dev/null
       fi
       last_room=""
@@ -231,10 +280,10 @@ while :; do
     # of the settled or last-checked sub-deadband baseline, skip all awk/subshell forks.
     if steady_room_ok "$lux" "$room"; then
       room_int=$(( 10#${room%%.*} ))
-      if ! room_within_jitter "$room_int" "$last_room" && ! room_within_jitter "$room_int" "$checked_room"; then
+      if (( ramp_incomplete )) || { ! room_within_jitter "$room_int" "$last_room" && ! room_within_jitter "$room_int" "$checked_room"; }; then
         read -r tx ty < <(room_white "$room_int")
-        if far "$cx" "$cy" "$tx" "$ty"; then
-          if move_to "$tx" "$ty"; then
+        if (( ramp_incomplete )) || far "$cx" "$cy" "$tx" "$ty"; then
+          if move_to "$tx" "$ty" 0; then
             did_change=1
             last_room=$room_int
             checked_room=""
@@ -250,8 +299,8 @@ while :; do
     elif [[ -n $lux && -n $room ]] && awk -v l="$lux" -v m="$MIN_LUX" -v r="$room" 'BEGIN { exit !(l >= m && r > 0) }'; then
       room_int=${room%.*}
       read -r tx ty < <(room_white "$room_int")
-      if far "$cx" "$cy" "$tx" "$ty"; then
-        if move_to "$tx" "$ty"; then
+      if (( ramp_incomplete )) || far "$cx" "$cy" "$tx" "$ty"; then
+        if move_to "$tx" "$ty" 0; then
           did_change=1
           last_room=$room_int
           checked_room=""
@@ -269,6 +318,11 @@ while :; do
     fi
   fi
   [[ -n $once ]] && exit 0
+  if (( was_off )); then
+    [[ ! -e $off_file ]] && continue
+  else
+    [[ -e $off_file ]] && continue
+  fi
   if (( did_change )); then
     steady_ticks=0
     sleep_s=$POLL_SECONDS
@@ -276,5 +330,5 @@ while :; do
     (( steady_ticks < 10 )) && (( steady_ticks++ ))
     (( steady_ticks >= 10 )) && sleep_s=$steady_poll || sleep_s=$POLL_SECONDS
   fi
-  read -r -t "$sleep_s" -u "$nap_fd" || :
+  nap_wait "$sleep_s" "$was_off"
 done
