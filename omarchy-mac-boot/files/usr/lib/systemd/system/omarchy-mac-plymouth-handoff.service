@@ -1,0 +1,20 @@
+# Takes Plymouth down in plymouth-quit's place once the login screen or the
+# desktop has drawn over its last frame, so no console or blank screen shows
+# between them. Static: multi-user.target pulls it in, as it does plymouth-quit.
+[Unit]
+Description=Hand the boot splash's last frame to the desktop
+After=plymouth-start.service systemd-user-sessions.service plymouth-quit.service plymouth-quit-wait.service omarchy-mac-external-displays.service
+Before=display-manager.service greetd.service sddm.service getty@tty1.service
+Before=plymouth-halt.service plymouth-kexec.service plymouth-poweroff.service plymouth-reboot.service
+
+[Service]
+# Ready once Plymouth has let go of the displays; it quits Plymouth after that.
+Type=notify
+ExecCondition=/usr/bin/plymouth --ping
+ExecStart=/usr/lib/omarchy/mac-boot/plymouth-handoff run
+# Plymouth never keeps the screen: a failed handoff quits it as plymouth-quit would.
+ExecStopPost=-/bin/sh -c '[ "$$SERVICE_RESULT" = success ] || exec timeout 5 /usr/bin/plymouth quit'
+# The adopt file goes with the directory however this ends, a SIGKILL included.
+RuntimeDirectory=omarchy-splash-hold
+TimeoutStartSec=20
+SyslogIdentifier=omarchy-mac-plymouth-handoff
