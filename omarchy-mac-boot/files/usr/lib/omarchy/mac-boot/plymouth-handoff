@@ -1,0 +1,242 @@
+#!/usr/bin/python3 -I
+"""Hands Plymouth's last frame to the desktop's compositor without a blank screen.
+
+  run   omarchy-mac-plymouth-handoff.service, in place of plymouth-quit, after
+        the external displays are back and before the display manager
+  quit  plymouth-quit.service: quits Plymouth unless the handoff will
+  wait  plymouth-quit-wait.service: waits for Plymouth unless the handoff will
+
+`plymouth quit --retain-splash` alone does not keep the picture: Plymouth's DRM
+renderer removes its framebuffer as plymouthd exits. So `run` deactivates
+Plymouth, which stops drawing and lets go of DRM master but keeps its frame on
+screen, waits until the compositor has replaced that frame on every display it
+was on, and only then quits with --retain-splash, as GDM does. While it waits,
+/run/omarchy-splash-hold/adopt tells the login screen or the desktop session to
+set AQ_SPLASH_ADOPT, so aquamarine adopts the frame instead of a modeset.
+"""
+
+import array
+import fcntl
+import glob
+import os
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+UNIT = "omarchy-mac-plymouth-handoff.service"
+PLYMOUTH = "/usr/bin/plymouth"
+SYSTEMCTL = "/usr/bin/systemctl"
+LOGINCTL = "/usr/bin/loginctl"
+DRI = "/dev/dri"
+ADOPT = "/run/omarchy-splash-hold/adopt"
+# How long the compositor has to draw before the console comes back.
+TIMEOUT = 15
+INTERVAL = 0.05
+
+
+def ioc_readwrite(number, size):
+    return (3 << 30) | (size << 16) | (ord("d") << 8) | number
+
+
+DRM_IOCTL_DROP_MASTER = (ord("d") << 8) | 0x1F
+DRM_IOCTL_MODE_GETRESOURCES = ioc_readwrite(0xA0, 64)
+DRM_IOCTL_MODE_GETCRTC = ioc_readwrite(0xA1, 104)
+
+
+def log(message):
+    print(message, flush=True)
+
+
+def plymouth(*args):
+    try:
+        return subprocess.run([PLYMOUTH, *args], timeout=5).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def unit_properties(unit, *names):
+    command = [SYSTEMCTL, "show", unit] + [f"--property={name}" for name in names]
+    try:
+        output = subprocess.run(command, capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    return dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
+
+
+def handoff_queued():
+    # The boot's transaction queues the handoff's start job with plymouth-quit's;
+    # a masked handoff, or a later restart of plymouth-quit, has none.
+    return bool(unit_properties(UNIT, "Job").get("Job"))
+
+
+def display_manager_coming():
+    state = unit_properties("display-manager.service", "Job", "ActiveState")
+    return bool(state.get("Job")) or state.get("ActiveState") in ("active", "activating", "reloading")
+
+
+def notify_ready():
+    address = os.environ.get("NOTIFY_SOCKET")
+    if not address:
+        return
+    if address.startswith("@"):
+        address = "\0" + address[1:]
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notify:
+            notify.connect(address)
+            notify.sendall(b"READY=1")
+    except OSError as error:
+        log(f"could not tell systemd the handoff is ready: {error}")
+
+
+def write(path, text):
+    temporary = path + ".tmp"
+    with open(temporary, "w") as out:
+        out.write(text)
+    os.chmod(temporary, 0o644)
+    os.replace(temporary, path)
+
+
+def open_cards():
+    # Opened while Plymouth is still the master: a device opened with no
+    # master makes its opener the master, and the compositor could not be.
+    cards = {}
+    for path in sorted(glob.glob(f"{DRI}/card[0-9]*")):
+        try:
+            fd = os.open(path, os.O_RDWR | os.O_CLOEXEC)
+        except OSError:
+            continue
+        try:
+            fcntl.ioctl(fd, DRM_IOCTL_DROP_MASTER)
+        except OSError:
+            pass
+        cards[path] = fd
+    return cards
+
+
+def crtc_ids(fd):
+    resources = bytearray(64)
+    fcntl.ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, resources)
+    count = struct.unpack_from("I", resources, 36)[0]
+    ids = array.array("I", [0] * count)
+    resources = bytearray(64)
+    struct.pack_into("Q", resources, 8, ids.buffer_info()[0])
+    struct.pack_into("I", resources, 36, count)
+    fcntl.ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, resources)
+    return list(ids)
+
+
+def scanout(cards):
+    # The framebuffer each CRTC shows, 0 for none, keyed by (card, CRTC).
+    shown = {}
+    for path, fd in cards.items():
+        try:
+            for crtc in crtc_ids(fd):
+                request = bytearray(104)
+                struct.pack_into("I", request, 12, crtc)
+                fcntl.ioctl(fd, DRM_IOCTL_MODE_GETCRTC, request)
+                shown[(path, crtc)] = struct.unpack_from("I", request, 16)[0]
+        except OSError:
+            continue  # a render-only card has no CRTCs
+    return shown
+
+
+def session_on_seat():
+    try:
+        output = subprocess.run([LOGINCTL, "show-seat", "seat0", "--property=ActiveSession", "--value"],
+                                capture_output=True, text=True, timeout=3).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return bool(output.strip())
+
+
+def remove_adopt():
+    try:
+        os.unlink(ADOPT)
+    except FileNotFoundError:
+        pass
+
+
+def wait_for_compositor(cards, splash):
+    # Nothing but the compositor hears of a page flip, so this looks, for
+    # TIMEOUT seconds at most, once a boot.
+    drawn = False
+    started = time.monotonic()
+    while time.monotonic() - started < TIMEOUT:
+        shown = scanout(cards)
+        drawn = any(fb and fb != splash.get(crtc) for crtc, fb in shown.items())
+        if drawn and all(shown.get(crtc, fb) != fb for crtc, fb in splash.items()):
+            break
+        time.sleep(INTERVAL)
+    return drawn, time.monotonic() - started
+
+
+def run():
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    if not display_manager_coming():
+        log("no display manager is starting; quitting Plymouth as plymouth-quit does")
+        ok = plymouth("quit")
+        notify_ready()
+        return 0 if ok or not plymouth("--ping") else 1
+
+    cards = open_cards()
+    os.makedirs(os.path.dirname(ADOPT), mode=0o755, exist_ok=True)
+    write(ADOPT, "")
+    drawn, waited = False, 0.0
+    try:
+        if plymouth("deactivate"):
+            splash = {crtc: fb for crtc, fb in scanout(cards).items() if fb}
+            log(f"Plymouth deactivated, its frame on {len(splash)} display(s): {splash}")
+            notify_ready()
+            drawn, waited = wait_for_compositor(cards, splash)
+        else:
+            log("Plymouth did not deactivate; quitting it as plymouth-quit does")
+    except SystemExit:
+        log("stopped while waiting for the compositor")
+    finally:
+        # Anything else that goes wrong leaves the quit to ExecStopPost=.
+        remove_adopt()
+    return quit_after(drawn, waited)
+
+
+def quit_after(drawn, waited):
+    if drawn:
+        log(f"the compositor drew in {waited:.2f}s; quitting Plymouth and keeping its frame")
+        ok = plymouth("quit", "--retain-splash")
+    elif session_on_seat():
+        # A compositor has the seat but kept the frame: a plain quit would put
+        # the console's text mode under it.
+        log(f"nothing drew in {waited:.2f}s, but a session holds seat0; quitting Plymouth and keeping its frame")
+        ok = plymouth("quit", "--retain-splash")
+    else:
+        log(f"nothing drew in {waited:.2f}s; quitting Plymouth to the console")
+        ok = plymouth("quit")
+    notify_ready()
+    return 0 if ok or not plymouth("--ping") else 1
+
+
+def main(argv):
+    command = argv[0] if argv else ""
+    if command == "run":
+        return run()
+    if command == "quit":
+        if handoff_queued():
+            log(f"{UNIT} quits Plymouth once the desktop has drawn")
+            return 0
+        return 0 if plymouth("quit") else 1
+    if command == "wait":
+        # The display manager waits for this, and Plymouth stays up until it draws.
+        if handoff_queued():
+            return 0
+        try:
+            os.execv(PLYMOUTH, [PLYMOUTH, "--wait"])
+        except OSError:
+            return 1
+    print(f"Usage: {os.path.basename(sys.argv[0])} run | quit | wait", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
