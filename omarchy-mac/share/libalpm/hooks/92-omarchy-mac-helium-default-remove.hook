@@ -1,0 +1,13 @@
+# Withdraw an untouched omarchy-mac /etc/helium-browser-flags.conf default
+# before omarchy-mac is removed. Administrator edits, empty opt-outs and
+# symlinks are preserved.
+[Trigger]
+Type = Package
+Operation = Remove
+Target = omarchy-mac
+
+[Action]
+Description = Removing untouched omarchy-mac Helium default...
+When = PreTransaction
+# Skipped in a chroot or an unbooted root; never fails the transaction.
+Exec = /usr/bin/sh -c 'systemd-detect-virt --quiet --chroot || ! systemd-notify --booted || /usr/lib/omarchy-mac/helium-default-sync --remove || true'

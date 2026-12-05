@@ -1,0 +1,49 @@
+#!/bin/bash
+# Update or withdraw an untouched released omarchy-mac
+# /etc/helium-browser-flags.conf copy. Administrator edits, empty opt-out files,
+# symlinks and missing files stay. Optional root permits offline provisioning
+# and tests.
+set -euo pipefail
+remove=0
+if [[ ${1:-} == --remove ]]; then
+  remove=1
+  shift
+fi
+root=${1:-/}
+root=${root%/}
+[[ -z $root || $root == /* ]] || exit 2
+omarchy-hw-apple-silicon || exit 0
+
+helium="$root/etc/helium-browser-flags.conf"
+vendor="$root/usr/share/omarchy-mac/helium/helium-browser-flags.conf"
+[[ -f $helium && ! -L $helium ]] || exit 0
+
+# Released defaults (add each new released vendor SHA-256 here so untouched
+# copies from earlier releases can be updated or withdrawn cleanly):
+# - initial Chromium 158 WaylandWpColorManagerV1 default
+released_helium_sums=" 45283d1d6d6124c3ce03676598ca1f5a6ba5ddb07361053da6e6d1ad07969f4a "
+sum=$(sha256sum <"$helium" | cut -d' ' -f1)
+
+if (( remove )); then
+  if [[ $released_helium_sums == *" $sum "* ]] || { [[ -f $vendor ]] && cmp -s "$helium" "$vendor"; }; then
+    rm -f -- "$helium"
+    echo "Removed untouched omarchy-mac default $helium"
+  fi
+  exit 0
+fi
+
+if [[ $released_helium_sums == *" $sum "* ]]; then
+  if [[ -f $vendor ]]; then
+    if ! cmp -s "$helium" "$vendor"; then
+      updated=$(mktemp "$root/etc/.helium-browser-flags.conf.XXXXXX")
+      cp -- "$vendor" "$updated" || { rm -f -- "$updated"; exit 1; }
+      chown --reference="$helium" "$updated"
+      chmod --reference="$helium" "$updated"
+      mv -- "$updated" "$helium"
+      echo "Updated $helium to the current omarchy-mac default"
+    fi
+  else
+    rm -f -- "$helium"
+    echo "Removed untouched omarchy-mac default $helium"
+  fi
+fi
