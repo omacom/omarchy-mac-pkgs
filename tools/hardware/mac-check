@@ -85,11 +85,15 @@ fi
 
 repos=$(pacman-conf --repo-list 2>/dev/null)
 missing=()
-for repo in core extra alarm asahi-alarm; do
+for repo in core extra alarm; do
   grep -qx -- "$repo" <<<"$repos" || missing+=("[$repo]")
 done
 if (( ${#missing[@]} )); then
   report FAIL repos "missing from pacman.conf: $(joined "${missing[@]}")"
+elif grep -qx -- asahi-alarm <<<"$repos" && [[ -e $root/var/lib/omarchy/mac-drop-asahi-alarm/done ]]; then
+  report WARN repos "[asahi-alarm] is back in pacman.conf after its cleanup; omarchy-mac-drop-asahi-alarm removes it again at the next boot or pacman transaction"
+elif grep -qx -- asahi-alarm <<<"$repos"; then
+  report WARN repos "[asahi-alarm] cleanup pending: journalctl -u omarchy-mac-drop-asahi-alarm says why"
 else
   report PASS repos "$(tr '\n' ' ' <<<"$repos" | sed 's/ $//')"
 fi
@@ -142,7 +146,26 @@ else
   report INFO boot-loader "GRUB, ESP ${esp:-not mounted}"
   boot_files=("$root/boot/vmlinuz-$kernel" "$root/boot/grub/grub.cfg")
 fi
-[[ -n $esp ]] && boot_files+=("$esp/m1n1/boot.bin")
+# aura's Mach-O Stage 1 (M4 and later) boots m1n1/boot-ctxr.bin, with or without
+# a boot.bin beside it, so hash each one present. Files are picked by presence,
+# not by Mac, so a lone boot-ctxr.bin still leaves the missing boot.bin in the
+# report.
+if [[ -n $esp ]]; then
+  stage2=()
+  for name in boot.bin boot-ctxr.bin; do
+    if (( have_sudo )) && sudo -n test -f "$esp/m1n1/$name"; then
+      stage2+=("$esp/m1n1/$name")
+    fi
+  done
+  if (( ${#stage2[@]} )); then
+    boot_files+=("${stage2[@]}")
+    if [[ ${stage2[*]} != *"/m1n1/boot.bin"* ]]; then
+      report INFO boot-file "no m1n1/boot.bin; only m1n1/boot-ctxr.bin is present"
+    fi
+  else
+    boot_files+=("$esp/m1n1/boot.bin")
+  fi
+fi
 if (( have_sudo )); then
   for file in "${boot_files[@]}"; do
     if hash=$(sudo -n sha256sum "$file" 2>/dev/null); then
@@ -192,6 +215,9 @@ fi
 speaker_state=$(systemctl is-active speakersafetyd.service 2>/dev/null)
 if [[ $speaker_state == "active" ]]; then
   report PASS speakersafetyd "speakersafetyd is active"
+elif [[ $speaker_state == "inactive" && $(unit_property speakersafetyd.service LoadState) == "loaded" &&
+  $(unit_property speakersafetyd.service Result) == "exec-condition" ]]; then
+  report SKIP speakersafetyd "speakersafetyd was skipped: it has no profile for this Mac"
 else
   report FAIL speakersafetyd "speakersafetyd is ${speaker_state:-unknown}"
 fi

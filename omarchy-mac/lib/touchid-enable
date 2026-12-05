@@ -187,6 +187,7 @@ for ((attempt = 0; attempt < 200; attempt++)); do
   fi
   sleep 0.1
 done
+rm -f "${status_file%/*}/touchid-activated"
 systemctl start omarchy-mac-touchid-activate.service 2>/dev/null
 if "$helpers/touchid-kernel-ready" activate && [[ $(cat "$status_file" 2>/dev/null) == "ready" ]] &&
   "$helpers/touchid-kernel-ready" reader; then

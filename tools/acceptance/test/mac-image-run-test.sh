@@ -120,3 +120,73 @@ console_log 'Full name> ' 'Hostname> ' 'Timezone' 'Does this look right?' 'omarc
 ! run_owner_setup "$test_tmp/broken.log" || fail "owner setup with a full name but no email fails"
 grep -Fq 'Email address> ' "$test_tmp/out" || fail "owner setup names the missing Email address> prompt" "$(cat "$test_tmp/out")"
 pass "owner setup that asks for a full name but no email fails on the missing prompt"
+
+# Headless serial drop-in: matches kmscon.sh's omarchy_keymap_xkb for "us" so
+# omarchy-provision-owner runs directly on /dev/ttyAMA0 without launching or
+# relaunching kmscon.
+awk '/^(kmscon_us_xkb|provision_dropin_text|vm_append_cmdline)\(\) \{/,/^}/' "$harness" >"$test_tmp/kmscon-dropin.sh"
+# shellcheck source=/dev/null
+source "$test_tmp/kmscon-dropin.sh"
+got_xkb=$(kmscon_us_xkb <<'MAP'
+# comment
+uk			gb	pc105	-		terminate:ctrl_alt_bksp
+us			us	pc105+inet	-		terminate:ctrl_alt_bksp				en-US,en
+MAP
+) || fail "kmscon_us_xkb parses the us row from kbd-model-map"
+[[ $got_xkb == "us pc105+inet - terminate:ctrl_alt_bksp" ]] || fail "kmscon_us_xkb parses us row" "$got_xkb"
+fallback_xkb=$(kmscon_us_xkb </dev/null) || fail "kmscon_us_xkb falls back when no us row is present"
+[[ $fallback_xkb == "us - - -" ]] || fail "kmscon_us_xkb fallback tuple" "$fallback_xkb"
+! kmscon_us_xkb <<<'us us "bad" - -' >/dev/null || fail "kmscon_us_xkb refuses unquotable characters"
+dropin=$(provision_dropin_text "$got_xkb")
+for expected in \
+  '[Service]' \
+  'TTYPath=/dev/ttyAMA0' \
+  'TTYRows=40' \
+  'TTYColumns=120' \
+  'Environment=OMARCHY_KMSCON=1' \
+  'Environment="OMARCHY_KMSCON_XKB=us pc105+inet - terminate:ctrl_alt_bksp"' \
+  'Environment="OMARCHY_KMSCON_FACE=Noto Sans Mono CJK SC"'; do
+  grep -Fxq -- "$expected" <<<"$dropin" || fail "provision_dropin_text includes $expected" "$dropin"
+done
+# Verify encoded kernel command-line credentials decode to exact bytes with one trailing newline.
+base64_bin=base64
+! base64 -w0 </dev/null >/dev/null 2>&1 && command -v gbase64 >/dev/null 2>&1 && base64_bin=gbase64
+append_line=$(
+  # shellcheck disable=SC2329 # invoked indirectly by vm_append_cmdline
+  base64() { command "$base64_bin" "$@"; }
+  # shellcheck disable=SC2034 # read by vm_append_cmdline
+  kmscon_xkb=$got_xkb
+  vm_append_cmdline
+)
+[[ $append_line != *$'\n'* ]] || fail "vm_append_cmdline emits a single kernel command line" "$append_line"
+python3 - "$append_line" "$got_xkb" <<'PY' || fail "vm_append_cmdline encodes exact systemd unit-dropin credentials" "$append_line"
+import base64, sys
+
+append_line, xkb = sys.argv[1], sys.argv[2]
+prefix = "systemd.set_credential_binary=systemd.unit-dropin."
+creds = {}
+for token in append_line.split():
+    if token.startswith(prefix):
+        unit, payload = token[len(prefix):].split(":", 1)
+        if unit in creds:
+            raise SystemExit(f"duplicate credential: {unit}")
+        creds[unit] = base64.b64decode(payload, validate=True).decode()
+
+expected_provision = (
+    "[Service]\n"
+    "TTYPath=/dev/ttyAMA0\n"
+    "TTYRows=40\n"
+    "TTYColumns=120\n"
+    "Environment=OMARCHY_KMSCON=1\n"
+    f'Environment="OMARCHY_KMSCON_XKB={xkb}"\n'
+    'Environment="OMARCHY_KMSCON_FACE=Noto Sans Mono CJK SC"\n'
+)
+expected_getty = "[Unit]\nAfter=omarchy-provision-owner.service\n"
+expected = {
+    "omarchy-provision-owner.service": expected_provision,
+    "serial-getty@ttyAMA0.service": expected_getty,
+}
+if creds != expected:
+    raise SystemExit(f"unexpected credentials: {creds!r}")
+PY
+pass "headless serial drop-in derives OMARCHY_KMSCON_XKB from kbd-model-map and encodes exact systemd credentials"

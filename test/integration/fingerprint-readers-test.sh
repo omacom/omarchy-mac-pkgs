@@ -98,6 +98,7 @@ sed -e "s|^fixed_path=.*|fixed_path=$tmp/stub:/usr/bin|" -e "s|^  root=\"\"|  ro
   "$ROOT/bin/omarchy-lifecycle-dispatch" >"$tmp/bin/omarchy-lifecycle-dispatch"
 printf '#!/bin/bash\necho %s\n' "$(runtime_platform aarch64-apple)" >"$tmp/bin/omarchy-hw-platform"
 printf '#!/bin/bash\nexit 1\n' >"$tmp/stub/omarchy-pkg-missing"
+printf '#!/bin/bash\necho libfprint-git\n' >"$tmp/stub/pacman"
 cat >"$tmp/stub/sudo" <<'SH'
 #!/bin/bash
 case "$*" in
@@ -115,7 +116,7 @@ printf 'apple,j293\0apple,t8103\0' >"$tmp/tree/compatible"
 echo unsupported:m1-family >"$tmp/run/omarchy-mac/touchid"
 setup() {
   OMARCHY_USB_DEVICES_PATH="$tmp/usb" OMARCHY_LIFECYCLE_ROOT="$tmp/pkg" PATH="$tmp/bin:$tmp/stub:/usr/bin" \
-    "$ROOT/bin/omarchy-setup-security-fingerprint" </dev/null >"$tmp/setup-output" 2>&1
+    "$ROOT/bin/omarchy-setup-security-fingerprint" --terminal </dev/null >"$tmp/setup-output" 2>&1
 }
 ! setup && grep -q 'nothing was enrolled' "$tmp/setup-output" && [[ ! -e $tmp/probes ]] ||
   fail "the actual dispatcher stops setup before fprintd opens an unproven SEP alongside USB" "$(cat "$tmp/setup-output")"
