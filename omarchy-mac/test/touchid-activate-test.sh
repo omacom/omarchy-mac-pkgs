@@ -198,16 +198,17 @@ grep -Fxq 'Target = usr/lib/udev/rules.d/94-omarchy-mac-touchid.rules' "$hook" &
 # Run as pacman runs it, booted: the status first, the activation even when the
 # status fails, and the transaction never fails.
 hook_command=$(sed -n "s|^Exec = /usr/bin/sh -c '\(.*\)'$|\1|p" "$hook")
-hook_command=${hook_command//\/run\/omarchy-mac/"${status%/*}"}
+hook_command=${hook_command/\/run\/omarchy-mac\/touchid-activated/'"$1"'}
 mkdir -p "$fixture/hookbin"
 printf '#!/bin/sh\nexit 1\n' >"$fixture/hookbin/systemd-detect-virt"
 printf '#!/bin/sh\nexit 0\n' >"$fixture/hookbin/systemd-notify"
 printf '#!/bin/sh\necho "$@" >>"%s"\nexit 1\n' "$fixture/hookcalls" >"$fixture/hookbin/systemctl"
 chmod +x "$fixture/hookbin/"*
 : >"$fixture/hookcalls"
-touch "${status%/*}/touchid-activated"
-PATH="$fixture/hookbin:$PATH" sh -c "$hook_command" &&
-  [[ ! -e ${status%/*}/touchid-activated && $(<"$fixture/hookcalls") == $'--quiet start omarchy-mac-touchid-status.service\n--quiet start omarchy-mac-touchid-activate.service' ]] ||
+cache=${status%/*}/touchid-activated
+touch "$cache"
+PATH="$fixture/hookbin:$PATH" sh -c "$hook_command" sh "$cache" &&
+  [[ ! -e $cache && $(<"$fixture/hookcalls") == $'--quiet start omarchy-mac-touchid-status.service\n--quiet start omarchy-mac-touchid-activate.service' ]] ||
   fail 'the hook starts the status, then the activation, and never fails' "$(<"$fixture/hookcalls")"
 target=$(sed -n 's/^Target = //p' "$hook")
 [[ -f $work/root/$target ]] || fail "the hook's target is the staged rule" "$target"
@@ -237,11 +238,11 @@ grep -Fxq 'Type=oneshot' "$wait_unit" && grep -Fxq 'TimeoutStartSec=20s' "$wait_
   ! grep -q '^RemainAfterExit=' "$wait_unit" && ! grep -q '^\[Install\]' "$wait_unit" ||
   fail 'the wait runs again before each fprintd start, bounded, and needs no enabling'
 wait_command=$(sed -n "s|^ExecStart=/usr/bin/sh -c '\(.*\)'$|\1|p" "$wait_unit")
-wait_command=${wait_command//\/dev\/sep-bio/$fixture/sep-bio}
-wait_command=${wait_command//\/sys\/bus\/platform\/drivers\/apple_sep/$fixture/wait_sep}
+wait_command=${wait_command//\/dev\/sep-bio/'"$1"/sep-bio'}
+wait_command=${wait_command//\/sys\/bus\/platform\/drivers\/apple_sep/'"$1"/wait_sep'}
 waits() {
   : >"$fixture/sleeps"
-  PATH="$fixture/bin:$PATH" sh -c "$wait_command"
+  PATH="$fixture/bin:$PATH" sh -c "$wait_command" sh "$fixture"
   wc -l <"$fixture/sleeps"
 }
 mkdir -p "$fixture/wait_sep"
