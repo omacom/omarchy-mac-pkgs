@@ -326,9 +326,52 @@ with mock.patch.object(w.subprocess, 'run', return_value=subprocess.CompletedPro
     assert call.call_args.kwargs['timeout'] == w.PROBE_TIMEOUT
 with mock.patch.dict(os.environ, {'XDG_SESSION_ID': ''}):
     assert not system.session_active(), 'no session id fails closed'
-with mock.patch.dict(os.environ, {'XDG_SESSION_ID': '7'}), \
-        mock.patch.object(w.System, 'output', side_effect=['yes\nactive', 'no\nclosing', None]):
-    assert system.session_active() and not system.session_active() and not system.session_active()
+with tempfile.TemporaryDirectory() as sessions:
+    isolated = w.System()
+    isolated.sessions = Path(sessions)
+    # Fallback path: missing session file queries loginctl directly.
+    with mock.patch.dict(os.environ, {'XDG_SESSION_ID': '7'}), \
+            mock.patch.object(w.System, 'output', side_effect=['yes\nactive', 'no\nclosing', None]) as out:
+        assert isolated.session_active() and not isolated.session_active() and not isolated.session_active()
+        assert out.call_count == 3
+    # Fast path: logind session state file answers without forking loginctl.
+    Path(sessions, '7').write_text('UID=1000\nACTIVE=1\nSTATE=active\n')
+    with mock.patch.dict(os.environ, {'XDG_SESSION_ID': '7'}), \
+            mock.patch.object(w.System, 'output', side_effect=AssertionError('loginctl should not run')):
+        assert isolated.session_active()
+    for state in ('online', 'closing'):
+        Path(sessions, '7').write_text('UID=1000\nACTIVE=0\nSTATE=%s\n' % state)
+        with mock.patch.dict(os.environ, {'XDG_SESSION_ID': '7'}), \
+                mock.patch.object(w.System, 'output', side_effect=AssertionError('loginctl should not run')):
+            assert not isolated.session_active(), state
+    # A session file lacking STATE= falls back to loginctl rather than hiding it.
+    Path(sessions, '7').write_text('UID=1000\nUSER=test\n')
+    with mock.patch.dict(os.environ, {'XDG_SESSION_ID': '7'}), \
+            mock.patch.object(w.System, 'output', return_value='yes\nactive') as out:
+        assert isolated.session_active() and out.call_count == 1
+    # Path separators in XDG_SESSION_ID skip the file lookup and fall back.
+    with mock.patch.dict(os.environ, {'XDG_SESSION_ID': '../7'}), \
+            mock.patch.object(w.System, 'output', return_value=None) as out:
+        assert not isolated.session_active() and out.call_count == 1
+# main_pid caches live processes by (pid, start_time) and re-queries on exit
+# or PID reuse, while never caching inactive units.
+cached_sys = w.System()
+stats = {101: (1.0, 50.0), 202: (0.2, 90.0)}
+with mock.patch.object(w.System, 'stat', side_effect=lambda p: stats.get(p)), \
+        mock.patch.object(w.System, 'output', side_effect=['101', '202', '202', '0', None]) as out:
+    assert cached_sys.main_pid('wireplumber.service') == 101 and out.call_count == 1
+    assert cached_sys.main_pid('wireplumber.service') == 101 and out.call_count == 1
+    # Process exits: cache invalidates and systemctl is queried again.
+    del stats[101]
+    assert cached_sys.main_pid('wireplumber.service') == 202 and out.call_count == 2
+    assert cached_sys.main_pid('wireplumber.service') == 202 and out.call_count == 2
+    # PID reused with a different start time: cache invalidates.
+    stats[202] = (0.0, 120.0)
+    assert cached_sys.main_pid('wireplumber.service') == 202 and out.call_count == 3
+    # Stopped or unknown unit returns None without caching.
+    del stats[202]
+    assert cached_sys.main_pid('wireplumber.service') is None and out.call_count == 4
+    assert cached_sys.main_pid('wireplumber.service') is None and out.call_count == 5
 print('ok - system seams read /proc, logind and the lock state safely')
 
 unit = (root / 'vendor/systemd/user/omarchy-audio-watchdog.service').read_text()
