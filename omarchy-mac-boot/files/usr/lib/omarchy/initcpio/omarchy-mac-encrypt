@@ -642,8 +642,8 @@ omarchy_mac_encrypt_reencrypt() {
 }
 
 omarchy_mac_encrypt_open() {
-    local backing
-    if [[ -e /dev/mapper/root ]]; then
+    local backing mapper_root=${OMARCHY_MAC_ENCRYPT_MAPPER_ROOT:-/dev/mapper/root}
+    if [[ -e $mapper_root ]]; then
         backing=$(cryptsetup status root 2>/dev/null | awk '/^ *device:/ { print $2; exit }' || true)
         if [[ -n $backing && $(readlink -f "$backing") == $(readlink -f "$ROOT_DEV") ]]; then
             omarchy_mac_encrypt_say "reusing existing /dev/mapper/root"
@@ -652,7 +652,8 @@ omarchy_mac_encrypt_open() {
         omarchy_mac_encrypt_fail "/dev/mapper/root already exists; refusing to replace it"
     fi
     udevadm settle 2>/dev/null || true
-    cryptsetup open --batch-mode --key-file "$BOOT_KEY" --keyfile-size "$KEY_BYTES" \
+    # Persist allow-discards in the LUKS2 header so sd-encrypt passes TRIM through.
+    cryptsetup open --batch-mode --allow-discards --persistent --key-file "$BOOT_KEY" --keyfile-size "$KEY_BYTES" \
         "$ROOT_DEV" root || { omarchy_mac_encrypt_say "could not open LUKS root with the throwaway key"; return 1; }
     udevadm settle 2>/dev/null || true
 }
