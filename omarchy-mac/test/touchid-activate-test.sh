@@ -198,14 +198,16 @@ grep -Fxq 'Target = usr/lib/udev/rules.d/94-omarchy-mac-touchid.rules' "$hook" &
 # Run as pacman runs it, booted: the status first, the activation even when the
 # status fails, and the transaction never fails.
 hook_command=$(sed -n "s|^Exec = /usr/bin/sh -c '\(.*\)'$|\1|p" "$hook")
+hook_command=${hook_command//\/run\/omarchy-mac/"${status%/*}"}
 mkdir -p "$fixture/hookbin"
 printf '#!/bin/sh\nexit 1\n' >"$fixture/hookbin/systemd-detect-virt"
 printf '#!/bin/sh\nexit 0\n' >"$fixture/hookbin/systemd-notify"
 printf '#!/bin/sh\necho "$@" >>"%s"\nexit 1\n' "$fixture/hookcalls" >"$fixture/hookbin/systemctl"
 chmod +x "$fixture/hookbin/"*
 : >"$fixture/hookcalls"
+touch "${status%/*}/touchid-activated"
 PATH="$fixture/hookbin:$PATH" sh -c "$hook_command" &&
-  [[ $(<"$fixture/hookcalls") == $'--quiet start omarchy-mac-touchid-status.service\n--quiet start omarchy-mac-touchid-activate.service' ]] ||
+  [[ ! -e ${status%/*}/touchid-activated && $(<"$fixture/hookcalls") == $'--quiet start omarchy-mac-touchid-status.service\n--quiet start omarchy-mac-touchid-activate.service' ]] ||
   fail 'the hook starts the status, then the activation, and never fails' "$(<"$fixture/hookcalls")"
 target=$(sed -n 's/^Target = //p' "$hook")
 [[ -f $work/root/$target ]] || fail "the hook's target is the staged rule" "$target"
