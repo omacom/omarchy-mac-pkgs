@@ -37,17 +37,38 @@ APPLE_GPU_DRIVERS = (
     "aurora-g17",
 )
 SIMPLEDRM_DRIVERS = ("simple-framebuffer", "simpledrm")
-GPU_DISABLE_MODULES = frozenset(
+M1_M2_M3_SOCS = frozenset(
     {
-        "asahi",
-        "aurora",
-        "apple_drm",
-        "apple_t6030_display",
-        "apple_t6031_display",
-        "apple_t6034_display",
-        "apple_t8122_display",
+        "t8103",
+        "t6000",
+        "t6001",
+        "t6002",
+        "t8112",
+        "t6020",
+        "t6021",
+        "t6022",
+        "t8122",
+        "t6030",
+        "t6031",
+        "t6032",
+        "t6034",
     }
 )
+BASE_GPU_DISABLE_MODULES = frozenset({"asahi", "aurora", "apple_drm"})
+
+
+def relevant_gpu_modules(soc):
+    mods = set(BASE_GPU_DISABLE_MODULES)
+    if soc:
+        mods.add(f"apple_{soc}_display")
+    return frozenset(mods)
+
+
+def bootloader_update_cmd(root, soc):
+    ctxr_script = root / "usr/share/libalpm/scripts/omarchy-mac-boot-ctxr"
+    if ctxr_script.exists() or (soc is not None and soc not in M1_M2_M3_SOCS):
+        return "sudo /usr/share/libalpm/scripts/omarchy-mac-boot-ctxr"
+    return "sudo update-m1n1"
 
 PROBE_BUDGET_SECONDS = 12.0
 PROBE_CALL_TIMEOUT = 3.0
@@ -220,6 +241,7 @@ def analyze_cmdline(line, soc, root, kernel_release):
         bool_params.update({"apple_dart.j713_dcp", "apple_dart.j713_display"})
 
     builtin_modules = read_builtin_modules(root, kernel_release)
+    disable_modules = relevant_gpu_modules(soc)
     nomodeset_arg = None
     switches = {}
     # kernel module_blacklist= is a charp param (last wins); modprobe.blacklist= accumulates.
@@ -246,7 +268,7 @@ def analyze_cmdline(line, soc, root, kernel_release):
                 for item in value.split(","):
                     raw_mod = item.strip()
                     mod = raw_mod.replace("-", "_")
-                    if mod not in GPU_DISABLE_MODULES:
+                    if mod not in disable_modules:
                         continue
                     if module_present_or_builtin(root, mod, builtin_modules):
                         continue
@@ -272,7 +294,7 @@ def analyze_cmdline(line, soc, root, kernel_release):
         for item in value.split(","):
             raw_mod = item.strip()
             mod = raw_mod.replace("-", "_")
-            if mod not in GPU_DISABLE_MODULES:
+            if mod not in disable_modules:
                 continue
             if module_present_or_builtin(root, mod, builtin_modules):
                 continue
@@ -828,6 +850,7 @@ def diagnose(root, renderer, is_sw, log_text, log_available, environ=None):
         }
 
     if gpu_dt_status is not None and (gpu_dt_status == "disabled" or gpu_dt_status.startswith("fail")):
+        update_boot_cmd = bootloader_update_cmd(root, soc)
         if booted_opt_outs:
             lines = ", ".join(booted_opt_outs)
             return {
@@ -838,25 +861,25 @@ def diagnose(root, renderer, is_sw, log_text, log_available, environ=None):
                 "summary": f"The bootloader left {gpu_node} disabled and the booted device tree sets {lines}.",
                 "steps": [
                     f"Remove or change {lines} in /etc/m1n1.conf.",
-                    "Run: sudo update-m1n1 && reboot",
+                    f"Run: {update_boot_cmd} && reboot",
                 ],
                 "notify_body": f"Bootloader config disabled the GPU ({lines}). Run omarchy-mac-gpu-check for details.",
             }
         summary = (
             f"Device tree node {gpu_node} has status={gpu_dt_status!r}. "
             "The bootloader (aura/m1n1) did not hand the GPU to Linux — usually because "
-            "aura/m1n1 or the ESP boot.bin is outdated, the installed macOS stub firmware is unsupported, "
+            "aura/m1n1 or the ESP boot image is outdated, the installed macOS stub firmware is unsupported, "
             "or this board's GPU is still opt-in."
         )
         steps = [
             "Update packages and refresh the bootloader: omarchy update",
-            "If boot.bin was not refreshed, run: sudo update-m1n1 && reboot",
+            f"If the ESP boot image was not refreshed, run: {update_boot_cmd} && reboot",
             "If the GPU stays disabled, open an issue on omacom/omarchy-mac-pkgs with the report snippet below.",
         ]
         if m1n1_opt_outs:
             lines = ", ".join(m1n1_opt_outs)
-            summary += f" On-disk /etc/m1n1.conf also contains {lines} (hint only; applied after sudo update-m1n1)."
-            steps.insert(0, f"Check /etc/m1n1.conf ({lines}): remove or change it, then run sudo update-m1n1 && reboot.")
+            summary += f" On-disk /etc/m1n1.conf also contains {lines} (hint only; applied after {update_boot_cmd})."
+            steps.insert(0, f"Check /etc/m1n1.conf ({lines}): remove or change it, then run {update_boot_cmd} && reboot.")
         return {
             **base,
             "status": "fallback",
@@ -873,6 +896,7 @@ def diagnose(root, renderer, is_sw, log_text, log_available, environ=None):
     if (log_findings["display_refused"] and not apple_display_cards) or (
         gpu_dt_status in ("okay", "ok") and simpledrm_cards and not apple_display_cards and not apple_gpu_renders
     ):
+        update_boot_cmd = bootloader_update_cmd(root, soc)
         detail = (
             log_findings["display_refused"]
             if log_findings["display_refused"]
@@ -886,7 +910,7 @@ def diagnose(root, renderer, is_sw, log_text, log_available, environ=None):
         hint_opt_outs = booted_opt_outs or m1n1_opt_outs
         if hint_opt_outs:
             lines = ", ".join(hint_opt_outs)
-            steps.insert(0, f"Check /etc/m1n1.conf ({lines}): remove or change it, then run sudo update-m1n1 && reboot.")
+            steps.insert(0, f"Check /etc/m1n1.conf ({lines}): remove or change it, then run {update_boot_cmd} && reboot.")
         if soc == "t8132":
             steps.insert(
                 0,
@@ -1053,9 +1077,12 @@ def acquire_marker_lock(candidates, timeout=5.0):
                         break
                     time.sleep(0.1)
             if not locked:
+                # The primary lock directory is usable and another --notify run
+                # currently holds the lock: stop here instead of falling back to
+                # a separate lock/marker that could emit a duplicate notice.
                 handle.close()
                 handle = None
-                continue
+                break
             chosen = (marker_path, value, is_session)
             break
         except OSError:

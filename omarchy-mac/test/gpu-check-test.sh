@@ -302,10 +302,15 @@ res = run_tool(["--json", "--root", str(cmd_off), "--dmesg", str(empty_dmesg), "
 data = json.loads(res.stdout)
 check(res.returncode == 1 and data["cause"] == "cmdline_disabled" and "apple-t6031-display.enable=0" in data["cmdline_disabled"], data)
 
-# Unrelated SoC display switch on T6031 is ignored.
-cmd_other_soc = make_fixture("cmd-other-soc", cmdline="apple_t8122_display.enable=0", renders=())
+# Unrelated SoC display switch AND unrelated SoC display blacklist on T6031 are ignored.
+cmd_other_soc = make_fixture("cmd-other-soc", cmdline="apple_t8122_display.enable=0 module_blacklist=apple_t8122_display modprobe.blacklist=apple_t8122_display", renders=())
 res = run_tool(["--json", "--root", str(cmd_other_soc), "--dmesg", str(empty_dmesg), "--renderer", "llvmpipe"])
 check(res.returncode == 1 and json.loads(res.stdout)["cause"] == "driver_failed", res.stdout)
+
+cmd_same_soc_bl = make_fixture("cmd-same-soc-bl", cmdline="module_blacklist=apple_t6031_display", renders=())
+res = run_tool(["--json", "--root", str(cmd_same_soc_bl), "--dmesg", str(empty_dmesg), "--renderer", "llvmpipe"])
+data = json.loads(res.stdout)
+check(res.returncode == 1 and data["cause"] == "cmdline_disabled" and "module_blacklist=apple_t6031_display" in data["cmdline_disabled"], data)
 
 cmd_re_enabled = make_fixture("cmd-re-enabled", cmdline="aurora.enable=0 aurora.enable=1 -- nomodeset", renders=())
 res = run_tool(["--json", "--root", str(cmd_re_enabled), "--dmesg", str(empty_dmesg), "--renderer", "llvmpipe"])
@@ -390,6 +395,16 @@ data = json.loads(res.stdout)
 check(res.returncode == 1 and data["cause"] == "bootloader_gpu_disabled", data)
 check(any("chosen.asahi,m3-defaults=0 # trailing text" in x for x in data["m1n1_opt_outs"]), data)
 check("hint only" in data["summary"], data)
+
+# M4+ / boot-ctxr install recommends omarchy-mac-boot-ctxr instead of update-m1n1.
+m4_boot_off = make_fixture(
+    "m4-boot-off", compatible=("apple,j604", "apple,t8132", "apple,arm-platform"),
+    gpu_status="disabled", renders=(),
+)
+res = run_tool(["--json", "--root", str(m4_boot_off), "--dmesg", str(empty_dmesg), "--renderer", "llvmpipe"])
+data = json.loads(res.stdout)
+check(res.returncode == 1 and data["cause"] == "bootloader_gpu_disabled", data)
+check(any("omarchy-mac-boot-ctxr" in step for step in data["steps"]), data)
 
 # 6. display_handoff_missing: simple-framebuffer driver + recovered PMP must not trigger.
 disp_simplefb = make_fixture("disp-simplefb", cards=(("card0", "simple-framebuffer", True),), renders=())
@@ -533,6 +548,25 @@ res = run_tool(["--notify", "--root", str(fw_root), "--dmesg", str(fw_log), "--s
                 "PROBE_RC": "0", "PROBE_RENDERER": "llvmpipe"},
                path_override=str(no_wait_bin), invoke_via_python=True)
 check(res.returncode == 0 and not (work / "notify.log").exists(), res)
+
+# Contended primary boot lock stops instead of falling back to the runtime lock.
+import fcntl
+reset_logs()
+contended_state = work / "state-contended"
+contended_state.mkdir(parents=True, exist_ok=True)
+contended_rt = work / "runtime-contended"
+contended_rt.mkdir(parents=True, exist_ok=True)
+lock_handle = open(contended_state / "mac-gpu-check.lock", "a+")
+fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+try:
+    res = run_tool(["--notify", "--no-wait", "--root", str(fw_root), "--dmesg", str(fw_log), "--state-dir", str(contended_state)],
+                   {"XDG_RUNTIME_DIR": str(contended_rt), "HYPRLAND_INSTANCE_SIGNATURE": "sig-contend",
+                    "PROBE_RC": "0", "PROBE_RENDERER": "llvmpipe"})
+finally:
+    fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
+    lock_handle.close()
+check(res.returncode == 0 and not (work / "notify.log").exists(), "contended primary lock must not fall back to runtime lock")
+check(not (contended_rt / "omarchy-mac-gpu-check-notified").exists(), "runtime marker must remain untouched on contention")
 
 # Unwritable state dir falls back to runtime lock/marker; if BOTH unwritable, skips sending cleanly (exits 0).
 reset_logs()
