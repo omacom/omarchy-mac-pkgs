@@ -1,0 +1,143 @@
+#!/bin/bash
+# 98-omarchy-mac-boot-drop-growfs.hook: drop leftover x-systemd.growfs from / in
+# /etc/fstab on already-encrypted Apple Silicon Macs; never fail the transaction.
+
+set -uo pipefail
+
+if (( EUID == 0 )); then
+  export PATH=/usr/local/sbin:/usr/local/bin:/usr/bin
+  root=
+  systemd_run=/run/systemd/system
+else
+  root=${OMARCHY_MAC_BOOT_ROOT:-}
+  root=${root%/}
+  systemd_run=${OMARCHY_SYSTEMD_RUN:-/run/systemd/system}
+fi
+
+omarchy-hw-apple-silicon 2>/dev/null || exit 0
+[[ ${OMARCHY_MAC_IMAGE_BUILD:-} != "1" ]] || exit 0
+[[ -d $systemd_run ]] || exit 0
+systemd-detect-virt --quiet --chroot 2>/dev/null && exit 0
+[[ ! -e $root/var/lib/omarchy/mac-first-boot/pending ]] || exit 0
+
+encrypt_state=$root/boot/omarchy/encrypt.state
+[[ -f $encrypt_state && ! -L $encrypt_state ]] || exit 0
+phase=$(awk -F= '$1 == "phase" { print $2; exit }' "$encrypt_state" 2>/dev/null) || exit 0
+[[ $phase == "finished" || $phase == "rekeyed" || $phase == "configured" ]] || exit 0
+luks_uuid=$(awk -F= '$1 == "luks_uuid" { print $2; exit }' "$encrypt_state" 2>/dev/null) || exit 0
+[[ $luks_uuid =~ ^[0-9a-fA-F-]+$ ]] || exit 0
+
+luks_uuid=${luks_uuid,,}
+uuid_in_crypttab() {
+  local f=$root/etc/crypttab
+  [[ -f $f && ! -L $f ]] || return 1
+  awk -v u="$luks_uuid" '
+    $1 == "root" && NF >= 2 {
+      d = $2
+      if (tolower(substr(d, 1, 5)) == "uuid=") {
+        v = substr(d, 6)
+        if ((v ~ /^".*"$/ || v ~ /^\x27.*\x27$/) && length(v) >= 2) v = substr(v, 2, length(v) - 2)
+        if (tolower(v) == u) { found = 1; exit }
+      } else if (substr(d, 1, 18) == "/dev/disk/by-uuid/" && tolower(substr(d, 19)) == u) {
+        found = 1; exit
+      }
+    }
+    END { exit !found }
+  ' "$f" 2>/dev/null
+}
+uuid_in_grub() {
+  local f=$root/etc/default/grub
+  [[ -f $f && ! -L $f ]] || return 1
+  awk -v u="$luks_uuid" '
+    function parse_rhs(s,    q, i, body, tail) {
+      sub(/^[ \t]+/, "", s)
+      q = substr(s, 1, 1)
+      if (q == "\"" || q == "\x27") {
+        s = substr(s, 2)
+        i = index(s, q)
+        if (!i) return ""
+        body = substr(s, 1, i - 1)
+        tail = substr(s, i + 1)
+        if (tail ~ /^[ \t]*(#.*)?$/) return body
+        return ""
+      }
+      sub(/[ \t]+#.*$/, "", s)
+      sub(/[ \t]+$/, "", s)
+      return s
+    }
+    /^[ \t]*GRUB_CMDLINE_LINUX=/ {
+      val = $0; sub(/^[ \t]*GRUB_CMDLINE_LINUX=/, "", val)
+      cmdline = parse_rhs(val)
+    }
+    /^[ \t]*GRUB_CMDLINE_LINUX_DEFAULT=/ {
+      val = $0; sub(/^[ \t]*GRUB_CMDLINE_LINUX_DEFAULT=/, "", val)
+      cmdline_default = parse_rhs(val)
+    }
+    END {
+      n = split(cmdline " " cmdline_default, toks, /[ \t]+/)
+      for (i = 1; i <= n; i++) {
+        t = toks[i]
+        if (substr(t, 1, 13) == "rd.luks.name=" &&
+            length(t) > 18 &&
+            substr(t, length(t) - 4) == "=root" &&
+            tolower(substr(t, 14, length(t) - 18)) == u) {
+          found = 1; exit
+        }
+      }
+      exit !found
+    }
+  ' "$f" 2>/dev/null
+}
+uuid_in_crypttab || uuid_in_grub || exit 0
+
+fstab=$root/etc/fstab
+[[ -f $fstab && ! -L $fstab ]] || exit 0
+awk '$1 !~ /^#/ && $2 == "/" && ("," $4 ",") ~ /,x-systemd\.growfs,/ { found = 1; exit } END { exit !found }' "$fstab" || exit 0
+
+tmp=$(mktemp "$fstab.XXXXXX" 2>/dev/null) || {
+  echo "omarchy-mac-boot-drop-growfs: could not stage $fstab" >&2
+  exit 0
+}
+
+if awk '
+  function replace_field4(line, new_val,    pos, rest, fld, s, l) {
+    pos = 1
+    rest = line
+    for (fld = 1; fld <= 4; fld++) {
+      if (!match(rest, /[^ \t]+/)) return line
+      s = pos + RSTART - 1
+      l = RLENGTH
+      if (fld == 4) return substr(line, 1, s - 1) new_val substr(line, s + l)
+      pos = s + l
+      rest = substr(line, pos)
+    }
+    return line
+  }
+  $1 !~ /^#/ && $2 == "/" {
+    n = split($4, opts, ",")
+    out = ""
+    removed = 0
+    for (i = 1; i <= n; i++) {
+      if (opts[i] == "x-systemd.growfs") {
+        removed = 1
+        continue
+      }
+      if (opts[i] != "") out = (out == "" ? opts[i] : out "," opts[i])
+    }
+    if (removed) {
+      if (out == "") out = "defaults"
+      print replace_field4($0, out)
+      next
+    }
+  }
+  { print }
+' "$fstab" >"$tmp" && [[ -s $tmp ]] &&
+  ! awk '$1 !~ /^#/ && $2 == "/" && ("," $4 ",") ~ /,x-systemd\.growfs,/ { found = 1; exit } END { exit !found }' "$tmp" &&
+  chmod --reference="$fstab" "$tmp" && sync "$tmp" && mv -f "$tmp" "$fstab"; then
+  sync "$(dirname "$fstab")" 2>/dev/null || true
+else
+  rm -f "$tmp"
+  echo "omarchy-mac-boot-drop-growfs: could not remove x-systemd.growfs from $fstab" >&2
+fi
+
+exit 0
