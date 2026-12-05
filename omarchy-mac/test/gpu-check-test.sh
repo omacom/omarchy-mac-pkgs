@@ -441,6 +441,11 @@ res = run_tool(["--json", "--root", str(mesa_sw), "--dmesg", str(empty_dmesg), "
                {"LIBGL_ALWAYS_SOFTWARE": "1"})
 data = json.loads(res.stdout)
 check(res.returncode == 1 and data["cause"] == "mesa_software_override" and "LIBGL_ALWAYS_SOFTWARE" in data["summary"], data)
+res = run_tool(["--json", "--root", str(mesa_sw), "--dmesg", str(empty_dmesg), "--renderer", "llvmpipe"])
+data = json.loads(res.stdout)
+check(res.returncode == 1 and data["cause"] == "mesa_software_override", data)
+check(any("vulkan-aurora" in step for step in data["steps"]), data)
+check(all("vulkan-asahi" not in step for step in data["steps"]), data)
 
 # 8. unsupported_board.
 no_gpu = make_fixture("no-gpu", gpu_alias=None, gpu_status=None, renders=())

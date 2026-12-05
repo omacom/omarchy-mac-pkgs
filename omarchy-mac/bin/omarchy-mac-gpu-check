@@ -784,7 +784,7 @@ def diagnose(root, renderer, is_sw, log_text, log_available, environ=None):
                 "Mesa may be missing the matching Apple GPU driver or be blocked by permissions."
             )
             steps = [
-                "Check that mesa-aurora and vulkan-asahi match your kernel: omarchy update",
+                "Check that mesa-aurora and vulkan-aurora match your kernel: omarchy update",
                 "Verify your user can open the render node (group render/video) and no ~/.config/environment.d file sets LIBGL_ALWAYS_SOFTWARE or GALLIUM_DRIVER.",
                 "If this persists, report the snippet below on omacom/omarchy-mac-pkgs.",
             ]
