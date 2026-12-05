@@ -27,13 +27,15 @@ BOOT_ORDER="linux-aurora, *, Snapshots"
 CONF
 
 run() {
-  OMARCHY_GRUB_DEFAULT="$grub" OMARCHY_LIMINE_DEFAULT="$limine" OMARCHY_FSTAB="$fstab" bash "$cmdline"
+  OMARCHY_GRUB_DEFAULT="$grub" OMARCHY_LIMINE_DEFAULT="$limine" OMARCHY_FSTAB="$fstab" \
+    OMARCHY_CRYPTTAB_INITRAMFS="${crypttab_initramfs:-$test_tmp/crypttab.initramfs}" \
+    OMARCHY_CRYPTTAB="${crypttab_file:-$test_tmp/crypttab}" bash "$cmdline"
 }
 
 run || fail "omarchy-mac-limine-cmdline succeeds"
-want="KERNEL_CMDLINE[default]=\"root=UUID=$root_uuid rw rootflags=subvol=@,x-systemd.device-timeout=0 rd.luks.name=$luks=root rd.luks.key=$luks=/omarchy/luks-key:UUID=boot zswap.enabled=0 rootfstype=btrfs quiet splash\""
+want="KERNEL_CMDLINE[default]=\"root=UUID=$root_uuid rw rootflags=subvol=@,x-systemd.device-timeout=0 rd.luks.name=$luks=root rd.luks.key=$luks=/omarchy/luks-key:UUID=boot zswap.enabled=0 rootfstype=btrfs quiet splash rd.luks.options=$luks=tries=0\""
 grep -Fxq "$want" "$limine" ||
-  fail "the command line is root=UUID from fstab, rw, one merged rootflags with subvol=@, then GRUB's words without repeats" "$(cat "$limine")"
+  fail "the command line is root=UUID from fstab, rw, one merged rootflags with subvol=@, then GRUB's words without repeats and tries=0" "$(cat "$limine")"
 (( $(grep -c '^KERNEL_CMDLINE\[default\]' "$limine") == 1 )) || fail "exactly one KERNEL_CMDLINE[default] line"
 grep -Fxq 'TARGET_OS_NAME="Omarchy"' "$limine" && grep -Fxq 'BOOT_ORDER="linux-aurora, *, Snapshots"' "$limine" ||
   fail "the other Limine keys are kept in place"
@@ -159,3 +161,91 @@ PATH="$stub_bin:$PATH" run 2>/dev/null || status=$?
 (( status >= 100 )) || fail "a failed staging file aborts the rebuild (status $status)"
 rm "$stub_bin/mktemp"
 pass "write failures abort the UKI rebuild"
+
+# Encrypted roots get tries=0 unless tries= is already set, preserving owner options.
+other=2222bbbb-3333-cccc-4444-dddd5555eeee
+printf 'UUID=%s / btrfs rw,subvol=@ 0 0\n' "$root_uuid" >"$fstab"
+
+printf 'GRUB_CMDLINE_LINUX="rd.luks.name=%s=root rd.luks.options=%s=discard"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n' "$luks" "$luks" >"$grub"
+run || fail "merging tries=0 into UUID-scoped options succeeds"
+grep -Fq "rd.luks.options=$luks=discard,tries=0" "$limine" ||
+  fail "UUID-scoped options keep discard and gain tries=0" "$(cat "$limine")"
+
+printf 'GRUB_CMDLINE_LINUX="rd.luks.name=%s=root rd.luks.options=discard"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n' "$luks" >"$grub"
+run || fail "merging tries=0 alongside global options succeeds"
+grep -Fq ' rd.luks.options=discard ' "$limine" &&
+  grep -Fq "rd.luks.options=$luks=discard,tries=0" "$limine" ||
+  fail "global options stay intact while root gets discard,tries=0" "$(cat "$limine")"
+
+printf 'GRUB_CMDLINE_LINUX="rd.luks.name=%s=root rd.luks.options=%s=discard"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n' "$luks" "$other" >"$grub"
+run || fail "other-UUID options stay isolated"
+grep -Fq "rd.luks.options=$other=discard" "$limine" &&
+  grep -Fq "rd.luks.options=$luks=tries=0" "$limine" ||
+  fail "another volume's options stay untouched while root gets tries=0" "$(cat "$limine")"
+
+printf 'GRUB_CMDLINE_LINUX="rd.luks.name=%s=root rd.luks.options=%s=tries=5"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n' "$luks" "1111AAAA2222BBBB3333CCCC4444DDDD" >"$grub"
+run || fail "non-exact UUID spelling does not suppress root tries=0"
+grep -Fq "rd.luks.options=$luks=tries=0" "$limine" ||
+  fail "exact UUID lookup ignores differently formatted UUIDs so root still gets tries=0" "$(cat "$limine")"
+
+printf 'GRUB_CMDLINE_LINUX="rd.luks.name=%s=root rd.luks.options=abc=discard"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n' "$luks" >"$grub"
+run || fail "short hex prefix is not treated as a global option"
+grep -Fq "rd.luks.options=$luks=tries=0" "$limine" &&
+  ! grep -Fq "rd.luks.options=$luks=abc=discard" "$limine" ||
+  fail "hex/hyphen prefixes are per-device and never merged as global options" "$(cat "$limine")"
+
+for explicit in "rd.luks.options=$luks=tries=5" "rd.luks.options=$luks=tries=+5" "rd.luks.options=$luks=tries=0x5" "rd.luks.options=$luks=tries=010" "rd.luks.options=$luks=tries=0b101" "rd.luks.options=$luks=tries=0b+101" "rd.luks.options=$luks=tries=0o5" "rd.luks.options=$luks=tries=0o+5" "rd.luks.options=$luks=tries=-0" "rd.luks.options=tries=3" "luks.options=discard,tries=4"; do
+  printf 'GRUB_CMDLINE_LINUX="rd.luks.name=%s=root %s"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n' "$luks" "$explicit" >"$grub"
+  run || fail "explicit $explicit succeeds"
+  grep -Fq "$explicit" "$limine" && ! grep -Eq '(^|[,=])tries=0([, "]|$)' "$limine" ||
+    fail "an explicit owner tries= ($explicit) is preserved" "$(cat "$limine")"
+done
+
+for invalid in "rd.luks.options=$luks=tries=08" "rd.luks.options=$luks=tries=4294967296" "rd.luks.options=$luks=tries=+0b1"; do
+  printf 'GRUB_CMDLINE_LINUX="rd.luks.name=%s=root %s"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n' "$luks" "$invalid" >"$grub"
+  run || fail "invalid $invalid succeeds"
+  grep -Fq "$invalid,tries=0" "$limine" ||
+    fail "invalid systemd tries= ($invalid) still receives tries=0" "$(cat "$limine")"
+done
+
+printf 'GRUB_CMDLINE_LINUX="rd.luks.name=%s=root rd.luks.options=%s=tries=5"\nGRUB_CMDLINE_LINUX_DEFAULT="rd.luks.options=%s=discard rd.luks.options=%s=tries=5"\n' "$luks" "$luks" "$luks" "$luks" >"$grub"
+run || fail "repeated option tokens keep last-wins order"
+! grep -Fq 'tries=0' "$limine" &&
+  grep -Fq "rd.luks.options=$luks=discard rd.luks.options=$luks=tries=5" "$limine" ||
+  fail "duplicate rd.luks.options keeps last-wins order matching GRUB/systemd" "$(cat "$limine")"
+
+printf 'GRUB_CMDLINE_LINUX="rd.luks.name=%s=root rd.luks.options=%s=tries=5 rd.luks.options=%s="\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n' "$luks" "$luks" "$luks" >"$grub"
+run || fail "trailing empty <uuid>= does not displace scoped tries=5"
+! grep -Fq 'tries=0' "$limine" ||
+  fail "empty <uuid>= is global in systemd and must not displace scoped tries=5" "$(cat "$limine")"
+
+printf 'root UUID=%s none tries=5,discard' "$luks" >"$test_tmp/crypttab.initramfs"
+printf 'GRUB_CMDLINE_LINUX="rd.luks.name=%s=root"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n' "$luks" >"$grub"
+run || fail "crypttab.initramfs root entry without trailing newline succeeds"
+! grep -Fq 'rd.luks.options=' "$limine" ||
+  fail "owner crypttab.initramfs root entry (even without trailing newline) is preserved" "$(cat "$limine")"
+printf 'root UUID=%s none tries=5\n' "$other" >"$test_tmp/crypttab.initramfs"
+run || fail "different-UUID crypttab.initramfs entry does not block root tries=0"
+grep -Fq "rd.luks.options=$luks=tries=0" "$limine" ||
+  fail "crypttab.initramfs entry for another UUID still lets root get tries=0" "$(cat "$limine")"
+rm -f "$test_tmp/crypttab.initramfs"
+
+printf 'root UUID=%s none luks,x-initrd.attach,tries=5' "$luks" >"$test_tmp/crypttab"
+run || fail "crypttab x-initrd.attach root entry succeeds"
+! grep -Fq 'rd.luks.options=' "$limine" ||
+  fail "owner crypttab x-initrd.attach root entry is preserved" "$(cat "$limine")"
+printf 'root UUID=%s none tries=5\n' "$other" >"$test_tmp/crypttab.initramfs"
+run || fail "unrelated crypttab.initramfs takes precedence over crypttab x-initrd.attach"
+grep -Fq "rd.luks.options=$luks=tries=0" "$limine" ||
+  fail "when crypttab.initramfs exists, sd-encrypt ignores /etc/crypttab so root still gets tries=0" "$(cat "$limine")"
+rm -f "$test_tmp/crypttab.initramfs"
+printf 'root UUID=%s none luks\n' "$luks" >"$test_tmp/crypttab"
+run || fail "plain crypttab without x-initrd.attach gets tries=0"
+grep -Fq "rd.luks.options=$luks=tries=0" "$limine" ||
+  fail "plain /etc/crypttab without x-initrd.attach still gets tries=0" "$(cat "$limine")"
+rm -f "$test_tmp/crypttab"
+
+printf 'GRUB_CMDLINE_LINUX="cryptdevice=UUID=%s:root"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n' "$luks" >"$grub"
+run || fail "legacy cryptdevice line succeeds"
+! grep -Fq 'rd.luks.options=' "$limine" || fail "legacy cryptdevice gets no rd.luks.options" "$(cat "$limine")"
+pass "encrypted roots default to tries=0 while preserving owner options and explicit tries="

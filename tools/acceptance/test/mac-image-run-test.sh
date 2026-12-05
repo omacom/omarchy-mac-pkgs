@@ -190,3 +190,24 @@ if creds != expected:
     raise SystemExit(f"unexpected credentials: {creds!r}")
 PY
 pass "headless serial drop-in derives OMARCHY_KMSCON_XKB from kbd-model-map and encodes exact systemd credentials"
+
+# Verify effective root tries=0 parsing rejects non-zero, other-volume and superseded values.
+awk '/^cmdline_root_tries_zero\(\) \{/,/^}/' "$harness" >"$test_tmp/tries-zero.sh"
+# shellcheck source=/dev/null
+source "$test_tmp/tries-zero.sh"
+u=1111aaaa-2222-bbbb-3333-cccc4444dddd
+other=2222bbbb-3333-cccc-4444-dddd5555eeee
+cmdline_root_tries_zero "rd.luks.name=$u=root rd.luks.options=$u=tries=0" || fail "accepts root tries=0"
+cmdline_root_tries_zero "rd.luks.name=$u=root rd.luks.options=$u=discard,tries=5,tries=0" || fail "accepts last-wins tries=0"
+cmdline_root_tries_zero "rd.luks.name=$u=root rd.luks.options=$u=tries=0,tries=08" || fail "ignores invalid trailing tries=08"
+cmdline_root_tries_zero "rd.luks.name=$u=root rd.luks.options=$u=tries=-0" || fail "accepts systemd -0 as 0"
+cmdline_root_tries_zero "rd.luks.name=$u=root rd.luks.options=$u=tries=0b0" || fail "accepts systemd 0b0 as 0"
+! cmdline_root_tries_zero "rd.luks.name=$u=root rd.luks.options=$u=tries=01" || fail "rejects tries=01"
+! cmdline_root_tries_zero "rd.luks.name=$u=root rd.luks.options=$u=tries=0,tries=0b1" || fail "rejects tries=0 overridden by 0b1"
+! cmdline_root_tries_zero "rd.luks.name=$u=root rd.luks.options=$u=tries=0,tries=0b+101" || fail "rejects tries=0 overridden by 0b+101"
+! cmdline_root_tries_zero "rd.luks.name=$u=root rd.luks.options=$u=tries=0,tries=0o5" || fail "rejects tries=0 overridden by 0o5"
+! cmdline_root_tries_zero "rd.luks.name=$u=root rd.luks.options=$other=tries=0" || fail "rejects another volume's tries=0"
+! cmdline_root_tries_zero "rd.luks.name=$u=root rd.luks.options=$u=tries=0 rd.luks.options=$u=discard" || fail "rejects superseded root tries=0"
+! cmdline_root_tries_zero "rd.luks.name=$u=root rd.luks.options=tries=0 rd.luks.options=$u=discard" || fail "rejects global tries=0 overridden by scoped option"
+! cmdline_root_tries_zero "rd.luks.name=$u=root rd.luks.options=$u=tries=0,tries=5" || fail "rejects tries=0 overridden by tries=5"
+pass "cmdline_root_tries_zero verifies effective root tries=0 without substring false positives"
