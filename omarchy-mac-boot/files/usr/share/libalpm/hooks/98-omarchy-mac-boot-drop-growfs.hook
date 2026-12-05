@@ -1,0 +1,13 @@
+# Encrypted Macs installed before omarchy-mac-boot 20261204-1 still carry
+# x-systemd.growfs on / in /etc/fstab. Drop it on upgrade so systemd-growfs
+# stops failing on boot against keyring-backed or multi-device LUKS btrfs roots.
+[Trigger]
+Type = Package
+Operation = Install
+Operation = Upgrade
+Target = omarchy-mac-boot
+
+[Action]
+Description = Dropping x-systemd.growfs from /etc/fstab on encrypted Apple Silicon roots...
+When = PostTransaction
+Exec = /usr/share/libalpm/scripts/omarchy-mac-boot-drop-growfs
