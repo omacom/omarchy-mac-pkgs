@@ -1,0 +1,38 @@
+#!/bin/bash
+# udev runs this as the Apple ISP camera appears. Its auto exposure avoids the
+# flicker of lights on 50 Hz mains unless it is told the mains run at 60 Hz;
+# macOS takes that from the region, so this takes it from the country of the
+# system timezone. It never fails the event: anything unexpected keeps 50 Hz.
+set -uo pipefail
+
+omarchy-hw-apple-silicon 2>/dev/null || exit 0
+
+device=${1:-}
+localtime=${CAMERA_MAINS_LOCALTIME:-/etc/localtime}
+zonetab=${CAMERA_MAINS_ZONETAB:-/usr/share/zoneinfo/zone.tab}
+python=${CAMERA_MAINS_PYTHON:-python3}
+
+[[ -c $device ]] || exit 0
+zone=$(readlink -f -- "$localtime" 2>/dev/null) || exit 0
+[[ $zone == */zoneinfo/* && -r $zonetab ]] || exit 0
+zone=${zone#*/zoneinfo/}
+country=$(awk -v zone="$zone" '$1 !~ /^#/ && $3 == zone { print $1; exit }' "$zonetab")
+
+# Countries whose mains run at 60 Hz. Japan is split between 50 and 60 Hz by
+# region within one timezone, so it keeps the 50 Hz default.
+case $country in
+  US | CA | MX | GT | BZ | SV | HN | NI | CR | PA | CU | DO | HT | PR | BS | TT | AG | KN | AW | BM | KY | TC | VG | VI | \
+    AS | GU | MP | UM | CO | VE | EC | PE | BR | SR | GY | SA | KR | TW | PH | LR | FM | MH | PW) ;;
+  *) exit 0 ;;
+esac
+
+# VIDIOC_S_CTRL with V4L2_CID_POWER_LINE_FREQUENCY = V4L2_CID_POWER_LINE_FREQUENCY_60HZ.
+"$python" - "$device" <<'EOF' || true
+import fcntl, os, struct, sys
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_NONBLOCK)
+try:
+    fcntl.ioctl(fd, 0xC008561C, struct.pack("Ii", 0x00980918, 2))
+finally:
+    os.close(fd)
+EOF
+exit 0
