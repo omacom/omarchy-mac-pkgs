@@ -51,9 +51,9 @@ elif [[ -f $brcmfmac ]] && grep -Fxq -- "$quirk" "$brcmfmac"; then
   echo "Removed the Intel Mac Broadcom quirk from $brcmfmac; it stops applying at the next reboot"
 fi
 
-# Earlier mpv defaults lack gpu-sw (0.1.0-0.2.2) or Wayland colorspace hints
-# (0.2.3-0.2.12), and tmpfiles never replaces the copy it made.
-# Delegate to mpv-default-sync so setup and the pacman hook share one list.
+# Earlier mpv defaults lack gpu-sw, colorspace hints or zero-copy dmabuf-wayland,
+# and tmpfiles never replaces the copy it made. Delegate to mpv-default-sync so
+# setup and the pacman hook share one list.
 "$root/usr/lib/omarchy-mac/mpv-default-sync" "${root:-/}"
 
 unit=omarchy-wifi-resume-fix.service
