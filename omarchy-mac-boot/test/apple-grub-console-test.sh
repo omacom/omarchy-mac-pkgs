@@ -315,6 +315,11 @@ TEST_KERNEL=linux-asahi run
 grep -Fxq "GRUB_CMDLINE_LINUX=\"rd.luks.name=$luks_uuid=root rd.luks.options=readonly,tries=5 rootflags=subvol=@,x-systemd.device-timeout=0\"" "$test_tmp/grub" &&
   grep -Fxq "GRUB_CMDLINE_LINUX_DEFAULT=\"quiet splash rd.luks.options=discard rd.luks.options=$luks_uuid=discard,tries=0\"" "$test_tmp/grub" ||
   fail "normal-only global option in _DEFAULT never overwrites GRUB_CMDLINE_LINUX recovery policy" "$(cat "$test_tmp/grub")"
+printf 'GRUB_VIDEO_BACKEND="efi_gop"\nGRUB_CMDLINE_LINUX="rd.luks.name=%s=root rootflags=subvol=@,x-systemd.device-timeout=0"\nGRUB_CMDLINE_LINUX_DEFAULT='\''quiet dyndbg="file drivers/usb/* +p" rd.luks.options=%s=discard'\''\n' "$luks_uuid" "$luks_uuid" >"$test_tmp/grub"
+TEST_KERNEL=linux-asahi run
+bash -n "$test_tmp/grub" &&
+  grep -Fxq "GRUB_CMDLINE_LINUX_DEFAULT='quiet dyndbg=\"file drivers/usb/* +p\" rd.luks.options=$luks_uuid=discard,tries=0'" "$test_tmp/grub" ||
+  fail "single-quoted GRUB_CMDLINE_LINUX_DEFAULT with inner double quotes stays valid shell" "$(cat "$test_tmp/grub")"
 printf 'GRUB_VIDEO_BACKEND="efi_gop"\nGRUB_CMDLINE_LINUX="rd.luks.name=%s=root rootflags=subvol=@,x-systemd.device-timeout=0"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash rd.luks.options=tries=+5"\n' "$luks_uuid" >"$test_tmp/grub"
 TEST_KERNEL=linux-asahi run
 ! grep -Fq 'tries=0' "$test_tmp/grub" || fail "explicit tries=+5 in GRUB_CMDLINE_LINUX_DEFAULT is preserved" "$(cat "$test_tmp/grub")"

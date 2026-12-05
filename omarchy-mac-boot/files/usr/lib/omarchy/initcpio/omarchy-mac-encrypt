@@ -940,13 +940,13 @@ omarchy_mac_encrypt_set_grub_cmdline() {
     local last_uuid_idx=-1 last_uuid_key="" last_uuid_opts=""
     local linux_global_opts="" last_global_opts="" default_has_global=0
     local default_uuid_idx=-1 default_uuid_key="" default_uuid_opts="" i
-    local -a kept=() default_kept=()
+    local -a raw_existing=() kept=() default_kept=()
     mkdir -p "$ROOT_MNT/etc/default"
     [[ -f $file ]] || printf 'GRUB_CMDLINE_LINUX=""\n' >"$file"
     existing=$(omarchy_mac_encrypt_get_grub_var "$file" GRUB_CMDLINE_LINUX)
     default_line=$(omarchy_mac_encrypt_get_grub_var "$file" GRUB_CMDLINE_LINUX_DEFAULT)
-    # shellcheck disable=SC2086
-    for arg in $existing; do
+    read -ra raw_existing <<<"$existing"
+    for arg in "${raw_existing[@]+"${raw_existing[@]}"}"; do
         case $arg in
             root=*|rd.luks.name=*|rd.luks.key=*|rd.luks.uuid=*) ;;
             *) kept+=("$arg") ;;
@@ -972,10 +972,7 @@ omarchy_mac_encrypt_set_grub_cmdline() {
                 ;;
         esac
     done
-    # shellcheck disable=SC2086
-    for arg in $default_line; do
-        default_kept+=("$arg")
-    done
+    read -ra default_kept <<<"$default_line"
     for i in "${!default_kept[@]}"; do
         arg=${default_kept[i]}
         case $arg in
