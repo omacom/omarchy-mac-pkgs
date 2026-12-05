@@ -58,6 +58,8 @@ grep -Fq 'sysinit.target.wants/omarchy-vendorfw-initrd.service' "$install_hook" 
   fail "the install hook links the early unit into sysinit.target.wants"
 grep -Fq 'systemd-cryptsetup@.service.d/omarchy-vendorfw-initrd.conf' "$install_hook" ||
   fail "the install hook installs the systemd-cryptsetup@.service drop-in"
+grep -Fq 'add_systemd_unit cryptsetup-pre.target' "$install_hook" ||
+  fail "the install hook adds cryptsetup-pre.target when systemd is in the initramfs"
 grep -Fq 'Wants=omarchy-vendorfw-initrd.service' "$cryptsetup_dropin" ||
   fail "the cryptsetup drop-in Wants the early vendorfw unit"
 grep -Fq 'After=omarchy-vendorfw-initrd.service' "$cryptsetup_dropin" ||
@@ -163,6 +165,35 @@ mapfile -t sourced < <(source_hid hid_apple=/lib/modules/x/hid-apple.ko)
   fail "a driver the kernel does not build is left out" "MODULES=(${sourced[1]})"
 echo 'ok - a driver the kernel does not build is left out'
 
+hook_calls=$tmp/vendorfw-hook.calls
+hook_err=$(HOOK_CALLS=$hook_calls bash -c '
+  add_binary() { :; }
+  add_file() { :; }
+  add_symlink() { :; }
+  add_dir() { :; }
+  add_systemd_unit() { printf "add_systemd_unit %s\n" "$*" >>"$HOOK_CALLS"; }
+  source "$1"
+  build
+' bash "$install_hook" 2>&1) || fail "the vendorfw install hook builds with add_systemd_unit" "$hook_err"
+[[ -z $hook_err ]] || fail "the vendorfw install hook emitted unexpected stderr with add_systemd_unit" "$hook_err"
+grep -Fxq 'add_systemd_unit cryptsetup-pre.target' "$hook_calls" ||
+  fail "the vendorfw install hook adds cryptsetup-pre.target in a systemd initramfs"
+hook_fallback_calls=$tmp/vendorfw-hook-fallback.calls
+hook_err=$(HOOK_CALLS=$hook_fallback_calls bash -c '
+  add_binary() { :; }
+  add_file() { printf "add_file %s\n" "$*" >>"$HOOK_CALLS"; }
+  add_symlink() { :; }
+  add_dir() { :; }
+  source "$1"
+  build
+' bash "$install_hook" 2>&1) || fail "the vendorfw install hook still builds in a busybox initramfs without add_systemd_unit" "$hook_err"
+[[ -z $hook_err ]] || fail "the vendorfw install hook emitted unexpected stderr without add_systemd_unit" "$hook_err"
+if [[ -f /usr/lib/systemd/system/cryptsetup-pre.target ]]; then
+  grep -Fxq 'add_file /usr/lib/systemd/system/cryptsetup-pre.target' "$hook_fallback_calls" ||
+    fail "without add_systemd_unit the vendorfw hook still copies cryptsetup-pre.target"
+fi
+echo 'ok - vendorfw install hook adds cryptsetup-pre.target with or without add_systemd_unit'
+
 if [[ ${OMARCHY_DISPOSABLE_BOOT_TESTS:-0} != "1" && ${IN_OMARCHY_MAC_HID_TEST:-0} != "1" ]]; then
   echo 'ok - source checks passed; disposable initramfs/block tests not run (OMARCHY_DISPOSABLE_BOOT_TESTS=1 opts in)'
   exit 0
@@ -185,7 +216,7 @@ fi
 
 command -v pacman >/dev/null 2>&1 || fail "the Arch container has pacman"
 pacman --disable-sandbox -Sy --noconfirm --needed \
-  mkinitcpio cpio binutils systemd cryptsetup kmod util-linux >/dev/null
+  mkinitcpio cpio binutils systemd cryptsetup btrfs-progs kmod util-linux >/dev/null
 command -v mkinitcpio >/dev/null 2>&1 || fail "mkinitcpio is installed in the container"
 command -v lsinitcpio >/dev/null 2>&1 || fail "lsinitcpio is installed in the container"
 command -v systemd-analyze >/dev/null 2>&1 || fail "systemd-analyze is installed in the container"
@@ -250,7 +281,7 @@ mint_ko() {
 }
 
 for module in hid-apple hid-magicmouse dockchannel-hid usbhid thunderbolt thunderbolt_apple \
-  crypto_lzo crypto_lz4 dm_crypt dm_integrity; do
+  crypto_lzo crypto_lz4 dm_crypt dm_integrity ext4 vfat overlay btrfs; do
   mint_ko "$module"
 done
 # HID drop-in looks under drivers/hid as well as extra/.
@@ -269,10 +300,18 @@ install -Dm644 "$late_unit" /usr/lib/omarchy/initcpio/omarchy-vendorfw.service
 install -Dm644 "$early_unit" /usr/lib/omarchy/initcpio/omarchy-vendorfw-initrd.service
 install -Dm644 "$cryptsetup_dropin" /usr/lib/omarchy/initcpio/omarchy-vendorfw-cryptsetup.conf
 install -Dm755 "$install_hook" /usr/lib/initcpio/install/omarchy-vendorfw
+install -Dm755 "$files/usr/lib/omarchy/initcpio/omarchy-mac-encrypt" /usr/lib/omarchy/initcpio/omarchy-mac-encrypt
+install -Dm644 "$files/usr/lib/omarchy/initcpio/omarchy-mac-encrypt.service" /usr/lib/omarchy/initcpio/omarchy-mac-encrypt.service
+install -Dm644 "$files/usr/lib/omarchy/initcpio/omarchy-mac-encrypt-cryptsetup.conf" /usr/lib/omarchy/initcpio/omarchy-mac-encrypt-cryptsetup.conf
+install -Dm644 "$files/usr/lib/omarchy/initcpio/omarchy-mac-encrypt-keydev.conf" /usr/lib/omarchy/initcpio/omarchy-mac-encrypt-keydev.conf
+install -Dm644 "$files/usr/lib/omarchy/initcpio/omarchy-mac-encrypt-keydev-umount.conf" /usr/lib/omarchy/initcpio/omarchy-mac-encrypt-keydev-umount.conf
+install -Dm755 "$files/usr/lib/omarchy/initcpio/omarchy-mac-snapshot-overlay" /usr/lib/omarchy/initcpio/omarchy-mac-snapshot-overlay
+install -Dm644 "$files/usr/lib/omarchy/initcpio/omarchy-mac-snapshot-overlay.service" /usr/lib/omarchy/initcpio/omarchy-mac-snapshot-overlay.service
+install -Dm644 "$files/usr/lib/omarchy/initcpio/omarchy-mac-plymouth.script" /usr/lib/omarchy/initcpio/omarchy-mac-plymouth.script
+install -Dm755 "$files/usr/lib/initcpio/install/omarchy-mac-encrypt" /usr/lib/initcpio/install/omarchy-mac-encrypt
 install -Dm644 "$hid_conf" /etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf
 install -Dm644 "$files/etc/mkinitcpio.conf.d/90-omarchy-mac.conf" /etc/mkinitcpio.conf.d/90-omarchy-mac.conf
-
-printf 'root UUID=00000000-0000-0000-0000-000000000001 none luks\n' >/etc/crypttab
+install -Dm644 "$files/etc/mkinitcpio.conf.d/91-omarchy-mac-encrypt.conf" /etc/mkinitcpio.conf.d/91-omarchy-mac-encrypt.conf
 
 cat >/etc/mkinitcpio.conf <<'CONF'
 MODULES=()
@@ -315,6 +354,8 @@ grep -Fq 'omarchy-vendorfw.sh' "$list" || fail "lsinitcpio lists the late vendor
 grep -Fq 'omarchy-vendorfw-initrd.sh' "$list" || fail "lsinitcpio lists the early vendorfw helper"
 grep -Fq 'omarchy-vendorfw.service' "$list" || fail "lsinitcpio lists the late vendorfw unit"
 grep -Fq 'omarchy-vendorfw-initrd.service' "$list" || fail "lsinitcpio lists the early vendorfw unit"
+grep -Eq '(^|/)usr/lib/systemd/system/cryptsetup-pre\.target$' "$list" ||
+  fail "lsinitcpio lists cryptsetup-pre.target" "$(cat "$list")"
 grep -Fq 'cryptsetup-pre.target.wants/omarchy-vendorfw-initrd.service' "$list" ||
   fail "lsinitcpio lists the cryptsetup-pre.target wants symlink" "$(cat "$list")"
 grep -Fq 'initrd-root-device.target.wants/omarchy-vendorfw-initrd.service' "$list" ||
@@ -323,18 +364,30 @@ grep -Fq 'sysinit.target.wants/omarchy-vendorfw-initrd.service' "$list" ||
   fail "lsinitcpio lists the sysinit.target wants symlink" "$(cat "$list")"
 grep -Fq 'systemd-cryptsetup@.service.d/omarchy-vendorfw-initrd.conf' "$list" ||
   fail "lsinitcpio lists the systemd-cryptsetup@.service drop-in" "$(cat "$list")"
+grep -Fq 'omarchy-mac-encrypt.service' "$list" ||
+  fail "lsinitcpio lists omarchy-mac-encrypt.service" "$(cat "$list")"
+grep -Fq 'initrd-root-device.target.requires/omarchy-mac-encrypt.service' "$list" ||
+  fail "lsinitcpio lists the initrd-root-device.target requires symlink for omarchy-mac-encrypt" "$(cat "$list")"
+grep -Fq 'systemd-cryptsetup@.service.d/omarchy-mac-encrypt.conf' "$list" ||
+  fail "lsinitcpio lists the encrypt systemd-cryptsetup@.service drop-in" "$(cat "$list")"
+grep -Fq 'run-systemd-cryptsetup-keydev\x2droot.mount.d/omarchy-mac-encrypt.conf' "$list" ||
+  fail "lsinitcpio lists the keydev mount ordering drop-in" "$(cat "$list")"
+grep -Fq 'keydev-root-umount.service.d/omarchy-mac-encrypt.conf' "$list" ||
+  fail "lsinitcpio lists the keydev unmount drop-in" "$(cat "$list")"
 grep -Fq 'initrd.target.wants/omarchy-vendorfw.service' "$list" ||
   fail "lsinitcpio lists the initrd.target wants symlink for the late unit" "$(cat "$list")"
 if grep -Fq 'tpmtfw-' "$list"; then
   fail "the image must not bake MTP firmware; the early helper unpacks it from the ESP"
 fi
-echo 'ok - lsinitcpio lists HID modules, thunderbolt, both vendorfw units and generated wants links'
+echo 'ok - lsinitcpio lists HID modules, thunderbolt, vendorfw, encrypt units and cryptsetup ordering drop-ins'
 
 extract=$tmp/initrd
 mkdir -p "$extract"
 (cd "$extract" && lsinitcpio -x "$img")
 [[ -f $extract/usr/lib/systemd/system/omarchy-vendorfw-initrd.service ]] ||
   fail "extracted initramfs contains omarchy-vendorfw-initrd.service"
+[[ -f $extract/usr/lib/systemd/system/cryptsetup-pre.target ]] ||
+  fail "extracted initramfs contains cryptsetup-pre.target"
 [[ -L $extract/usr/lib/systemd/system/cryptsetup-pre.target.wants/omarchy-vendorfw-initrd.service ]] ||
   fail "extracted initramfs contains cryptsetup-pre.target.wants/omarchy-vendorfw-initrd.service"
 [[ -L $extract/usr/lib/systemd/system/initrd-root-device.target.wants/omarchy-vendorfw-initrd.service ]] ||
@@ -343,6 +396,16 @@ mkdir -p "$extract"
   fail "extracted initramfs contains sysinit.target.wants/omarchy-vendorfw-initrd.service"
 [[ -f "$extract/usr/lib/systemd/system/systemd-cryptsetup@.service.d/omarchy-vendorfw-initrd.conf" ]] ||
   fail "extracted initramfs contains the systemd-cryptsetup@.service drop-in"
+[[ -f $extract/usr/lib/systemd/system/omarchy-mac-encrypt.service ]] ||
+  fail "extracted initramfs contains omarchy-mac-encrypt.service"
+[[ -L $extract/usr/lib/systemd/system/initrd-root-device.target.requires/omarchy-mac-encrypt.service ]] ||
+  fail "extracted initramfs contains initrd-root-device.target.requires/omarchy-mac-encrypt.service"
+[[ -f "$extract/usr/lib/systemd/system/systemd-cryptsetup@.service.d/omarchy-mac-encrypt.conf" ]] ||
+  fail "extracted initramfs contains the encrypt systemd-cryptsetup@.service drop-in"
+[[ -f "$extract/usr/lib/systemd/system/run-systemd-cryptsetup-keydev\\x2droot.mount.d/omarchy-mac-encrypt.conf" ]] ||
+  fail "extracted initramfs contains the keydev mount ordering drop-in"
+[[ -f "$extract/usr/lib/systemd/system/keydev-root-umount.service.d/omarchy-mac-encrypt.conf" ]] ||
+  fail "extracted initramfs contains the keydev unmount drop-in"
 [[ -L $extract/usr/lib/systemd/system/initrd.target.wants/omarchy-vendorfw.service ]] ||
   fail "extracted initramfs contains initrd.target.wants/omarchy-vendorfw.service"
 
@@ -350,51 +413,67 @@ verify_out=$tmp/verify.out
 if ! systemd-analyze --root="$extract" --man=no verify \
   omarchy-vendorfw-initrd.service \
   omarchy-vendorfw.service \
+  omarchy-mac-encrypt.service \
+  cryptsetup-pre.target \
   >"$verify_out" 2>&1; then
   fail "systemd-analyze verify rejected the initrd units" "$(cat "$verify_out")"
 fi
-echo 'ok - systemd-analyze verify accepts the early and late vendorfw units'
+echo 'ok - systemd-analyze verify accepts the vendorfw, encrypt and cryptsetup-pre units from the built initramfs'
 
-install -Dm644 /dev/stdin "$extract/usr/lib/systemd/system/omarchy-mac-encrypt.service" <<'UNIT'
-[Unit]
-Description=Stub T4a encrypt unit for vendorfw ordering
-DefaultDependencies=no
-Wants=omarchy-vendorfw-initrd.service
-After=omarchy-vendorfw-initrd.service
-Before=cryptsetup-pre.target initrd-root-device.target sysroot.mount
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/bin/true
-UNIT
-gen=$tmp/cryptsetup-gen
-mkdir -p "$gen"
-[[ -f /etc/crypttab ]] || fail "/etc/crypttab must exist so systemd-cryptsetup@root can be instantiated"
-/usr/lib/systemd/system-generators/systemd-cryptsetup-generator "$gen" "$gen" "$gen"
-[[ -f $gen/systemd-cryptsetup@root.service ]] ||
-  fail "systemd-cryptsetup-generator did not instantiate systemd-cryptsetup@root.service" "$(ls -la "$gen")"
-install -Dm644 "$gen/systemd-cryptsetup@root.service" \
-  "$extract/usr/lib/systemd/system/systemd-cryptsetup@root.service"
-if ! systemd-analyze --root="$extract" --man=no verify \
-  systemd-cryptsetup@root.service \
-  >"$verify_out" 2>&1; then
-  fail "systemd-analyze verify rejected systemd-cryptsetup@root.service with the vendorfw drop-in" "$(cat "$verify_out")"
-fi
-grep -Fq 'Wants=omarchy-vendorfw-initrd.service' \
-  "$extract/usr/lib/systemd/system/systemd-cryptsetup@.service.d/omarchy-vendorfw-initrd.conf" ||
-  fail "the instantiated cryptsetup graph includes the vendorfw drop-in"
-if ! systemd-analyze --root="$extract" --man=no verify \
-  omarchy-mac-encrypt.service \
-  omarchy-vendorfw-initrd.service \
-  systemd-cryptsetup@root.service \
-  >"$verify_out" 2>&1; then
-  fail "systemd-analyze verify found a cycle in the encrypt/vendorfw graph" "$(cat "$verify_out")"
-fi
-if grep -Ei 'cyclic|cycle' "$verify_out"; then
-  fail "the encrypt/vendorfw graph must not contain a cycle" "$(cat "$verify_out")"
-fi
-echo 'ok - systemd-analyze verify accepts systemd-cryptsetup@root.service and the stub encrypt unit without a cycle'
+# In the initrd, Macs unlock via rd.luks.name= (and rd.luks.key= before owner
+# re-key) on /proc/cmdline; scope generator inputs to the invocation.
+for mode in nokey keyed; do
+  gen=$tmp/cryptsetup-gen-$mode
+  case_root=$tmp/initrd-$mode
+  mkdir -p "$gen"
+  cp -a "$extract" "$case_root"
+  if [[ $mode == nokey ]]; then
+    cmdline="rd.luks.crypttab=no rd.luks.name=00000000-0000-0000-0000-000000000001=root root=UUID=4f4d5801-524f-4f54-8000-000000000001"
+  else
+    cmdline="rd.luks.crypttab=no rd.luks.name=00000000-0000-0000-0000-000000000001=root rd.luks.key=00000000-0000-0000-0000-000000000001=/omarchy/luks-key:UUID=4f4d5801-424f-4f54-8000-000000000001 root=UUID=4f4d5801-524f-4f54-8000-000000000001"
+  fi
+  SYSTEMD_IN_INITRD=1 SYSTEMD_PROC_CMDLINE="$cmdline" \
+    /usr/lib/systemd/system-generators/systemd-cryptsetup-generator "$gen" "$gen" "$gen"
+  [[ -f $gen/systemd-cryptsetup@root.service ]] ||
+    fail "systemd-cryptsetup-generator ($mode) did not instantiate systemd-cryptsetup@root.service" "$(ls -la "$gen")"
+  cp -a "$gen"/. "$case_root/usr/lib/systemd/system/"
+  units=(
+    initrd.target
+    initrd-root-device.target
+    cryptsetup.target
+    cryptsetup-pre.target
+    omarchy-mac-encrypt.service
+    omarchy-vendorfw-initrd.service
+    systemd-cryptsetup@root.service
+  )
+  if [[ $mode == keyed ]]; then
+    [[ -f "$gen/run-systemd-cryptsetup-keydev\\x2droot.mount" && -f $gen/keydev-root-umount.service ]] ||
+      fail "systemd-cryptsetup-generator (keyed) did not emit keydev mount and unmount units" "$(ls -la "$gen")"
+    units+=('run-systemd-cryptsetup-keydev\x2droot.mount' keydev-root-umount.service)
+  else
+    [[ ! -e "$gen/run-systemd-cryptsetup-keydev\\x2droot.mount" && ! -e $gen/keydev-root-umount.service ]] ||
+      fail "systemd-cryptsetup-generator (nokey) must not emit keydev units" "$(ls -la "$gen")"
+  fi
+  if ! systemd-analyze --root="$case_root" --man=no verify "${units[@]}" >"$verify_out" 2>&1; then
+    fail "systemd-analyze verify failed for the $mode cryptsetup graph" "$(cat "$verify_out")"
+  fi
+  if grep -Ei 'cyclic|cycle' "$verify_out"; then
+    fail "the $mode cryptsetup graph must not contain a cycle" "$(cat "$verify_out")"
+  fi
+  if ! systemd-analyze --root="$case_root" --man=no verify \
+    emergency.target \
+    systemd-cryptsetup@root.service \
+    >"$verify_out" 2>&1; then
+    fail "systemd-analyze verify failed for $mode emergency.target + systemd-cryptsetup@root.service" "$(cat "$verify_out")"
+  fi
+  cat_out=$(systemd-analyze --root="$case_root" cat-config systemd/system/systemd-cryptsetup@.service)
+  grep -Fxq 'Wants=omarchy-vendorfw-initrd.service' <<<"$cat_out" &&
+    grep -Fxq 'After=omarchy-vendorfw-initrd.service' <<<"$cat_out" &&
+    grep -Fxq 'After=omarchy-mac-encrypt.service' <<<"$cat_out" &&
+    ! grep -Eq '^[[:space:]]*(Wants|Requires|BindsTo|Requisite|PartOf|Upholds)=.*\bomarchy-mac-encrypt\.service\b' <<<"$cat_out" ||
+    fail "merged systemd-cryptsetup@.service drop-ins ($mode) mismatch" "$cat_out"
+done
+echo 'ok - systemd-analyze verify accepts nokey, keyed and emergency-alongside-unlock cryptsetup graphs without a cycle'
 
 # Fixture ESP: fake UUID node + blkid, recorded mount/cpio, firmware at the
 # kernel loader path, existing vendor file not hidden.

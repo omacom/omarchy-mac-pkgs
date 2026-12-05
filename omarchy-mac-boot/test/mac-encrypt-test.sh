@@ -43,6 +43,8 @@ grep -Fxq 'StandardOutput=kmsg' "$UNIT" && grep -Fxq 'StandardError=kmsg' "$UNIT
   fail "the initrd unit logs to the journal and kmsg (serial harness), never the console"
 grep -Fxq 'After=plymouth-start.service' "$UNIT" ||
   fail "the initrd unit starts once the splash it reports progress on is up"
+grep -Fxq 'Wants=cryptsetup-pre.target' "$UNIT" ||
+  fail "the initrd unit pulls in cryptsetup-pre.target so Before=cryptsetup-pre.target takes effect"
 for binary in chroot grep mv cat mkdir chmod readlink stat sync date sleep rm shred; do
   grep -Eq "\b$binary\b" "$INSTALL" || fail "the install hook adds $binary (busybox is not guaranteed)"
 done
@@ -132,6 +134,44 @@ grep -Fq -- '--rbind' "$SCRIPT" && grep -Fq -- '--make-rslave' "$SCRIPT" ||
   fail "chroot bind-mounts API filesystems recursively"
 grep -Fq 'Boot partition node is absent' "$SCRIPT" ||
   fail "chroot/boot setup fails when the Boot node is absent"
+CRYPTSETUP_DROPIN=$FILES/usr/lib/omarchy/initcpio/omarchy-mac-encrypt-cryptsetup.conf
+grep -Fxq 'After=omarchy-mac-encrypt.service' "$CRYPTSETUP_DROPIN" &&
+  ! grep -Eq '^[[:space:]]*(Wants|Requires|BindsTo|Requisite|PartOf|Upholds)=' "$CRYPTSETUP_DROPIN" &&
+  grep -Fq 'omarchy-mac-encrypt-cryptsetup.conf \' "$INSTALL" &&
+  grep -Fq '/usr/lib/systemd/system/systemd-cryptsetup@.service.d/omarchy-mac-encrypt.conf 644' "$INSTALL" ||
+  fail "every sd-encrypt unlock unit waits for omarchy-mac-encrypt without pulling it into emergency.target"
+hook_tmp=$(mktemp -d)
+hook_calls=$hook_tmp/calls
+hook_err=$(BUILDROOT=$hook_tmp/root HOOK_CALLS=$hook_calls bash -c '
+  add_module() { :; }
+  add_all_modules() { :; }
+  add_binary() { :; }
+  add_file() { printf "add_file %s\n" "$*" >>"$HOOK_CALLS"; }
+  add_symlink() { :; }
+  add_systemd_unit() { printf "add_systemd_unit %s\n" "$*" >>"$HOOK_CALLS"; }
+  source "$1"
+  build
+' bash "$INSTALL" 2>&1) || fail "the install hook builds when add_systemd_unit is available: $hook_err"
+[[ -z $hook_err ]] || fail "the install hook emitted unexpected stderr with add_systemd_unit: $hook_err"
+grep -Fxq 'add_systemd_unit cryptsetup-pre.target' "$hook_calls" &&
+  grep -Fxq 'add_file /usr/lib/omarchy/initcpio/omarchy-mac-encrypt-cryptsetup.conf /usr/lib/systemd/system/systemd-cryptsetup@.service.d/omarchy-mac-encrypt.conf 644' "$hook_calls" ||
+  fail "the install hook adds cryptsetup-pre.target and the systemd-cryptsetup@.service drop-in"
+hook_fallback_calls=$hook_tmp/fallback-calls
+hook_err=$(BUILDROOT=$hook_tmp/root-no-systemd HOOK_CALLS=$hook_fallback_calls bash -c '
+  add_module() { :; }
+  add_all_modules() { :; }
+  add_binary() { :; }
+  add_file() { printf "add_file %s\n" "$*" >>"$HOOK_CALLS"; }
+  add_symlink() { :; }
+  source "$1"
+  build
+' bash "$INSTALL" 2>&1) || fail "the install hook still builds when add_systemd_unit is absent: $hook_err"
+[[ -z $hook_err ]] || fail "the install hook emitted unexpected stderr without add_systemd_unit: $hook_err"
+if [[ -f /usr/lib/systemd/system/cryptsetup-pre.target ]]; then
+  grep -Fxq 'add_file /usr/lib/systemd/system/cryptsetup-pre.target' "$hook_fallback_calls" ||
+    fail "without add_systemd_unit the install hook still copies cryptsetup-pre.target"
+fi
+rm -rf "$hook_tmp"
 KEYDEV_DROPIN=$FILES/usr/lib/omarchy/initcpio/omarchy-mac-encrypt-keydev.conf
 grep -Fxq 'After=omarchy-mac-encrypt.service' "$KEYDEV_DROPIN" &&
   grep -Fq 'run-systemd-cryptsetup-keydev\x2droot.mount.d/' "$INSTALL" &&
@@ -155,28 +195,61 @@ if command -v systemd-analyze >/dev/null; then
   verify_root=$(mktemp -d)
   verify_units=$verify_root/usr/lib/systemd/system
   install -D -m 755 "$SCRIPT" "$verify_root/usr/lib/omarchy/initcpio/omarchy-mac-encrypt"
+  install -D -m 755 "$FILES/usr/lib/omarchy/initcpio/omarchy-vendorfw-initrd.sh" \
+    "$verify_root/usr/lib/omarchy/initcpio/omarchy-vendorfw-initrd.sh"
   install -D -m 644 "$UNIT" "$verify_units/omarchy-mac-encrypt.service"
+  install -D -m 644 "$FILES/usr/lib/omarchy/initcpio/omarchy-vendorfw-initrd.service" \
+    "$verify_units/omarchy-vendorfw-initrd.service"
+  printf '[Unit]\nDescription=Local Encrypted Volumes (Pre)\nRefuseManualStart=yes\nBefore=cryptsetup.target\n' \
+    >"$verify_units/cryptsetup-pre.target"
+  printf '[Unit]\nDescription=Local Encrypted Volumes\n' >"$verify_units/cryptsetup.target"
   printf '[Unit]\nDefaultDependencies=no\n[Service]\nType=oneshot\nExecStart=/usr/lib/omarchy/initcpio/omarchy-mac-encrypt\n' \
     >"$verify_units/probe.service"
-  # The unmount unit as systemd-cryptsetup-generator writes it, with our drop-in.
+  # The unlock, key-device and unmount units as systemd-cryptsetup-generator writes them.
+  printf '[Unit]\nDefaultDependencies=no\nAfter=cryptsetup-pre.target systemd-udevd.service\nAfter=run-systemd-cryptsetup-keydev\\x2droot.mount\nRequires=run-systemd-cryptsetup-keydev\\x2droot.mount\nWants=keydev-root-umount.service\nBefore=keydev-root-umount.service\nBefore=cryptsetup.target\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/usr/bin/systemd-cryptsetup attach root /dev/disk/by-uuid/00000000-0000-0000-0000-000000000001 /run/systemd/cryptsetup/keydev-root/omarchy/luks-key\n' \
+    >"$verify_units/systemd-cryptsetup@root.service"
+  install -D -m 644 "$CRYPTSETUP_DROPIN" \
+    "$verify_units/systemd-cryptsetup@.service.d/omarchy-mac-encrypt.conf"
+  install -D -m 644 "$FILES/usr/lib/omarchy/initcpio/omarchy-vendorfw-cryptsetup.conf" \
+    "$verify_units/systemd-cryptsetup@.service.d/omarchy-vendorfw-initrd.conf"
+  install -D -m 755 /dev/null "$verify_root/usr/bin/systemd-cryptsetup"
+  printf '[Unit]\nDefaultDependencies=no\n\n[Mount]\nWhat=/dev/disk/by-uuid/%s\nWhere=/run/systemd/cryptsetup/keydev-root\nOptions=ro\n' "$BOOT_UUID" \
+    >"$verify_units/run-systemd-cryptsetup-keydev\\x2droot.mount"
+  install -D -m 644 "$KEYDEV_DROPIN" \
+    "$verify_units/run-systemd-cryptsetup-keydev\\x2droot.mount.d/omarchy-mac-encrypt.conf"
   printf '[Unit]\nDefaultDependencies=no\nAfter=run-systemd-cryptsetup-keydev\\x2droot.mount\n\n[Service]\nExecStart=-/usr/bin/umount /run/systemd/cryptsetup/keydev-root\n' \
     >"$verify_units/keydev-root-umount.service"
   install -D -m 644 "$KEYDEV_UMOUNT_DROPIN" "$verify_units/keydev-root-umount.service.d/omarchy-mac-encrypt.conf"
   install -D -m 755 /dev/null "$verify_root/usr/bin/umount"
+  printf '[Unit]\nDescription=Emergency Mode\nDefaultDependencies=no\n' >"$verify_units/emergency.target"
   verify_out=""
   if probe_out=$(systemd-analyze verify --man=no --root="$verify_root" "$verify_units/probe.service" 2>&1) && [[ -z $probe_out ]]; then
-    verify_out=$(systemd-analyze verify --man=no --root="$verify_root" "$verify_units/omarchy-mac-encrypt.service" 2>&1) ||
+    verify_out=$(systemd-analyze verify --man=no --root="$verify_root" \
+      "$verify_units/omarchy-mac-encrypt.service" \
+      "$verify_units/omarchy-vendorfw-initrd.service" \
+      "$verify_units/cryptsetup-pre.target" \
+      "$verify_units/run-systemd-cryptsetup-keydev\\x2droot.mount" \
+      "$verify_units/systemd-cryptsetup@root.service" \
+      "$verify_units/keydev-root-umount.service" 2>&1) ||
       verify_out+=$'\n'"exit $?"
-    verify_out+=$(systemd-analyze verify --man=no --root="$verify_root" "$verify_units/keydev-root-umount.service" 2>&1) ||
+    verify_out+=$(systemd-analyze verify --man=no --root="$verify_root" \
+      "$verify_units/emergency.target" \
+      "$verify_units/systemd-cryptsetup@root.service" 2>&1) ||
       verify_out+=$'\n'"exit $?"
+    cat_out=$(systemd-analyze --root="$verify_root" cat-config systemd/system/systemd-cryptsetup@.service 2>&1) ||
+      verify_out+=$'\n'"cat-config exit $?"
+    grep -Fxq 'After=omarchy-mac-encrypt.service' <<<"$cat_out" ||
+      verify_out+=$'\n'"systemd-cryptsetup@.service missing After=omarchy-mac-encrypt.service"
+    ! grep -Eq '^[[:space:]]*(Wants|Requires|BindsTo|Requisite|PartOf|Upholds)=.*\bomarchy-mac-encrypt\.service\b' <<<"$cat_out" ||
+      verify_out+=$'\n'"systemd-cryptsetup@.service must not pull omarchy-mac-encrypt.service"
     verified=true
   else
     verified=false
   fi
   rm -rf "$verify_root"
   if [[ $verified == "true" ]]; then
-    [[ -z $verify_out ]] || fail "systemd-analyze verify accepts the initrd unit and the key-device unmount drop-in: $verify_out"
-    echo 'ok - systemd-analyze verify accepts the initrd unit and the key-device unmount drop-in'
+    [[ -z $verify_out ]] || fail "systemd-analyze verify accepts the initrd unit and its cryptsetup drop-ins: $verify_out"
+    echo 'ok - systemd-analyze verify accepts the initrd unit and its cryptsetup drop-ins'
   else
     echo 'ok - systemd-analyze cannot verify units here; unit verification not run'
   fi

@@ -14,11 +14,19 @@ build() {
         add_binary "$binary"
     done
 
+    if declare -F add_systemd_unit >/dev/null; then
+        add_systemd_unit cryptsetup-pre.target
+    elif [[ -f /usr/lib/systemd/system/cryptsetup-pre.target ]]; then
+        add_file /usr/lib/systemd/system/cryptsetup-pre.target
+    fi
+
     add_file /usr/lib/omarchy/initcpio/omarchy-mac-encrypt
     add_file /usr/lib/omarchy/initcpio/omarchy-mac-encrypt.service \
         /usr/lib/systemd/system/omarchy-mac-encrypt.service 644
     add_symlink /usr/lib/systemd/system/initrd-root-device.target.requires/omarchy-mac-encrypt.service \
         ../omarchy-mac-encrypt.service
+    add_file /usr/lib/omarchy/initcpio/omarchy-mac-encrypt-cryptsetup.conf \
+        /usr/lib/systemd/system/systemd-cryptsetup@.service.d/omarchy-mac-encrypt.conf 644
     add_file /usr/lib/omarchy/initcpio/omarchy-mac-encrypt-keydev.conf \
         '/usr/lib/systemd/system/run-systemd-cryptsetup-keydev\x2droot.mount.d/omarchy-mac-encrypt.conf' 644
     add_file /usr/lib/omarchy/initcpio/omarchy-mac-encrypt-keydev-umount.conf \
