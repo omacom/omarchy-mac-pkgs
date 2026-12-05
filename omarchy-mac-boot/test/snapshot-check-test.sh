@@ -409,6 +409,19 @@ run_post "--restore --no-mutex" "$snapshot_cmdline"
 expect_allowed "a restored root whose fstab row the snapshot boot commented out"
 pass "the post hook reads the running root's fstab row through the snapshot overlay"
 
+# Removing x-systemd.growfs from the live fstab must not block restoring an
+# earlier snapshot whose fstab still carries it (and vice versa).
+limine_mac
+restored_root "linux-aurora kernel $mac_kver"
+printf 'UUID=r / btrfs noatime,compress=zstd:1,subvol=@ 0 0\n' >"$mac_root/etc/fstab"
+printf 'UUID=r / btrfs noatime,compress=zstd:1,x-systemd.growfs,subvol=@ 0 0\n' >"$tmp/top/@/etc/fstab"
+run_post "--restore --no-mutex" "$snapshot_cmdline"
+expect_allowed "a restored root whose fstab differs only by x-systemd.growfs"
+printf 'UUID=r / btrfs noatime,compress=zstd:1,x-systemd.growfs,subvol=/@old 0 0\n' >"$tmp/top/@/etc/fstab"
+run_post "--restore --no-mutex" "$snapshot_cmdline"
+expect_undo "a restored root with both x-systemd.growfs and a different subvol" "mounts / differently"
+pass "the post hook ignores x-systemd.growfs when comparing root fstab rows"
+
 # Undoing a refused restore: the ESP now holds the refused root's UKI, so the
 # pre hook lets the next restore through and the post hook checks its result.
 limine_mac
