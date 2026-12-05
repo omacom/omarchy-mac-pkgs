@@ -157,6 +157,20 @@ for name, payload in (("j616c-key.bin", im4p), ("j616c-cal.bin", fsc2_im4p)):
     with open(os.path.join(out, name), "wb") as fd:
         fd.write(der(0x30, der(0x16, b"comb") + der(0x30, der(0x16, b"fdrd") + der(0x04, image))
                            + der(0x30, der(0x16, b"secb") + der(0x04, trust))))
+# A 14-inch M5 Pro's: the same records, sealed for its own SoC (T6050). An M4
+# Pro's seal must not pass for it.
+j714s_seal = der(0x30, der(0x16, b"IM4M") + der(0x02, b"\x00") + der(0x04, b"p" * 900))
+archive("j714s.tar.gz", [("MSRk-00003356-AA", msrk), ("FSC2-00003356-AA", fsc2), ("seal-00006050-001E", j714s_seal),
+                         (named, trust), ("trustobject-current", trust)])
+archive("j714s-other-chip.tar.gz", [("MSRk-00003356-AA", msrk), ("FSC2-00003356-AA", fsc2), ("seal-00006040-001E", j714s_seal),
+                                    (named, trust), ("trustobject-current", trust)])
+with open(os.path.join(out, "j714s-isc.img"), "wb") as fd:
+    fd.write(filler(1 << 20) + msrk + filler(4096) + fsc2 + j714s_seal + trust + filler(1 << 20))
+for name, payload in (("j714s-key.bin", im4p), ("j714s-cal.bin", fsc2_im4p)):
+    image = der(0x30, der(0x16, b"IMG4") + payload + der(0xA0, j714s_seal))
+    with open(os.path.join(out, name), "wb") as fd:
+        fd.write(der(0x30, der(0x16, b"comb") + der(0x30, der(0x16, b"fdrd") + der(0x04, image))
+                           + der(0x30, der(0x16, b"secb") + der(0x04, trust))))
 PY
 python3 -I "$work/factory.py" "$work/factory"
 # Any copy of the sensor key under the fixture other than the one named.
@@ -818,6 +832,59 @@ PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >/dev/null 2>&1 &&
     ! -e $fixture/etc/touchid-on ]] ||
   fail "turning it off deletes an M4 Max's sensor key and calibration"
 pass 'the 16-inch M4 Max rebuilds its calibration and sensor key from its own factory records'
+
+# The 14-inch M5 Pro (T6050): sensor sits under /soc/spi@505108000 and rebuilds
+# both its sealed calibration and sensor root key from 00006050 factory records.
+j714s() {
+  machine apple,j714s apple,t6050 apple,arm-platform
+  rm -rf "$tree/soc" "$fixture/firmware/updates" "$fixture/etc/touchid-on"
+  mkdir -p "$tree/soc/spi@505108000/fingerprint@0" "$fixture/esp/asahi"
+  printf 'apple,mesa-fingerprint\0' >"$tree/soc/spi@505108000/fingerprint@0/compatible"
+  printf 'okay\0' >"$tree/soc/spi@505108000/fingerprint@0/status"
+  printf 'apple/mesacal-j714s.bin\0apple/msrk-j714s.bin\0' >"$tree/soc/spi@505108000/fingerprint@0/firmware-name"
+  cp "$work/factory/j714s.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+}
+j714s
+[[ $(eligibility) == "available" ]] || fail 'a 14-inch M5 Pro with its factory records on the ESP is available' "$(eligibility)"
+rm "$fixture/esp/asahi/all_firmware.tar.gz"
+[[ $(eligibility) == "unsupported:no-calibration" ]] || fail "a 14-inch M5 Pro without its factory records can't rebuild its calibration"
+mkdir -p "$fixture/firmware/updates/apple"
+cp "$work/factory/j714s-cal.bin" "$fixture/firmware/updates/apple/mesacal-j714s.bin"
+[[ $(eligibility) == "unsupported:no-root-key" ]] || fail "a 14-inch M5 Pro with a calibration but no records can't rebuild its sensor key"
+cp "$work/factory/j714s-key.bin" "$fixture/firmware/updates/apple/msrk-j714s.bin"
+[[ $(eligibility) == "available" ]] || fail 'a 14-inch M5 Pro whose calibration and key are installed needs nothing else'
+machine apple,j716s apple,t6050 apple,arm-platform
+[[ $(eligibility) == "unsupported:board" ]] || fail 'an untried T6050 board stays unsupported'
+machine apple,j616s apple,t6050 apple,arm-platform
+[[ $(eligibility) == "unsupported:board" ]] || fail 'a board admitted on another SoC is not admitted on T6050'
+machine apple,j714s apple,t6040 apple,arm-platform
+[[ $(eligibility) == "unsupported:board" ]] || fail 'the 14-inch M5 Pro is not admitted on T6040'
+j714s
+echo ready >"$fixture/activation"
+container=$work/factory/j714s-isc.img
+out=$(run touchid-enable 2>&1) || fail 'a 14-inch M5 Pro turns on' "$out"
+for file in cal:mesacal-j714s.bin key:msrk-j714s.bin; do
+  installed=$fixture/firmware/updates/apple/${file#*:}
+  cmp -s "$installed" "$work/factory/j714s-${file%%:*}.bin" && [[ $(stat -c %a "$installed") == 600 && ! -e $installed.new ]] ||
+    fail "the 14-inch M5 Pro's ${file#*:} is rebuilt from its factory records, root-only" "$out"
+done
+! grep -Fxq calibration "$fixture/calls" || fail "the 14-inch M5 Pro's calibration is resealed, never carved"
+j714s
+cp "$work/factory/j714s-other-chip.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+container=$work/factory/j714s-isc.img
+! out=$(run touchid-enable 2>&1) && [[ $out == *"is not an M5 Pro MacBook Pro's"* && ! -e $fixture/etc/touchid-on ]] &&
+  [[ -z $(find "$fixture/firmware" -name '*j714s*') ]] ||
+  fail "records sealed for the M4 Pro give an M5 Pro nothing, and it says why" "$out"
+unset container
+mkdir -p "$fixture/firmware/updates/apple" "$fixture/etc"
+cp "$work/factory/j714s-key.bin" "$fixture/firmware/updates/apple/msrk-j714s.bin"
+cp "$work/factory/j714s-cal.bin" "$fixture/firmware/updates/apple/mesacal-j714s.bin"
+printf partial >"$fixture/firmware/updates/apple/mesacal-j714s.bin.new"
+touch "$fixture/etc/touchid-on"
+PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >/dev/null 2>&1 &&
+  [[ -z $(find "$fixture/firmware" -name '*j714s*') && ! -e $fixture/etc/touchid-on ]] ||
+  fail "turning it off deletes a 14-inch M5 Pro's sensor key and calibration"
+pass 'the 14-inch M5 Pro rebuilds its calibration and sensor key from its own factory records'
 
 if command -v systemd-analyze >/dev/null; then
   stub_systemd_boot_targets "$work/root"
