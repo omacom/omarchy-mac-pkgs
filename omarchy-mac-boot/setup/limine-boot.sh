@@ -166,6 +166,10 @@ CONF
     sudo grep -Fq "//$kernel" "$esp/limine.conf" || limine_boot_fail "limine.conf has no $kernel entry"
     sudo grep -Fq "boot():/EFI/Linux/omarchy_$kernel.efi" "$esp/limine.conf" || limine_boot_fail "limine.conf does not reference the $kernel UKI"
   fi
+  # Snapshot kernels leave the ESP room to stage the next firmware and boot image, while
+  # still sizing the newest-entry floor against the live UKI now present on the ESP.
+  sudo "${OMARCHY_LIMINE_ESP_LIMIT:-/usr/lib/omarchy/mac-boot/limine-esp-limit}" "$limine_default" "$esp" ||
+    echo "limine-boot: could not limit snapshot kernels on $esp; limine-snapper-sync keeps its default" >&2
 
   if sudo grep -Fq '/GRUB (recovery)' "$esp/limine.conf"; then
     sudo awk '
