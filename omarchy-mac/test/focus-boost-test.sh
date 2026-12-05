@@ -345,11 +345,16 @@ with open(power_path, "w") as f:
     f.write("effort_full=false cores_powered=false host_hold=false\n")
 assert not focus.ac_online(), "battery fixture reports AC offline"
 
-# Live loop: windowed 3D game keeps boost past HOLD_SECONDS and raises GPU idle hold,
+# Live loop: preserve the production HOLD_SECONDS:RESCAN_SECONDS timing ratio so a sustained
+# windowed workload latches before the input hold expires without a drop, a pending candidate
+# whose hold expires after one sample keeps polling at RESCAN_SECONDS instead of DEVICE_RESCAN_SECONDS,
 # a browser on battery never latches game boost, low-power drops both immediately, and SIGTERM restores.
-focus.HOLD_SECONDS = 0.45
-focus.RESCAN_SECONDS = 0.10
-focus.PROFILE_RESCAN_SECONDS = 0.05
+scale = 0.2
+focus.HOLD_SECONDS *= scale
+focus.RESCAN_SECONDS *= scale
+focus.PROFILE_RESCAN_SECONDS *= scale
+focus.DEVICE_RESCAN_SECONDS = 10.0
+prod_hold = focus.HOLD_SECONDS
 boost = focus.BOOST
 directory = f"{work}/session-windowed"
 os.makedirs(directory)
@@ -415,8 +420,9 @@ def drive():
     stream, _ = events.accept()
     try:
         steps["initial focus"] = wait_cond(lambda: (20, boost) in calls)
-        # 1. Windowed CPU-only heavy app (~1.2 cores, effort_full=false): stays boosted past HOLD, GPU stays 2 ms.
-        time.sleep(0.60)
+        # 1. Windowed CPU-only heavy app (~1.2 cores, effort_full=false) under the production timing ratio:
+        #    two consecutive RESCAN_SECONDS samples complete before HOLD_SECONDS expires, so boost never drops.
+        time.sleep(prod_hold + focus.RESCAN_SECONDS * 1.5)
         steps["windowed heavy cpu held"] = (20, 0) not in calls
         steps["cpu-only keeps gpu 2ms"] = open(idle_path).read().strip() == "2"
 
@@ -437,7 +443,7 @@ def drive():
         # 4. Switching to a focused browser on battery Balanced must NOT latch game boost or raise GPU idle hold.
         with open(profile_path, "w") as f:
             f.write("balanced\n")
-        time.sleep(0.10)
+        time.sleep(focus.PROFILE_RESCAN_SECONDS + 0.05)
         state["pid"] = 10
         state["class"] = "helium"
         stream.sendall(b"activewindowv2>>browser\n")
@@ -445,10 +451,28 @@ def drive():
         steps["browser drops after hold on battery"] = wait_cond(lambda: (10, 0) in calls)
         steps["browser keeps gpu 2ms on battery"] = open(idle_path).read().strip() == "2"
 
-        # 5. Returning to the 3D game re-engages GPU idle hold so SIGTERM exercises finally: restore().
+        # 5. Pending candidate (heavy_hits == 1) whose hold expires before the second sample must
+        #    keep polling at RESCAN_SECONDS (0.2s), not fall back to DEVICE_RESCAN_SECONDS (10s).
+        focus.HOLD_SECONDS = focus.RESCAN_SECONDS * 1.5
         state["pid"] = 20
         state["class"] = "steam_app_1091500"
-        stream.sendall(b"activewindowv2>>game\n")
+        state["rate"] = 1.2
+        with open(power_path, "w") as f:
+            f.write("effort_full=false cores_powered=false host_hold=false\n")
+        before_drop = calls.count((20, 0))
+        before_boost = calls.count((20, boost))
+        stream.sendall(b"activewindowv2>>pending-game\n")
+        steps["pending candidate expires hold"] = wait_cond(lambda: calls.count((20, 0)) > before_drop, timeout=1.5)
+        t_expired = time.monotonic()
+        steps["pending candidate reboosts at short interval"] = wait_cond(
+            lambda: calls.count((20, boost)) > before_boost + 1,
+            timeout=1.5,
+        ) and (time.monotonic() - t_expired) < 1.5
+        focus.HOLD_SECONDS = prod_hold
+
+        # 6. Active 3D game re-engages GPU idle hold so SIGTERM exercises finally: restore().
+        with open(power_path, "w") as f:
+            f.write("effort_full=true cores_powered=true host_hold=false\n")
         steps["balanced re-engages gpu hold"] = wait_cond(lambda: open(idle_path).read().strip() == "16")
     finally:
         state["stop_tick"] = True
@@ -465,7 +489,7 @@ except SystemExit:
     pass
 for step, done in steps.items():
     assert done, f"{step}: calls={calls} idle={open(idle_path).read().strip()}"
-assert len(steps) == 10, steps
+assert len(steps) == 12, steps
 assert open(idle_path).read().strip() == "2", "GPU idle hold restored on stop"
 assert not os.path.exists(f"{work}/gpu-idle-state"), "state file cleaned up on stop"
 PY

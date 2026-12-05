@@ -19,7 +19,7 @@ import time
 # 822 of 1024 is the 3.6 GHz step of a 4.5 GHz P core. Sustained work reaches 4.5 GHz by itself.
 BOOST = 822
 HOLD_SECONDS = 3.0
-RESCAN_SECONDS = 2.0
+RESCAN_SECONDS = 1.0
 PROFILE_RESCAN_SECONDS = 1.0
 DEVICE_RESCAN_SECONDS = 10.0
 GAME_CORES = 1.00
@@ -436,7 +436,11 @@ def follow(uid, directory, events, boosted, cgroups, gpu_hold):
     while True:
         inputs.refresh()
         now = time.monotonic()
-        timeout = RESCAN_SECONDS if (active or heavy_focus or fullscreen) else DEVICE_RESCAN_SECONDS
+        pending = heavy_hits > 0
+        short_poll = active or heavy_focus or fullscreen or pending
+        timeout = RESCAN_SECONDS if short_poll else DEVICE_RESCAN_SECONDS
+        if cgroups and cpu_sample and short_poll:
+            timeout = min(timeout, max(0.05, cpu_sample[0] + RESCAN_SECONDS - now))
         if active and not heavy_focus:
             timeout = min(timeout, max(0.05, last_input + HOLD_SECONDS - now))
         if focus_changed:
