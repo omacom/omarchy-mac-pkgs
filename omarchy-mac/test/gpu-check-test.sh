@@ -396,7 +396,14 @@ check(res.returncode == 1 and data["cause"] == "bootloader_gpu_disabled", data)
 check(any("chosen.asahi,m3-defaults=0 # trailing text" in x for x in data["m1n1_opt_outs"]), data)
 check("hint only" in data["summary"], data)
 
-# M4+ / boot-ctxr install recommends omarchy-mac-boot-ctxr instead of update-m1n1.
+# M4+ / boot-ctxr install recommends omarchy-mac-boot-ctxr, while M1-M3 with the helper script still uses update-m1n1.
+m3_with_helper = make_fixture("m3-with-helper", gpu_status="disabled", renders=())
+(m3_with_helper / "usr/share/libalpm/scripts").mkdir(parents=True, exist_ok=True)
+(m3_with_helper / "usr/share/libalpm/scripts/omarchy-mac-boot-ctxr").touch()
+res = run_tool(["--json", "--root", str(m3_with_helper), "--dmesg", str(empty_dmesg), "--renderer", "llvmpipe"])
+data = json.loads(res.stdout)
+check(res.returncode == 1 and any("sudo update-m1n1" in step for step in data["steps"]), data)
+
 m4_boot_off = make_fixture(
     "m4-boot-off", compatible=("apple,j604", "apple,t8132", "apple,arm-platform"),
     gpu_status="disabled", renders=(),

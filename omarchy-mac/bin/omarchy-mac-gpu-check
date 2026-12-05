@@ -65,8 +65,8 @@ def relevant_gpu_modules(soc):
 
 
 def bootloader_update_cmd(root, soc):
-    ctxr_script = root / "usr/share/libalpm/scripts/omarchy-mac-boot-ctxr"
-    if ctxr_script.exists() or (soc is not None and soc not in M1_M2_M3_SOCS):
+    ctxr_image = root / "boot/efi/m1n1/boot-ctxr.bin"
+    if ctxr_image.exists() or (soc is not None and soc not in M1_M2_M3_SOCS):
         return "sudo /usr/share/libalpm/scripts/omarchy-mac-boot-ctxr"
     return "sudo update-m1n1"
 
