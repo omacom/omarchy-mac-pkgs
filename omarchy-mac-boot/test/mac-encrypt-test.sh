@@ -222,19 +222,15 @@ if command -v systemd-analyze >/dev/null; then
   install -D -m 644 "$KEYDEV_UMOUNT_DROPIN" "$verify_units/keydev-root-umount.service.d/omarchy-mac-encrypt.conf"
   install -D -m 755 /dev/null "$verify_root/usr/bin/umount"
   printf '[Unit]\nDescription=Emergency Mode\nDefaultDependencies=no\n' >"$verify_units/emergency.target"
+  printf '[Unit]\nDefaultDependencies=no\nRequires=omarchy-mac-encrypt.service systemd-cryptsetup@root.service keydev-root-umount.service\n' \
+    >"$verify_units/boot-with-unlock.target"
+  printf '[Unit]\nDefaultDependencies=no\nRequires=emergency.target systemd-cryptsetup@root.service\n' \
+    >"$verify_units/emergency-with-unlock.target"
   verify_out=""
   if probe_out=$(systemd-analyze verify --man=no --root="$verify_root" "$verify_units/probe.service" 2>&1) && [[ -z $probe_out ]]; then
     verify_out=$(systemd-analyze verify --man=no --root="$verify_root" \
-      "$verify_units/omarchy-mac-encrypt.service" \
-      "$verify_units/omarchy-vendorfw-initrd.service" \
-      "$verify_units/cryptsetup-pre.target" \
-      "$verify_units/run-systemd-cryptsetup-keydev\\x2droot.mount" \
-      "$verify_units/systemd-cryptsetup@root.service" \
-      "$verify_units/keydev-root-umount.service" 2>&1) ||
-      verify_out+=$'\n'"exit $?"
-    verify_out+=$(systemd-analyze verify --man=no --root="$verify_root" \
-      "$verify_units/emergency.target" \
-      "$verify_units/systemd-cryptsetup@root.service" 2>&1) ||
+      "$verify_units/boot-with-unlock.target" \
+      "$verify_units/emergency-with-unlock.target" 2>&1) ||
       verify_out+=$'\n'"exit $?"
     cat_out=$(systemd-analyze --root="$verify_root" cat-config systemd/system/systemd-cryptsetup@.service 2>&1) ||
       verify_out+=$'\n'"cat-config exit $?"

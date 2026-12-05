@@ -421,50 +421,46 @@ fi
 echo 'ok - systemd-analyze verify accepts the vendorfw, encrypt and cryptsetup-pre units from the built initramfs'
 
 # In the initrd, Macs unlock via rd.luks.name= (and rd.luks.key= before owner
-# re-key) on /proc/cmdline; scope generator inputs to the invocation.
+# re-key) on /proc/cmdline; run both cryptsetup and fstab generators per case.
 for mode in nokey keyed; do
   gen=$tmp/cryptsetup-gen-$mode
   case_root=$tmp/initrd-$mode
   mkdir -p "$gen"
   cp -a "$extract" "$case_root"
   if [[ $mode == nokey ]]; then
-    cmdline="rd.luks.crypttab=no rd.luks.name=00000000-0000-0000-0000-000000000001=root root=UUID=4f4d5801-524f-4f54-8000-000000000001"
+    cmdline="rd.luks.crypttab=no rd.luks.name=00000000-0000-0000-0000-000000000001=root root=UUID=4f4d5801-524f-4f54-8000-000000000001 rw rootflags=subvol=@,x-systemd.device-timeout=0"
   else
-    cmdline="rd.luks.crypttab=no rd.luks.name=00000000-0000-0000-0000-000000000001=root rd.luks.key=00000000-0000-0000-0000-000000000001=/omarchy/luks-key:UUID=4f4d5801-424f-4f54-8000-000000000001 root=UUID=4f4d5801-524f-4f54-8000-000000000001"
+    cmdline="rd.luks.crypttab=no rd.luks.name=00000000-0000-0000-0000-000000000001=root rd.luks.key=00000000-0000-0000-0000-000000000001=/omarchy/luks-key:UUID=4f4d5801-424f-4f54-8000-000000000001 root=UUID=4f4d5801-524f-4f54-8000-000000000001 rw rootflags=subvol=@,x-systemd.device-timeout=0"
   fi
   SYSTEMD_IN_INITRD=1 SYSTEMD_PROC_CMDLINE="$cmdline" \
     /usr/lib/systemd/system-generators/systemd-cryptsetup-generator "$gen" "$gen" "$gen"
+  SYSTEMD_IN_INITRD=1 SYSTEMD_PROC_CMDLINE="$cmdline" \
+    /usr/lib/systemd/system-generators/systemd-fstab-generator "$gen" "$gen" "$gen"
   [[ -f $gen/systemd-cryptsetup@root.service ]] ||
     fail "systemd-cryptsetup-generator ($mode) did not instantiate systemd-cryptsetup@root.service" "$(ls -la "$gen")"
+  [[ -f $gen/sysroot.mount && -f $gen/initrd-root-device.target.d/50-root-device.conf ]] ||
+    fail "systemd-fstab-generator ($mode) did not emit sysroot.mount and root device wiring" "$(ls -la "$gen")"
   cp -a "$gen"/. "$case_root/usr/lib/systemd/system/"
-  units=(
-    initrd.target
-    initrd-root-device.target
-    cryptsetup.target
-    cryptsetup-pre.target
-    omarchy-mac-encrypt.service
-    omarchy-vendorfw-initrd.service
-    systemd-cryptsetup@root.service
-  )
   if [[ $mode == keyed ]]; then
     [[ -f "$gen/run-systemd-cryptsetup-keydev\\x2droot.mount" && -f $gen/keydev-root-umount.service ]] ||
       fail "systemd-cryptsetup-generator (keyed) did not emit keydev mount and unmount units" "$(ls -la "$gen")"
-    units+=('run-systemd-cryptsetup-keydev\x2droot.mount' keydev-root-umount.service)
   else
     [[ ! -e "$gen/run-systemd-cryptsetup-keydev\\x2droot.mount" && ! -e $gen/keydev-root-umount.service ]] ||
       fail "systemd-cryptsetup-generator (nokey) must not emit keydev units" "$(ls -la "$gen")"
   fi
-  if ! systemd-analyze --root="$case_root" --man=no verify "${units[@]}" >"$verify_out" 2>&1; then
-    fail "systemd-analyze verify failed for the $mode cryptsetup graph" "$(cat "$verify_out")"
+  if ! systemd-analyze --root="$case_root" --man=no verify initrd.target >"$verify_out" 2>&1; then
+    fail "systemd-analyze verify failed for the $mode initrd.target boot transaction" "$(cat "$verify_out")"
   fi
   if grep -Ei 'cyclic|cycle' "$verify_out"; then
-    fail "the $mode cryptsetup graph must not contain a cycle" "$(cat "$verify_out")"
+    fail "the $mode initrd.target graph must not contain a cycle" "$(cat "$verify_out")"
   fi
-  if ! systemd-analyze --root="$case_root" --man=no verify \
-    emergency.target \
-    systemd-cryptsetup@root.service \
-    >"$verify_out" 2>&1; then
-    fail "systemd-analyze verify failed for $mode emergency.target + systemd-cryptsetup@root.service" "$(cat "$verify_out")"
+  printf '[Unit]\nDefaultDependencies=no\nRequires=emergency.target systemd-cryptsetup@root.service\n' \
+    >"$case_root/usr/lib/systemd/system/emergency-with-unlock.target"
+  if ! systemd-analyze --root="$case_root" --man=no verify emergency-with-unlock.target >"$verify_out" 2>&1; then
+    fail "systemd-analyze verify failed for combined $mode emergency + unlock transaction" "$(cat "$verify_out")"
+  fi
+  if grep -Ei 'cyclic|cycle' "$verify_out"; then
+    fail "the combined $mode emergency + unlock graph must not contain a cycle" "$(cat "$verify_out")"
   fi
   cat_out=$(systemd-analyze --root="$case_root" cat-config systemd/system/systemd-cryptsetup@.service)
   grep -Fxq 'Wants=omarchy-vendorfw-initrd.service' <<<"$cat_out" &&
@@ -473,7 +469,7 @@ for mode in nokey keyed; do
     ! grep -Eq '^[[:space:]]*(Wants|Requires|BindsTo|Requisite|PartOf|Upholds)=.*\bomarchy-mac-encrypt\.service\b' <<<"$cat_out" ||
     fail "merged systemd-cryptsetup@.service drop-ins ($mode) mismatch" "$cat_out"
 done
-echo 'ok - systemd-analyze verify accepts nokey, keyed and emergency-alongside-unlock cryptsetup graphs without a cycle'
+echo 'ok - systemd-analyze verify accepts nokey, keyed and combined emergency+unlock initrd transactions without a cycle'
 
 # Fixture ESP: fake UUID node + blkid, recorded mount/cpio, firmware at the
 # kernel loader path, existing vendor file not hidden.
