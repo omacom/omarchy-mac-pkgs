@@ -8,6 +8,8 @@ omarchy-hw-apple-silicon || return 0
 (
   grub_default=${OMARCHY_GRUB_DEFAULT:-/etc/default/grub}
   [[ -f $grub_default ]] || exit 0
+  crypttab_initramfs=${OMARCHY_CRYPTTAB_INITRAMFS:-/etc/crypttab.initramfs}
+  crypttab=${OMARCHY_CRYPTTAB:-/etc/crypttab}
   pending=${OMARCHY_GRUB_CONSOLE_PENDING:-/var/lib/omarchy/grub-console.pending}
   device_wait='rootflags=x-systemd.device-timeout=0'
   changed=0
@@ -109,14 +111,203 @@ omarchy-hw-apple-silicon || return 0
     printf '%s' 'apple_dart.j713_dcp=1 apple_dart.j713_display=1'
   }
 
+  # Match systemd-cryptsetup's safe_atou() (base-0 uint32: 0b/0o, -0/-0x0, or optional +).
+  grub_console_has_valid_tries() {
+    local item val digits
+    local -a items=()
+    IFS=, read -r -a items <<<"$1"
+    for item in "${items[@]+"${items[@]}"}"; do
+      [[ $item == tries=* ]] || continue
+      val=${item#tries=}
+      if [[ $val =~ ^0[bB]-0+$ || $val =~ ^0[oO]-0+$ || $val =~ ^-0([0]*|[xX]0+)$ ]]; then
+        return 0
+      elif [[ $val =~ ^0[bB]\+?([01]+)$ ]]; then
+        digits=${BASH_REMATCH[1]}
+        digits=${digits#"${digits%%[!0]*}"}
+        (( ${#digits} <= 32 )) && return 0
+        continue
+      elif [[ $val =~ ^0[oO]\+?([0-7]+)$ ]]; then
+        digits=${BASH_REMATCH[1]}
+        digits=${digits#"${digits%%[!0]*}"}
+        if [[ -z $digits ]] || (( ${#digits} <= 11 && 8#$digits <= 4294967295 )); then
+          return 0
+        fi
+        continue
+      fi
+      val=${val#+}
+      if [[ $val =~ ^0[xX]([0-9a-fA-F]+)$ ]]; then
+        digits=${BASH_REMATCH[1]}
+        digits=${digits#"${digits%%[!0]*}"}
+        (( ${#digits} <= 8 )) && return 0
+      elif [[ $val =~ ^0([0-7]*)$ ]]; then
+        digits=${BASH_REMATCH[1]}
+        digits=${digits#"${digits%%[!0]*}"}
+        if [[ -z $digits ]] || (( ${#digits} <= 11 && 8#$digits <= 4294967295 )); then
+          return 0
+        fi
+      elif [[ $val =~ ^[1-9][0-9]*$ ]]; then
+        (( ${#val} <= 10 && 10#$val <= 4294967295 )) && return 0
+      fi
+    done
+    return 1
+  }
+
+  grub_console_crypttab_owns_root() {
+    local initramfs_file=$1 crypttab_file=$2 uuid=$3 name dev _key opts _rest
+    if [[ -e $initramfs_file ]]; then
+      [[ -r $initramfs_file ]] || return 1
+      while read -r name dev _rest || [[ -n $name ]]; do
+        [[ -z $name || $name == \#* ]] && continue
+        if [[ $dev == "UUID=$uuid" || $dev == "/dev/disk/by-uuid/$uuid" ]]; then
+          return 0
+        fi
+      done <"$initramfs_file"
+    elif [[ -r $crypttab_file ]]; then
+      while read -r name dev _key opts _rest || [[ -n $name ]]; do
+        [[ -z $name || $name == \#* ]] && continue
+        if [[ ($dev == "UUID=$uuid" || $dev == "/dev/disk/by-uuid/$uuid") && ,$opts, == *,x-initrd.attach,* ]]; then
+          return 0
+        fi
+      done <"$crypttab_file"
+    fi
+    return 1
+  }
+
+  # sd-encrypt defaults to tries=3; with root=UUID= and x-systemd.device-timeout=0,
+  # exhausting tries waits forever. Match cryptsetup-generator's exact UUID lookup
+  # and hex-prefix rule, updating GRUB_CMDLINE_LINUX and _DEFAULT as needed.
+  grub_console_luks_tries() {
+    local hooks=$1 root_uuid="" word val prefix opts effective linux_effective i
+    local last_uuid_idx=-1 last_uuid_key="" last_uuid_opts=""
+    local linux_global_opts="" last_global_opts="" default_has_global=0
+    local default_uuid_idx=-1 default_uuid_key="" default_uuid_opts=""
+    local -a words=() default_words=()
+    read -ra words <<<"$3"
+    read -ra default_words <<<"$2"
+    wanted_cmdline="${words[*]}"
+    wanted_default="$2"
+    if [[ -n $hooks && " $hooks " != *" systemd "* ]]; then
+      return 0
+    fi
+    for word in "${words[@]+"${words[@]}"}" "${default_words[@]+"${default_words[@]}"}"; do
+      case $word in
+        rd.luks.name=*=root | luks.name=*=root)
+          val=${word#*=}
+          root_uuid=${val%=root}
+          ;;
+      esac
+    done
+    if [[ -z $root_uuid ]]; then
+      return 0
+    fi
+    for i in "${!words[@]}"; do
+      word=${words[i]}
+      case $word in
+        rd.luks.options=* | luks.options=*)
+          val=${word#*=}
+          prefix=${val%%=*}
+          if [[ $val == *=?* && $prefix =~ ^[0-9a-fA-F-]+$ ]]; then
+            if [[ $prefix == "$root_uuid" ]]; then
+              last_uuid_idx=$i
+              last_uuid_key=${word%%=*}
+              last_uuid_opts=${val#*=}
+            fi
+          else
+            linux_global_opts=$val
+            last_global_opts=$val
+          fi
+          ;;
+      esac
+    done
+    for i in "${!default_words[@]}"; do
+      word=${default_words[i]}
+      case $word in
+        rd.luks.options=* | luks.options=*)
+          val=${word#*=}
+          prefix=${val%%=*}
+          if [[ $val == *=?* && $prefix =~ ^[0-9a-fA-F-]+$ ]]; then
+            if [[ $prefix == "$root_uuid" ]]; then
+              default_uuid_idx=$i
+              default_uuid_key=${word%%=*}
+              default_uuid_opts=${val#*=}
+            fi
+          else
+            last_global_opts=$val
+            default_has_global=1
+          fi
+          ;;
+      esac
+    done
+    if (( default_uuid_idx >= 0 )); then
+      effective=$default_uuid_opts
+    elif (( last_uuid_idx >= 0 )); then
+      effective=$last_uuid_opts
+    else
+      if grub_console_crypttab_owns_root "$crypttab_initramfs" "$crypttab" "$root_uuid"; then
+        return 0
+      fi
+      effective=$last_global_opts
+    fi
+    if grub_console_has_valid_tries "$effective"; then
+      return 0
+    fi
+    if (( default_uuid_idx >= 0 )); then
+      opts=${default_uuid_opts%,}
+      default_words[default_uuid_idx]="$default_uuid_key=$root_uuid=${opts:+$opts,}tries=0"
+      wanted_default="${default_words[*]}"
+      # GRUB recovery entries omit _DEFAULT; keep tries=0 on GRUB_CMDLINE_LINUX too.
+      if (( last_uuid_idx >= 0 )); then
+        linux_effective=$last_uuid_opts
+      else
+        linux_effective=$linux_global_opts
+      fi
+      if ! grub_console_has_valid_tries "$linux_effective"; then
+        if (( last_uuid_idx >= 0 )); then
+          opts=${last_uuid_opts%,}
+          words[last_uuid_idx]="$last_uuid_key=$root_uuid=${opts:+$opts,}tries=0"
+          wanted_cmdline="${words[*]}"
+        elif ! grub_console_crypttab_owns_root "$crypttab_initramfs" "$crypttab" "$root_uuid"; then
+          opts=${linux_global_opts%,}
+          words+=("rd.luks.options=$root_uuid=${opts:+$opts,}tries=0")
+          wanted_cmdline="${words[*]}"
+        fi
+      fi
+    elif (( last_uuid_idx >= 0 )); then
+      opts=${last_uuid_opts%,}
+      words[last_uuid_idx]="$last_uuid_key=$root_uuid=${opts:+$opts,}tries=0"
+      wanted_cmdline="${words[*]}"
+    elif (( default_has_global )); then
+      # Global options came from _DEFAULT: keep normal-only options out of recovery.
+      opts=${last_global_opts%,}
+      default_words+=("rd.luks.options=$root_uuid=${opts:+$opts,}tries=0")
+      wanted_default="${default_words[*]}"
+      if ! grub_console_has_valid_tries "$linux_global_opts"; then
+        opts=${linux_global_opts%,}
+        words+=("rd.luks.options=$root_uuid=${opts:+$opts,}tries=0")
+        wanted_cmdline="${words[*]}"
+      fi
+    elif [[ -n $last_global_opts ]]; then
+      opts=${last_global_opts%,}
+      words+=("rd.luks.options=$root_uuid=${opts:+$opts,}tries=0")
+      wanted_cmdline="${words[*]}"
+    else
+      words+=("rd.luks.options=$root_uuid=tries=0")
+      wanted_cmdline="${words[*]}"
+    fi
+  }
+
   cmdline=$(grub_console_get GRUB_CMDLINE_LINUX)
+  default_cmdline=$(grub_console_get GRUB_CMDLINE_LINUX_DEFAULT)
+  hooks=$(omarchy-mac-initramfs-hooks 2>/dev/null || true)
   read -ra words <<<"$cmdline"
-  wanted_cmdline=$(grub_console_device_wait "$(omarchy-mac-initramfs-hooks 2>/dev/null || true)" "$cmdline")
+  wanted_cmdline=$(grub_console_device_wait "$hooks" "$cmdline")
+  wanted_default=$default_cmdline
+  grub_console_luks_tries "$hooks" "$default_cmdline" "$wanted_cmdline"
   # Aurora's kernel keeps 4K user pages off until user4k=on, which its native
   # Steam needs. GRUB defaults feed Limine too. Any user4k= of the owner's,
   # in either variable, wins, user4k=off included.
   if [[ $(omarchy-mac-kernel 2>/dev/null) == linux-aurora ]]; then
-    read -ra default_words <<<"$(grub_console_get GRUB_CMDLINE_LINUX_DEFAULT)"
+    read -ra default_words <<<"$wanted_default"
     has_user4k=0
     for word in "${words[@]}" "${default_words[@]}"; do
       [[ $word != user4k=* ]] || has_user4k=1
@@ -125,10 +316,13 @@ omarchy-hw-apple-silicon || return 0
       wanted_cmdline="${wanted_cmdline:+$wanted_cmdline }user4k=on"
     fi
   fi
-  display=$(grub_console_t8132_display "$cmdline $(grub_console_get GRUB_CMDLINE_LINUX_DEFAULT)")
+  display=$(grub_console_t8132_display "$cmdline $wanted_default")
   wanted_cmdline="$wanted_cmdline${wanted_cmdline:+${display:+ }}$display"
   # Words unchanged: the line stays as the Mac wrote it, spacing and all.
   [[ $wanted_cmdline == "${words[*]}" ]] && wanted_cmdline=$cmdline
+  if [[ $wanted_default != "$default_cmdline" ]]; then
+    grub_console_set GRUB_CMDLINE_LINUX_DEFAULT "$wanted_default" || exit 1
+  fi
   grub_console_set GRUB_CMDLINE_LINUX "$wanted_cmdline" || exit 1
 
   if (( changed )); then
