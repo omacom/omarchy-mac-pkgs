@@ -31,6 +31,7 @@ def obj(name, value=27525, mute=True):
 class Audio:
     def __init__(self, existing=False, default=DSP):
         self.calls = []; self.default = default; self.existing = existing
+        self.dsp = dict(name=DSP, volume={'mono': {'value': 65536}}, mute=False)
         self.mapping = obj(m.MAPPING)
         self.module = dict(index='40', name=EXISTING[0], argument=EXISTING[1]) if existing else None
         self.legacy = None
@@ -52,7 +53,7 @@ class Audio:
         if self.fail_query: raise RuntimeError('live Pulse query failed')
         if kind == 'sources':
             legacy = [copy.deepcopy(self.legacy[1])] if self.legacy else []
-            return ([] if self.no_dsp else [obj(DSP)]) + [obj('usb-mic')] + ([copy.deepcopy(self.mapping)] if self.existing else []) + legacy
+            return ([] if self.no_dsp else [copy.deepcopy(self.dsp)]) + [obj('usb-mic')] + ([copy.deepcopy(self.mapping)] if self.existing else []) + legacy
         if kind == 'sinks': return [obj('speakers')] + ([copy.deepcopy(self.legacy[0])] if self.legacy else [])
         if kind == 'cards': return copy.deepcopy(self.cards)
         raise AssertionError(kind)
@@ -82,6 +83,8 @@ class Audio:
     def signal(self, source):
         self.probes.append(source)
         if self.probe_choice is not None: self.default = self.probe_choice
+        if self.carries_signal is True and (self.dsp['mute'] or all(ch['value'] == 0 for ch in self.dsp['volume'].values())):
+            return False
         return self.carries_signal
     def route(self):
         self.routes += 1
@@ -118,10 +121,11 @@ class Audio:
             if self.default == m.MAPPING: self.default = self.initial_input
             return ''
         if command == 'set-default-source': self.default = args[2]; return ''
-        assert args[2] == m.MAPPING, 'DSP/user device must never be modified'
+        assert args[2] in (m.MAPPING, DSP), 'foreign user device must never be modified'
+        target = self.mapping if args[2] == m.MAPPING else self.dsp
         if command == 'set-source-volume':
-            self.mapping['volume'] = {str(i): {'value': int(value)} for i, value in enumerate(args[3:])}; return ''
-        if command == 'set-source-mute': self.mapping['mute'] = args[3] == '1'; return ''
+            target['volume'] = {str(i): {'value': int(value)} for i, value in enumerate(args[3:])}; return ''
+        if command == 'set-source-mute': target['mute'] = args[3] == '1'; return ''
         raise AssertionError(args)
 with tempfile.TemporaryDirectory() as temporary:
     directory = Path(temporary)
@@ -339,6 +343,134 @@ with tempfile.TemporaryDirectory() as temporary:
         assert m.gain(audio.mapping) == {'volume': [52429, 52429], 'mute': False}, 'the 0.1.2 gain carries over'
         assert json.loads(saved.read_text()) == {'source': {'volume': [52429, 52429], 'mute': False}}
         assert sum(1 for call in audio.calls if call[:2] == ('pactl', 'load-module')) == 1, 'one MacBook Microphone'
+    # asahi-audio sets state.default-volume=0.343 (45875 / 70% / -9.29 dB) on
+    # the hidden mono DSP source. Reset hidden DSP to unity (65536, unmuted) so
+    # default omarchy_asahi_mic starts at 1.00 without hidden attenuation, and
+    # carry any hidden DSP mute onto the mapping before unmuting DSP.
+    audio = Audio()
+    audio.dsp = dict(name=DSP, volume={'mono': {'value': 45875}}, mute=False)
+    saved = state()
+    m.reconcile(audio, saved)
+    assert m.gain(audio.mapping) == {'volume': [65536, 65536], 'mute': False}, 'default mapping stays 1.00 without hidden attenuation'
+    assert m.dsp_gain(audio.dsp) == {'volume': [65536], 'mute': False}, 'hidden DSP is reset to unity'
+    assert json.loads(saved.read_text()) == {'source': {'volume': [65536, 65536], 'mute': False}}
+    audio.calls.clear()
+    m.reconcile(audio, saved)
+    assert not any('volume' in call[1] or 'mute' in call[1] for call in audio.calls), 'unity DSP needs no repeat writes'
+    # An existing user-chosen mapping volume is preserved while hidden DSP resets to unity.
+    audio = Audio(True, m.MAPPING); audio.linked = {90: (21, 'existing'), 91: (22, 'existing')}
+    audio.mapping = obj(m.MAPPING, 52429, False)
+    audio.dsp = dict(name=DSP, volume={'mono': {'value': 45875}}, mute=False)
+    saved = state(); saved.write_text(json.dumps({'source': {'volume': [52429, 52429], 'mute': False}}))
+    m.reconcile(audio, saved)
+    assert m.gain(audio.mapping) == {'volume': [52429, 52429], 'mute': False}
+    assert m.dsp_gain(audio.dsp) == {'volume': [65536], 'mute': False}
+    # A hidden mute on the DSP is carried onto the mapping before unmuting DSP,
+    # and only unmuted once the mapping is selected and verified routed.
+    audio = Audio()
+    audio.dsp = dict(name=DSP, volume={'mono': {'value': 45875}}, mute=True)
+    saved = state()
+    m.reconcile(audio, saved)
+    assert m.gain(audio.mapping) == {'volume': [65536, 65536], 'mute': True}, 'hidden DSP mute must stay muted'
+    assert m.dsp_gain(audio.dsp) == {'volume': [65536], 'mute': False}
+    mute_map = next(i for i, c in enumerate(audio.calls) if c[:3] == ('pactl', 'set-source-mute', m.MAPPING))
+    unmute_dsp = next(i for i, c in enumerate(audio.calls) if c[:3] == ('pactl', 'set-source-mute', DSP))
+    assert mute_map < unmute_dsp, 'mapping must be muted before hidden DSP is unmuted'
+    # Route failure selects the DSP directly: the DSP must stay muted (never unmuted),
+    # and the temporary mute must not outlive the user's unmute after restart.
+    checked = set(); saved = state()
+    audio = Audio(); audio.feeds = {'audio_effect.j416-convolver.monitor'}
+    audio.dsp = dict(name=DSP, volume={'mono': {'value': 45875}}, mute=True)
+    try: m.reconcile(audio, saved, checked=checked); raise AssertionError('route failure must raise')
+    except RuntimeError: pass
+    assert audio.default == DSP and audio.dsp['mute'] is True, 'muted DSP must stay muted on route failure'
+    assert audio.mapping['mute'] is False and json.loads(saved.read_text())['source']['mute'] is False, 'failed route must not persist stale mute'
+    assert not any(c[:3] == ('pactl', 'set-source-mute', DSP) and c[3] == '0' for c in audio.calls)
+    # Subsequent reconcile while misrouted with DSP still default leaves user DSP volume and mute untouched.
+    audio.dsp['volume']['mono']['value'] = 32768
+    audio.calls.clear()
+    m.reconcile(audio, saved, checked=checked)
+    assert audio.default == DSP and audio.dsp['mute'] is True and m.dsp_gain(audio.dsp)['volume'] == [32768], 'misrouted fallback must keep user DSP level and mute'
+    assert not any(c[:3] in (('pactl', 'set-source-mute', DSP), ('pactl', 'set-source-volume', DSP)) for c in audio.calls)
+    # User unmutes DSP, then audio restarts with a working route: mapping must come up unmuted.
+    restarted = Audio(); restarted.dsp = dict(name=DSP, volume={'mono': {'value': 45875}}, mute=False)
+    m.reconcile(restarted, saved)
+    assert restarted.default == m.MAPPING and restarted.mapping['mute'] is False, 'user unmute on DSP must not be overridden after restart'
+    # Unconfirmed route (feeds is None) with muted DSP keeps DSP as default (muted)
+    # and leaves mapping/state unmuted so unmuting the active default gives live capture.
+    saved = state()
+    audio = Audio(); audio.feeds = None
+    audio.dsp = dict(name=DSP, volume={'mono': {'value': 45875}}, mute=True)
+    m.reconcile(audio, saved)
+    assert audio.default == DSP and audio.dsp['mute'] is True, 'unconfirmed route must keep muted DSP as default'
+    assert audio.mapping['mute'] is False and json.loads(saved.read_text())['source']['mute'] is False
+    # User unmutes active default (DSP): next pass selects mapping cleanly without re-muting.
+    audio.dsp['mute'] = False
+    m.reconcile(audio, saved)
+    assert audio.default == m.MAPPING and audio.mapping['mute'] is False and audio.dsp['mute'] is False
+    # User switching away during a passing route check must not unmute the DSP.
+    saved = state()
+    audio = Audio(); audio.feeds = {m.MAPPING}; audio.route_choice = 'usb-mic'
+    audio.dsp = dict(name=DSP, volume={'mono': {'value': 45875}}, mute=True)
+    m.reconcile(audio, saved)
+    assert audio.default == 'usb-mic' and audio.dsp['mute'] is True, 'DSP must stay muted if default moved away during route check'
+    assert audio.mapping['mute'] is False and not any(c == ('pactl', 'set-source-mute', DSP, '0') for c in audio.calls)
+    # Silent-mapping fallback (#505): while DSP is the active default because the
+    # mapping carries no signal, user DSP volume and mute must be preserved on
+    # subsequent passes (both with and without checked), and muting DSP must never
+    # select the silent mapping or unmute DSP.
+    for use_checked in (True, False):
+        checked = set() if use_checked else None
+        saved = state()
+        audio = Audio(); audio.carries_signal = False
+        audio.dsp = dict(name=DSP, volume={'mono': {'value': 45875}}, mute=False)
+        try: m.reconcile(audio, saved, checked=checked); raise AssertionError('silent mapping must raise')
+        except RuntimeError: pass
+        assert audio.default == DSP and m.dsp_gain(audio.dsp) == {'volume': [45875], 'mute': False}
+        # User changes DSP volume while serving directly: next pass must not reset to 100%.
+        audio.dsp['volume']['mono']['value'] = 32768
+        audio.calls.clear()
+        try: m.reconcile(audio, saved, checked=checked); raise AssertionError('still silent must raise')
+        except RuntimeError: pass
+        assert audio.default == DSP and m.dsp_gain(audio.dsp) == {'volume': [32768], 'mute': False}
+        assert not any(c[:3] == ('pactl', 'set-source-volume', DSP) for c in audio.calls)
+        # User mutes DSP: next pass must keep DSP default/muted and never select silent mapping.
+        audio.dsp['mute'] = True
+        audio.calls.clear()
+        m.reconcile(audio, saved, checked=checked)
+        assert audio.default == DSP and m.dsp_gain(audio.dsp) == {'volume': [32768], 'mute': True}
+        assert audio.mapping['mute'] is False and json.loads(saved.read_text())['source']['mute'] is False
+        assert not any(c[:3] in (('pactl', 'set-source-mute', DSP), ('pactl', 'set-source-volume', DSP)) for c in audio.calls)
+        # Once user unmutes DSP and mapping carries signal again, mapping takes over at unity.
+        audio.dsp['mute'] = False; audio.carries_signal = True
+        m.reconcile(audio, saved, checked=checked)
+        assert audio.default == m.MAPPING and m.dsp_gain(audio.dsp) == {'volume': [65536], 'mute': False}
+    # A rollback after unmuting the DSP restores the DSP mute before restoring input or removing the mapping.
+    class FailAfterUnmute(Audio):
+        def objects(self, kind):
+            if kind == 'sources' and any(c == ('pactl', 'set-source-mute', DSP, '0') for c in self.calls):
+                raise RuntimeError('post-unmute query failed')
+            return super().objects(kind)
+    audio = FailAfterUnmute()
+    audio.dsp = dict(name=DSP, volume={'mono': {'value': 45875}}, mute=True)
+    try: m.reconcile(audio, state()); raise AssertionError('post-unmute failure must raise')
+    except RuntimeError: pass
+    assert audio.dsp['mute'] is True, 'rollback must re-mute DSP'
+    remute = next(i for i, c in enumerate(audio.calls) if c == ('pactl', 'set-source-mute', DSP, '1'))
+    unload = next(i for i, c in enumerate(audio.calls) if c[:2] == ('pactl', 'unload-module'))
+    assert remute < unload, 'DSP must be re-muted before removing the mapping'
+    # A hidden DSP left at volume 0 (unmuted) is normalized to unity BEFORE signal probing so capture recovers,
+    # and restored to 0 if the mapping still carries no signal.
+    audio = Audio()
+    audio.dsp = dict(name=DSP, volume={'mono': {'value': 0}}, mute=False)
+    m.reconcile(audio, state())
+    assert audio.default == m.MAPPING and m.dsp_gain(audio.dsp) == {'volume': [65536], 'mute': False}
+    assert audio.probes == [m.MAPPING], 'DSP volume must be reset to unity before signal probing'
+    audio = Audio(); audio.carries_signal = False
+    audio.dsp = dict(name=DSP, volume={'mono': {'value': 0}}, mute=False)
+    try: m.reconcile(audio, state()); raise AssertionError('silent mapping must raise')
+    except RuntimeError: pass
+    assert audio.default == DSP and m.dsp_gain(audio.dsp) == {'volume': [0], 'mute': False}, 'zero volume must be restored when fallback keeps DSP'
     # With the array missing the 0.1.2 source stays until it returns.
     audio = Audio(True, m.MAPPING); audio.module = dict(VIRTUAL_MODULE); audio.no_dsp = True
     try: m.reconcile(audio, state())
@@ -394,7 +526,7 @@ with tempfile.TemporaryDirectory() as temporary:
         inputs = [unplugged]; ignored = ()
         def objects(self, kind):
             if kind == 'sources':
-                return ([] if self.no_dsp else [obj(DSP)]) + [headphones_monitor, raw, *self.inputs] + ([copy.deepcopy(self.mapping)] if self.existing else [])
+                return ([] if self.no_dsp else [copy.deepcopy(self.dsp)]) + [headphones_monitor, raw, *self.inputs] + ([copy.deepcopy(self.mapping)] if self.existing else [])
             return super().objects(kind)
         def run(self, *args):
             if args[1:2] == ('set-default-source',) and args[2] in self.ignored:
