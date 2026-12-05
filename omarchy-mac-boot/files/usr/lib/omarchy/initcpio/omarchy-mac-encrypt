@@ -810,28 +810,241 @@ omarchy_mac_encrypt_bind_chroot() {
     fi
 }
 
+omarchy_mac_encrypt_has_valid_tries() {
+    local item val digits
+    local -a items=()
+    IFS=, read -r -a items <<<"$1"
+    for item in "${items[@]+"${items[@]}"}"; do
+        [[ $item == tries=* ]] || continue
+        val=${item#tries=}
+        if [[ $val =~ ^0[bB]-0+$ || $val =~ ^0[oO]-0+$ || $val =~ ^-0([0]*|[xX]0+)$ ]]; then
+            return 0
+        elif [[ $val =~ ^0[bB]\+?([01]+)$ ]]; then
+            digits=${BASH_REMATCH[1]}
+            digits=${digits#"${digits%%[!0]*}"}
+            (( ${#digits} <= 32 )) && return 0
+            continue
+        elif [[ $val =~ ^0[oO]\+?([0-7]+)$ ]]; then
+            digits=${BASH_REMATCH[1]}
+            digits=${digits#"${digits%%[!0]*}"}
+            if [[ -z $digits ]] || (( ${#digits} <= 11 && 8#$digits <= 4294967295 )); then
+                return 0
+            fi
+            continue
+        fi
+        val=${val#+}
+        if [[ $val =~ ^0[xX]([0-9a-fA-F]+)$ ]]; then
+            digits=${BASH_REMATCH[1]}
+            digits=${digits#"${digits%%[!0]*}"}
+            (( ${#digits} <= 8 )) && return 0
+        elif [[ $val =~ ^0([0-7]*)$ ]]; then
+            digits=${BASH_REMATCH[1]}
+            digits=${digits#"${digits%%[!0]*}"}
+            if [[ -z $digits ]] || (( ${#digits} <= 11 && 8#$digits <= 4294967295 )); then
+                return 0
+            fi
+        elif [[ $val =~ ^[1-9][0-9]*$ ]]; then
+            (( ${#val} <= 10 && 10#$val <= 4294967295 )) && return 0
+        fi
+    done
+    return 1
+}
+
+omarchy_mac_encrypt_crypttab_owns_root() {
+    local initramfs_file=$1 crypttab_file=$2 uuid=$3 name dev _key opts _rest
+    if [[ -e $initramfs_file ]]; then
+        [[ -r $initramfs_file ]] || return 1
+        while read -r name dev _rest || [[ -n $name ]]; do
+            [[ -z $name || $name == \#* ]] && continue
+            if [[ $dev == "UUID=$uuid" || $dev == "/dev/disk/by-uuid/$uuid" ]]; then
+                return 0
+            fi
+        done <"$initramfs_file"
+    elif [[ -r $crypttab_file ]]; then
+        while read -r name dev _key opts _rest || [[ -n $name ]]; do
+            [[ -z $name || $name == \#* ]] && continue
+            if [[ ($dev == "UUID=$uuid" || $dev == "/dev/disk/by-uuid/$uuid") && ,$opts, == *,x-initrd.attach,* ]]; then
+                return 0
+            fi
+        done <"$crypttab_file"
+    fi
+    return 1
+}
+
+omarchy_mac_encrypt_get_grub_var() {
+    KEY=$2 awk '
+        index($0, ENVIRON["KEY"] "=") == 1 {
+            val = substr($0, length(ENVIRON["KEY"]) + 2)
+        }
+        END {
+            if (length(val) >= 2 && ((substr(val, 1, 1) == "\"" && substr(val, length(val), 1) == "\"") || (substr(val, 1, 1) == "\047" && substr(val, length(val), 1) == "\047"))) {
+                val = substr(val, 2, length(val) - 2)
+            }
+            printf "%s", val
+        }
+    ' "$1"
+}
+
+omarchy_mac_encrypt_write_grub_vars() {
+    local file=$1 linux_val=$2 update_default=$3 default_val=$4 tmp="$1.tmp.$$"
+    if ! LINUX_VAL=$linux_val UPDATE_DEFAULT=$update_default DEFAULT_VAL=$default_val awk '
+        function quote_for(raw, val) {
+            if (length(raw) >= 2 && substr(raw, 1, 1) == "\047" && substr(raw, length(raw), 1) == "\047" && index(val, "\047") == 0)
+                return "\047"
+            return "\""
+        }
+        FNR == NR {
+            if (index($0, "GRUB_CMDLINE_LINUX=") == 1) lraw = substr($0, 20)
+            if (index($0, "GRUB_CMDLINE_LINUX_DEFAULT=") == 1) draw = substr($0, 28)
+            next
+        }
+        index($0, "GRUB_CMDLINE_LINUX=") == 1 {
+            if (!ldone) {
+                q = quote_for(lraw, ENVIRON["LINUX_VAL"])
+                print "GRUB_CMDLINE_LINUX=" q ENVIRON["LINUX_VAL"] q
+                ldone = 1
+            }
+            next
+        }
+        ENVIRON["UPDATE_DEFAULT"] == "1" && index($0, "GRUB_CMDLINE_LINUX_DEFAULT=") == 1 {
+            if (!ddone) {
+                q = quote_for(draw, ENVIRON["DEFAULT_VAL"])
+                print "GRUB_CMDLINE_LINUX_DEFAULT=" q ENVIRON["DEFAULT_VAL"] q
+                ddone = 1
+            }
+            next
+        }
+        { print }
+        END {
+            if (!ldone) {
+                q = quote_for(lraw, ENVIRON["LINUX_VAL"])
+                print "GRUB_CMDLINE_LINUX=" q ENVIRON["LINUX_VAL"] q
+            }
+            if (ENVIRON["UPDATE_DEFAULT"] == "1" && !ddone) {
+                q = quote_for(draw, ENVIRON["DEFAULT_VAL"])
+                print "GRUB_CMDLINE_LINUX_DEFAULT=" q ENVIRON["DEFAULT_VAL"] q
+            }
+        }
+    ' "$file" "$file" >"$tmp"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    chmod --reference="$file" "$tmp" 2>/dev/null || chmod 644 "$tmp"
+    mv -f "$tmp" "$file"
+}
+
 omarchy_mac_encrypt_set_grub_cmdline() {
-    local file=$ROOT_MNT/etc/default/grub uuid=$1 existing stripped arg
-    local want="rd.luks.name=${uuid}=root rd.luks.key=${uuid}=/omarchy/luks-key:UUID=$BOOT_UUID"
+    local file=$ROOT_MNT/etc/default/grub crypttab_initramfs=$ROOT_MNT/etc/crypttab.initramfs
+    local crypttab=$ROOT_MNT/etc/crypttab uuid=$1
+    local existing default_line arg val prefix opts effective linux_effective
+    local last_uuid_idx=-1 last_uuid_key="" last_uuid_opts=""
+    local linux_global_opts="" last_global_opts="" default_has_global=0
+    local default_uuid_idx=-1 default_uuid_key="" default_uuid_opts="" i
+    local -a kept=() default_kept=()
     mkdir -p "$ROOT_MNT/etc/default"
     [[ -f $file ]] || printf 'GRUB_CMDLINE_LINUX=""\n' >"$file"
-    existing=$(sed -n 's/^GRUB_CMDLINE_LINUX="\(.*\)"/\1/p' "$file" | tail -n 1)
-    stripped=""
+    existing=$(omarchy_mac_encrypt_get_grub_var "$file" GRUB_CMDLINE_LINUX)
+    default_line=$(omarchy_mac_encrypt_get_grub_var "$file" GRUB_CMDLINE_LINUX_DEFAULT)
     # shellcheck disable=SC2086
     for arg in $existing; do
         case $arg in
             root=*|rd.luks.name=*|rd.luks.key=*|rd.luks.uuid=*) ;;
-            *) stripped="${stripped:+$stripped }$arg" ;;
+            *) kept+=("$arg") ;;
         esac
     done
-    if [[ -n $stripped ]]; then
-        want="$stripped $want"
-    fi
-    if grep -q '^GRUB_CMDLINE_LINUX=' "$file"; then
-        sed -i "s|^GRUB_CMDLINE_LINUX=.*|GRUB_CMDLINE_LINUX=\"$want\"|" "$file"
+    kept+=("rd.luks.name=${uuid}=root" "rd.luks.key=${uuid}=/omarchy/luks-key:UUID=$BOOT_UUID")
+    for i in "${!kept[@]}"; do
+        arg=${kept[i]}
+        case $arg in
+            rd.luks.options=*|luks.options=*)
+                val=${arg#*=}
+                prefix=${val%%=*}
+                if [[ $val == *=?* && $prefix =~ ^[0-9a-fA-F-]+$ ]]; then
+                    if [[ $prefix == "$uuid" ]]; then
+                        last_uuid_idx=$i
+                        last_uuid_key=${arg%%=*}
+                        last_uuid_opts=${val#*=}
+                    fi
+                else
+                    linux_global_opts=$val
+                    last_global_opts=$val
+                fi
+                ;;
+        esac
+    done
+    # shellcheck disable=SC2086
+    for arg in $default_line; do
+        default_kept+=("$arg")
+    done
+    for i in "${!default_kept[@]}"; do
+        arg=${default_kept[i]}
+        case $arg in
+            rd.luks.options=*|luks.options=*)
+                val=${arg#*=}
+                prefix=${val%%=*}
+                if [[ $val == *=?* && $prefix =~ ^[0-9a-fA-F-]+$ ]]; then
+                    if [[ $prefix == "$uuid" ]]; then
+                        default_uuid_idx=$i
+                        default_uuid_key=${arg%%=*}
+                        default_uuid_opts=${val#*=}
+                    fi
+                else
+                    last_global_opts=$val
+                    default_has_global=1
+                fi
+                ;;
+        esac
+    done
+    local skip_tries=0
+    if (( default_uuid_idx >= 0 )); then
+        effective=$default_uuid_opts
+    elif (( last_uuid_idx >= 0 )); then
+        effective=$last_uuid_opts
     else
-        printf 'GRUB_CMDLINE_LINUX="%s"\n' "$want" >>"$file"
+        if omarchy_mac_encrypt_crypttab_owns_root "$crypttab_initramfs" "$crypttab" "$uuid"; then
+            skip_tries=1
+        fi
+        effective=$last_global_opts
     fi
+    local update_default=0
+    if (( ! skip_tries )) && ! omarchy_mac_encrypt_has_valid_tries "$effective"; then
+        if (( default_uuid_idx >= 0 )); then
+            opts=${default_uuid_opts%,}
+            default_kept[default_uuid_idx]="$default_uuid_key=${uuid}=${opts:+$opts,}tries=0"
+            update_default=1
+            if (( last_uuid_idx >= 0 )); then
+                linux_effective=$last_uuid_opts
+            else
+                linux_effective=$linux_global_opts
+            fi
+            if ! omarchy_mac_encrypt_has_valid_tries "$linux_effective"; then
+                if (( last_uuid_idx >= 0 )); then
+                    opts=${last_uuid_opts%,}
+                    kept[last_uuid_idx]="$last_uuid_key=${uuid}=${opts:+$opts,}tries=0"
+                elif ! omarchy_mac_encrypt_crypttab_owns_root "$crypttab_initramfs" "$crypttab" "$uuid"; then
+                    opts=${linux_global_opts%,}
+                    kept+=("rd.luks.options=${uuid}=${opts:+$opts,}tries=0")
+                fi
+            fi
+        elif (( last_uuid_idx >= 0 )); then
+            opts=${last_uuid_opts%,}
+            kept[last_uuid_idx]="$last_uuid_key=${uuid}=${opts:+$opts,}tries=0"
+        elif (( default_has_global )); then
+            opts=${last_global_opts%,}
+            default_kept+=("rd.luks.options=${uuid}=${opts:+$opts,}tries=0")
+            update_default=1
+            if ! omarchy_mac_encrypt_has_valid_tries "$linux_global_opts"; then
+                opts=${linux_global_opts%,}
+                kept+=("rd.luks.options=${uuid}=${opts:+$opts,}tries=0")
+            fi
+        elif [[ -n $last_global_opts ]]; then
+            opts=${last_global_opts%,}
+            kept+=("rd.luks.options=${uuid}=${opts:+$opts,}tries=0")
+        else
+            kept+=("rd.luks.options=${uuid}=tries=0")
+        fi
+    fi
+    omarchy_mac_encrypt_write_grub_vars "$file" "${kept[*]}" "$update_default" "${default_kept[*]}" || return 1
 }
 
 omarchy_mac_encrypt_finish() {

@@ -763,7 +763,7 @@ unlock_prompt() {
 }
 
 no_emergency() {
-  ! grep -aq "Emergency Mode\|Failed to start .*Encrypt the Omarchy Mac root\|Failed to mount /run/systemd/cryptsetup/keydev-root" "$serial_log" ||
+  ! grep -aqE "Emergency Mode|Failed to start .*(Encrypt the Omarchy Mac root|Check Omarchy Mac root encryption)|Failed to mount /run/systemd/cryptsetup/keydev-root" "$serial_log" ||
     fail "$1: emergency mode or a failed unlock (see ${serial_log##*/})"
   boot_writable "$1"
 }
@@ -917,6 +917,75 @@ scenario_first_boot() {
 
 conversion_disk=""
 
+# True when cmdline gives the root LUKS volume an effective tries=0 under
+# systemd-cryptsetup-generator's exact UUID, last-wins, and safe_atou() rules.
+cmdline_root_tries_zero() {
+  local cmdline=$1 root_uuid=${2:-} word val prefix uuid_opts="" global_opts="" effective item v last_tries=""
+  local -a words=() items=()
+  read -ra words <<<"$cmdline"
+  if [[ -z $root_uuid ]]; then
+    for word in "${words[@]+"${words[@]}"}"; do
+      case $word in
+        rd.luks.name=*=root | luks.name=*=root)
+          val=${word#*=}
+          root_uuid=${val%=root}
+          ;;
+      esac
+    done
+  fi
+  [[ -n $root_uuid ]] || return 1
+  for word in "${words[@]+"${words[@]}"}"; do
+    case $word in
+      rd.luks.options=* | luks.options=*)
+        val=${word#*=}
+        prefix=${val%%=*}
+        if [[ $val == *=?* && $prefix =~ ^[0-9a-fA-F-]+$ ]]; then
+          [[ $prefix == "$root_uuid" ]] && uuid_opts=${val#*=}
+        else
+          global_opts=$val
+        fi
+        ;;
+    esac
+  done
+  effective=${uuid_opts:-$global_opts}
+  IFS=, read -r -a items <<<"$effective"
+  for item in "${items[@]+"${items[@]}"}"; do
+    [[ $item == tries=* ]] || continue
+    v=${item#tries=}
+    if [[ $v =~ ^0[bB]-0+$ || $v =~ ^0[oO]-0+$ || $v =~ ^-0([0]*|[xX]0+)$ ]]; then
+      last_tries=0
+      continue
+    elif [[ $v =~ ^0[bB]\+?([01]+)$ ]]; then
+      v=${BASH_REMATCH[1]}
+      v=${v#"${v%%[!0]*}"}
+      (( ${#v} <= 32 )) && last_tries=${v:-0}
+      continue
+    elif [[ $v =~ ^0[oO]\+?([0-7]+)$ ]]; then
+      v=${BASH_REMATCH[1]}
+      v=${v#"${v%%[!0]*}"}
+      if [[ -z $v ]] || (( ${#v} <= 11 && 8#$v <= 4294967295 )); then
+        last_tries=${v:-0}
+      fi
+      continue
+    fi
+    v=${v#+}
+    if [[ $v =~ ^0[xX]([0-9a-fA-F]+)$ ]]; then
+      v=${BASH_REMATCH[1]}
+      v=${v#"${v%%[!0]*}"}
+      (( ${#v} <= 8 )) && last_tries=${v:-0}
+    elif [[ $v =~ ^0([0-7]*)$ ]]; then
+      v=${BASH_REMATCH[1]}
+      v=${v#"${v%%[!0]*}"}
+      if [[ -z $v ]] || (( ${#v} <= 11 && 8#$v <= 4294967295 )); then
+        last_tries=${v:-0}
+      fi
+    elif [[ $v =~ ^[1-9][0-9]*$ ]]; then
+      (( ${#v} <= 10 && 10#$v <= 4294967295 )) && last_tries=$v
+    fi
+  done
+  [[ $last_tries == "0" ]]
+}
+
 scenario_conversion() {
   local disk=$work/conversion.img log=$evidence_dir/conversion-serial.log dev luks owner_key cmdline owner_slot
   make_disk "$disk" ""
@@ -927,7 +996,7 @@ scenario_conversion() {
   serial_expect 'rebuilding the Limine UKI and entries' "conversion: Limine rebuilt for the LUKS root"
   serial_expect 'sysroot.mount drop-in What=/dev/mapper/root' "conversion: sysroot repointed"
   first_boot_finished conversion
-  ! grep -aq 'Failed to start .*Encrypt the Omarchy Mac root\|update-grub failed\|mkinitcpio -P failed\|omarchy-mac-boot-update failed' "$log" ||
+  ! grep -aqE 'Failed to start .*(Encrypt the Omarchy Mac root|Check Omarchy Mac root encryption)|update-grub failed|mkinitcpio -P failed|omarchy-mac-boot-update failed' "$log" ||
     fail "conversion: the encrypt unit reported a failure"
   local conversion
   conversion=$(grep -a -o 'conversion finished in [0-9]*s ([0-9]* MiB/s)' "$log" | tail -n 1)
@@ -964,6 +1033,10 @@ scenario_conversion() {
   cmdline=$(limine_cmdline "$work/esp/limine.conf")
   [[ $cmdline == *"rd.luks.name=$luks=root"* ]] || fail "conversion: Limine's command line does not unlock $luks: $cmdline"
   [[ $cmdline != *rd.luks.key=* ]] || fail "conversion: Limine's command line still names the temporary key: $cmdline"
+  sudo -n test -x "$work/mnt/usr/lib/omarchy/initcpio/omarchy-mac-unlock-failed" ||
+    fail "conversion: /usr/lib/omarchy/initcpio/omarchy-mac-unlock-failed is missing or not executable"
+  cmdline_root_tries_zero "$cmdline" "$luks" ||
+    fail "conversion: Limine's command line does not set effective tries=0 for $luks: $cmdline"
   umount_root "${dev}p3"
   detach_last
   ok "conversion: encrypt.state finished, temporary key files gone, crypttab set, Limine unlocks $luks with no key file"
@@ -984,14 +1057,20 @@ scenario_second_boot() {
   say "second-boot: Limine's command line, unlocked at the password prompt"
   boot_guest "$disk" "$log" "$DISK_CMDLINE"
   unlock_prompt second-boot
-  serial_type not-the-password
-  serial_expect 'passphrase for disk' "second-boot: the prompt again after a wrong password" 120
+  cmdline_root_tries_zero "$DISK_CMDLINE" ||
+    fail "second-boot: Limine's command line does not set effective tries=0 for root: $DISK_CMDLINE"
+  local wrong_tries=4 attempt
+  for ((attempt = 1; attempt <= wrong_tries; attempt++)); do
+    serial_type "not-the-password-$attempt"
+    serial_expect 'passphrase for disk' "second-boot: the prompt again after wrong password #$attempt" 120
+  done
   serial_type "$owner_password"
   serial_expect 'login: ' "second-boot: login prompt"
-  grep -aq 'Failed to activate with specified passphrase' "$log" || fail "second-boot: the wrong password was not reported as refused"
+  (( $(grep -ac 'Failed to activate with specified passphrase' "$log") >= wrong_tries )) ||
+    fail "second-boot: fewer than $wrong_tries wrong password rejections recorded"
   no_emergency second-boot
   stop_guest
-  ok "second-boot: Limine's command line asks for the disk password, refuses a wrong one, unlocks with the owner's and reaches the login prompt"
+  ok "second-boot: Limine's command line asks for the disk password, refuses $wrong_tries wrong attempt(s), unlocks with the owner's and reaches the login prompt"
 }
 
 scenario_password_change() {
