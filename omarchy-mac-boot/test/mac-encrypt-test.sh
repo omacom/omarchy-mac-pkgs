@@ -257,9 +257,10 @@ set_grub $'GRUB_CMDLINE_LINUX=""\nGRUB_CMDLINE_LINUX_DEFAULT="quiet foo=a&b rd.l
 grep -Fxq 'GRUB_CMDLINE_LINUX_DEFAULT="quiet foo=a&b rd.luks.options=1111aaaa-2222-bbbb-3333-cccc4444dddd=discard,tries=0"' "$unlock_tmp/root/etc/default/grub" &&
   grep -Eq '^GRUB_CMDLINE_LINUX=.*rd\.luks\.options=1111aaaa-2222-bbbb-3333-cccc4444dddd=tries=0' "$unlock_tmp/root/etc/default/grub" ||
   fail "conversion updates _DEFAULT cleanly with & intact and sets recovery tries=0: $(cat "$unlock_tmp/root/etc/default/grub")"
-set_grub $'GRUB_CMDLINE_LINUX=""\nGRUB_CMDLINE_LINUX_DEFAULT="quiet"\nGRUB_CMDLINE_LINUX_DEFAULT='\''quiet foo=$bar rd.luks.options=1111aaaa-2222-bbbb-3333-cccc4444dddd=discard'\'''
-grep -Fxq "GRUB_CMDLINE_LINUX_DEFAULT='quiet foo=\$bar rd.luks.options=1111aaaa-2222-bbbb-3333-cccc4444dddd=discard,tries=0'" "$unlock_tmp/root/etc/default/grub" ||
-  fail "conversion preserves last assignment's single quotes when rewriting _DEFAULT: $(cat "$unlock_tmp/root/etc/default/grub")"
+set_grub $'GRUB_CMDLINE_LINUX=""\nGRUB_CMDLINE_LINUX_DEFAULT="quiet"\nGRUB_CMDLINE_LINUX_DEFAULT='\''quiet foo=$bar dyndbg="file drivers/usb/* +p" rd.luks.options=1111aaaa-2222-bbbb-3333-cccc4444dddd=discard'\'''
+bash -n "$unlock_tmp/root/etc/default/grub" &&
+  grep -Fxq "GRUB_CMDLINE_LINUX_DEFAULT='quiet foo=\$bar dyndbg=\"file drivers/usb/* +p\" rd.luks.options=1111aaaa-2222-bbbb-3333-cccc4444dddd=discard,tries=0'" "$unlock_tmp/root/etc/default/grub" ||
+  fail "conversion preserves last assignment's single quotes, globs and inner quotes when rewriting _DEFAULT: $(cat "$unlock_tmp/root/etc/default/grub")"
 set_grub $'GRUB_CMDLINE_LINUX="rd.luks.options=readonly,tries=5"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet rd.luks.options=discard"'
 grep -Eq '^GRUB_CMDLINE_LINUX="rd\.luks\.options=readonly,tries=5 rd\.luks\.name=' "$unlock_tmp/root/etc/default/grub" &&
   ! grep -Eq '^GRUB_CMDLINE_LINUX=.*tries=0' "$unlock_tmp/root/etc/default/grub" &&

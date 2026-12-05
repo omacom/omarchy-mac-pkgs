@@ -26,11 +26,25 @@ omarchy-hw-apple-silicon || return 0
       return 0
     fi
     staged=$(mktemp) || return 1
-    if ! awk -v key="$key" -v line="$key=\"$value\"" '
-      $0 ~ "^#?" key "=" { if (!done) { print line; done = 1 }; next }
+    if ! KEY=$key VAL=$value awk '
+      function quote_for(raw, val) {
+        if (length(raw) >= 2 && substr(raw, 1, 1) == "\047" && substr(raw, length(raw), 1) == "\047" && index(val, "\047") == 0)
+          return "\047"
+        return "\""
+      }
+      FNR == NR {
+        if (index($0, ENVIRON["KEY"] "=") == 1) raw = substr($0, length(ENVIRON["KEY"]) + 2)
+        next
+      }
+      $0 ~ "^#?" ENVIRON["KEY"] "=" {
+        if (!done) { q = quote_for(raw, ENVIRON["VAL"]); print ENVIRON["KEY"] "=" q ENVIRON["VAL"] q; done = 1 }
+        next
+      }
       { print }
-      END { if (!done) print line }
-    ' "$grub_default" >"$staged"; then
+      END {
+        if (!done) { q = quote_for(raw, ENVIRON["VAL"]); print ENVIRON["KEY"] "=" q ENVIRON["VAL"] q }
+      }
+    ' "$grub_default" "$grub_default" >"$staged"; then
       rm -f "$staged"
       return 1
     fi
