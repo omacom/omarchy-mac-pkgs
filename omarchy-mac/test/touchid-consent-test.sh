@@ -728,10 +728,10 @@ cp "$work/factory/j616s-cal.bin" "$fixture/firmware/updates/apple/mesacal-j616s.
 [[ $(eligibility) == "unsupported:no-root-key" ]] || fail "an M4 Pro with a calibration but no records can't rebuild its sensor key"
 cp "$work/factory/j616s-key.bin" "$fixture/firmware/updates/apple/msrk-j616s.bin"
 [[ $(eligibility) == "available" ]] || fail 'an M4 Pro whose calibration and key are installed needs nothing else'
-machine apple,j614s apple,t6040 apple,arm-platform
+machine apple,j773s apple,t6040 apple,arm-platform
 [[ $(eligibility) == "unsupported:board" ]] || fail 'a T6040 board the driver has not been tried on is unsupported'
 j616s
-printf '%s\0' apple,j614s apple,t6040 apple,arm-platform >"$tree/compatible"
+printf '%s\0' apple,j773s apple,t6040 apple,arm-platform >"$tree/compatible"
 [[ $(eligibility) == "unsupported:board" ]] || fail 'an unlisted board whose sensor sits at the root is unsupported too' "$(eligibility)"
 j616s
 echo ready >"$fixture/activation"
@@ -767,6 +767,39 @@ PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >/dev/null 2>&1 &&
   [[ -z $(find "$fixture/firmware" -name '*j616s*') && ! -e $fixture/etc/touchid-on ]] ||
   fail "turning it off deletes an M4 Pro's sensor key and the calibration rebuilt with it"
 pass 'the 16-inch M4 Pro rebuilds its calibration and sensor key from its own factory records'
+
+# The 14-inch M4 Pro: the 16-inch's sensor, wiring and SoC (T6040), with its
+# own board's file names.
+j614s() {
+  j616s
+  printf '%s\0' apple,j614s apple,t6040 apple,arm-platform >"$tree/compatible"
+  printf 'apple/mesacal-j614s.bin\0apple/msrk-j614s.bin\0' >"$tree/spi@429108000/fingerprint@0/firmware-name"
+}
+j614s
+[[ $(eligibility) == "available" ]] || fail 'a 14-inch M4 Pro with its factory records on the ESP is available' "$(eligibility)"
+rm "$fixture/esp/asahi/all_firmware.tar.gz"
+[[ $(eligibility) == "unsupported:no-calibration" ]] || fail "a 14-inch M4 Pro without its factory records can't rebuild its calibration"
+mkdir -p "$fixture/firmware/updates/apple"
+cp "$work/factory/j616s-cal.bin" "$fixture/firmware/updates/apple/mesacal-j614s.bin"
+[[ $(eligibility) == "unsupported:no-root-key" ]] || fail "a 14-inch M4 Pro with a calibration but no records can't rebuild its sensor key"
+j614s
+printf '%s\0' apple,j614s apple,t6041 apple,arm-platform >"$tree/compatible"
+[[ $(eligibility) == "unsupported:board" ]] || fail 'a J614s on any SoC but the T6040 is unsupported' "$(eligibility)"
+j614s
+echo ready >"$fixture/activation"
+container=$work/factory/j616s-isc.img
+out=$(run touchid-enable 2>&1) || fail 'a 14-inch M4 Pro turns on' "$out"
+for file in cal:mesacal-j614s.bin key:msrk-j614s.bin; do
+  installed=$fixture/firmware/updates/apple/${file#*:}
+  cmp -s "$installed" "$work/factory/j616s-${file%%:*}.bin" && [[ $(stat -c %a "$installed") == 600 ]] ||
+    fail "the 14-inch M4 Pro's ${file#*:} is rebuilt from its factory records, root-only" "$out"
+done
+unset container
+mkdir -p "$fixture/etc" && touch "$fixture/etc/touchid-on"
+PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >/dev/null 2>&1 &&
+  [[ -z $(find "$fixture/firmware" -name '*j614s*') && ! -e $fixture/etc/touchid-on ]] ||
+  fail "turning it off deletes a 14-inch M4 Pro's sensor key and calibration"
+pass 'the 14-inch M4 Pro rebuilds its calibration and sensor key from its own factory records'
 
 # The 16-inch M4 Max: the M4 Pro's sensor, wiring and enclave profile on its
 # own SoC (T6041), so its records are sealed for 00006041.
