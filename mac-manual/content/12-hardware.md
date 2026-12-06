@@ -113,6 +113,12 @@ When the running kernel has these options, Omarchy adds both to `GRUB_CMDLINE_LI
 
 The 14-inch M3 Max J514C is admitted but untested. On a J514C/T6031 install whose boot loader handed the native display and GPU over, the login manager waits for them before opening the login screen, for up to 30 seconds plus at most 10 seconds for device events to settle. If either device stays unavailable, login still proceeds for diagnosis. This wait runs automatically and needs no enable parameter; it changes no graphics driver setting.
 
+### M5 Pro MacBook Pro 16-inch (bring-up)
+
+The 16-inch MacBook Pro with the M5 Pro (`apple,j716s`, `Mac17,8`, SoC T6050) is not admitted: the installer refuses it. This is one owner's bring-up on a kernel and root outside Omarchy, and neither `omarchy-mac` nor `omarchy-mac-boot` has been installed or run on it, so none of what follows is verified with these packages.
+
+Nothing in the packages is specific to this board, and nothing needs to be. Their Apple matches already cover it: the speaker no-suspend rule takes the jack and speakers of its `AppleJ716` card and leaves its separate microphone card alone (`AppleJ716HPAI` on the current AOP audio driver, `AppleJ716AOP` on the earlier bring-up one), the microphone mapper counts that card as the array, the 16-inch notch entry is its panel's size (3456×2234) and applies while the kernel names the panel's connector eDP, which depends on the device tree, the passphrase-prompt backlight rule matches its `kbd_backlight` LED, which is bound to `leds_pwm` there as the rule requires (the rule itself has not run there), the Wi-Fi resume recovery stays off on its N1, and Touch ID reads `unsupported:board`: it works on the bring-up stack's own Secure Enclave driver, not through these packages.
+
 ## Reporting a problem
 
 Open an issue on [omacom/omarchy-mac-pkgs](https://github.com/omacom/omarchy-mac-pkgs/issues), or on [omacom/omarchy-mac-installer](https://github.com/omacom/omarchy-mac-installer/issues) for the macOS installer app. For a desktop stuck on software rendering (`llvmpipe` or `softpipe`), include the output of `omarchy-mac-gpu-check` (or `sudo omarchy-mac-gpu-check` if kernel logs require root). Also include the output of:
