@@ -77,6 +77,18 @@ arm_factory_first_boot() {
   install -d -m 0755 "$dir" && install -m 0644 /dev/null "$dir/pending"
 }
 
+# Pre-fix @factory snapshots lack the Touch Bar kmscon seat drop-in that keeps
+# DSI-1 from collapsing first-boot owner setup to ~4 columns. Copy the packaged
+# template (never the previous owner's edited /etc file) into the cloned factory
+# root when absent so reset boots stay unowned and free of admin drift.
+stage_reset_kmscon_seat_conf() {
+  local next=$1 src=$MAC_BOOT_ROOT/usr/share/omarchy-mac/kmscon/seat0.seat.conf
+  [[ ! -e $next/etc/kmscon/seat0.seat.conf && ! -L $next/etc/kmscon/seat0.seat.conf ]] || return 0
+  [[ -f $src && ! -L $src ]] || return 0
+  install -d -m 0755 "$next/etc/kmscon" &&
+    install -m 0644 "$src" "$next/etc/kmscon/seat0.seat.conf"
+}
+
 # Firmware, m1n1 and its device trees are on the ESP, outside the snapshot, and
 # match the kernel in /boot. The factory root must carry that same kernel, or
 # its boot files would pair it with another kernel's device trees.
@@ -490,6 +502,7 @@ reset_prepare() {
     refuse "Could not save the current boot files. Nothing was changed."
   scrub_factory_baseline "$baseline" || refuse "Could not remove the first-boot markers from the @factory snapshot."
   arm_factory_first_boot "$next" || refuse "Could not arm the factory system's first boot."
+  stage_reset_kmscon_seat_conf "$next" || refuse "Could not stage the factory system's kmscon seat configuration."
   if [[ -n $uuid ]]; then
     stage_reset_unlock "$next" "$uuid" || refuse "Could not stage the factory system's disk unlock."
   fi

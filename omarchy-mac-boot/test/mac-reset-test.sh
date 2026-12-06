@@ -546,3 +546,33 @@ for key in PATH Path image_path IMAGE_PATH; do
 done
 if probe_menu "  path: boot():/EFI/Linux/a.efi"; then fail "a UKI path without a hash does not match"; fi
 pass "menus are checked against every active UKI path form"
+
+# Touch Bar kmscon seat drop-in: install stages the template and tmpfiles rule
+# without owning /etc/kmscon/seat0.seat.conf, and reset-prepare copies it into
+# pre-fix @factory clones when absent without overwriting an existing file.
+stage=$test_tmp/kmscon-stage
+"$ROOT/install" "$stage"
+[[ -f $stage/usr/share/omarchy-mac/kmscon/seat0.seat.conf ]] || fail "install stages the kmscon seat template"
+grep -Fxq 'screen=[DSI-1]disabled' "$stage/usr/share/omarchy-mac/kmscon/seat0.seat.conf" ||
+  fail "the kmscon seat template disables DSI-1"
+[[ -f $stage/usr/lib/tmpfiles.d/omarchy-mac-kmscon.conf ]] || fail "install stages the kmscon tmpfiles rule"
+grep -Fq 'C /etc/kmscon/seat0.seat.conf - - - - /usr/share/omarchy-mac/kmscon/seat0.seat.conf' \
+  "$stage/usr/lib/tmpfiles.d/omarchy-mac-kmscon.conf" || fail "tmpfiles copies seat0.seat.conf with C"
+[[ ! -e $stage/etc/kmscon/seat0.seat.conf ]] || fail "the package must not directly own /etc/kmscon/seat0.seat.conf"
+
+limine_fixture
+mkdir -p "$root/etc/kmscon" "$root/usr/share/omarchy-mac/kmscon"
+printf 'font-size=16\n' >"$root/etc/kmscon/seat0.seat.conf"
+printf 'screen=[DSI-1]disabled\n' >"$root/usr/share/omarchy-mac/kmscon/seat0.seat.conf"
+run reset-prepare "$next" "$root/dev/luks" || fail "prepare copies packaged seat template" "$(cat "$test_tmp/err")"
+[[ $(cat "$next/etc/kmscon/seat0.seat.conf") == "screen=[DSI-1]disabled" ]] ||
+  fail "reset-prepare copies the packaged template rather than live admin edits into a pre-fix factory root"
+
+limine_fixture
+mkdir -p "$root/usr/share/omarchy-mac/kmscon" "$next/etc/kmscon"
+printf 'screen=[DSI-1]disabled\n' >"$root/usr/share/omarchy-mac/kmscon/seat0.seat.conf"
+printf 'screen=normal\n' >"$next/etc/kmscon/seat0.seat.conf"
+run reset-prepare "$next" "$root/dev/luks" || fail "prepare preserves existing factory seat0.seat.conf" "$(cat "$test_tmp/err")"
+[[ $(cat "$next/etc/kmscon/seat0.seat.conf") == "screen=normal" ]] ||
+  fail "reset-prepare does not overwrite an existing factory /etc/kmscon/seat0.seat.conf"
+pass "Touch Bar kmscon seat configuration is staged unowned via tmpfiles and carried across factory reset"
