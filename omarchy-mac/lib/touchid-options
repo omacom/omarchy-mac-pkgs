@@ -8,7 +8,7 @@ locked=0
 running=0
 while (( $# > 0 )); do
   case $1 in
-    --print | --write | --sync)
+    --print | --write | --sync | --is-managed)
       mode=$1
       shift
       ;;
@@ -21,7 +21,7 @@ while (( $# > 0 )); do
       shift
       ;;
     --*)
-      echo "Usage: touchid-options [--print|--write|--sync] [--running] [--locked] [ROOT]" >&2
+      echo "Usage: touchid-options [--print|--write|--sync|--is-managed] [--running] [--locked] [ROOT]" >&2
       exit 2
       ;;
     *)
@@ -30,7 +30,7 @@ while (( $# > 0 )); do
   esac
 done
 if (( $# > 1 )); then
-  echo "Usage: touchid-options [--print|--write|--sync] [--running] [--locked] [ROOT]" >&2
+  echo "Usage: touchid-options [--print|--write|--sync|--is-managed] [--running] [--locked] [ROOT]" >&2
   exit 2
 fi
 root=${1:-}
@@ -39,7 +39,13 @@ if [[ -n $root ]]; then
   root=${root%/}
 fi
 
-omarchy-hw-apple-silicon || exit 0
+if ! omarchy-hw-apple-silicon; then
+  if [[ $mode == "--is-managed" ]]; then
+    exit 1
+  else
+    exit 0
+  fi
+fi
 
 if [[ -n $root ]]; then
   tree="$root/proc/device-tree"
@@ -67,29 +73,30 @@ lock_wait=${OMARCHY_MAC_TOUCHID_LOCK_WAIT:-300}
 managed_header="# The owner turned on Touch ID; omarchy-mac's disable-fingerprint removes this."
 
 is_managed() {
-  local line1 line2 extra
+  local option_line
   [[ -f $options && ! -L $options ]] || return 1
-  {
-    IFS= read -r line1 &&
-    IFS= read -r line2 &&
-    ! IFS= read -r extra
-  } <"$options" || return 1
-  [[ $line1 == "$managed_header" ]] || return 1
-  case $line2 in
-    "options apple_sep xart_writes=1 provision_keybag=1" | \
-    "options apple_sep xart_writes=1 provision_keybag=1 xart_guard=1" | \
-    "options apple_sep xart_writes=1" | \
-    "options apple_sep xart_writes=1 xart_guard=1" | \
-    "options apple_sep provision_keybag=1" | \
-    "options apple_sep provision_keybag=1 xart_guard=1" | \
-    "options apple_sep xart_guard=1")
+  for option_line in \
+    "options apple_sep xart_writes=1 provision_keybag=1" \
+    "options apple_sep xart_writes=1 provision_keybag=1 xart_guard=1" \
+    "options apple_sep xart_writes=1" \
+    "options apple_sep xart_writes=1 xart_guard=1" \
+    "options apple_sep provision_keybag=1" \
+    "options apple_sep provision_keybag=1 xart_guard=1" \
+    "options apple_sep xart_guard=1"; do
+    if cmp -s "$options" <(printf '%s\n%s\n' "$managed_header" "$option_line"); then
       return 0
-      ;;
-    *)
-      return 1
-      ;;
-  esac
+    fi
+  done
+  return 1
 }
+
+if [[ $mode == "--is-managed" ]]; then
+  if is_managed; then
+    exit 0
+  else
+    exit 1
+  fi
+fi
 
 probed=0
 has_xart_writes=0
@@ -194,12 +201,10 @@ if [[ ! -e $agreed ]]; then
   exit 0
 fi
 
-if [[ $mode == "--sync" ]]; then
-  if [[ -L $options ]]; then
-    exit 0
-  elif [[ -f $options ]] && ! is_managed; then
-    exit 0
-  fi
+if [[ -L $options ]]; then
+  exit 0
+elif [[ -f $options ]] && ! is_managed; then
+  exit 0
 fi
 
 if [[ -n $joined ]]; then

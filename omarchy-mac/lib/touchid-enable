@@ -26,6 +26,7 @@ omarchy-hw-apple-silicon || exit 0
 # that never came up doesn't load at every boot and is offered again after a
 # restart. A record from an earlier agreement stays.
 recorded=0
+wrote_options=0
 rebuilt=0
 rebuilt_calibration=0
 # The sensor root key's name; the 16-inch M4 Pro's and M4 Max's sensor nodes
@@ -33,7 +34,10 @@ rebuilt_calibration=0
 root_key=apple/msrk-j700.bin
 fail() {
   if (( recorded )); then
-    rm -f "$agreed" "$options"
+    rm -f "$agreed"
+  fi
+  if (( wrote_options )); then
+    rm -f "$options"
   fi
   if (( rebuilt )); then
     rm -f "$firmware/updates/$root_key"
@@ -157,23 +161,31 @@ fi
 { mkdir -p -m 0755 "${agreed%/*}" &&
   printf '%s\n' "# The owner turned on Touch ID; omarchy-mac's disable-fingerprint removes this." >"$agreed" &&
   chmod 0644 "$agreed"; } || fail "the owner's agreement could not be recorded in $agreed"
-# Write only the options the installed kernel's apple_sep module declares
-# (kernels from aurora-silicon/linux#2591 dropped xart_writes and
-# provision_keybag) for future boots, while checking the running kernel for
-# immediate activation and the restart decision. A driver already running keeps
-# the options it loaded with until the next boot.
+# Write only options the installed kernel declares for future boots, while
+# checking the running kernel for immediate activation and restart notices.
 running_options=$("$helpers/touchid-options" --running --print) || running_options=""
 installed_options=$("$helpers/touchid-options" --print) || installed_options=""
 preloaded=0
 if [[ -n $running_options && -d $module && ! -e $options && ! -e $loaded ]]; then
   preloaded=1
 fi
+had_options=0
+admin_options=0
+if [[ -e $options || -L $options ]]; then
+  had_options=1
+fi
+if [[ -L $options ]] || { [[ -f $options ]] && ! "$helpers/touchid-options" --is-managed; }; then
+  admin_options=1
+fi
 "$helpers/touchid-options" --write --locked >/dev/null 2>&1 ||
   fail "the driver's options could not be written to $options"
+if (( ! had_options )) && [[ -e $options ]]; then
+  wrote_options=1
+fi
 mkdir -p -m 0755 "${loaded%/*}"
 touch "$loaded"
 modprobe_opts=()
-if [[ -n $running_options && $running_options != "$installed_options" ]]; then
+if (( ! admin_options )) && [[ -n $running_options && $running_options != "$installed_options" ]]; then
   read -r -a modprobe_opts <<<"$running_options"
 fi
 modprobe apple-sep "${modprobe_opts[@]}" || fail "the Secure Enclave driver did not load"

@@ -31,14 +31,8 @@ managed_header="# Managed by omarchy-mac: appledrm exposes the show_notch parame
 managed_option="options appledrm show_notch=1"
 
 is_managed() {
-  local line1 line2 extra
   [[ -f $conf && ! -L $conf ]] || return 1
-  {
-    IFS= read -r line1 &&
-    IFS= read -r line2 &&
-    ! IFS= read -r extra
-  } <"$conf" || return 1
-  [[ $line1 == "$managed_header" && $line2 == "$managed_option" ]]
+  cmp -s "$conf" <(printf '%s\n%s\n' "$managed_header" "$managed_option")
 }
 
 if [[ $mode == "remove" ]]; then

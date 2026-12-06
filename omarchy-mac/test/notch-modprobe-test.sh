@@ -49,7 +49,7 @@ APPLE=0 APPLEDRM_PARMS="show_notch:Use the full display height (bool)" run_sync 
 
 # Kernel with show_notch (Asahi 6.x / early 7.3): writes managed /etc/modprobe.d/asahi-notch.conf.
 APPLEDRM_PARMS=$'hdmi_audio:DP/HDMI audio (bool)\nshow_notch:Use the full display height (bool)' run_sync "$stage"
-[[ -f $conf && ! -L $conf && $(stat -c %a "$conf") == 644 ]] ||
+[[ -f $conf && ! -L $conf && $(stat -c %a "$conf") == "644" ]] ||
   fail 'a kernel declaring show_notch gets a 0644 managed asahi-notch.conf'
 grep -Fxq 'options appledrm show_notch=1' "$conf" ||
   fail 'managed asahi-notch.conf sets options appledrm show_notch=1'
@@ -92,6 +92,16 @@ APPLEDRM_PARMS='hdmi_audio:bool' run_sync "$stage"
 run_sync --remove "$stage"
 [[ -L $conf && $(readlink "$conf") == "/dev/null" ]] ||
   fail '--remove leaves an administrator symlink alone'
+rm -f "$conf"
+
+# Appending an administrator opt-out without a trailing newline must not be treated as managed.
+APPLEDRM_PARMS='show_notch:bool' run_sync "$stage"
+printf 'options appledrm show_notch=0' >>"$conf"
+APPLEDRM_PARMS='hdmi_audio:bool' run_sync "$stage"
+[[ -f $conf ]] && grep -Fq 'show_notch=0' "$conf" ||
+  fail 'an appended line without a trailing newline is preserved as an administrator edit'
+run_sync --remove "$stage"
+[[ -f $conf ]] || fail '--remove preserves a file with an appended line lacking a trailing newline'
 rm -f "$conf"
 pass 'administrator edits and /dev/null symlinks are never modified or removed'
 
