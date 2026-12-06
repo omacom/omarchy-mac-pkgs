@@ -90,6 +90,8 @@ printf 'device=apple-panel-bl\nbrightness=15\nmax=0000000500\npercent=1234567890
 untouched 'numbers longer than nine digits are ignored'
 printf 'device=apple-panel-bl\n%0600d\nbrightness=15\nmax=500\n' 0 >"$stub_credential"
 untouched 'only the first 512 bytes are read'
+{ head -c 600 /dev/zero; printf 'device=apple-panel-bl\nbrightness=15\nmax=500\n'; } >"$stub_credential"
+untouched 'NUL padding does not reach past the first 512 bytes'
 printf 'device=apple-panel-bl\nbrightness=15\nmax=500\n' >"$stub_credential"
 printf 'zero\n' >"$sysfs/apple-panel-bl/max_brightness"
 untouched 'a backlight with an unreadable max is left alone'
