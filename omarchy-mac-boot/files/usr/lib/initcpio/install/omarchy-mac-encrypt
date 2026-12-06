@@ -31,6 +31,11 @@ build() {
         '/usr/lib/systemd/system/run-systemd-cryptsetup-keydev\x2droot.mount.d/omarchy-mac-encrypt.conf' 644
     add_file /usr/lib/omarchy/initcpio/omarchy-mac-encrypt-keydev-umount.conf \
         /usr/lib/systemd/system/keydev-root-umount.service.d/omarchy-mac-encrypt.conf 644
+    add_file /usr/lib/omarchy/initcpio/omarchy-mac-unlock-failed
+    add_file /usr/lib/omarchy/initcpio/omarchy-mac-unlock-failed.service \
+        /usr/lib/systemd/system/omarchy-mac-unlock-failed.service 644
+    add_file /usr/lib/omarchy/initcpio/omarchy-mac-unlock-failure.conf \
+        /usr/lib/systemd/system/systemd-cryptsetup@root.service.d/omarchy-mac-unlock-failure.conf 644
 
     # Snapshot boots from the GRUB menu (grub-btrfs) mount read-only history;
     # the overlay unit makes that boot writable in a tmpfs for the session.
