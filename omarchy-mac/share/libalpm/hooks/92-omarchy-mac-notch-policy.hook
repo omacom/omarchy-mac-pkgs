@@ -1,0 +1,13 @@
+# Apply the Apple notch display policy to already-present eDP connectors on
+# omarchy-mac install or upgrade. Administrator masks and opt-outs are preserved.
+[Trigger]
+Type = Package
+Operation = Install
+Operation = Upgrade
+Target = omarchy-mac
+
+[Action]
+Description = Applying Apple notch display policy...
+When = PostTransaction
+# Skipped in a chroot or an unbooted root; never fails the transaction.
+Exec = /usr/bin/sh -c 'systemd-detect-virt --quiet --chroot || ! systemd-notify --booted || /usr/lib/omarchy-mac/notch-policy-apply || true'

@@ -96,6 +96,9 @@ if [[ -z $root && -d /run/systemd/system ]]; then
   systemctl cat "$unit" || true
   NetworkManager --print-config
   modprobe --showconfig | grep -E '^options appledrm ' || true
+  if ! systemd-detect-virt --quiet --chroot && systemd-notify --booted; then
+    "$root/usr/lib/omarchy-mac/notch-policy-apply" || true
+  fi
   # A start-limit-hit after bad IV-sense data leaves the speakers locked at -100 dB.
   if systemctl is-enabled --quiet "$safety" && ! systemctl is-active --quiet "$safety"; then
     systemctl reset-failed "$safety" || true

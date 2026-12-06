@@ -1,0 +1,166 @@
+#!/bin/bash
+# Apply Omarchy's "shown" notch policy via /sys/class/drm/card*-eDP-*/notch on
+# Linux 7.3+ kernels whose appledrm exposes runtime connector notch control.
+set -euo pipefail
+
+if (( $# > 1 )); then
+  echo "Usage: notch-policy-apply [CONNECTOR]" >&2
+  exit 2
+fi
+
+connector=${1:-}
+if [[ -n $connector && ! $connector =~ ^card[0-9]+-eDP-[0-9]+$ ]]; then
+  exit 0
+fi
+
+if ! omarchy-hw-apple-silicon; then
+  exit 0
+fi
+
+etc_root=/etc
+proc_root=/proc
+sys_root=/sys
+wait_attempts=5
+wait_step=0.02
+if (( EUID != 0 )); then
+  etc_root=${OMARCHY_ETC_ROOT:-/etc}
+  proc_root=${OMARCHY_PROC_ROOT:-/proc}
+  sys_root=${OMARCHY_SYS_ROOT:-/sys}
+  wait_attempts=${OMARCHY_NOTCH_WAIT_ATTEMPTS:-5}
+  wait_step=${OMARCHY_NOTCH_WAIT_STEP:-0.02}
+fi
+
+# When run outside udev (pacman hook or setup), respect an /etc udev override.
+udev_override="$etc_root/udev/rules.d/94-omarchy-mac-notch.rules"
+if [[ -z $connector ]] && [[ -e $udev_override || -L $udev_override ]]; then
+  exit 0
+fi
+
+# Preserve pre-7.3 administrator opt-outs in /etc/modprobe.d/asahi-notch.conf.
+modprobe_opted_out() {
+  local conf="$etc_root/modprobe.d/asahi-notch.conf"
+  local raw_line trailing logical_line="" token value enabled=0
+  local -a words
+  if [[ ! -e $conf && ! -L $conf ]]; then
+    return 1
+  fi
+  if [[ -L $conf && $(readlink "$conf") == "/dev/null" ]]; then
+    return 0
+  fi
+  if [[ ! -r $conf ]]; then
+    return 0
+  fi
+  process_modprobe_line() {
+    local entry=$1
+    entry=${entry%%#*}
+    entry=${entry#"${entry%%[![:space:]]*}"}
+    if [[ -z $entry ]]; then
+      return 0
+    fi
+    read -r -a words <<<"$entry"
+    if (( ${#words[@]} >= 3 )) && [[ ${words[0]} == "options" && ${words[1]} == "appledrm" ]]; then
+      for token in "${words[@]:2}"; do
+        if [[ ( $token == \"*\" || $token == \'*\' ) && ${#token} -ge 2 ]]; then
+          token=${token:1:${#token}-2}
+        fi
+        case "$token" in
+          show_notch)
+            enabled=1
+            ;;
+          show_notch=*)
+            value=${token#show_notch=}
+            if [[ ( $value == \"*\" || $value == \'*\' ) && ${#value} -ge 2 ]]; then
+              value=${value:1:${#value}-2}
+            fi
+            case "$value" in
+              1|[yY]|[yY][eE][sS]|[tT]|[tT][rR][uU][eE]|[oO][nN])
+                enabled=1
+                ;;
+              0|[nN]|[nN][oO]|[fF]|[fF][aA][lL][sS][eE]|[oO][fF][fF])
+                enabled=0
+                ;;
+            esac
+            ;;
+        esac
+      done
+    fi
+  }
+  # Match kmod freadline_wrapped: only an odd run of trailing backslashes continues.
+  while IFS= read -r raw_line || [[ -n $raw_line ]]; do
+    trailing=${raw_line##*[^\\]}
+    if (( ${#trailing} % 2 == 1 )); then
+      logical_line+="${raw_line%\\}"
+      continue
+    fi
+    logical_line+="$raw_line"
+    process_modprobe_line "$logical_line"
+    logical_line=""
+  done <"$conf"
+  if [[ -n $logical_line ]]; then
+    process_modprobe_line "$logical_line"
+  fi
+  if (( enabled == 1 )); then
+    return 1
+  else
+    return 0
+  fi
+}
+
+if modprobe_opted_out; then
+  exit 0
+fi
+
+panel_has_notch() {
+  local alias_path=""
+  if [[ -r $proc_root/device-tree/aliases/dcp ]]; then
+    alias_path=$(tr -d '\0' <"$proc_root/device-tree/aliases/dcp" 2>/dev/null) || alias_path=""
+    if [[ $alias_path == /* && -e $proc_root/device-tree$alias_path/apple,notch-height ]]; then
+      return 0
+    fi
+  fi
+  compgen -G "$proc_root/device-tree/soc/dcp*/apple,notch-height" >/dev/null
+}
+
+apply_notch_file() {
+  local notch_file=$1
+  local current=""
+  if [[ ! -r $notch_file || ! -w $notch_file ]]; then
+    return 0
+  fi
+  IFS= read -r current <"$notch_file" || true
+  if [[ $current == "shown" ]]; then
+    return 0
+  fi
+  if ! printf '%s\n' "shown" >"$notch_file" 2>/dev/null; then
+    echo "notch-policy-apply: failed to write shown to $notch_file" >&2
+  fi
+  return 0
+}
+
+if [[ -n $connector ]]; then
+  notch_file="$sys_root/class/drm/$connector/notch"
+  # apple_connector_late_register creates the notch attribute right after device_add.
+  if [[ ! -e $notch_file && ! -e $sys_root/module/appledrm/parameters/show_notch ]] && panel_has_notch; then
+    for (( attempt = 0; attempt < wait_attempts; attempt++ )); do
+      if [[ -e $notch_file ]]; then
+        break
+      fi
+      if [[ $wait_step != "0" ]]; then
+        sleep "$wait_step"
+      fi
+    done
+  fi
+  apply_notch_file "$notch_file"
+else
+  for notch_file in "$sys_root"/class/drm/card[0-9]*-eDP-[0-9]*/notch; do
+    if [[ ! -e $notch_file ]]; then
+      continue
+    fi
+    connector_dir=${notch_file%/notch}
+    connector_name=${connector_dir##*/}
+    if [[ ! $connector_name =~ ^card[0-9]+-eDP-[0-9]+$ ]]; then
+      continue
+    fi
+    apply_notch_file "$notch_file"
+  done
+fi
