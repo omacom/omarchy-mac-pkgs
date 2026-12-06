@@ -98,13 +98,13 @@ else
 fi
 printf 'fallback' >"$root/boot/initramfs-linux-aurora-fallback.img"
 SH
-# Bare sync flushes the rebuild; sync with a file flushes encrypt.state or the
-# key. sync -f flushes the restored boot files, and reports a write-back error
-# on the file system fail-sync-fs names.
+# sync -f flushes Boot, the ESP and the factory root on rebuild (and Boot/ESP
+# on restore), reporting write-back errors on fail-sync-fs; sync with a file
+# flushes encrypt.state or the key. Bare sync reports no write-back error.
 cat >"$stub_bin/sync" <<SH
 #!/bin/bash
-if (( \$# == 0 )); then [[ ! -e $test_tmp/fail-sync-rebuild ]] || exit 1
-elif [[ \$1 == "-f" && -e $test_tmp/fail-sync-fs ]]; then
+echo "sync \$*" >>"$calls"
+if [[ \${1:-} == "-f" && -e $test_tmp/fail-sync-fs ]]; then
   for path in "\${@:2}"; do
     [[ \$path != "\$(<$test_tmp/fail-sync-fs)" ]] || { echo "sync: error syncing '\$path': Input/output error" >&2; exit 1; }
   done
@@ -375,8 +375,8 @@ for file_system in "$root/boot" "$root/boot/efi"; do
 done
 pass "a rollback keeps the saved boot files until the restored ones are flushed"
 
-# A failed rebuild or flush leaves the previous files for rollback to restore.
-for failure in fail-mkinitcpio fail-boot-update fail-sync-rebuild; do
+# A failed rebuild leaves the previous files for rollback to restore.
+for failure in fail-mkinitcpio fail-boot-update; do
   fixture
   before=$(boot_tree)
   : >"$test_tmp/$failure"
@@ -386,7 +386,35 @@ for failure in fail-mkinitcpio fail-boot-update fail-sync-rebuild; do
   run reset-rollback || fail "rollback after $failure" "$(cat "$test_tmp/err")"
   [[ $(boot_tree) == "$before" ]] || fail "$failure: rollback restores every live boot file" "$(diff <(echo "$before") <(boot_tree))"
 done
-pass "a failed rebuild or flush fails prepare, and rollback restores the previous boot files"
+pass "a failed rebuild fails prepare, and rollback restores the previous boot files"
+
+# A rebuild that Boot, the ESP or the factory root cannot flush fails prepare
+# before marking the reset prepared or reopening encrypt.state, unmounts the
+# factory root, and lets rollback restore the previous boot files.
+for file_system in "$root/boot" "$root/boot/efi" "$next"; do
+  limine_fixture
+  before=$(boot_tree)
+  state_before=$(cat "$root/boot/omarchy/encrypt.state")
+  echo "$file_system" >"$test_tmp/fail-sync-fs"
+  if run reset-prepare "$next" "$root/dev/luks"; then fail "prepare fails when $file_system cannot be flushed"; fi
+  error_says "could not flush the rebuilt boot files"
+  awk -v fs="$file_system" '
+    /^chroot .* mkinitcpio / { mkinitcpio = NR }
+    /^omarchy-mac-boot-update / { rebuild = NR }
+    $1 == "sync" && $2 == "-f" { for (i = 3; i <= NF; i++) if ($i == fs) flush = NR }
+    END { exit !(mkinitcpio > 0 && rebuild > mkinitcpio && flush > rebuild) }
+  ' "$calls" || fail "flush comes after the rebuild ($file_system)" "$(cat "$calls")"
+  grep -q "^umount -R $next/proc" "$calls" || fail "a failed flush still unmounts the factory root ($file_system)" "$(cat "$calls")"
+  if run reset-verify "$next"; then fail "an unflushed rebuild is not prepared for verification ($file_system)"; fi
+  error_says "No factory reset is prepared"
+  [[ $(cat "$root/boot/omarchy/encrypt.state") == "$state_before" ]] ||
+    fail "an unflushed rebuild does not reopen encrypt.state ($file_system)"
+  rm "$test_tmp/fail-sync-fs"
+  run reset-rollback || fail "rollback after failed flush ($file_system)" "$(cat "$test_tmp/err")"
+  [[ $(boot_tree) == "$before" && ! -e $reset_dir ]] ||
+    fail "rollback restores every live boot file after a failed flush ($file_system)" "$(diff <(echo "$before") <(boot_tree))"
+done
+pass "a rebuild that Boot, the ESP or the factory root cannot flush fails prepare, stays unprepared, and rolls back whole"
 
 # encrypt.state must be durable before the caller adds the throwaway slot.
 fixture
@@ -482,6 +510,9 @@ pass "reset-commit reports a key it cannot write, and never writes an empty one"
 limine_fixture
 before=$(boot_tree)
 run reset-prepare "$next" "$root/dev/luks" || fail "reset-prepare stages a Limine Mac" "$(cat "$test_tmp/err")"
+if ! grep -Fxq "sync -f $root/boot $root/boot/efi" "$calls" || ! grep -Fxq "sync -f $next" "$calls"; then
+  fail "reset-prepare flushes Boot, the ESP and the factory root with sync -f" "$(cat "$calls")"
+fi
 menu=$root/boot/efi/limine.conf
 ! grep -q "machine-id=$old_id" "$menu" && grep -q "machine-id=$new_id" "$menu" ||
   fail "the menu starts over from the template with the factory root's entry" "$(cat "$menu")"
@@ -514,11 +545,20 @@ rmdir "$root/boot/efi"
 sed -i 's|ESP_PATH="/boot/efi"|ESP_PATH="/boot"|' "$root/etc/default/limine"
 before=$(boot_tree)
 TEST_ESP=/boot run reset-prepare "$next" "$root/dev/luks" || fail "an ESP at /boot is reset" "$(cat "$test_tmp/err")"
+if ! grep -Fxq "sync -f $root/boot" "$calls" || ! grep -Fxq "sync -f $next" "$calls"; then
+  fail "reset-prepare flushes /boot once and the factory root when the ESP is at /boot" "$(cat "$calls")"
+fi
 grep -q "machine-id=$new_id" "$root/boot/limine.conf" && [[ ! -e $root/boot/$old_id && -e $root/boot/$other_id ]] ||
   fail "the menu and history on an ESP at /boot start over"
 TEST_ESP=/boot run reset-verify "$next" || fail "an ESP at /boot verifies" "$(cat "$test_tmp/err")"
 TEST_ESP=/boot run reset-rollback || fail "rollback" "$(cat "$test_tmp/err")"
 [[ $(boot_tree) == "$before" ]] || fail "rollback restores an ESP at /boot" "$(diff <(echo "$before") <(boot_tree))"
+echo "$root/boot" >"$test_tmp/fail-sync-fs"
+if TEST_ESP=/boot run reset-prepare "$next" "$root/dev/luks"; then fail "prepare fails when an ESP at /boot cannot be flushed"; fi
+error_says "could not flush the rebuilt boot files"
+rm "$test_tmp/fail-sync-fs"
+TEST_ESP=/boot run reset-rollback || fail "rollback after failed /boot flush" "$(cat "$test_tmp/err")"
+[[ $(boot_tree) == "$before" && ! -e $reset_dir ]] || fail "rollback restores an ESP at /boot after a failed flush"
 pass "the ESP omarchy-mac-esp names is the one reset, verified and restored, also at /boot"
 
 # A rebuild that filled the ESP leaves no room to stage: the verified backup
