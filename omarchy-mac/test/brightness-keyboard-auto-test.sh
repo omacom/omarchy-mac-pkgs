@@ -81,7 +81,7 @@ for fn in lux_to_percent load_state save_state read_lux read_level session_locke
   eval "$(sed -n "/^$fn()/,/^}/p" "$auto")"
 done
 als_path="$t/iio/iio:device0/in_illuminance_input"; kbd_path="$t/leds/kbd_backlight"; device=kbd_backlight
-max=255; last_set=""; paused=0; pause_lux=0; dark_percent=$DARK_DEFAULT_PERCENT; auto_level=""
+max=255; last_set=""; paused=0; pause_lux=0; pending_restore=""; dark_percent=$DARK_DEFAULT_PERCENT; auto_level=""
 [[ $STATE_FILE == "$state" ]] || fail "state file under ~/.local/state/omarchy" "$STATE_FILE"
 led() { cat "$t/leds/kbd_backlight/brightness"; }
 lux() { echo "$1" >"$als_path"; }
@@ -123,7 +123,7 @@ lux 0; tick; (( $(led) == 127 )) || fail "a dark room goes to the hand level, no
 pass "the dark end follows the last level set by hand"
 
 # Start: a level lit before the loop starts is kept like one set by hand (it was replaced: 25 -> 255).
-rm -f "$state"; dark_percent=$DARK_DEFAULT_PERCENT; auto_level=""; last_set=""; paused=0
+rm -f "$state"; dark_percent=$DARK_DEFAULT_PERCENT; auto_level=""; last_set=""; paused=0; pending_restore=""
 echo 25 >"$t/leds/kbd_backlight/brightness"; lux 0
 LOCKED=0 "$auto" --once; (( $(led) == 25 )) || fail "a level set before the start is kept" "got $(led)"
 [[ $(<"$state") == "10 " ]] || fail "the start level becomes the dark end" "$(<"$state")"
@@ -147,3 +147,82 @@ LOCKED=0 "$auto" --once; (( $(led) == 0 )) || fail "the off toggle leaves the ke
 rm "$HOME/.local/state/omarchy/toggles/keyboard-light-auto-off"
 LOCKED=0 "$auto" --once; (( $(led) == 63 )) || fail "without the toggle --once lights the keys" "got $(led)"
 pass "keyboard-light-auto-off turns the loop off"
+
+# Target 0 is exempt from the 4 % deadband so bright rooms turn dim keys all the way off.
+rm -f "$state"; dark_percent=$DARK_DEFAULT_PERCENT; auto_level=""; last_set=""; paused=0; pending_restore=""
+echo 0 >"$t/leds/kbd_backlight/brightness"; lux 0; tick
+(( $(led) == 63 )) || fail "dark room lights keys first" "got $(led)"
+lux 146; tick
+(( $(led) == 10 )) || fail "dim level near the bright end" "got $(led)"
+lux 180; tick
+(( $(led) == 0 )) || fail "bright room turns keys off despite deadband" "got $(led)"
+: >"$CALLS"; tick
+[[ ! -s $CALLS ]] || fail "off in bright light is steady state" "$(tr '\n' ' ' <"$CALLS")"
+pass "bright light turns keys off even inside the deadband"
+
+# A pending restore whose saved level was 0 (room darkened while locked, unlocked tick lit keys before
+# restore ran) is not learned as a manual off; once consumed, a real manual off still pauses.
+rm -f "$state"; dark_percent=$DARK_DEFAULT_PERCENT; auto_level=""; last_set=""; paused=0; pending_restore=""
+echo 0 >"$t/leds/kbd_backlight/brightness"; lux 400; tick
+(( $(led) == 0 )) || fail "bright room starts off" "got $(led)"
+stock-keyboard off
+lux 0; LOCKED=1 tick; (( $(led) == 0 )) || fail "dark while locked stays off" "got $(led)"
+tick; (( $(led) == 63 )) || fail "unlocked tick before restore lights keys" "got $(led)"
+stock-keyboard restore; (( $(led) == 0 )) || fail "restore writes its saved 0" "got $(led)"
+tick; (( $(led) == 63 && paused == 0 )) || fail "restored 0 does not pause auto" "led=$(led) paused=$paused"
+echo 0 >"$t/leds/kbd_backlight/brightness"
+tick; (( $(led) == 0 && paused == 1 )) || fail "manual off after restore still pauses" "led=$(led) paused=$paused"
+# Symmetric case: dark -> lock saves 63 -> room brightens -> unlock tick keeps 0 -> restore writes 63 -> next tick turns off.
+rm -f "$state"; dark_percent=$DARK_DEFAULT_PERCENT; auto_level=""; last_set=""; paused=0; pending_restore=""
+echo 0 >"$t/leds/kbd_backlight/brightness"; lux 0; tick; (( $(led) == 63 )) || fail "dark room lit" "got $(led)"
+stock-keyboard off
+lux 400; LOCKED=1 tick
+tick; (( $(led) == 0 )) || fail "bright after unlock stays off" "got $(led)"
+stock-keyboard restore; (( $(led) == 63 )) || fail "restore writes its saved 63" "got $(led)"
+tick; (( $(led) == 0 && paused == 0 )) || fail "restored 63 in bright room turns off instead of pausing" "led=$(led) paused=$paused"
+# A user adjustment made right after restore (before the next tick) does not match the saved restore level and is kept.
+rm -f "$state"; dark_percent=$DARK_DEFAULT_PERCENT; auto_level=""; last_set=""; paused=0; pending_restore=""
+echo 0 >"$t/leds/kbd_backlight/brightness"; lux 400; tick
+stock-keyboard off
+lux 0; LOCKED=1 tick
+tick; (( $(led) == 63 )) || fail "unlocked tick before restore lights keys" "got $(led)"
+stock-keyboard restore
+echo 128 >"$t/leds/kbd_backlight/brightness"
+tick; (( $(led) == 128 && paused == 1 && dark_percent == 50 )) || fail "hand adjustment after restore must be kept" "led=$(led) paused=$paused dark=$dark_percent"
+pass "a late stock restore is not learned as a manual choice, while a hand change after restore is kept"
+
+# Locking or closing the lid after the initial check and before acquiring the blank lock aborts the write.
+cat >"$t/bin/omarchy-hyprland-session-locked" <<'SH'
+#!/bin/bash
+echo locked-helper >>"$CALLS"
+if [[ -n ${LOCK_ON_CALL:-} ]]; then
+  n=0; [[ -r "$XDG_RUNTIME_DIR/lock-calls" ]] && n=$(<"$XDG_RUNTIME_DIR/lock-calls")
+  n=$((n + 1)); echo "$n" >"$XDG_RUNTIME_DIR/lock-calls"
+  (( n >= LOCK_ON_CALL )) && exit 0
+  exit 1
+fi
+case ${LOCKED:-0} in 1) exit 0 ;; 0) exit 1 ;; hang) sleep 10 ;; *) exit 2 ;; esac
+SH
+cat >"$t/bin/omarchy-hw-laptop-closed" <<'SH'
+#!/bin/bash
+echo lid-helper >>"$CALLS"
+if [[ -n ${LID_CLOSE_ON_CALL:-} ]]; then
+  n=0; [[ -r "$XDG_RUNTIME_DIR/lid-calls" ]] && n=$(<"$XDG_RUNTIME_DIR/lid-calls")
+  n=$((n + 1)); echo "$n" >"$XDG_RUNTIME_DIR/lid-calls"
+  (( n >= LID_CLOSE_ON_CALL )) && exit 0
+  exit 1
+fi
+exit 1
+SH
+chmod +x "$t/bin/omarchy-hyprland-session-locked" "$t/bin/omarchy-hw-laptop-closed"
+rm -f "$state" "$XDG_RUNTIME_DIR/lock-calls" "$XDG_RUNTIME_DIR/lid-calls"
+dark_percent=$DARK_DEFAULT_PERCENT; auto_level=""; last_set=0; paused=0; pending_restore=""
+echo 0 >"$t/leds/kbd_backlight/brightness"; lux 0; : >"$CALLS"
+LOCK_ON_CALL=2 tick
+(( $(led) == 0 )) || fail "session locking before flock must not light keys" "got $(led)"
+! grep -q '^brightnessctl ' "$CALLS" || fail "brightnessctl must not run when session locks under flock" "$(cat "$CALLS")"
+rm -f "$XDG_RUNTIME_DIR/lid-calls"; : >"$CALLS"
+LID_CLOSE_ON_CALL=2 tick
+(( $(led) == 0 )) || fail "lid closing before flock must not light keys" "got $(led)"
+! grep -q '^brightnessctl ' "$CALLS" || fail "brightnessctl must not run when lid closes under flock" "$(cat "$CALLS")"
+pass "locking or closing the lid before the shared lock is acquired skips the write"
