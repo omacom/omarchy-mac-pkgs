@@ -19,6 +19,17 @@ fun mac_system_update_callback(progress) {
   update_progress_bar(progress / 100);
 }
 
+# While first boot or an unlock error owns the splash, normal mode must not
+# restart the theme's fake progress bar after the password prompt closes.
+fun mac_display_normal_callback() {
+  if (global.mac_update_active == 0) {
+    display_normal_callback();
+  } else {
+    hide_password_dialog();
+    show_progress_bar();
+  }
+}
+
 # While first boot reports its own progress, boot progress must not move the bar.
 fun mac_boot_progress_callback(duration, progress) {
   if (global.mac_update_active == 0) {
@@ -49,6 +60,7 @@ fun mac_refresh_callback() {
 }
 
 Plymouth.SetSystemUpdateFunction(mac_system_update_callback);
+Plymouth.SetDisplayNormalFunction(mac_display_normal_callback);
 Plymouth.SetBootProgressFunction(mac_boot_progress_callback);
 Plymouth.SetDisplayMessageFunction(mac_display_message_callback);
 Plymouth.SetRefreshFunction(mac_refresh_callback);

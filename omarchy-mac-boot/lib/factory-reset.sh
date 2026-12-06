@@ -127,9 +127,63 @@ grub_add_rd_luks_key() {
   return 1
 }
 
+# Drop x-systemd.growfs from / in the cloned factory root's fstab on encrypted
+# Macs: the LUKS2 root is already full size, and systemd-growfs fails with EPERM
+# calling crypt_resize() without the LUKS2 keyring key on every boot.
+fstab_drop_growfs() {
+  local file=$1 tmp
+  [[ -e $file || -L $file ]] || return 0
+  [[ -f $file && ! -L $file ]] || {
+    log_step "$file is not a regular file"
+    return 1
+  }
+  awk '$1 !~ /^#/ && $2 == "/" && ("," $4 ",") ~ /,x-systemd\.growfs,/ { found = 1; exit } END { exit !found }' "$file" || return 0
+  tmp=$(mktemp "$file.XXXXXX") || return 1
+  if awk '
+    function replace_field4(line, new_val,    pos, rest, fld, s, l) {
+      pos = 1
+      rest = line
+      for (fld = 1; fld <= 4; fld++) {
+        if (!match(rest, /[^ \t]+/)) return line
+        s = pos + RSTART - 1
+        l = RLENGTH
+        if (fld == 4) return substr(line, 1, s - 1) new_val substr(line, s + l)
+        pos = s + l
+        rest = substr(line, pos)
+      }
+      return line
+    }
+    $1 !~ /^#/ && $2 == "/" {
+      n = split($4, opts, ",")
+      out = ""
+      removed = 0
+      for (i = 1; i <= n; i++) {
+        if (opts[i] == "x-systemd.growfs") {
+          removed = 1
+          continue
+        }
+        if (opts[i] != "") out = (out == "" ? opts[i] : out "," opts[i])
+      }
+      if (removed) {
+        if (out == "") out = "defaults"
+        print replace_field4($0, out)
+        next
+      }
+    }
+    { print }
+  ' "$file" >"$tmp" && [[ -s $tmp ]] &&
+    ! awk '$1 !~ /^#/ && $2 == "/" && ("," $4 ",") ~ /,x-systemd\.growfs,/ { found = 1; exit } END { exit !found }' "$tmp" &&
+    chmod --reference="$file" "$tmp" && sync "$tmp" && mv -f "$tmp" "$file"; then
+    sync "$(dirname "$file")" || return 1
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
 # The factory root was snapshotted before the first boot encrypted the disk:
-# it gets the live crypttab and GRUB defaults, with rd.luks.key= naming the
-# Boot partition key reset-commit writes.
+# it gets the live crypttab, GRUB defaults with rd.luks.key=, and an fstab
+# without x-systemd.growfs.
 stage_reset_unlock() {
   local next=$1 uuid=$2 grub=$1/etc/default/grub
   if [[ -f $CRYPTTAB ]]; then
@@ -141,6 +195,7 @@ stage_reset_unlock() {
     log_step "no /etc/default/grub to stage the LUKS command line"
     return 1
   fi
+  fstab_drop_growfs "$next/etc/fstab" || return 1
   grub_add_rd_luks_key "$grub" "$uuid"
 }
 

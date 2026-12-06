@@ -187,7 +187,7 @@ pass 'user setup skips the user bus when sudo cleared XDG_RUNTIME_DIR'
 # running or disabled one alone.
 mkdir -p "$work/live" "$work/live-bin" "$stage/usr/lib/systemd/system"
 touch "$stage/usr/lib/systemd/system/speakersafetyd.service"
-sed -e "s|\$root/|$stage/|g" -e "s|-d /run/systemd/system|-d $work/live|" "$setup" >"$work/live-setup"
+sed -e "s|\$root/|$stage/|g" -e "s|\${root:-/}|$stage|g" -e "s|-d /run/systemd/system|-d $work/live|" "$setup" >"$work/live-setup"
 chmod +x "$work/live-setup"
 cat >"$work/live-bin/systemctl" <<'STUB'
 #!/bin/bash
