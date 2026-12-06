@@ -183,6 +183,7 @@ max=$(<"$kbd_path/max_brightness")
 last_set=""
 paused=0
 pause_lux=0
+pending_restore=""
 
 # omarchy-hyprland-session-locked exits 0 locked, 1 unlocked, 2 when it cannot tell. Only a clear 1
 # counts as unlocked: a 2 or a helper that hangs counts as locked, so the lock's blank is never relit.
@@ -215,13 +216,13 @@ read_level() {
 
 apply_percent() {
   local percent=$1 current=$2
-  local target delta lock_fd
+  local target delta lock_fd wrote=0
   (( percent < 0 )) && percent=0
   (( percent > 100 )) && percent=100
   target=$(( max * percent / 100 ))
   delta=$(( current - target ))
   (( delta < 0 )) && delta=$(( -delta ))
-  if (( delta * 100 < max * DEADBAND_PERCENT )); then
+  if (( current == target || (target != 0 && delta * 100 < max * DEADBAND_PERCENT) )); then
     last_set=$current
     return 0
   fi
@@ -232,12 +233,16 @@ apply_percent() {
   fi
 
   # The lock stock omarchy-brightness-keyboard takes for off and restore, so a blank and this write
-  # never interleave. A blank that already happened is still relit (left_off).
+  # never interleave. Recheck lock and lid under the lock in case blanking finished while waiting.
   exec {lock_fd}>"${XDG_RUNTIME_DIR:-/tmp}/omarchy-brightness-keyboard-$device.lock" || return 0
   if flock "$lock_fd"; then
-    brightnessctl -d "$device" set "$target" >/dev/null || true
+    if ! session_locked && ! lid_closed; then
+      brightnessctl -d "$device" set "$target" >/dev/null || true
+      wrote=1
+    fi
   fi
   exec {lock_fd}>&-
+  (( wrote )) || return 0
   # Auto has overridden any level set by hand, so that record is stale.
   rm -f "$MANUAL_LEVEL_FILE"
   if read_level; then
@@ -291,10 +296,16 @@ left_off() {
 # Steady state starts no process: lux and the LED are read from sysfs, and the lock, the lid and
 # brightnessctl are asked only when something changed or a write is due.
 tick() {
-  local current delta threshold
+  local current delta threshold blank_present=0 saved_blank=""
+  local blank_file="${XDG_RUNTIME_DIR:-/tmp}/omarchy-brightness-keyboard-$device"
   read_lux || return 0
   read_level || return 0
   current=$level
+  if [[ -s $blank_file ]]; then
+    blank_present=1
+    read -r saved_blank <"$blank_file" 2>/dev/null || true
+    [[ $saved_blank =~ ^[0-9]+$ ]] && pending_restore=$saved_blank
+  fi
 
   if [[ -n $last_set && $current != "$last_set" ]]; then
     # Under the lock or with the lid shut the change is the blank, not a choice to learn.
@@ -302,14 +313,21 @@ tick() {
       return 0
     fi
     last_set=$current
-    if left_off "$current"; then
+    if [[ -n $pending_restore && $blank_present == 0 && $current == "$pending_restore" ]]; then
+      pending_restore=""
+      paused=0
+    elif left_off "$current"; then
+      [[ $blank_present == 0 ]] && pending_restore=""
       paused=0
     else
+      [[ $blank_present == 0 ]] && pending_restore=""
       paused=1
       pause_lux=$lux
       remember_hand_level "$current"
       return 0
     fi
+  elif [[ -n $pending_restore && $blank_present == 0 ]]; then
+    pending_restore=""
   fi
 
   if (( paused )); then
