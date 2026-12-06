@@ -85,8 +85,8 @@ stage_reset_kmscon_seat_conf() {
   local next=$1 src=$MAC_BOOT_ROOT/usr/share/omarchy-mac/kmscon/seat0.seat.conf
   [[ ! -e $next/etc/kmscon/seat0.seat.conf && ! -L $next/etc/kmscon/seat0.seat.conf ]] || return 0
   [[ -f $src && ! -L $src ]] || return 0
-  install -d -m 0755 "$next/etc/kmscon" &&
-    install -m 0644 "$src" "$next/etc/kmscon/seat0.seat.conf"
+  [[ -d $next/etc/kmscon ]] || install -d -m 0755 "$next/etc/kmscon"
+  install -m 0644 "$src" "$next/etc/kmscon/seat0.seat.conf"
 }
 
 # Firmware, m1n1 and its device trees are on the ESP, outside the snapshot, and
