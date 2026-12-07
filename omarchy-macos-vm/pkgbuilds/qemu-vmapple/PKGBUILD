@@ -1,9 +1,9 @@
 # qemu-vmapple: QEMU with the vmapple machine on KVM (Asahi) and the
 # reims-vgpu paravirtual GPU (Metal to Vulkan on Honeykrisp), as omvm's
 # docs/graphics.md builds it: steelbrain/qemu-reims-vgpu plus omvm's
-# patches/graphics/qemu 0001-0007 and patches/usb 0001 (the owner's
-# build/qemu-sb-bdifw), linked to steelbrain/reims-vgpu + metal2vulkan with
-# omvm's patches. Everything lives under /usr/lib/qemu-vmapple, in the
+# patches/graphics/qemu 0001-0007 and patches/usb 0001, linked to
+# steelbrain/reims-vgpu + metal2vulkan with omvm's patches. Everything lives
+# under /usr/lib/qemu-vmapple, in the
 # build-tree layout omvm expects (qemu-system-aarch64 beside qemu-bundle/), so
 # it never conflicts with Arch's qemu. Also builds the identity/FairPlay
 # apple-services QEMU binary under /usr/lib/omvm-apple-services/ from the same
@@ -30,7 +30,7 @@ _qemu_commit=1b41f5f5db4d1067d023973b9bd74c7b341e0d28
 _reims_commit=1fe0acb68b287db36f1e6c7b9f45383940b8a76f
 _m2v_commit=219f01365dc4c8eb346816c405b5b17403793764
 # The omvm commit whose patches/ and contrib/apple-services/ this build applies (bump with omvm).
-_omvm_commit=61d4167aba5b51d92c87403f85ab8dfa48833f26
+_omvm_commit=0968986ffc8b8296ca56d43808a5e8c700b1c208
 # The meson wraps configure resolves, at their revisions in qemu's subprojects/*.wrap.
 _keycodemapdb_commit=f5772a62ec52591ff6870b7e8ef32482371f22c6
 _softfloat_commit=b64af41c3276f97f0e181920400ee056b9c88037

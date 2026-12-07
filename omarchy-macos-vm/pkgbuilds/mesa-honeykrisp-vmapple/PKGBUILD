@@ -1,7 +1,7 @@
 # mesa-honeykrisp-vmapple: a private Honeykrisp (Asahi Vulkan) driver for
 # reims-vgpu, never the desktop's: Mesa 26.2.6 plus aquarat's two 16-bit
-# varying fixes and omvm's VK_EXT_fragment_shader_interlock patch, as one diff
-# taken from the tree the owner's VMs run (~/src/mesa-honeykrisp-sb). Two ICDs under /usr/lib/mesa-honeykrisp-vmapple:
+# varying fixes and omvm's VK_EXT_fragment_shader_interlock patch, shipped as
+# honeykrisp-vmapple.patch. Two ICDs under /usr/lib/mesa-honeykrisp-vmapple:
 # headless/ (-Dplatforms=, what remote-mode VMs use) and wayland/ (local
 # mode's window). Nothing goes into /usr/share/vulkan/icd.d, so only processes
 # given VK_DRIVER_FILES (omvm's VMs) load it. MIT, as Mesa.

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Fail-closed readiness tests for omarchy-macos-vm (OMA-8):
+# Fail-closed readiness tests for omarchy-macos-vm:
 # Every failed or skipped stage must exit non-zero, never write done/vm-created
 # or mark progress ready, and record actionable diagnostics. Basic-tier and
 # Apple-services-tier full runs report ready only after every required stage

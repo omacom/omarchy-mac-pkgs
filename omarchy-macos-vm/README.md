@@ -51,7 +51,7 @@ With that on the host, `create` enrolls the new VM by itself (its IOPlatformUUID
 
 ## Recipes
 
-`pkgbuilds/` holds the recipes for the stack and for this package; [BUILD.md](BUILD.md) has the commands. Every git source is pinned to a commit and every other downloaded file to a sha256. The unified `linux-aurora` (`+ linux-aurora-headers`) recipe builds the owner's fork `sapoepsilon/linux-aurora` at `658099596430829d00a1f47b9683c9c999a04739` (`macos-vm-beta`, version `7.2.11.aurora15-4`, kernel release `7.2.11-15-4-ARCH`) plus `omvm-uid1-provider.ko` from `sapoepsilon/omvm` at `61d4167aba5b51d92c87403f85ab8dfa48833f26`.
+`pkgbuilds/` holds the recipes for the stack and for this package; [BUILD.md](BUILD.md) has the commands. Every git source is pinned to a commit and every other downloaded file to a sha256. The unified `linux-aurora` (`+ linux-aurora-headers`) recipe builds `omacom/linux-aurora` at `b21c457e25ca18243157c001e77266b1bb176de3` (version `7.2.11.aurora15-4`, kernel release `7.2.11-15-4-ARCH`) plus `omvm-uid1-provider.ko` from `sapoepsilon/omvm` at `0968986ffc8b8296ca56d43808a5e8c700b1c208`.
 
 ## Tests
 

@@ -1,14 +1,14 @@
 # AArch64 Apple Silicon (Aurora Silicon) — unified linux-aurora for macos-vm-beta.
 # Based on Omarchy's linux-aurora (omacom/omarchy-pkgs pkgbuilds/linux-aurora at
-# _pkgs_commit, omacom/linux-aurora commit b798f2b, _aurorarel 15) plus the KVM
-# and SEP/AES commits macOS guests need, from sapoepsilon/linux-aurora (macos-vm-beta):
-#   ac4f53c7e704 KVM: arm64: Emulate MMIO load/store-immediate aborts without a syndrome
-#   5cff73a46900 KVM: arm64: Handle Apple PAuth virtualization state under VHE
-#   9ee27354d5ba KVM: arm64: Defer NISV MMIO writeback and respect KVM_CAP_ARM_NISV_TO_USER
-#   f874ff3fd1cf KVM: arm64: selftests: Fix mmio_nisv_wb ucall args and base registers
-#   730830dd3027 KVM: arm64: Emulate decodable NISV load/store aborts under KVM_CAP_ARM_NISV_TO_USER
-#   11c705e217e9 soc: apple: sep: add refkey attestation ACL and export ioctls
-#   658099596430 arm64: dts: apple: j314c: add T6000 AES DT node, IRQ, and snapshot binding
+# _pkgs_commit, omacom/linux-aurora commit 33bfbb0db, _aurorarel 15) plus the KVM
+# and SEP/AES commits macOS guests need, in omacom/linux-aurora:
+#   23143ae8d KVM: arm64: Emulate MMIO load/store-immediate aborts without a syndrome
+#   e04f7e02f KVM: arm64: Handle Apple PAuth virtualization state under VHE
+#   5aa7c89d7 KVM: arm64: Defer NISV MMIO writeback and respect KVM_CAP_ARM_NISV_TO_USER
+#   c47b828a8 KVM: arm64: selftests: Fix mmio_nisv_wb ucall args and base registers
+#   2ec5ef44f KVM: arm64: Emulate decodable NISV load/store aborts under KVM_CAP_ARM_NISV_TO_USER
+#   bce4ac37a soc: apple: sep: add refkey attestation ACL and export ioctls
+#   b21c457e2 arm64: dts: apple: j314c: add T6000 AES DT node, IRQ, and snapshot binding
 # Also builds omvm-uid1-provider.ko from sapoepsilon/omvm (installed outside
 # /usr/lib/modules/ at /usr/lib/omvm-apple-services/omvm-uid1-provider.ko so
 # depmod never autoloads it) with CONFIG_APPLE_SIO_AES_SNAPSHOT disabled.
@@ -20,12 +20,12 @@ _auroraver=7.2.11
 _aurorarel=15
 pkgrel=4
 
-# sapoepsilon/linux-aurora (macos-vm-beta): 65809959 (J314c T6000 AES DT node + IRQ
-# and disabled-by-default snapshot binding on 11c705e2 SEP refkey attestation ACL
-# and 730830dd KVM NISV aborts).
-_commit=658099596430829d00a1f47b9683c9c999a04739
+# omacom/linux-aurora: b21c457e2 (J314c T6000 AES DT node + IRQ
+# and disabled-by-default snapshot binding on bce4ac37a SEP refkey attestation ACL
+# and 2ec5ef44f KVM NISV aborts).
+_commit=b21c457e25ca18243157c001e77266b1bb176de3
 # sapoepsilon/omvm (macos-vm-beta): uid1-provider out-of-tree module source.
-_omvm_commit=61d4167aba5b51d92c87403f85ab8dfa48833f26
+_omvm_commit=0968986ffc8b8296ca56d43808a5e8c700b1c208
 # tools/aurora-bindgen/sources.json's archive; build.py checks the same sha256.
 _bindgen_version=0.73.2
 _pkgs_commit=73931c9b8c728c13cf9348296f1e8bac4dcdcaa9
@@ -42,7 +42,7 @@ _desc="AArch64 Apple Silicon (Aurora kernel)"
 pkgver="${_auroraver}.aurora${_aurorarel}"
 arch=('aarch64')
 groups=('omarchy-platform-apple-silicon')
-url="https://github.com/sapoepsilon/linux-aurora"
+url="https://github.com/omacom/linux-aurora"
 license=('GPL2')
 
 makedepends=(
@@ -51,7 +51,7 @@ makedepends=(
 )
 options=('!strip')
 source=("validate-config.py::$_pkgs/validate-config.py" "configure.sh::$_pkgs/configure.sh"
-        "linux::${LINUX_AURORA_GIT:-git+https://github.com/sapoepsilon/linux-aurora.git}#commit=${_commit}"
+        "linux::${LINUX_AURORA_GIT:-git+https://github.com/omacom/linux-aurora.git}#commit=${_commit}"
         "omvm::${OMVM_GIT:-git+https://github.com/sapoepsilon/omvm.git}#commit=${_omvm_commit}"
         "rust-toolchain.toml::$_pkgs/rust-toolchain.toml" "bindgen-kernel.py::$_pkgs/bindgen-kernel.py"
         "config::$_pkgs/config"
