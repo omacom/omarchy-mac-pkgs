@@ -52,15 +52,105 @@ without_blocks() {
     END { if (held) print marker }'
 }
 
-# A wrapper stack that includes a managed service (omarchy-login/greetd-greeter -> greetd)
-# must itself end at that include, or a factor after it would follow the re-arm.
+# A wrapper stack (omarchy-login/greetd-greeter -> greetd) must contain only its
+# single target include, optional pam_gnome_keyring unlock (with optional pam_exec
+# guard), and non-auth rules; ambiguous or continuation syntax fails closed.
 wrapper_safe() {
-  local wrapper=$pamd/$1 target=$2 snapshot includes at last blocks block
+  local wrapper=$pamd/$1 target=$2 tmp bad_bytes rc=0
   [[ -e $wrapper || -L $wrapper ]] || return 0
   [[ -f $wrapper && ! -L $wrapper ]] || return 1
-  snapshot=$(<"$wrapper") || return 1
-  read -r includes at last blocks block < <(layout "$target" <<<"$snapshot") || return 1
-  (( includes == 1 && last == at ))
+  tmp=$(mktemp) || return 1
+  if ! cat <"$wrapper" >"$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  if ! bad_bytes=$(LC_ALL=C tr -cd '\000-\010\013-\037\177' <"$tmp" | wc -c) || [[ ! $bad_bytes =~ ^[[:space:]]*0[[:space:]]*$ ]]; then
+    rm -f "$tmp"
+    return 1
+  fi
+  LC_ALL=C awk -v target="$target" '
+    function is_include_target(raw,    rest) {
+      rest = raw
+      sub(/^[[:blank:]]*/, "", rest)
+      if (tolower(substr(rest, 1, 4)) != "auth") return 0
+      rest = substr(rest, 5)
+      if (rest !~ /^[[:blank:]]+/) return 0
+      sub(/^[[:blank:]]+/, "", rest)
+      if (tolower(substr(rest, 1, 7)) != "include") return 0
+      rest = substr(rest, 8)
+      if (rest !~ /^[[:blank:]]+/) return 0
+      sub(/^[[:blank:]]+/, "", rest)
+      sub(/[[:blank:]]*$/, "", rest)
+      return (rest == target)
+    }
+    function is_gnome_keyring(raw,    rest) {
+      rest = raw
+      sub(/^[[:blank:]]*/, "", rest)
+      if (tolower(substr(rest, 1, 5)) == "-auth") rest = substr(rest, 6)
+      else if (tolower(substr(rest, 1, 4)) == "auth") rest = substr(rest, 5)
+      else return 0
+      if (rest !~ /^[[:blank:]]+/) return 0
+      sub(/^[[:blank:]]+/, "", rest)
+      if (tolower(substr(rest, 1, 8)) != "optional") return 0
+      rest = substr(rest, 9)
+      if (rest !~ /^[[:blank:]]+/) return 0
+      sub(/^[[:blank:]]+/, "", rest)
+      sub(/^(\/usr\/lib\/security\/|\/lib\/security\/)/, "", rest)
+      return (rest ~ /^pam_gnome_keyring\.so([[:blank:]]|$)/)
+    }
+    function is_keyring_guard(raw,    rest, close_idx, ctrl, ntok, toks, i, t, s_ign, i_ign, d_one, args, nargs, a) {
+      rest = raw
+      sub(/^[[:blank:]]*/, "", rest)
+      if (tolower(substr(rest, 1, 5)) == "-auth") rest = substr(rest, 6)
+      else if (tolower(substr(rest, 1, 4)) == "auth") rest = substr(rest, 5)
+      else return 0
+      if (rest !~ /^[[:blank:]]+\[/) return 0
+      sub(/^[[:blank:]]+\[/, "", rest)
+      close_idx = index(rest, "]")
+      if (close_idx <= 1) return 0
+      ctrl = substr(rest, 1, close_idx - 1)
+      rest = substr(rest, close_idx + 1)
+      if (rest !~ /^[[:blank:]]+/) return 0
+      sub(/^[[:blank:]]+/, "", rest)
+      ntok = split(ctrl, toks, /[[:blank:]]+/)
+      s_ign = 0; i_ign = 0; d_one = 0
+      for (i = 1; i <= ntok; i++) {
+        t = toks[i]
+        if (t == "") continue
+        if (t == "success=ignore") s_ign++
+        else if (t == "ignore=ignore") i_ign++
+        else if (t == "default=1") d_one++
+        else return 0
+      }
+      if (s_ign != 1 || i_ign != 1 || d_one != 1) return 0
+      sub(/^(\/usr\/lib\/security\/|\/lib\/security\/)/, "", rest)
+      if (rest !~ /^pam_exec\.so([[:blank:]]|$)/) return 0
+      sub(/^pam_exec\.so[[:blank:]]*/, "", rest)
+      nargs = split(rest, args, /[[:blank:]]+/)
+      for (i = 1; i <= nargs; i++) {
+        a = args[i]
+        if (a == "") continue
+        if (substr(a, 1, 1) == "/") return 1
+        if (a != "quiet" && a != "quiet_log" && a != "debug") return 0
+      }
+      return 0
+    }
+    /^[[:blank:]]*(#|$)/ { next }
+    /\\[[:blank:]]*$/ { bad = 1; next }
+    { low = tolower($0) }
+    low ~ /^[[:blank:]]*-?(account|password|session)[[:blank:]]/ { next }
+    is_include_target($0) { includes++; at = NR; next }
+    at > 0 && low ~ /^[[:blank:]]*-?auth[[:blank:]]/ { trailing[++n] = $0; next }
+    { bad = 1 }
+    END {
+      if (bad || includes != 1) exit 1
+      if (n == 0) exit 0
+      if (n == 1 && is_gnome_keyring(trailing[1])) exit 0
+      if (n == 2 && is_keyring_guard(trailing[1]) && is_gnome_keyring(trailing[2])) exit 0
+      exit 1
+    }' "$tmp" || rc=1
+  rm -f "$tmp"
+  return "$rc"
 }
 
 # Writes the new text beside the stack with its owner and mode, and moves it into

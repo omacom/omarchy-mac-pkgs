@@ -41,7 +41,8 @@ printf 'UUID=root-uuid / btrfs subvol=@ 0 0\n' >"$fstab"
 
 run() {
   OMARCHY_LIMINE_GATE="$gate" OMARCHY_LIMINE_DEFAULT="$limine_default" OMARCHY_GRUB_DEFAULT="$grub_default" \
-    OMARCHY_FSTAB="$fstab" PATH="$stub_bin:$PATH" bash "$update"
+    OMARCHY_FSTAB="$fstab" OMARCHY_CRYPTTAB_INITRAMFS="$test_tmp/crypttab.initramfs" \
+    OMARCHY_CRYPTTAB="$test_tmp/crypttab" PATH="$stub_bin:$PATH" bash "$update"
 }
 
 # A GRUB Mac: no gate, no Limine defaults.
@@ -57,7 +58,7 @@ printf 'ESP_PATH="/boot/efi"\nKERNEL_CMDLINE[default]="stale"\n' >"$limine_defau
 run || fail "boot update on a Limine Mac succeeds"
 [[ $(cat "$calls") == $'update-grub \nlimine-update \nomarchy-mac-limine-deploy ' ]] ||
   fail "a Limine Mac still refreshes the GRUB image it carries, then rebuilds and deploys Limine" "$(cat "$calls")"
-grep -Fxq 'KERNEL_CMDLINE[default]="root=UUID=root-uuid rw rootflags=subvol=@ rd.luks.name=abc=root quiet splash"' "$limine_default" ||
+grep -Fxq 'KERNEL_CMDLINE[default]="root=UUID=root-uuid rw rootflags=subvol=@ rd.luks.name=abc=root quiet splash rd.luks.options=abc=tries=0"' "$limine_default" ||
   fail "the Limine command line is re-derived from GRUB's defaults before limine-update" "$(cat "$limine_default")"
 pass "a Limine Mac rebuilds Limine from GRUB's defaults file"
 

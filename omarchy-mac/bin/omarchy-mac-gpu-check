@@ -1,0 +1,1279 @@
+#!/usr/bin/python3
+# omarchy:summary=Diagnose why an Apple Silicon Mac is rendering on the CPU instead of the GPU
+# omarchy:group=hardware
+# omarchy:args=[--json|--notify]
+"""Diagnose Apple Silicon GPU acceleration and software-rendering fallbacks.
+
+Exit codes:
+  0  Hardware GPU is active (or not Apple Silicon, or --notify mode completed).
+  1  Software rendering or missing Apple Silicon GPU detected.
+  2  Invalid arguments or required platform detector unavailable.
+"""
+
+import argparse
+import contextlib
+import fcntl
+import glob
+import json
+import os
+from pathlib import Path
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+SOFTWARE_RENDERERS = ("llvmpipe", "softpipe", "software rasterizer")
+M3_SOCS = ("t8122", "t6030", "t6031", "t6034")
+APPLE_GPU_DRIVERS = (
+    "asahi",
+    "asahi-g15",
+    "asahi-g16",
+    "asahi-g17",
+    "aurora",
+    "aurora-g15",
+    "aurora-g16",
+    "aurora-g17",
+)
+SIMPLEDRM_DRIVERS = ("simple-framebuffer", "simpledrm")
+M1_M2_M3_SOCS = frozenset(
+    {
+        "t8103",
+        "t6000",
+        "t6001",
+        "t6002",
+        "t8112",
+        "t6020",
+        "t6021",
+        "t6022",
+        "t8122",
+        "t6030",
+        "t6031",
+        "t6032",
+        "t6034",
+    }
+)
+BASE_GPU_DISABLE_MODULES = frozenset({"asahi", "aurora", "apple_drm"})
+
+
+def relevant_gpu_modules(soc):
+    mods = set(BASE_GPU_DISABLE_MODULES)
+    if soc:
+        mods.add(f"apple_{soc}_display")
+    return frozenset(mods)
+
+
+def bootloader_update_cmd(root, soc):
+    ctxr_image = root / "boot/efi/m1n1/boot-ctxr.bin"
+    if ctxr_image.exists() or (soc is not None and soc not in M1_M2_M3_SOCS):
+        return "sudo /usr/share/libalpm/scripts/omarchy-mac-boot-ctxr"
+    return "sudo update-m1n1"
+
+PROBE_BUDGET_SECONDS = 12.0
+PROBE_CALL_TIMEOUT = 3.0
+PROBE_RETRY_INTERVAL = 0.5
+SYSCTL_ENV_TIMEOUT = 2.0
+KERNEL_LOG_TIMEOUT = 5.0
+NOTIFY_WAIT_SECONDS = 15
+NOTIFY_SEND_TIMEOUT = 5.0
+REFUSAL_HINT_WINDOW_LINES = 10
+
+RE_DEV_PREFIX = re.compile(r"^(?:\[[^\]]+\]\s+)?(?:\S+\s+kernel:\s+)?([a-zA-Z0-9_.-]+\s+[0-9a-fA-F]+\.[a-zA-Z0-9_.-]+):")
+RE_FW_UNSUPPORTED = re.compile(r"(unsupported GPU firmware build:[^\r\n]*)")
+RE_FW_PREFIX_HINT = re.compile(
+    r"to try this unpinned build for one boot, at your own risk:\s*"
+    r"((?:aurora|asahi)\.g15_accept_text_prefix=0x[0-9a-fA-F]+)\s*$"
+)
+RE_FW_MISMATCH = re.compile(
+    r"(loaded GFX TEXT identity mismatch:[^\r\n]*|"
+    r"GPU firmware TEXT has \d+ GKTS markers[^\r\n]*|"
+    r"GPU firmware TEXT changed while it was measured[^\r\n]*)"
+)
+RE_NATIVE_DISPLAY_REFUSED = re.compile(r"(native display not admitted:[^\r\n]*)")
+RE_PMP_NOT_READY = re.compile(r"(PMP supplier not ready:[^\r\n]*)")
+RE_PMP_READY = re.compile(r"\bPMP firmware and endpoint ready\b")
+RE_UNSUPPORTED_BOARD = re.compile(
+    r"(G15: no board data for the [^\r\n]*|"
+    r"G15: not a [^\r\n]* machine|"
+    r"G16: unsupported [^\r\n]*)"
+)
+RE_GPU_ERROR = re.compile(
+    r"([^\r\n]*(?:asahi|aurora|G15:|G16:)[^\r\n]*(?:failed|error|refus|mismatch|not admitted)[^\r\n]*)",
+    re.IGNORECASE,
+)
+
+
+def is_software_renderer(renderer):
+    if not renderer:
+        return False
+    lowered = renderer.lower()
+    return any(token in lowered for token in SOFTWARE_RENDERERS)
+
+
+def read_text(path):
+    try:
+        return Path(path).read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return None
+
+
+def read_dt_strings(path):
+    try:
+        raw = Path(path).read_bytes()
+    except OSError:
+        return []
+    return [part.decode("utf-8", errors="replace") for part in raw.split(b"\x00") if part]
+
+
+def read_dt_string(path):
+    parts = read_dt_strings(path)
+    return parts[0] if parts else None
+
+
+def read_dt_disabled_value(path):
+    """Return rendered value if a DT /chosen property exists and is not enabled (1).
+
+    m1n1/aura treats any explicit value other than 1 as disabling the default.
+    """
+    try:
+        raw = Path(path).read_bytes()
+    except OSError:
+        return None
+    if not raw:
+        return None
+    if len(raw) == 4:
+        val = struct.unpack(">I", raw)[0]
+        if val != 1:
+            return str(val)
+        return None
+    stripped = raw.rstrip(b"\x00").decode("utf-8", errors="replace")
+    if stripped != "1":
+        return stripped
+    return None
+
+
+def resolve_within(base_resolved, candidate):
+    """Resolve candidate and return it only if it stays inside base_resolved."""
+    try:
+        resolved = candidate.resolve()
+        resolved.relative_to(base_resolved)
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return resolved
+
+
+def safe_dt_subpath(dt_resolved, alias_value):
+    if not alias_value or not alias_value.startswith("/"):
+        return None
+    rel = alias_value.lstrip("/")
+    if not rel:
+        return None
+    resolved = resolve_within(dt_resolved, dt_resolved / rel)
+    return resolved if resolved is not None and resolved.is_dir() else None
+
+
+def parse_kernel_bool(value):
+    if not value:
+        return None
+    lowered = value.lower()
+    if lowered[0] in ("1", "y", "t", "e") or lowered.startswith("on"):
+        return True
+    if lowered[0] in ("0", "n", "f", "d") or lowered.startswith("off"):
+        return False
+    return None
+
+
+def tokenize_cmdline(line):
+    tokens = []
+    token = []
+    quoted = False
+    for ch in line:
+        if ch == '"':
+            quoted = not quoted
+        elif ch.isspace() and not quoted:
+            if token:
+                tokens.append("".join(token))
+                token = []
+        else:
+            token.append(ch)
+    if token:
+        tokens.append("".join(token))
+    return tokens
+
+
+def read_builtin_modules(root, kernel_release):
+    if not kernel_release:
+        return frozenset()
+    for base in (root / "usr/lib/modules", root / "lib/modules"):
+        builtin_file = base / kernel_release / "modules.builtin"
+        text = read_text(builtin_file)
+        if text is None:
+            continue
+        names = set()
+        for line in text.splitlines():
+            stem = Path(line.strip()).name
+            if stem.endswith(".ko"):
+                names.add(stem[:-3].replace("-", "_"))
+        return frozenset(names)
+    return frozenset()
+
+
+def module_present_or_builtin(root, mod_name, builtin_modules):
+    if mod_name in builtin_modules:
+        return True
+    sys_module = root / "sys/module"
+    return (sys_module / mod_name).is_dir() or (
+        sys_module / mod_name.replace("_", "-")
+    ).is_dir()
+
+
+def analyze_cmdline(line, soc, root, kernel_release):
+    """Return list of active graphics-disabling kernel parameters for this Mac."""
+    if not line:
+        return []
+    relevant_display_params = {"apple_drm.enable"}
+    if soc:
+        relevant_display_params.add(f"apple_{soc}_display.enable")
+
+    bool_params = {"asahi.enable", "aurora.enable", *relevant_display_params}
+    if soc == "t8132":
+        bool_params.update({"apple_dart.j713_dcp", "apple_dart.j713_display"})
+
+    builtin_modules = read_builtin_modules(root, kernel_release)
+    disable_modules = relevant_gpu_modules(soc)
+    nomodeset_arg = None
+    switches = {}
+    # kernel module_blacklist= is a charp param (last wins); modprobe.blacklist= accumulates.
+    last_module_blacklist = None
+    modprobe_blacklisted = []
+
+    for arg in tokenize_cmdline(line):
+        if arg == "--":
+            break
+        if "=" in arg:
+            raw_name, value = arg.split("=", 1)
+            name = raw_name.replace("-", "_")
+            if name == "nomodeset":
+                # Linux drivers/video/nomodeset.c enables firmware-only mode
+                # regardless of any =value suffix.
+                nomodeset_arg = arg
+            elif name in bool_params:
+                parsed = parse_kernel_bool(value)
+                if parsed is not None:
+                    switches[name] = (parsed, arg)
+            elif name == "module_blacklist":
+                last_module_blacklist = (raw_name, value)
+            elif name == "modprobe.blacklist":
+                for item in value.split(","):
+                    raw_mod = item.strip()
+                    mod = raw_mod.replace("-", "_")
+                    if mod not in disable_modules:
+                        continue
+                    if module_present_or_builtin(root, mod, builtin_modules):
+                        continue
+                    entry = f"{raw_name}={raw_mod}"
+                    if entry not in modprobe_blacklisted:
+                        modprobe_blacklisted.append(entry)
+        else:
+            name = arg.replace("-", "_")
+            if name == "nomodeset":
+                nomodeset_arg = arg
+            elif name in bool_params:
+                switches[name] = (True, arg)
+
+    disabled = []
+    if nomodeset_arg is not None:
+        disabled.append(nomodeset_arg)
+    for name in sorted(bool_params):
+        state = switches.get(name)
+        if state is not None and not state[0]:
+            disabled.append(state[1])
+    if last_module_blacklist is not None:
+        raw_name, value = last_module_blacklist
+        for item in value.split(","):
+            raw_mod = item.strip()
+            mod = raw_mod.replace("-", "_")
+            if mod not in disable_modules:
+                continue
+            if module_present_or_builtin(root, mod, builtin_modules):
+                continue
+            entry = f"{raw_name}={raw_mod}"
+            if entry not in disabled:
+                disabled.append(entry)
+    for entry in modprobe_blacklisted:
+        if entry not in disabled:
+            disabled.append(entry)
+    return disabled
+
+
+def read_booted_chosen_opt_outs(dt_root, soc):
+    """Return GPU/display opt-outs observed in booted /proc/device-tree/chosen."""
+    chosen = dt_root / "chosen"
+    if not chosen.is_dir():
+        return []
+    opt_outs = []
+    if soc in M3_SOCS:
+        val = read_dt_disabled_value(chosen / "asahi,m3-defaults")
+        if val is not None:
+            opt_outs.append(f"chosen.asahi,m3-defaults={val}")
+    if soc:
+        gpu_prop = f"asahi,{soc}-gpu"
+        val = read_dt_disabled_value(chosen / gpu_prop)
+        if val is not None:
+            opt_outs.append(f"chosen.{gpu_prop}={val}")
+        dcp_prop = f"asahi,{soc}-dcp"
+        val = read_dt_disabled_value(chosen / dcp_prop)
+        if val is not None:
+            opt_outs.append(f"chosen.{dcp_prop}={val}")
+    return opt_outs
+
+
+def parse_m1n1_conf(root, soc):
+    """Return disabling GPU/display lines in on-disk /etc/m1n1.conf.
+
+    Matches update-m1n1 / m1n1 payload.c and kboot.c handling: only whole-line
+    '#' comments are ignored, inline text stays part of the value, and any
+    explicit value other than '1' disables the default.
+    """
+    conf_path = root / "etc/m1n1.conf"
+    text = read_text(conf_path)
+    if not text:
+        return []
+    effective = {}
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        effective[key.strip()] = value
+
+    opt_outs = []
+    if soc in M3_SOCS and "chosen.asahi,m3-defaults" in effective:
+        val = effective["chosen.asahi,m3-defaults"]
+        if val != "1":
+            opt_outs.append(f"chosen.asahi,m3-defaults={val}")
+    if soc:
+        for suffix in ("gpu", "dcp"):
+            key = f"chosen.asahi,{soc}-{suffix}"
+            if key in effective and effective[key] != "1":
+                opt_outs.append(f"{key}={effective[key]}")
+    return opt_outs
+
+
+def read_gpu_dt_status(dt_root):
+    if not dt_root.exists():
+        return None, None
+    try:
+        dt_resolved = dt_root.resolve()
+    except (OSError, RuntimeError):
+        return None, None
+    alias = read_dt_string(dt_root / "aliases/gpu")
+    gpu_dir = safe_dt_subpath(dt_resolved, alias)
+    if gpu_dir is None:
+        candidates = sorted(glob.glob(str(dt_resolved / "soc/gpu@*")))
+        if os.path.lexists(dt_resolved / "soc/gpu"):
+            candidates.append(str(dt_resolved / "soc/gpu"))
+        for candidate in candidates:
+            resolved = resolve_within(dt_resolved, Path(candidate))
+            if resolved is not None and resolved.is_dir():
+                gpu_dir = resolved
+                break
+    if gpu_dir is None:
+        return None, None
+    status_candidate = gpu_dir / "status"
+    if os.path.lexists(status_candidate):
+        status_file = resolve_within(dt_resolved, status_candidate)
+        if status_file is not None and status_file.is_file():
+            status = read_dt_string(status_file) or "unknown"
+        else:
+            status = "unknown"
+    else:
+        status = "okay"
+    rel = "/" + gpu_dir.relative_to(dt_resolved).as_posix()
+    return rel, status
+
+
+def scan_drm_devices(root):
+    sys_drm = root / "sys/class/drm"
+    dev_dri = root / "dev/dri"
+    cards = []
+    renders = []
+    if not sys_drm.is_dir():
+        return cards, renders
+    for entry in sorted(sys_drm.iterdir()):
+        name = entry.name
+        if not re.match(r"^(card[0-9]+|renderD[0-9]+)$", name):
+            continue
+        driver_link = entry / "device/driver"
+        driver = None
+        if driver_link.is_symlink() or driver_link.exists():
+            try:
+                driver = Path(os.path.realpath(driver_link)).name
+            except OSError:
+                driver = None
+        dev_exists = (dev_dri / name).exists()
+        record = {"node": name, "driver": driver, "dev_exists": dev_exists}
+        if name.startswith("card"):
+            cards.append(record)
+        else:
+            renders.append(record)
+    return cards, renders
+
+
+def run_cmd(args, timeout=10, env=None):
+    try:
+        return subprocess.run(
+            args,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=env,
+            stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def check_apple_silicon():
+    result = run_cmd(["omarchy-hw-apple-silicon"], timeout=5)
+    if result is None:
+        return None
+    return result.returncode == 0
+
+
+def read_hyprland_signature(env, timeout=SYSCTL_ENV_TIMEOUT):
+    """Prefer the live systemd --user manager environment over inherited env."""
+    if timeout > 0:
+        res = run_cmd(["systemctl", "--user", "show-environment"], timeout=timeout)
+        if res is not None and res.returncode == 0:
+            for line in res.stdout.splitlines():
+                if line.startswith("HYPRLAND_INSTANCE_SIGNATURE="):
+                    value = line.split("=", 1)[1].strip()
+                    if value:
+                        return value
+    sig = env.get("HYPRLAND_INSTANCE_SIGNATURE", "").strip()
+    return sig or None
+
+
+def probe_renderer_once(base_env, timeout=PROBE_CALL_TIMEOUT, require_hyprland=False):
+    probe_env = base_env
+    sig = base_env.get("HYPRLAND_INSTANCE_SIGNATURE", "").strip() or None
+    if require_hyprland:
+        if not base_env.get("XDG_RUNTIME_DIR"):
+            return None, None, None
+        start = time.monotonic()
+        sig = read_hyprland_signature(base_env, timeout=min(SYSCTL_ENV_TIMEOUT, timeout))
+        if not sig:
+            return None, None, None
+        probe_env = dict(base_env, HYPRLAND_INSTANCE_SIGNATURE=sig)
+        timeout = max(0.1, timeout - (time.monotonic() - start))
+
+    try:
+        result = subprocess.run(
+            ["omarchy-hw-software-rendering", "--print"],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=probe_env,
+            stdin=subprocess.DEVNULL,
+        )
+    except FileNotFoundError:
+        return None, None, sig
+    except (OSError, subprocess.SubprocessError):
+        return None, None, sig
+
+    renderer = result.stdout.strip() or None
+    if result.returncode == 0:
+        return renderer, True, sig
+    if result.returncode == 1:
+        return renderer, False, sig
+    return None, None, sig
+
+
+def probe_renderer(override=None, wait=False, require_hyprland=False):
+    if override is not None:
+        sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", "").strip() or None
+        return override, is_software_renderer(override), sig
+
+    base_env = dict(os.environ)
+    if not wait:
+        return probe_renderer_once(
+            base_env, timeout=PROBE_CALL_TIMEOUT, require_hyprland=require_hyprland
+        )
+
+    if require_hyprland and not base_env.get("XDG_RUNTIME_DIR"):
+        return None, None, None
+
+    deadline = time.monotonic() + PROBE_BUDGET_SECONDS
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None, None, None
+
+        probe_env = base_env
+        sig = None
+        if require_hyprland:
+            sig = read_hyprland_signature(
+                base_env, timeout=min(SYSCTL_ENV_TIMEOUT, remaining)
+            )
+            remaining = deadline - time.monotonic()
+            if not sig:
+                if remaining <= 0:
+                    return None, None, None
+                time.sleep(min(PROBE_RETRY_INTERVAL, remaining))
+                continue
+            probe_env = dict(base_env, HYPRLAND_INSTANCE_SIGNATURE=sig)
+
+        if remaining <= 0:
+            return None, None, sig
+
+        call_timeout = min(PROBE_CALL_TIMEOUT, remaining)
+        try:
+            result = subprocess.run(
+                ["omarchy-hw-software-rendering", "--print"],
+                capture_output=True,
+                text=True,
+                timeout=call_timeout,
+                env=probe_env,
+                stdin=subprocess.DEVNULL,
+            )
+        except FileNotFoundError:
+            return None, None, sig
+        except (OSError, subprocess.SubprocessError):
+            result = None
+
+        if result is not None:
+            renderer = result.stdout.strip() or None
+            if result.returncode == 0:
+                return renderer, True, sig
+            if result.returncode == 1:
+                return renderer, False, sig
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None, None, sig
+        time.sleep(min(PROBE_RETRY_INTERVAL, remaining))
+
+
+def read_kernel_log(dmesg_file=None):
+    if dmesg_file is not None:
+        text = read_text(dmesg_file)
+        return (text or ""), text is not None
+
+    result = run_cmd(
+        ["journalctl", "-b", "-k", "--no-pager", "-o", "cat"],
+        timeout=KERNEL_LOG_TIMEOUT,
+    )
+    if result is not None and result.returncode == 0 and result.stdout.strip():
+        return result.stdout, True
+
+    result = run_cmd(["dmesg"], timeout=KERNEL_LOG_TIMEOUT)
+    if result is not None and result.returncode == 0 and result.stdout.strip():
+        return result.stdout, True
+
+    return "", False
+
+
+def line_dev_prefix(line):
+    m = RE_DEV_PREFIX.match(line)
+    return m.group(1) if m else None
+
+
+def parse_kernel_log(log_text):
+    findings = {
+        "fw_unsupported": None,
+        "fw_accept_prefix": None,
+        "fw_mismatch": None,
+        "display_refused": None,
+        "unsupported_board": None,
+        "gpu_error": None,
+    }
+    if not log_text:
+        return findings
+
+    lines = log_text.splitlines()
+    last_refusal_idx = None
+    last_refusal_dev = None
+    last_native_disp_idx = None
+    last_native_disp_msg = None
+    last_pmp_err_idx = None
+    last_pmp_err_msg = None
+    last_pmp_ready_idx = None
+
+    for idx, line in enumerate(lines):
+        dev = line_dev_prefix(line)
+
+        m = RE_FW_UNSUPPORTED.search(line)
+        if m:
+            findings["fw_unsupported"] = m.group(1).strip()
+            findings["fw_accept_prefix"] = None
+            last_refusal_idx = idx
+            last_refusal_dev = dev
+
+        m = RE_FW_MISMATCH.search(line)
+        if m:
+            findings["fw_mismatch"] = m.group(1).strip()
+            if last_refusal_idx is None or idx - last_refusal_idx > REFUSAL_HINT_WINDOW_LINES:
+                findings["fw_accept_prefix"] = None
+                last_refusal_idx = idx
+                last_refusal_dev = dev
+
+        # Only pair an accept-prefix hint printed immediately after a firmware
+        # refusal by the exact same device prefix (never a cmdline echo or
+        # another device's message).
+        m = RE_FW_PREFIX_HINT.search(line)
+        if m and last_refusal_idx is not None and 0 < idx - last_refusal_idx <= REFUSAL_HINT_WINDOW_LINES:
+            if dev == last_refusal_dev:
+                findings["fw_accept_prefix"] = m.group(1).strip()
+
+        m = RE_NATIVE_DISPLAY_REFUSED.search(line)
+        if m:
+            last_native_disp_idx = idx
+            last_native_disp_msg = m.group(1).strip()
+
+        m = RE_PMP_NOT_READY.search(line)
+        if m:
+            last_pmp_err_idx = idx
+            last_pmp_err_msg = m.group(1).strip()
+
+        if RE_PMP_READY.search(line):
+            last_pmp_ready_idx = idx
+
+        m = RE_UNSUPPORTED_BOARD.search(line)
+        if m:
+            findings["unsupported_board"] = m.group(1).strip()
+
+        m = RE_GPU_ERROR.search(line)
+        if m:
+            findings["gpu_error"] = m.group(1).strip()
+
+    if last_native_disp_msg is not None:
+        findings["display_refused"] = last_native_disp_msg
+    elif last_pmp_err_msg is not None:
+        recovered = last_pmp_ready_idx is not None and last_pmp_ready_idx > last_pmp_err_idx
+        if not recovered:
+            findings["display_refused"] = last_pmp_err_msg
+
+    return findings
+
+
+def active_mesa_software_env(environ):
+    found = {}
+    val = environ.get("LIBGL_ALWAYS_SOFTWARE", "").strip()
+    if val and val.lower() not in ("0", "false", "no", "off"):
+        found["LIBGL_ALWAYS_SOFTWARE"] = val
+    gallium = environ.get("GALLIUM_DRIVER", "").strip()
+    if gallium and gallium.lower() in ("llvmpipe", "softpipe"):
+        found["GALLIUM_DRIVER"] = gallium
+    override = environ.get("MESA_LOADER_DRIVER_OVERRIDE", "").strip()
+    if override and override.lower() in ("llvmpipe", "softpipe", "kms_swrast", "swrast"):
+        found["MESA_LOADER_DRIVER_OVERRIDE"] = override
+    aq_devs = environ.get("AQ_DRM_DEVICES", "").strip()
+    if aq_devs:
+        found["AQ_DRM_DEVICES"] = aq_devs
+    return found
+
+
+def diagnose(root, renderer, is_sw, log_text, log_available, environ=None):
+    environ = os.environ if environ is None else environ
+    dt_root = root / "proc/device-tree"
+    model = read_dt_string(dt_root / "model")
+    compatible = read_dt_strings(dt_root / "compatible")
+    board = compatible[0] if compatible else None
+    soc = None
+    for item in compatible:
+        m = re.match(r"^apple,(t\d+)$", item)
+        if m:
+            soc = m.group(1)
+            break
+
+    kernel_release = read_text(root / "proc/sys/kernel/osrelease")
+    cmdline = read_text(root / "proc/cmdline") or ""
+    os_fw = read_dt_string(dt_root / "chosen/asahi,os-fw-version")
+    sys_fw = read_dt_string(dt_root / "chosen/asahi,system-fw-version")
+    m1n1_ver = read_dt_string(dt_root / "chosen/asahi,m1n1-stage2-version")
+
+    gpu_node, gpu_dt_status = read_gpu_dt_status(dt_root)
+    cards, renders = scan_drm_devices(root)
+    active_renders = [r for r in renders if r["dev_exists"]]
+    apple_gpu_renders = [
+        r for r in active_renders if r["driver"] in APPLE_GPU_DRIVERS
+    ]
+    apple_display_cards = [
+        c for c in cards if c["driver"] == "apple-drm" and c["dev_exists"]
+    ]
+    simpledrm_cards = [
+        c for c in cards if c["driver"] in SIMPLEDRM_DRIVERS and c["dev_exists"]
+    ]
+
+    cmdline_disabled = analyze_cmdline(cmdline, soc, root, kernel_release)
+    booted_opt_outs = read_booted_chosen_opt_outs(dt_root, soc)
+    m1n1_opt_outs = parse_m1n1_conf(root, soc)
+    log_findings = parse_kernel_log(log_text)
+    sw_env = active_mesa_software_env(environ)
+
+    base = {
+        "apple_silicon": True,
+        "model": model,
+        "board": board,
+        "soc": f"apple,{soc}" if soc else None,
+        "compatible": compatible,
+        "kernel": kernel_release,
+        "os_fw_version": os_fw,
+        "system_fw_version": sys_fw,
+        "m1n1_version": m1n1_ver,
+        "renderer": renderer,
+        "software_rendering": is_sw,
+        "gpu_dt_node": gpu_node,
+        "gpu_dt_status": gpu_dt_status,
+        "drm_cards": cards,
+        "drm_renders": renders,
+        "kernel_log_available": log_available,
+        "cmdline_disabled": cmdline_disabled,
+        "booted_opt_outs": booted_opt_outs,
+        "m1n1_opt_outs": m1n1_opt_outs,
+        "mesa_env": sw_env,
+        "kernel_findings": log_findings,
+    }
+
+    # Healthy path: confirmed hardware GL renderer, or no GUI probe with active Apple GPU render node.
+    if is_sw is False:
+        return {
+            **base,
+            "status": "ok",
+            "cause": "hardware_gpu",
+            "headline": "Hardware GPU acceleration is active",
+            "summary": f"Desktop is rendering on the GPU ({renderer}).",
+            "steps": [],
+            "notify_body": "",
+        }
+    if is_sw is None and apple_gpu_renders:
+        render_desc = ", ".join(
+            f"/dev/dri/{r['node']} ({r['driver']})" for r in apple_gpu_renders
+        )
+        return {
+            **base,
+            "status": "ok",
+            "cause": "hardware_gpu_present",
+            "headline": "Apple GPU render device is present",
+            "summary": f"Found {render_desc}. GL renderer was not probed outside a graphical session.",
+            "steps": [],
+            "notify_body": "",
+        }
+
+    # Degraded / software-rendering path: classify in specificity order.
+    # Only blame Mesa/env override when an actual Apple GPU render node initialized.
+    if apple_gpu_renders and is_sw is True:
+        render_desc = ", ".join(
+            f"/dev/dri/{r['node']} ({r['driver']})" for r in apple_gpu_renders
+        )
+        if sw_env:
+            vars_text = ", ".join(f"{k}={v}" for k, v in sorted(sw_env.items()))
+            summary = f"Apple GPU render device exists ({render_desc}), but environment forces software rendering ({vars_text})."
+            steps = [
+                f"Unset {vars_text} in your shell/session environment and log back in.",
+            ]
+            notify_body = (
+                f"Apple GPU device is active, but environment ({vars_text}) forced software rendering. "
+                "Run omarchy-mac-gpu-check for details."
+            )
+        else:
+            summary = (
+                f"Apple GPU render device exists ({render_desc}), yet the desktop GL renderer is {renderer}. "
+                "Mesa may be missing the matching Apple GPU driver or be blocked by permissions."
+            )
+            steps = [
+                "Check that mesa-aurora and vulkan-aurora match your kernel: omarchy update",
+                "Verify your user can open the render node (group render/video) and no ~/.config/environment.d file sets LIBGL_ALWAYS_SOFTWARE or GALLIUM_DRIVER.",
+                "If this persists, report the snippet below on omacom/omarchy-mac-pkgs.",
+            ]
+            notify_body = (
+                f"Apple GPU device exists, but the session is rendering on {renderer}. "
+                "Run omarchy-mac-gpu-check for details."
+            )
+        return {
+            **base,
+            "status": "fallback",
+            "cause": "mesa_software_override",
+            "headline": "Apple GPU device present, but desktop renders on the CPU",
+            "summary": summary,
+            "steps": steps,
+            "notify_body": notify_body,
+        }
+
+    if cmdline_disabled:
+        flags = ", ".join(cmdline_disabled)
+        return {
+            **base,
+            "status": "fallback",
+            "cause": "cmdline_disabled",
+            "headline": "GPU disabled by kernel boot option",
+            "summary": f"The kernel command line disables Apple graphics ({flags}).",
+            "steps": [
+                f"Remove {flags} from /etc/default/grub (or your boot entry).",
+                "Run: sudo omarchy-mac-boot-update && reboot",
+            ],
+            "notify_body": f"Kernel option ({flags}) disabled the GPU. Run omarchy-mac-gpu-check for details.",
+        }
+
+    if log_findings["fw_unsupported"] or log_findings["fw_mismatch"]:
+        detail = log_findings["fw_unsupported"] or log_findings["fw_mismatch"]
+        steps = [
+            "Update your system first (a newer linux-aurora may already recognize this firmware): omarchy update",
+        ]
+        if log_findings["fw_accept_prefix"]:
+            flag = log_findings["fw_accept_prefix"]
+            steps.append(
+                f"To test this unpinned build for one boot (at your own risk), add {flag} to your kernel command line."
+            )
+            notify_body = (
+                "The kernel refused this Mac's GPU firmware build. "
+                "Run omarchy-mac-gpu-check for the test flag and report details."
+            )
+        else:
+            notify_body = (
+                "The kernel refused this Mac's GPU firmware build. "
+                "Run omarchy-mac-gpu-check for the report snippet."
+            )
+        steps.append(
+            "If the issue persists after updating, open an issue on omacom/omarchy-mac-pkgs with the report snippet below."
+        )
+        return {
+            **base,
+            "status": "fallback",
+            "cause": "firmware_refused",
+            "headline": "GPU firmware build not recognized by kernel",
+            "summary": detail,
+            "steps": steps,
+            "notify_body": notify_body,
+        }
+
+    if gpu_dt_status is not None and (gpu_dt_status == "disabled" or gpu_dt_status.startswith("fail")):
+        update_boot_cmd = bootloader_update_cmd(root, soc)
+        if booted_opt_outs:
+            lines = ", ".join(booted_opt_outs)
+            return {
+                **base,
+                "status": "fallback",
+                "cause": "bootloader_opt_out",
+                "headline": "GPU disabled by bootloader configuration",
+                "summary": f"The bootloader left {gpu_node} disabled and the booted device tree sets {lines}.",
+                "steps": [
+                    f"Remove or change {lines} in /etc/m1n1.conf.",
+                    f"Run: {update_boot_cmd} && reboot",
+                ],
+                "notify_body": f"Bootloader config disabled the GPU ({lines}). Run omarchy-mac-gpu-check for details.",
+            }
+        summary = (
+            f"Device tree node {gpu_node} has status={gpu_dt_status!r}. "
+            "The bootloader (aura/m1n1) did not hand the GPU to Linux — usually because "
+            "aura/m1n1 or the ESP boot image is outdated, the installed macOS stub firmware is unsupported, "
+            "or this board's GPU is still opt-in."
+        )
+        steps = [
+            "Update packages and refresh the bootloader: omarchy update",
+            f"If the ESP boot image was not refreshed, run: {update_boot_cmd} && reboot",
+            "If the GPU stays disabled, open an issue on omacom/omarchy-mac-pkgs with the report snippet below.",
+        ]
+        if m1n1_opt_outs:
+            lines = ", ".join(m1n1_opt_outs)
+            summary += f" On-disk /etc/m1n1.conf also contains {lines} (hint only; applied after {update_boot_cmd})."
+            steps.insert(0, f"Check /etc/m1n1.conf ({lines}): remove or change it, then run {update_boot_cmd} && reboot.")
+        return {
+            **base,
+            "status": "fallback",
+            "cause": "bootloader_gpu_disabled",
+            "headline": "Bootloader left the GPU off",
+            "summary": summary,
+            "steps": steps,
+            "notify_body": (
+                "The bootloader (aura/m1n1) kept the GPU off for this boot. "
+                "Run omarchy-mac-gpu-check for details."
+            ),
+        }
+
+    if (log_findings["display_refused"] and not apple_display_cards) or (
+        gpu_dt_status in ("okay", "ok") and simpledrm_cards and not apple_display_cards and not apple_gpu_renders
+    ):
+        update_boot_cmd = bootloader_update_cmd(root, soc)
+        detail = (
+            log_findings["display_refused"]
+            if log_findings["display_refused"]
+            else "Only simple-framebuffer (simpledrm) is bound; Apple's native display driver (apple-drm) is not active."
+        )
+        steps = [
+            "Check /etc/m1n1.conf and /etc/default/grub for display opt-out flags (for example chosen.asahi,*-dcp=0).",
+            "Run: omarchy update, then reboot.",
+            "If this persists, include the report snippet below in an issue on omacom/omarchy-mac-pkgs.",
+        ]
+        hint_opt_outs = booted_opt_outs or m1n1_opt_outs
+        if hint_opt_outs:
+            lines = ", ".join(hint_opt_outs)
+            steps.insert(0, f"Check /etc/m1n1.conf ({lines}): remove or change it, then run {update_boot_cmd} && reboot.")
+        if soc == "t8132":
+            steps.insert(
+                0,
+                "On M4 MacBooks, confirm apple_dart.j713_dcp=1 apple_dart.j713_display=1 are in /etc/default/grub and run sudo omarchy-mac-boot-update.",
+            )
+        return {
+            **base,
+            "status": "fallback",
+            "cause": "display_handoff_missing",
+            "headline": "Native display did not hand over to Linux",
+            "summary": f"Apple's GPU driver waits for the native display handoff, which did not complete: {detail}",
+            "steps": steps,
+            "notify_body": (
+                "Native display handoff did not complete, so the GPU could not start. "
+                "Run omarchy-mac-gpu-check for details."
+            ),
+        }
+
+    if log_findings["unsupported_board"] or gpu_dt_status is None:
+        detail = (
+            log_findings["unsupported_board"]
+            if log_findings["unsupported_board"]
+            else "No Apple GPU node was found in the device tree."
+        )
+        return {
+            **base,
+            "status": "fallback",
+            "cause": "unsupported_board",
+            "headline": "Apple GPU driver does not support this Mac yet",
+            "summary": detail,
+            "steps": [
+                "Check for newer kernel/bootloader support: omarchy update",
+                "Include the report snippet below when checking hardware support on omacom/omarchy-mac-pkgs.",
+            ],
+            "notify_body": (
+                "This Mac's GPU is not yet supported by the running kernel/bootloader. "
+                "Run omarchy-mac-gpu-check for details."
+            ),
+        }
+
+    steps = []
+    if not log_available:
+        steps.append(
+            "Kernel logs were not readable as this user; re-run with: sudo omarchy-mac-gpu-check"
+        )
+    steps.extend(
+        [
+            "Inspect kernel GPU messages: journalctl -b -k | grep -iE 'asahi|aurora|g15|g16|drm'",
+            "Update packages and reboot: omarchy update",
+            "If this persists, open an issue on omacom/omarchy-mac-pkgs with the report snippet below.",
+        ]
+    )
+    summary = (
+        log_findings["gpu_error"]
+        if log_findings["gpu_error"]
+        else (
+            f"Device tree node {gpu_node} is enabled, but no Apple GPU render device (/dev/dri/renderD*) "
+            f"initialized{'' if log_available else ' (kernel logs were unreadable without root)'}."
+        )
+    )
+    return {
+        **base,
+        "status": "fallback",
+        "cause": "driver_failed",
+        "headline": "Apple GPU driver did not initialize",
+        "summary": summary,
+        "steps": steps,
+        "notify_body": (
+            "The Apple GPU driver did not initialize, so the desktop fell back to CPU rendering. "
+            "Run omarchy-mac-gpu-check for details."
+        ),
+    }
+
+
+def format_report_snippet(report):
+    cards = ", ".join(
+        f"{c['node']}:{c['driver'] or 'unbound'}" for c in report["drm_cards"]
+    ) or "none"
+    renders = ", ".join(
+        f"{r['node']}:{r['driver'] or 'unbound'}" for r in report["drm_renders"]
+    ) or "none"
+    lines = [
+        f"model: {report['model'] or 'unknown'}",
+        f"board: {report['board'] or 'unknown'} ({report['soc'] or 'unknown'})",
+        f"kernel: {report['kernel'] or 'unknown'}",
+        f"os_fw: {report['os_fw_version'] or 'unknown'} | system_fw: {report['system_fw_version'] or 'unknown'} | m1n1: {report['m1n1_version'] or 'unknown'}",
+        f"gpu_dt: {report['gpu_dt_node'] or 'absent'} status={report['gpu_dt_status'] or 'absent'}",
+        f"drm: cards=[{cards}] renders=[{renders}]",
+        f"renderer: {report['renderer'] or 'unprobed'}",
+        f"cause: {report['cause']}",
+    ]
+    if report["cmdline_disabled"]:
+        lines.append("cmdline_disabled: " + ", ".join(report["cmdline_disabled"]))
+    if report["booted_opt_outs"]:
+        lines.append("booted_opt_outs: " + ", ".join(report["booted_opt_outs"]))
+    if report["m1n1_opt_outs"]:
+        lines.append("m1n1_conf_hints: " + ", ".join(report["m1n1_opt_outs"]))
+    findings = report["kernel_findings"]
+    for key in ("fw_unsupported", "fw_accept_prefix", "fw_mismatch", "display_refused", "unsupported_board", "gpu_error"):
+        if findings.get(key):
+            lines.append(f"kernel_{key}: {findings[key]}")
+    return "\n".join(lines)
+
+
+def format_human(report):
+    lines = []
+    if report["status"] == "ok":
+        lines.append(f"Status: OK — {report['headline']}")
+        lines.append(f"Detail: {report['summary']}")
+        lines.append(f"Board: {report['board'] or 'unknown'} ({report['model'] or 'unknown'})")
+        lines.append(f"Kernel: {report['kernel'] or 'unknown'}")
+        return "\n".join(lines)
+
+    status_label = (
+        "SOFTWARE RENDERING"
+        if report["software_rendering"] is True
+        else "NO APPLE GPU ACTIVE"
+    )
+    lines.append(f"Status: {status_label} — {report['headline']}")
+    if report["renderer"]:
+        lines.append(f"Renderer: {report['renderer']}")
+    else:
+        lines.append("Renderer: unprobed (no active graphical session)")
+    lines.append(f"Cause: {report['summary']}")
+    if report["steps"]:
+        lines.append("")
+        lines.append("Next steps:")
+        for step in report["steps"]:
+            lines.append(f"  - {step}")
+    lines.append("")
+    lines.append("Report snippet (copy into an issue on omacom/omarchy-mac-pkgs):")
+    for snippet_line in format_report_snippet(report).splitlines():
+        lines.append(f"  {snippet_line}")
+    return "\n".join(lines)
+
+
+def default_state_dir():
+    xdg_state = os.environ.get("XDG_STATE_HOME")
+    if xdg_state:
+        return Path(xdg_state) / "omarchy"
+    return Path.home() / ".local/state/omarchy"
+
+
+@contextlib.contextmanager
+def acquire_marker_lock(candidates, timeout=5.0):
+    """Acquire a bounded flock on the first writable (lock_path, marker_path, value, is_session)."""
+    handle = None
+    chosen = None
+    for lock_path, marker_path, value, is_session in candidates:
+        try:
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            if not os.access(lock_path.parent, os.W_OK | os.X_OK):
+                continue
+            handle = open(lock_path, "a+", encoding="utf-8")
+            deadline = time.monotonic() + timeout
+            locked = False
+            while True:
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    locked = True
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        break
+                    time.sleep(0.1)
+            if not locked:
+                # The primary lock directory is usable and another --notify run
+                # currently holds the lock: stop here instead of falling back to
+                # a separate lock/marker that could emit a duplicate notice.
+                handle.close()
+                handle = None
+                break
+            chosen = (marker_path, value, is_session)
+            break
+        except OSError:
+            if handle is not None:
+                try:
+                    handle.close()
+                except OSError:
+                    pass
+                handle = None
+    try:
+        yield chosen
+    finally:
+        if handle is not None:
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+            handle.close()
+
+
+def write_boot_marker(marker_path, value):
+    tmp_name = None
+    try:
+        marker_path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(dir=str(marker_path.parent), prefix=".mac-gpu-check-")
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(value + "\n")
+        os.replace(tmp_name, marker_path)
+        tmp_name = None
+    except OSError as exc:
+        print(f"Could not save GPU check marker: {exc}", file=sys.stderr, flush=True)
+    finally:
+        if tmp_name is not None:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+
+
+def send_notice(report, root, state_dir, hyprland_sig=None, renderer_override=None, no_wait=False):
+    # Only notify when software rendering is positively confirmed.
+    if report["status"] != "fallback" or report["software_rendering"] is not True:
+        return
+
+    boot_id = read_text(root / "proc/sys/kernel/random/boot_id")
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    session_token = hyprland_sig or os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") or "session"
+
+    candidates = []
+    if boot_id:
+        candidates.append((state_dir / "mac-gpu-check.lock", state_dir / "mac-gpu-check-boot-id", boot_id, False))
+    if runtime:
+        rt_dir = Path(runtime)
+        candidates.append((rt_dir / "omarchy-mac-gpu-check.lock", rt_dir / "omarchy-mac-gpu-check-notified", session_token, True))
+
+    with acquire_marker_lock(candidates) as chosen:
+        if chosen is None:
+            print(
+                "Could not acquire GPU check state lock; skipping desktop notification to avoid duplicates.",
+                file=sys.stderr,
+                flush=True,
+            )
+            return
+        marker, marker_value, is_session = chosen
+        if read_text(marker) == marker_value:
+            return
+
+        print(
+            f"Apple Silicon GPU fallback ({report['cause']}): {report['headline']} — {report['summary']}",
+            file=sys.stderr,
+            flush=True,
+        )
+
+        if not no_wait:
+            wait_res = run_cmd(
+                ["omarchy-notification-wait", str(NOTIFY_WAIT_SECONDS)],
+                timeout=NOTIFY_WAIT_SECONDS + 2,
+            )
+            if wait_res is None or wait_res.returncode != 0:
+                print(
+                    f"Notification server did not become ready within {NOTIFY_WAIT_SECONDS}s; skipping GPU fallback notice.",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                return
+            # Reconfirm software rendering once the notification server is ready.
+            if renderer_override is None:
+                _, still_sw, reprobe_sig = probe_renderer_once(
+                    dict(os.environ), timeout=PROBE_CALL_TIMEOUT, require_hyprland=True
+                )
+                if still_sw is not True:
+                    return
+                if is_session and reprobe_sig:
+                    marker_value = reprobe_sig
+                    if read_text(marker) == marker_value:
+                        return
+
+        body = report["notify_body"] or "Run omarchy-mac-gpu-check for details."
+        res = run_cmd(
+            [
+                "omarchy-notification-send",
+                "--app-name",
+                "Apple Silicon GPU",
+                "-g",
+                "\U000f061a",
+                "-u",
+                "normal",
+                "-t",
+                "30000",
+                report["headline"],
+                body,
+            ],
+            timeout=NOTIFY_SEND_TIMEOUT,
+        )
+        if res is not None and res.returncode == 0:
+            write_boot_marker(marker, marker_value)
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(
+        prog="omarchy-mac-gpu-check",
+        description="Diagnose why an Apple Silicon Mac is rendering on the CPU instead of the GPU.",
+    )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--json", action="store_true", help="Print structured diagnostic JSON.")
+    mode.add_argument(
+        "--notify",
+        action="store_true",
+        help="Send a one-time-per-boot desktop notification when software rendering is active.",
+    )
+    parser.add_argument("--root", default="/", help=argparse.SUPPRESS)
+    parser.add_argument("--dmesg", default=None, help=argparse.SUPPRESS)
+    parser.add_argument("--renderer", default=None, help=argparse.SUPPRESS)
+    parser.add_argument("--state-dir", default=None, help=argparse.SUPPRESS)
+    parser.add_argument("--no-wait", action="store_true", help=argparse.SUPPRESS)
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+
+    is_apple = check_apple_silicon()
+    if is_apple is None:
+        if args.notify:
+            return 0
+        print("omarchy-hw-apple-silicon could not be executed.", file=sys.stderr)
+        return 2
+    if not is_apple:
+        if args.notify:
+            return 0
+        if args.json:
+            print(json.dumps({"apple_silicon": False, "status": "not_apple_silicon"}, indent=2))
+        else:
+            print("Not an Apple Silicon Mac; skipping Apple GPU check.")
+        return 0
+
+    # In --notify mode, only probe an active Hyprland session (re-checking
+    # systemctl --user show-environment within the startup budget) so
+    # omarchy-hw-software-rendering always inspects the compositor's DRM nodes.
+    root = Path(args.root)
+    renderer, is_sw, hyprland_sig = probe_renderer(
+        override=args.renderer,
+        wait=args.notify and not args.no_wait,
+        require_hyprland=args.notify,
+    )
+    if args.notify and is_sw is not True:
+        return 0
+    log_text, log_available = read_kernel_log(args.dmesg)
+    report = diagnose(root, renderer, is_sw, log_text, log_available)
+
+    if args.notify:
+        state_dir = Path(args.state_dir) if args.state_dir else default_state_dir()
+        send_notice(
+            report,
+            root,
+            state_dir,
+            hyprland_sig=hyprland_sig,
+            renderer_override=args.renderer,
+            no_wait=args.no_wait,
+        )
+        return 0
+
+    if args.json:
+        out = dict(report)
+        out["report_snippet"] = format_report_snippet(report)
+        print(json.dumps(out, indent=2))
+    else:
+        print(format_human(report))
+
+    return 0 if report["status"] == "ok" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
