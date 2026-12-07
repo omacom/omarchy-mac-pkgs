@@ -30,6 +30,7 @@ STUB
 chmod +x "$test_tmp/bin/omarchy-mac-kernel"
 export PATH="$test_tmp/bin:$ROOT/bin:$PATH" TEST_CALLS="$test_tmp/calls"
 export OMARCHY_GRUB_DEFAULT="$test_tmp/grub" OMARCHY_GRUB_CONSOLE_PENDING="$test_tmp/state/pending"
+export OMARCHY_CRYPTTAB_INITRAMFS="$test_tmp/crypttab.initramfs" OMARCHY_CRYPTTAB="$test_tmp/crypttab"
 export OMARCHY_MKINITCPIO_CONF_DIR="$test_tmp/mkinitcpio.conf.d" OMARCHY_MKINITCPIO_PRESET_DIR="$test_tmp/presets"
 export OMARCHY_MKINITCPIO_KERNEL=linux-asahi
 # No host device tree, systemd or kernel parameters: the M4 cases write their own.
@@ -287,3 +288,50 @@ TEST_KERNEL=linux-aurora run
 cmp -s "$test_tmp/grub" "$test_tmp/aurora-m4" || fail "a second Aurora M4 run changes nothing" "$(cat "$test_tmp/grub")"
 [[ $(wc -l <"$TEST_CALLS") == "$calls" ]] || fail "a configured Aurora M4 is not rebuilt again"
 pass "an Aurora M4 gets user4k and the display switches together, and a second run is a no-op"
+
+# Encrypted systemd roots get tries=0 in GRUB_CMDLINE_LINUX unless tries= is set.
+luks_uuid=1111aaaa-2222-bbbb-3333-cccc4444dddd
+printf 'apple,j314\0apple,t6000\0apple,arm-platform\0' >"$test_tmp/compatible"
+printf 'GRUB_VIDEO_BACKEND="efi_gop"\nGRUB_CMDLINE_LINUX="rd.luks.name=%s=root rootflags=subvol=@,x-systemd.device-timeout=0"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n' "$luks_uuid" >"$test_tmp/grub"
+TEST_KERNEL=linux-asahi run
+grep -Fxq "GRUB_CMDLINE_LINUX=\"rd.luks.name=$luks_uuid=root rootflags=subvol=@,x-systemd.device-timeout=0 rd.luks.options=$luks_uuid=tries=0\"" "$test_tmp/grub" ||
+  fail "an encrypted systemd root gets tries=0" "$(cat "$test_tmp/grub")"
+printf 'GRUB_VIDEO_BACKEND="efi_gop"\nGRUB_CMDLINE_LINUX="rd.luks.name=%s=root rd.luks.options=%s=discard rootflags=subvol=@,x-systemd.device-timeout=0"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n' "$luks_uuid" "$luks_uuid" >"$test_tmp/grub"
+TEST_KERNEL=linux-asahi run
+grep -Fq "rd.luks.options=$luks_uuid=discard,tries=0" "$test_tmp/grub" ||
+  fail "existing UUID options keep discard and gain tries=0" "$(cat "$test_tmp/grub")"
+printf 'GRUB_VIDEO_BACKEND="efi_gop"\nGRUB_CMDLINE_LINUX="rd.luks.name=%s=root rootflags=subvol=@,x-systemd.device-timeout=0"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash rd.luks.options=%s=discard"\n' "$luks_uuid" "$luks_uuid" >"$test_tmp/grub"
+TEST_KERNEL=linux-asahi run
+grep -Fxq "GRUB_CMDLINE_LINUX_DEFAULT=\"quiet splash rd.luks.options=$luks_uuid=discard,tries=0\"" "$test_tmp/grub" &&
+  grep -Fxq "GRUB_CMDLINE_LINUX=\"rd.luks.name=$luks_uuid=root rootflags=subvol=@,x-systemd.device-timeout=0 rd.luks.options=$luks_uuid=tries=0\"" "$test_tmp/grub" ||
+  fail "root options in GRUB_CMDLINE_LINUX_DEFAULT gain tries=0 in place and recovery gets tries=0 too" "$(cat "$test_tmp/grub")"
+printf 'GRUB_VIDEO_BACKEND="efi_gop"\nGRUB_CMDLINE_LINUX="rd.luks.name=%s=root rd.luks.options=%s=tries=5 rootflags=subvol=@,x-systemd.device-timeout=0"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash rd.luks.options=%s=discard"\n' "$luks_uuid" "$luks_uuid" "$luks_uuid" >"$test_tmp/grub"
+TEST_KERNEL=linux-asahi run
+grep -Fxq "GRUB_CMDLINE_LINUX_DEFAULT=\"quiet splash rd.luks.options=$luks_uuid=discard,tries=0\"" "$test_tmp/grub" &&
+  grep -Fxq "GRUB_CMDLINE_LINUX=\"rd.luks.name=$luks_uuid=root rd.luks.options=$luks_uuid=tries=5 rootflags=subvol=@,x-systemd.device-timeout=0\"" "$test_tmp/grub" ||
+  fail "updating _DEFAULT preserves an explicit tries=5 in GRUB_CMDLINE_LINUX" "$(cat "$test_tmp/grub")"
+printf 'GRUB_VIDEO_BACKEND="efi_gop"\nGRUB_CMDLINE_LINUX="rd.luks.name=%s=root rd.luks.options=readonly,tries=5 rootflags=subvol=@,x-systemd.device-timeout=0"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash rd.luks.options=discard"\n' "$luks_uuid" >"$test_tmp/grub"
+TEST_KERNEL=linux-asahi run
+grep -Fxq "GRUB_CMDLINE_LINUX=\"rd.luks.name=$luks_uuid=root rd.luks.options=readonly,tries=5 rootflags=subvol=@,x-systemd.device-timeout=0\"" "$test_tmp/grub" &&
+  grep -Fxq "GRUB_CMDLINE_LINUX_DEFAULT=\"quiet splash rd.luks.options=discard rd.luks.options=$luks_uuid=discard,tries=0\"" "$test_tmp/grub" ||
+  fail "normal-only global option in _DEFAULT never overwrites GRUB_CMDLINE_LINUX recovery policy" "$(cat "$test_tmp/grub")"
+printf 'GRUB_VIDEO_BACKEND="efi_gop"\nGRUB_CMDLINE_LINUX="rd.luks.name=%s=root rootflags=subvol=@,x-systemd.device-timeout=0"\nGRUB_CMDLINE_LINUX_DEFAULT='\''quiet dyndbg="file drivers/usb/* +p" rd.luks.options=%s=discard'\''\n' "$luks_uuid" "$luks_uuid" >"$test_tmp/grub"
+TEST_KERNEL=linux-asahi run
+bash -n "$test_tmp/grub" &&
+  grep -Fxq "GRUB_CMDLINE_LINUX_DEFAULT='quiet dyndbg=\"file drivers/usb/* +p\" rd.luks.options=$luks_uuid=discard,tries=0'" "$test_tmp/grub" ||
+  fail "single-quoted GRUB_CMDLINE_LINUX_DEFAULT with inner double quotes stays valid shell" "$(cat "$test_tmp/grub")"
+printf 'GRUB_VIDEO_BACKEND="efi_gop"\nGRUB_CMDLINE_LINUX="rd.luks.name=%s=root rootflags=subvol=@,x-systemd.device-timeout=0"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash rd.luks.options=tries=+5"\n' "$luks_uuid" >"$test_tmp/grub"
+TEST_KERNEL=linux-asahi run
+! grep -Fq 'tries=0' "$test_tmp/grub" || fail "explicit tries=+5 in GRUB_CMDLINE_LINUX_DEFAULT is preserved" "$(cat "$test_tmp/grub")"
+printf 'GRUB_VIDEO_BACKEND="efi_gop"\nGRUB_CMDLINE_LINUX="rd.luks.name=%s=root rd.luks.options=%s=tries=08 rootflags=subvol=@,x-systemd.device-timeout=0"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n' "$luks_uuid" "$luks_uuid" >"$test_tmp/grub"
+TEST_KERNEL=linux-asahi run
+grep -Fq "rd.luks.options=$luks_uuid=tries=08,tries=0" "$test_tmp/grub" || fail "invalid tries=08 still receives tries=0" "$(cat "$test_tmp/grub")"
+printf 'root UUID=%s none tries=5\n' "$luks_uuid" >"$test_tmp/crypttab.initramfs"
+printf 'GRUB_VIDEO_BACKEND="efi_gop"\nGRUB_CMDLINE_LINUX="rd.luks.name=%s=root rootflags=subvol=@,x-systemd.device-timeout=0"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n' "$luks_uuid" >"$test_tmp/grub"
+TEST_KERNEL=linux-asahi run
+! grep -Fq 'rd.luks.options=' "$test_tmp/grub" || fail "owner crypttab.initramfs root entry is preserved" "$(cat "$test_tmp/grub")"
+rm -f "$test_tmp/crypttab.initramfs"
+printf 'GRUB_VIDEO_BACKEND="efi_gop"\nGRUB_CMDLINE_LINUX="rd.luks.name=%s=root"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n' "$luks_uuid" >"$test_tmp/grub"
+MKINITCPIO_CONF=$busybox_conf TEST_KERNEL=linux-asahi run
+! grep -Fq 'rd.luks.options=' "$test_tmp/grub" || fail "busybox initramfs gets no sd-encrypt tries=0" "$(cat "$test_tmp/grub")"
+pass "encrypted systemd roots get tries=0 in GRUB defaults while preserving owner choices and busybox installs"

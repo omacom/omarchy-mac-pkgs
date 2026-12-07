@@ -1,0 +1,15 @@
+[Unit]
+Description=Explain why an Apple Silicon Mac is rendering on the CPU
+# uwsm and Hyprland's autostart import session variables (including
+# HYPRLAND_INSTANCE_SIGNATURE) into the user manager as the session comes up.
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/bin/omarchy-hw-apple-silicon
+ExecStart=/usr/bin/omarchy-mac-gpu-check --notify
+TimeoutStartSec=90s
+
+[Install]
+WantedBy=graphical-session.target

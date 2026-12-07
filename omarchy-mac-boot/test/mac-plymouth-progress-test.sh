@@ -21,10 +21,15 @@ grep -Fq 'Plymouth.SetSystemUpdateFunction(mac_system_update_callback);' "$ADDEN
   grep -Fq 'update_progress_bar(progress / 100);' "$ADDENDUM" ||
   fail "the addendum turns system-update's 0-100 into the bar's fraction"
 grep -Fq 'Plymouth.SetBootProgressFunction(mac_boot_progress_callback);' "$ADDENDUM" &&
+  grep -Fq 'Plymouth.SetDisplayNormalFunction(mac_display_normal_callback);' "$ADDENDUM" &&
   grep -Fq 'Plymouth.SetDisplayMessageFunction(mac_display_message_callback);' "$ADDENDUM" &&
   grep -Fq 'Plymouth.SetRefreshFunction(mac_refresh_callback);' "$ADDENDUM" &&
   grep -Fq '  refresh_callback();' "$ADDENDUM" ||
-  fail "the addendum takes over boot progress and messages, and keeps the theme's refresh"
+  fail "the addendum takes over boot progress, display-normal and messages, and keeps the theme's refresh"
+normal_fn=$(sed -n '/^fun mac_display_normal_callback()/,/^}/p' "$ADDENDUM")
+grep -Fq 'hide_password_dialog();' <<<"$normal_fn" &&
+  grep -Fq 'show_progress_bar();' <<<"$normal_fn" ||
+  fail "mac_display_normal_callback restores the progress bar after hiding a password dialog in update mode" "$normal_fn"
 ! grep -Fq 'SetPosition(10, 10' "$ADDENDUM" || fail "messages are not drawn in the top-left corner"
 refresh=$(sed -n '/^fun mac_refresh_callback()/,/^}/p' "$ADDENDUM")
 layout_line=$(grep -n '  refresh_callback();' <<<"$refresh" | cut -d: -f1 || true)

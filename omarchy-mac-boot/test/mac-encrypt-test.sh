@@ -31,6 +31,8 @@ grep -Eq '\bcryptsetup\b' "$INSTALL" && grep -Eq '\bbtrfs\b' "$INSTALL" && grep 
 grep -Fq 'add_file /usr/lib/omarchy/initcpio/omarchy-mac-encrypt' "$INSTALL" ||
   fail "the install hook copies the unit script into the initramfs"
 
+grep -Fxq 'Description=Check Omarchy Mac root encryption' "$UNIT" ||
+  fail "the unit description does not claim every normal boot is encrypting in place"
 grep -Fq 'After=systemd-udevd.service systemd-udev-trigger.service systemd-udev-settle.service omarchy-vendorfw-initrd.service' "$UNIT" &&
   grep -Fq 'Wants=systemd-udevd.service systemd-udev-trigger.service omarchy-vendorfw-initrd.service' "$UNIT" &&
   grep -Fq 'Before=cryptsetup-pre.target sysroot.mount initrd-root-device.target' "$UNIT" &&
@@ -43,6 +45,8 @@ grep -Fxq 'StandardOutput=kmsg' "$UNIT" && grep -Fxq 'StandardError=kmsg' "$UNIT
   fail "the initrd unit logs to the journal and kmsg (serial harness), never the console"
 grep -Fxq 'After=plymouth-start.service' "$UNIT" ||
   fail "the initrd unit starts once the splash it reports progress on is up"
+grep -Fxq 'Wants=cryptsetup-pre.target' "$UNIT" ||
+  fail "the initrd unit pulls in cryptsetup-pre.target so Before=cryptsetup-pre.target takes effect"
 for binary in chroot grep mv cat mkdir chmod readlink stat sync date sleep rm shred; do
   grep -Eq "\b$binary\b" "$INSTALL" || fail "the install hook adds $binary (busybox is not guaranteed)"
 done
@@ -132,6 +136,44 @@ grep -Fq -- '--rbind' "$SCRIPT" && grep -Fq -- '--make-rslave' "$SCRIPT" ||
   fail "chroot bind-mounts API filesystems recursively"
 grep -Fq 'Boot partition node is absent' "$SCRIPT" ||
   fail "chroot/boot setup fails when the Boot node is absent"
+CRYPTSETUP_DROPIN=$FILES/usr/lib/omarchy/initcpio/omarchy-mac-encrypt-cryptsetup.conf
+grep -Fxq 'After=omarchy-mac-encrypt.service' "$CRYPTSETUP_DROPIN" &&
+  ! grep -Eq '^[[:space:]]*(Wants|Requires|BindsTo|Requisite|PartOf|Upholds)=' "$CRYPTSETUP_DROPIN" &&
+  grep -Fq 'omarchy-mac-encrypt-cryptsetup.conf \' "$INSTALL" &&
+  grep -Fq '/usr/lib/systemd/system/systemd-cryptsetup@.service.d/omarchy-mac-encrypt.conf 644' "$INSTALL" ||
+  fail "every sd-encrypt unlock unit waits for omarchy-mac-encrypt without pulling it into emergency.target"
+hook_tmp=$(mktemp -d)
+hook_calls=$hook_tmp/calls
+hook_err=$(BUILDROOT=$hook_tmp/root HOOK_CALLS=$hook_calls bash -c '
+  add_module() { :; }
+  add_all_modules() { :; }
+  add_binary() { :; }
+  add_file() { printf "add_file %s\n" "$*" >>"$HOOK_CALLS"; }
+  add_symlink() { :; }
+  add_systemd_unit() { printf "add_systemd_unit %s\n" "$*" >>"$HOOK_CALLS"; }
+  source "$1"
+  build
+' bash "$INSTALL" 2>&1) || fail "the install hook builds when add_systemd_unit is available: $hook_err"
+[[ -z $hook_err ]] || fail "the install hook emitted unexpected stderr with add_systemd_unit: $hook_err"
+grep -Fxq 'add_systemd_unit cryptsetup-pre.target' "$hook_calls" &&
+  grep -Fxq 'add_file /usr/lib/omarchy/initcpio/omarchy-mac-encrypt-cryptsetup.conf /usr/lib/systemd/system/systemd-cryptsetup@.service.d/omarchy-mac-encrypt.conf 644' "$hook_calls" ||
+  fail "the install hook adds cryptsetup-pre.target and the systemd-cryptsetup@.service drop-in"
+hook_fallback_calls=$hook_tmp/fallback-calls
+hook_err=$(BUILDROOT=$hook_tmp/root-no-systemd HOOK_CALLS=$hook_fallback_calls bash -c '
+  add_module() { :; }
+  add_all_modules() { :; }
+  add_binary() { :; }
+  add_file() { printf "add_file %s\n" "$*" >>"$HOOK_CALLS"; }
+  add_symlink() { :; }
+  source "$1"
+  build
+' bash "$INSTALL" 2>&1) || fail "the install hook still builds when add_systemd_unit is absent: $hook_err"
+[[ -z $hook_err ]] || fail "the install hook emitted unexpected stderr without add_systemd_unit: $hook_err"
+if [[ -f /usr/lib/systemd/system/cryptsetup-pre.target ]]; then
+  grep -Fxq 'add_file /usr/lib/systemd/system/cryptsetup-pre.target' "$hook_fallback_calls" ||
+    fail "without add_systemd_unit the install hook still copies cryptsetup-pre.target"
+fi
+rm -rf "$hook_tmp"
 KEYDEV_DROPIN=$FILES/usr/lib/omarchy/initcpio/omarchy-mac-encrypt-keydev.conf
 grep -Fxq 'After=omarchy-mac-encrypt.service' "$KEYDEV_DROPIN" &&
   grep -Fq 'run-systemd-cryptsetup-keydev\x2droot.mount.d/' "$INSTALL" &&
@@ -143,6 +185,15 @@ grep -Fxq 'Before=initrd-switch-root.service' "$KEYDEV_UMOUNT_DROPIN" &&
   grep -Fq 'omarchy-mac-encrypt-keydev-umount.conf \' "$INSTALL" &&
   grep -Fxq '        /usr/lib/systemd/system/keydev-root-umount.service.d/omarchy-mac-encrypt.conf 644' "$INSTALL" ||
   fail "the key-device unmount finishes before switch-root, or a remount of the Boot partition reaches the real /boot read-only"
+UNLOCK_FAILED_SCRIPT=$FILES/usr/lib/omarchy/initcpio/omarchy-mac-unlock-failed
+UNLOCK_FAILED_UNIT=$FILES/usr/lib/omarchy/initcpio/omarchy-mac-unlock-failed.service
+UNLOCK_FAILURE_DROPIN=$FILES/usr/lib/omarchy/initcpio/omarchy-mac-unlock-failure.conf
+[[ -x $UNLOCK_FAILED_SCRIPT && -f $UNLOCK_FAILED_UNIT && -f $UNLOCK_FAILURE_DROPIN ]] &&
+  grep -Fxq 'OnFailure=omarchy-mac-unlock-failed.service' "$UNLOCK_FAILURE_DROPIN" &&
+  grep -Fq 'systemd-cryptsetup@root.service.d/omarchy-mac-unlock-failure.conf 644' "$INSTALL" &&
+  grep -Fq '/usr/lib/systemd/system/omarchy-mac-unlock-failed.service 644' "$INSTALL" &&
+  grep -Fq 'add_file /usr/lib/omarchy/initcpio/omarchy-mac-unlock-failed' "$INSTALL" ||
+  fail "a root unlock failure triggers omarchy-mac-unlock-failed.service via the @root drop-in"
 grep -Fq 'dir=$mnt/var/lib/omarchy/mac-first-boot' "$SCRIPT" &&
   grep -Fq '[[ -f $dir/pending && -f $dir/deferred-steps ]] || fresh=0' "$SCRIPT" &&
   [[ $(grep -v '^[[:space:]]*#' "$SCRIPT") != *omarchy/image* ]] ||
@@ -155,32 +206,143 @@ if command -v systemd-analyze >/dev/null; then
   verify_root=$(mktemp -d)
   verify_units=$verify_root/usr/lib/systemd/system
   install -D -m 755 "$SCRIPT" "$verify_root/usr/lib/omarchy/initcpio/omarchy-mac-encrypt"
+  install -D -m 755 "$FILES/usr/lib/omarchy/initcpio/omarchy-vendorfw-initrd.sh" \
+    "$verify_root/usr/lib/omarchy/initcpio/omarchy-vendorfw-initrd.sh"
   install -D -m 644 "$UNIT" "$verify_units/omarchy-mac-encrypt.service"
+  install -D -m 644 "$FILES/usr/lib/omarchy/initcpio/omarchy-vendorfw-initrd.service" \
+    "$verify_units/omarchy-vendorfw-initrd.service"
+  printf '[Unit]\nDescription=Local Encrypted Volumes (Pre)\nRefuseManualStart=yes\nBefore=cryptsetup.target\n' \
+    >"$verify_units/cryptsetup-pre.target"
+  printf '[Unit]\nDescription=Local Encrypted Volumes\n' >"$verify_units/cryptsetup.target"
   printf '[Unit]\nDefaultDependencies=no\n[Service]\nType=oneshot\nExecStart=/usr/lib/omarchy/initcpio/omarchy-mac-encrypt\n' \
     >"$verify_units/probe.service"
-  # The unmount unit as systemd-cryptsetup-generator writes it, with our drop-in.
+  # The unlock, key-device, unmount and unlock-failure units as systemd-cryptsetup-generator writes them, with our drop-ins.
+  printf '[Unit]\nDefaultDependencies=no\nAfter=cryptsetup-pre.target systemd-udevd.service\nAfter=run-systemd-cryptsetup-keydev\\x2droot.mount\nRequires=run-systemd-cryptsetup-keydev\\x2droot.mount\nWants=keydev-root-umount.service\nBefore=keydev-root-umount.service\nBefore=cryptsetup.target\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/usr/bin/systemd-cryptsetup attach root /dev/disk/by-uuid/00000000-0000-0000-0000-000000000001 /run/systemd/cryptsetup/keydev-root/omarchy/luks-key\n' \
+    >"$verify_units/systemd-cryptsetup@root.service"
+  install -D -m 644 "$CRYPTSETUP_DROPIN" \
+    "$verify_units/systemd-cryptsetup@.service.d/omarchy-mac-encrypt.conf"
+  install -D -m 644 "$FILES/usr/lib/omarchy/initcpio/omarchy-vendorfw-cryptsetup.conf" \
+    "$verify_units/systemd-cryptsetup@.service.d/omarchy-vendorfw-initrd.conf"
+  install -D -m 644 "$UNLOCK_FAILURE_DROPIN" \
+    "$verify_units/systemd-cryptsetup@root.service.d/omarchy-mac-unlock-failure.conf"
+  install -D -m 755 "$UNLOCK_FAILED_SCRIPT" "$verify_root/usr/lib/omarchy/initcpio/omarchy-mac-unlock-failed"
+  install -D -m 644 "$UNLOCK_FAILED_UNIT" "$verify_units/omarchy-mac-unlock-failed.service"
+  install -D -m 755 /dev/null "$verify_root/usr/bin/systemd-cryptsetup"
+  printf '[Unit]\nDefaultDependencies=no\n\n[Mount]\nWhat=/dev/disk/by-uuid/%s\nWhere=/run/systemd/cryptsetup/keydev-root\nOptions=ro\n' "$BOOT_UUID" \
+    >"$verify_units/run-systemd-cryptsetup-keydev\\x2droot.mount"
+  install -D -m 644 "$KEYDEV_DROPIN" \
+    "$verify_units/run-systemd-cryptsetup-keydev\\x2droot.mount.d/omarchy-mac-encrypt.conf"
   printf '[Unit]\nDefaultDependencies=no\nAfter=run-systemd-cryptsetup-keydev\\x2droot.mount\n\n[Service]\nExecStart=-/usr/bin/umount /run/systemd/cryptsetup/keydev-root\n' \
     >"$verify_units/keydev-root-umount.service"
   install -D -m 644 "$KEYDEV_UMOUNT_DROPIN" "$verify_units/keydev-root-umount.service.d/omarchy-mac-encrypt.conf"
   install -D -m 755 /dev/null "$verify_root/usr/bin/umount"
+  printf '[Unit]\nDescription=Emergency Mode\nDefaultDependencies=no\n' >"$verify_units/emergency.target"
+  printf '[Unit]\nDefaultDependencies=no\nRequires=omarchy-mac-encrypt.service systemd-cryptsetup@root.service keydev-root-umount.service\n' \
+    >"$verify_units/boot-with-unlock.target"
+  printf '[Unit]\nDefaultDependencies=no\nRequires=emergency.target systemd-cryptsetup@root.service\n' \
+    >"$verify_units/emergency-with-unlock.target"
   verify_out=""
   if probe_out=$(systemd-analyze verify --man=no --root="$verify_root" "$verify_units/probe.service" 2>&1) && [[ -z $probe_out ]]; then
-    verify_out=$(systemd-analyze verify --man=no --root="$verify_root" "$verify_units/omarchy-mac-encrypt.service" 2>&1) ||
+    verify_out=$(systemd-analyze verify --man=no --root="$verify_root" \
+      "$verify_units/boot-with-unlock.target" \
+      "$verify_units/emergency-with-unlock.target" \
+      "$verify_units/omarchy-mac-unlock-failed.service" 2>&1) ||
       verify_out+=$'\n'"exit $?"
-    verify_out+=$(systemd-analyze verify --man=no --root="$verify_root" "$verify_units/keydev-root-umount.service" 2>&1) ||
-      verify_out+=$'\n'"exit $?"
+    cat_out=$(systemd-analyze --root="$verify_root" cat-config systemd/system/systemd-cryptsetup@.service 2>&1) ||
+      verify_out+=$'\n'"cat-config exit $?"
+    grep -Fxq 'After=omarchy-mac-encrypt.service' <<<"$cat_out" ||
+      verify_out+=$'\n'"systemd-cryptsetup@.service missing After=omarchy-mac-encrypt.service"
+    ! grep -Eq '^[[:space:]]*(Wants|Requires|BindsTo|Requisite|PartOf|Upholds)=.*\bomarchy-mac-encrypt\.service\b' <<<"$cat_out" ||
+      verify_out+=$'\n'"systemd-cryptsetup@.service must not pull omarchy-mac-encrypt.service"
     verified=true
   else
     verified=false
   fi
   rm -rf "$verify_root"
   if [[ $verified == "true" ]]; then
-    [[ -z $verify_out ]] || fail "systemd-analyze verify accepts the initrd unit and the key-device unmount drop-in: $verify_out"
-    echo 'ok - systemd-analyze verify accepts the initrd unit and the key-device unmount drop-in'
+    [[ -z $verify_out ]] || fail "systemd-analyze verify accepts the initrd units and cryptsetup drop-ins: $verify_out"
+    echo 'ok - systemd-analyze verify accepts the initrd units and cryptsetup drop-ins'
   else
     echo 'ok - systemd-analyze cannot verify units here; unit verification not run'
   fi
 fi
+
+# ── unlock failure handler & grub cmdline tries=0 ──────────────────────────
+unlock_tmp=$(mktemp -d)
+mkdir -p "$unlock_tmp/bin" "$unlock_tmp/root/etc/default"
+cat >"$unlock_tmp/bin/plymouth" <<'STUB'
+#!/bin/bash
+if [[ $1 == --ping ]]; then
+  [[ ! -e $UNLOCK_TMP/no-splash ]]
+  exit
+fi
+printf '%s\n' "$*" >>"$UNLOCK_TMP/plymouth.log"
+[[ ! -e $UNLOCK_TMP/fail-display ]]
+STUB
+chmod +x "$unlock_tmp/bin/plymouth"
+: >"$unlock_tmp/console"
+UNLOCK_TMP=$unlock_tmp OMARCHY_MAC_UNLOCK_CONSOLE="$unlock_tmp/console" PATH="$unlock_tmp/bin:$PATH" \
+  bash "$UNLOCK_FAILED_SCRIPT" 2>"$unlock_tmp/err" ||
+  fail "unlock-failed handler exits 0 with a running splash"
+[[ $(cat "$unlock_tmp/plymouth.log") == $'system-update --progress=0\ndisplay-message --text=Could not unlock the disk. Hold power to restart, or press Esc for details.' ]] &&
+  grep -Fq 'Could not unlock the disk.' "$unlock_tmp/console" ||
+  fail "unlock-failed stops the fake bar, messages Plymouth and writes to console: $(cat "$unlock_tmp/plymouth.log")"
+rm -f "$unlock_tmp/plymouth.log"
+: >"$unlock_tmp/console"
+: >"$unlock_tmp/fail-display"
+UNLOCK_TMP=$unlock_tmp OMARCHY_MAC_UNLOCK_CONSOLE="$unlock_tmp/console" PATH="$unlock_tmp/bin:$PATH" \
+  bash "$UNLOCK_FAILED_SCRIPT" 2>"$unlock_tmp/err" ||
+  fail "unlock-failed handler exits 0 when plymouth display commands fail"
+grep -Fq 'Could not unlock the disk.' "$unlock_tmp/console" ||
+  fail "console still gets the error when plymouth --ping succeeds but display commands fail"
+rm -f "$unlock_tmp/plymouth.log" "$unlock_tmp/fail-display"
+: >"$unlock_tmp/no-splash"
+: >"$unlock_tmp/console"
+UNLOCK_TMP=$unlock_tmp OMARCHY_MAC_UNLOCK_CONSOLE="$unlock_tmp/console" PATH="$unlock_tmp/bin:$PATH" \
+  bash "$UNLOCK_FAILED_SCRIPT" 2>"$unlock_tmp/err" ||
+  fail "unlock-failed handler exits 0 without a splash"
+[[ ! -e $unlock_tmp/plymouth.log ]] &&
+  grep -Fq 'Could not unlock the disk.' "$unlock_tmp/console" ||
+  fail "without a splash unlock-failed writes the message to the console"
+set_grub() {
+  printf '%s\n' "$1" >"$unlock_tmp/root/etc/default/grub"
+  bash -c 'set -euo pipefail; source "$1"; ROOT_MNT=$2; omarchy_mac_encrypt_set_grub_cmdline "$3"' \
+    bash "$SCRIPT" "$unlock_tmp/root" "1111aaaa-2222-bbbb-3333-cccc4444dddd"
+}
+set_grub 'GRUB_CMDLINE_LINUX="zswap.enabled=0"'
+grep -Fq 'rd.luks.options=1111aaaa-2222-bbbb-3333-cccc4444dddd=tries=0' "$unlock_tmp/root/etc/default/grub" ||
+  fail "fresh conversion writes rd.luks.options=<uuid>=tries=0: $(cat "$unlock_tmp/root/etc/default/grub")"
+set_grub 'GRUB_CMDLINE_LINUX="rd.luks.options=discard"'
+grep -Fq 'rd.luks.options=discard' "$unlock_tmp/root/etc/default/grub" &&
+  grep -Fq 'rd.luks.options=1111aaaa-2222-bbbb-3333-cccc4444dddd=discard,tries=0' "$unlock_tmp/root/etc/default/grub" ||
+  fail "conversion merges global rd.luks.options into root tries=0: $(cat "$unlock_tmp/root/etc/default/grub")"
+set_grub $'GRUB_CMDLINE_LINUX=""\nGRUB_CMDLINE_LINUX_DEFAULT="quiet foo=a&b rd.luks.options=1111aaaa-2222-bbbb-3333-cccc4444dddd=discard"'
+grep -Fxq 'GRUB_CMDLINE_LINUX_DEFAULT="quiet foo=a&b rd.luks.options=1111aaaa-2222-bbbb-3333-cccc4444dddd=discard,tries=0"' "$unlock_tmp/root/etc/default/grub" &&
+  grep -Eq '^GRUB_CMDLINE_LINUX=.*rd\.luks\.options=1111aaaa-2222-bbbb-3333-cccc4444dddd=tries=0' "$unlock_tmp/root/etc/default/grub" ||
+  fail "conversion updates _DEFAULT cleanly with & intact and sets recovery tries=0: $(cat "$unlock_tmp/root/etc/default/grub")"
+set_grub $'GRUB_CMDLINE_LINUX=""\nGRUB_CMDLINE_LINUX_DEFAULT="quiet"\nGRUB_CMDLINE_LINUX_DEFAULT='\''quiet foo=$bar dyndbg="file drivers/usb/* +p" rd.luks.options=1111aaaa-2222-bbbb-3333-cccc4444dddd=discard'\'''
+bash -n "$unlock_tmp/root/etc/default/grub" &&
+  grep -Fxq "GRUB_CMDLINE_LINUX_DEFAULT='quiet foo=\$bar dyndbg=\"file drivers/usb/* +p\" rd.luks.options=1111aaaa-2222-bbbb-3333-cccc4444dddd=discard,tries=0'" "$unlock_tmp/root/etc/default/grub" ||
+  fail "conversion preserves last assignment's single quotes, globs and inner quotes when rewriting _DEFAULT: $(cat "$unlock_tmp/root/etc/default/grub")"
+set_grub $'GRUB_CMDLINE_LINUX="rd.luks.options=readonly,tries=5"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet rd.luks.options=discard"'
+grep -Eq '^GRUB_CMDLINE_LINUX="rd\.luks\.options=readonly,tries=5 rd\.luks\.name=' "$unlock_tmp/root/etc/default/grub" &&
+  ! grep -Eq '^GRUB_CMDLINE_LINUX=.*tries=0' "$unlock_tmp/root/etc/default/grub" &&
+  grep -Fxq 'GRUB_CMDLINE_LINUX_DEFAULT="quiet rd.luks.options=discard rd.luks.options=1111aaaa-2222-bbbb-3333-cccc4444dddd=discard,tries=0"' "$unlock_tmp/root/etc/default/grub" ||
+  fail "conversion keeps recovery global tries=5 out of _DEFAULT discard: $(cat "$unlock_tmp/root/etc/default/grub")"
+set_grub $'GRUB_CMDLINE_LINUX=""\nGRUB_CMDLINE_LINUX_DEFAULT='\''quiet rd.luks.options=tries=5'\'''
+! grep -Fq 'tries=0' "$unlock_tmp/root/etc/default/grub" ||
+  fail "conversion preserves a single-quoted explicit owner tries=: $(cat "$unlock_tmp/root/etc/default/grub")"
+printf 'root UUID=1111aaaa-2222-bbbb-3333-cccc4444dddd none luks,x-initrd.attach,tries=5' >"$unlock_tmp/root/etc/crypttab"
+set_grub 'GRUB_CMDLINE_LINUX="zswap.enabled=0"'
+! grep -Fq 'rd.luks.options=' "$unlock_tmp/root/etc/default/grub" ||
+  fail "conversion leaves owner crypttab x-initrd.attach root entry untouched: $(cat "$unlock_tmp/root/etc/default/grub")"
+rm -f "$unlock_tmp/root/etc/crypttab"
+printf 'root UUID=1111aaaa-2222-bbbb-3333-cccc4444dddd none tries=5' >"$unlock_tmp/root/etc/crypttab.initramfs"
+set_grub 'GRUB_CMDLINE_LINUX="zswap.enabled=0"'
+! grep -Fq 'rd.luks.options=' "$unlock_tmp/root/etc/default/grub" ||
+  fail "conversion leaves owner crypttab.initramfs root entry untouched: $(cat "$unlock_tmp/root/etc/default/grub")"
+rm -rf "$unlock_tmp"
+echo 'ok - unlock failure handler stops fake progress and conversion writes tries=0'
 
 # ── splash progress ────────────────────────────────────────────────────────
 # A stub plymouth records what the splash is told; the follower turns

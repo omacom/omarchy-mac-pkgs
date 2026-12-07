@@ -16,7 +16,7 @@ The first boot encrypts unless the installer recorded that you said no. The inst
 
 Owner provisioning then asks for your name and password, as on x86. On an encrypted Mac it also makes your password the disk password and removes the temporary install key, so no key from the image can unlock your disk. As on x86, that one password unlocks the disk and logs in your account and root; there is no separate recovery key.
 
-The next boot unlocks the disk with your password. At the prompt the built-in keyboard and trackpad work, because their drivers are loaded early in the initramfs. A Bluetooth keyboard does not, just as on x86: use the built-in keyboard or a wired one.
+The next boot unlocks the disk with your password. At the prompt the built-in keyboard and trackpad work, because their drivers are loaded early in the initramfs. A Bluetooth keyboard does not, just as on x86: use the built-in keyboard or a wired one. By default, a wrong password simply prompts again without a three-attempt lockout; if disk unlock exits with an error (for example under an owner-configured retry limit), the splash stops its progress bar and shows an error message on the splash and console instead of hanging silently.
 
 ## Changing passwords
 
