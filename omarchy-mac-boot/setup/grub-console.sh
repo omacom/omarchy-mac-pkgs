@@ -320,14 +320,25 @@ omarchy-hw-apple-silicon || return 0
   # Aurora's kernel keeps 4K user pages off until user4k=on, which its native
   # Steam needs. GRUB defaults feed Limine too. Any user4k= of the owner's,
   # in either variable, wins, user4k=off included.
-  if [[ $(omarchy-mac-kernel 2>/dev/null) == linux-aurora ]]; then
+  if [[ $(omarchy-mac-kernel 2>/dev/null) == "linux-aurora" ]]; then
     read -ra default_words <<<"$wanted_default"
     has_user4k=0
+    has_sme_policy=0
     for word in "${words[@]}" "${default_words[@]}"; do
       [[ $word != user4k=* ]] || has_user4k=1
+      # The kernel reads - and _ alike in parameter names.
+      name=${word%%=*}
+      name=${name//-/_}
+      [[ $name != "arm64.nosme" && $name != "id_aa64pfr1.sme" ]] || has_sme_policy=1
     done
     if (( ! has_user4k )); then
       wanted_cmdline="${wanted_cmdline:+$wanted_cmdline }user4k=on"
+    fi
+    # Prebuilt Chromium/Electron apps on Clang 21-23 emit cntd before smstart
+    # on SME-without-SVE Macs (M4/M5). Any owner arm64.nosme or
+    # id_aa64pfr1.sme= in either variable wins.
+    if (( ! has_sme_policy )); then
+      wanted_cmdline="${wanted_cmdline:+$wanted_cmdline }arm64.nosme"
     fi
   fi
   display=$(grub_console_t8132_display "$cmdline $wanted_default")

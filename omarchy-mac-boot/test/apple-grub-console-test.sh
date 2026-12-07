@@ -223,8 +223,8 @@ chmod +x "$test_tmp/bin/omarchy-mac-kernel"
 printf 'GRUB_VIDEO_BACKEND="efi_gop"\nGRUB_CMDLINE_LINUX="rd.luks.uuid=luks-id rootflags=subvol=@"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n' >"$test_tmp/grub"
 if TEST_UPDATE_FAILURE=7 run; then fail "failed Aurora boot rebuild is reported"; fi
 [[ -e $OMARCHY_GRUB_CONSOLE_PENDING ]] || fail "Aurora rebuild failure stays pending"
-grep -Fxq 'GRUB_CMDLINE_LINUX="rd.luks.uuid=luks-id rootflags=subvol=@,x-systemd.device-timeout=0 user4k=on"' "$test_tmp/grub" ||
-  fail "Aurora enables user4k without losing root or encryption flags"
+grep -Fxq 'GRUB_CMDLINE_LINUX="rd.luks.uuid=luks-id rootflags=subvol=@,x-systemd.device-timeout=0 user4k=on arm64.nosme"' "$test_tmp/grub" ||
+  fail "Aurora enables user4k and arm64.nosme without losing root or encryption flags"
 TEST_NOT_LIMINE=0 run
 [[ ! -e $OMARCHY_GRUB_CONSOLE_PENDING ]] || fail "successful Aurora retry clears pending state"
 [[ $(tail -n 1 "$TEST_CALLS") == omarchy-mac-boot-update ]] || fail "Aurora retries the active Limine rebuild"
@@ -233,7 +233,7 @@ calls=$(wc -l <"$TEST_CALLS")
 run
 cmp -s "$test_tmp/grub" "$test_tmp/aurora-configured" || fail "Aurora defaults are idempotent"
 [[ $(wc -l <"$TEST_CALLS") == "$calls" ]] || fail "Aurora does not rebuild again when configured"
-pass "Aurora enables user4k for both loaders with retry and idempotence"
+pass "Aurora enables user4k and arm64.nosme for both loaders with retry and idempotence"
 
 printf 'UUID=test-root / btrfs subvol=@ 0 0\n' >"$test_tmp/fstab"
 printf 'KERNEL_CMDLINE[default]=""\n' >"$test_tmp/limine"
@@ -241,19 +241,21 @@ printf 'KERNEL_CMDLINE[default]=""\n' >"$test_tmp/limine"
 mkdir -p "$test_tmp/limine-entry-tool.d"
 OMARCHY_LIMINE_DEFAULT="$test_tmp/limine" OMARCHY_FSTAB="$test_tmp/fstab" OMARCHY_LIMINE_DROPINS="$test_tmp/limine-entry-tool.d" \
   bash "$ROOT/bin/omarchy-mac-limine-cmdline"
-grep -Exq 'KERNEL_CMDLINE\[default\]\+?="root=UUID=test-root rw rootflags=subvol=@,x-systemd.device-timeout=0 rd\.luks\.uuid=luks-id user4k=on quiet splash"' "$test_tmp/limine" ||
-  fail "Limine receives user4k and the existing root/encryption options" "$(cat "$test_tmp/limine")"
+grep -Exq 'KERNEL_CMDLINE\[default\]\+?="root=UUID=test-root rw rootflags=subvol=@,x-systemd.device-timeout=0 rd\.luks\.uuid=luks-id user4k=on arm64\.nosme quiet splash"' "$test_tmp/limine" ||
+  fail "Limine receives user4k, arm64.nosme and the existing root/encryption options" "$(cat "$test_tmp/limine")"
 [[ $(grep -o 'user4k=' "$test_tmp/limine" | wc -l) == 1 ]] || fail "Limine carries user4k once"
-pass "the shared GRUB defaults carry user4k into Limine"
+[[ $(grep -o 'arm64\.nosme' "$test_tmp/limine" | wc -l) == 1 ]] || fail "Limine carries arm64.nosme once"
+pass "the shared GRUB defaults carry user4k and arm64.nosme into Limine"
 
 # An Omarchy Mac image's first boot: the defaults finalize-root writes.
 printf 'GRUB_VIDEO_BACKEND="efi_gop"\nGRUB_CMDLINE_LINUX="zswap.enabled=0 rootfstype=btrfs"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash loglevel=0"\n' >"$test_tmp/grub"
 TEST_NOT_LIMINE=0 run
-grep -Fxq 'GRUB_CMDLINE_LINUX="zswap.enabled=0 rootfstype=btrfs rootflags=x-systemd.device-timeout=0 user4k=on"' "$test_tmp/grub" ||
-  fail "an image's first boot gets user4k with the root wait" "$(cat "$test_tmp/grub")"
+grep -Fxq 'GRUB_CMDLINE_LINUX="zswap.enabled=0 rootfstype=btrfs rootflags=x-systemd.device-timeout=0 user4k=on arm64.nosme"' "$test_tmp/grub" ||
+  fail "an image's first boot gets user4k and arm64.nosme with the root wait" "$(cat "$test_tmp/grub")"
 TEST_NOT_LIMINE=0 run
 [[ $(grep -o 'user4k=' "$test_tmp/grub" | wc -l) == 1 ]] || fail "a second setup-boot does not repeat user4k"
-pass "an image's first boot gets user4k once"
+[[ $(grep -o 'arm64\.nosme' "$test_tmp/grub" | wc -l) == 1 ]] || fail "a second setup-boot does not repeat arm64.nosme"
+pass "an image's first boot gets user4k and arm64.nosme once"
 
 for choice in off on 0 1; do
   for variable in GRUB_CMDLINE_LINUX GRUB_CMDLINE_LINUX_DEFAULT; do
@@ -266,28 +268,45 @@ for choice in off on 0 1; do
 done
 pass "explicit user4k choices in either GRUB variable are preserved"
 
+for sme_choice in arm64.nosme id_aa64pfr1.sme=2 id-aa64pfr1.sme=2 id_aa64pfr1.sme=0; do
+  for variable in GRUB_CMDLINE_LINUX GRUB_CMDLINE_LINUX_DEFAULT; do
+    printf 'GRUB_VIDEO_BACKEND="efi_gop"\nGRUB_CMDLINE_LINUX="rootflags=subvol=@,x-systemd.device-timeout=0 user4k=on"\n' >"$test_tmp/grub"
+    printf '%s="quiet %s"\n' "$variable" "$sme_choice" >>"$test_tmp/grub"
+    run
+    grep -q "$sme_choice" "$test_tmp/grub" || fail "explicit $sme_choice survives in $variable"
+    if [[ $sme_choice == "arm64.nosme" ]]; then
+      [[ $(grep -o 'arm64\.nosme' "$test_tmp/grub" | wc -l) == 1 ]] || fail "arm64.nosme is not duplicated"
+    else
+      ! grep -q 'arm64\.nosme' "$test_tmp/grub" || fail "explicit $sme_choice in $variable prevents adding arm64.nosme"
+    fi
+  done
+done
+pass "explicit SME choices in either GRUB variable are preserved"
+
 printf 'GRUB_VIDEO_BACKEND="efi_gop"\nGRUB_CMDLINE_LINUX="rootflags=subvol=@,x-systemd.device-timeout=0"\n' >"$test_tmp/grub"
 TEST_KERNEL=linux-asahi run
 ! grep -q 'user4k=' "$test_tmp/grub" || fail "Asahi keeps its existing host page policy"
+! grep -q 'arm64\.nosme' "$test_tmp/grub" || fail "Asahi keeps its existing SME policy"
 TEST_KERNEL=unknown run
 ! grep -q 'user4k=' "$test_tmp/grub" || fail "an unknown kernel does not acquire Aurora's policy"
+! grep -q 'arm64\.nosme' "$test_tmp/grub" || fail "an unknown kernel does not acquire Aurora's SME policy"
 printf 'GRUB_VIDEO_BACKEND="efi_gop"\nGRUB_CMDLINE_LINUX=""\n' >"$test_tmp/grub"
 MKINITCPIO_CONF=$busybox_conf run
-grep -Fxq 'GRUB_CMDLINE_LINUX="user4k=on"' "$test_tmp/grub" || fail "busybox Aurora gets user4k without the systemd root wait"
-pass "user4k is Aurora-specific and works with a busybox initramfs"
+grep -Fxq 'GRUB_CMDLINE_LINUX="user4k=on arm64.nosme"' "$test_tmp/grub" || fail "busybox Aurora gets user4k and arm64.nosme without the systemd root wait"
+pass "user4k and arm64.nosme are Aurora-specific and work with a busybox initramfs"
 
-# An Aurora M4 gets the user4k word and both display switches in one line.
+# An Aurora M4 gets user4k, arm64.nosme and both display switches in one line.
 printf 'apple,j604\0apple,t8132\0apple,arm-platform\0' >"$test_tmp/compatible"
 printf 'GRUB_VIDEO_BACKEND="efi_gop"\nGRUB_CMDLINE_LINUX="rd.luks.uuid=luks-id rootflags=subvol=@"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n' >"$test_tmp/grub"
 TEST_KERNEL=linux-aurora run
-grep -Fxq "GRUB_CMDLINE_LINUX=\"rd.luks.uuid=luks-id rootflags=subvol=@,x-systemd.device-timeout=0 user4k=on $display\"" "$test_tmp/grub" ||
-  fail "an Aurora M4 gets user4k=on, then both display switches" "$(cat "$test_tmp/grub")"
+grep -Fxq "GRUB_CMDLINE_LINUX=\"rd.luks.uuid=luks-id rootflags=subvol=@,x-systemd.device-timeout=0 user4k=on arm64.nosme $display\"" "$test_tmp/grub" ||
+  fail "an Aurora M4 gets user4k=on, arm64.nosme, then both display switches" "$(cat "$test_tmp/grub")"
 cp "$test_tmp/grub" "$test_tmp/aurora-m4"
 calls=$(wc -l <"$TEST_CALLS")
 TEST_KERNEL=linux-aurora run
 cmp -s "$test_tmp/grub" "$test_tmp/aurora-m4" || fail "a second Aurora M4 run changes nothing" "$(cat "$test_tmp/grub")"
 [[ $(wc -l <"$TEST_CALLS") == "$calls" ]] || fail "a configured Aurora M4 is not rebuilt again"
-pass "an Aurora M4 gets user4k and the display switches together, and a second run is a no-op"
+pass "an Aurora M4 gets user4k, arm64.nosme and the display switches together, and a second run is a no-op"
 
 # Encrypted systemd roots get tries=0 in GRUB_CMDLINE_LINUX unless tries= is set.
 luks_uuid=1111aaaa-2222-bbbb-3333-cccc4444dddd
