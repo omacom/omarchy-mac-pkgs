@@ -33,6 +33,7 @@ pass 'the status and load units and the enable and disable entrypoints are stage
 fixture=$work/fixture
 tree=$fixture/tree
 mkdir -p "$fixture/bin" "$fixture/extractors"
+printf '#!/bin/sh\nexit "${TEST_CHROOT:-1}"\n' >"$fixture/bin/systemd-detect-virt"
 printf '#!/bin/sh\nexit 0\n' >"$fixture/bin/omarchy-hw-apple-silicon"
 # The stub keeps the driver options it was loaded with, as modprobe reads them.
 # With no-node or no-keybag, the driver loads but that never appears.
@@ -546,11 +547,16 @@ for attempt in 1 2; do
 done
 machine apple,j316c apple,t6001
 mkdir -p "$fixture/etc"
-printf '%s\n' 'options apple_sep xart_writes=1 provision_keybag=1 xart_guard=1 xart_guard_pins=1' >"$fixture/etc/modprobe.conf"
+legacy_header="# The owner turned on Touch ID; omarchy-mac's disable-fingerprint removes this."
+printf '%s\n' "$legacy_header" 'options apple_sep xart_writes=1 provision_keybag=1 xart_guard=1 xart_guard_pins=1' >"$fixture/etc/modprobe.conf"
 echo 'options apple_sep os_uuid_hi=0x1234 os_uuid_lo=0xabcd' >>"$fixture/etc/modprobe.conf"
 touch "$fixture/etc/touchid-on"
-rm -rf "$tree"
-run touchid-options --migrate && ! grep -q 'writes=1' "$fixture/etc/modprobe.conf" &&
+# A build chroot may bind the host's device tree into the target.
+printf '%s\0' apple,j314c apple,t6001 >"$tree/compatible"
+cp "$fixture/etc/modprobe.conf" "$fixture/legacy-options"
+run touchid-options --migrate && cmp -s "$fixture/legacy-options" "$fixture/etc/modprobe.conf" ||
+  fail 'a live non-target board wins over a legacy-looking options block'
+TEST_CHROOT=0 run touchid-options --migrate && ! grep -q 'writes=1' "$fixture/etc/modprobe.conf" &&
   grep -Fxq 'blacklist apple_sep' "$fixture/etc/modprobe.conf" &&
   grep -Fxq 'options apple_sep os_uuid_hi=0x1234 os_uuid_lo=0xabcd' "$fixture/etc/modprobe.conf" ||
   fail 'upgrading an offline guarded installation withdraws persistent writes and preserves its identity'
@@ -1021,6 +1027,23 @@ for consent in yes no; do
   rm -rf "$fixture/module" "$fixture/sep-bio"
   run touchid-kernel-ready reader || fail 'a USB reader remains available when SEP is absent'
 done
+# A manual opt-in on the 14-inch M1 Max is not a package-managed J316c.
+machine apple,j314c apple,t6001
+mkdir -p "$fixture/etc"
+touch "$fixture/etc/touchid-on"
+manual='options apple_sep xart_guard=1 xart_guard_pins=1'
+echo "$manual" >"$fixture/etc/modprobe.conf"
+run touchid-options --migrate && TEST_CHROOT=0 run touchid-options --migrate &&
+  ask unsupported:m1-family '' && [[ $(<"$fixture/etc/modprobe.conf") == "$manual" ]] ||
+  fail 'an upgrade preserves manual pins and a retained marker allows USB when SEP is absent'
+mkdir -p "$fixture/module" "$fixture/driver/test.sep/diag"
+touch "$fixture/sep-bio"
+echo enabled >"$fixture/driver/test.sep/diag/xart"
+! ask unsupported:m1-family '' || fail 'manual consent does not authorize a writable J314c reader'
+echo disabled >"$fixture/driver/test.sep/diag/xart"
+ask unsupported:m1-family '' && run touchid-options --remove &&
+  [[ $(<"$fixture/etc/modprobe.conf") == "$manual" ]] ||
+  fail 'read-only SEP allows USB and package opt-out preserves unmanaged pins'
 machine apple,j293 apple,t8103
 mkdir -p "$fixture/module" "$fixture/driver/test.sep/diag"
 touch "$fixture/sep-bio"

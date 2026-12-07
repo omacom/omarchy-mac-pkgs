@@ -40,11 +40,17 @@ if [[ -e /etc/omarchy-mac/touchid-on ]]; then
     can_enumerate
     exit $?
   fi
-  /usr/lib/omarchy-mac/touchid-options --ensure || {
+  options_status=0
+  /usr/lib/omarchy-mac/touchid-options --ensure || options_status=$?
+  exec {lock_fd}>&-
+  if (( options_status == 2 )); then
+    echo "This Mac's built-in reader is unsupported. Setup can continue with another fingerprint reader."
+    can_enumerate
+    exit $?
+  elif (( options_status != 0 )); then
     echo "Touch ID's driver options could not be written." >&2
     exit 1
-  }
-  exec {lock_fd}>&-
+  fi
   can_enumerate || exit 1
   # A Mac agreed before the re-arm existed gets its PAM lines here too.
   /usr/lib/omarchy-mac/touchid-pam || echo "Touch ID is on, but a password won't end a lockout until its PAM lines are fixed (see above)." >&2

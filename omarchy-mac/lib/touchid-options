@@ -16,21 +16,31 @@ if [[ $action == "--migrate" ]]; then
   lock=${status%/*}/touchid.lock
   mkdir -p -m 0755 "${lock%/*}" && exec {lock_fd}>>"$lock" && flock -w 300 "$lock_fd" || exit 1
   [[ -f $options ]] || exit 0
-  # Earlier M1 options identify the board even in an offline target.
-  if grep -Eq '^options apple_sep .*xart_guard_pins=1([[:space:]]|$)' "$options" ||
-    { omarchy-hw-apple-silicon && source "$helpers/touchid-board.sh" && guarded_m1; }; then
-    guarded=1
-    if [[ -e $agreed ]]; then action=--write; else action=--remove; fi
+  source "$helpers/touchid-board.sh" || exit 1
+  if [[ -r $tree/compatible ]] && ! systemd-detect-virt --quiet --chroot; then
+    guarded_m1 || exit 0
   else
-    exit 0
+    # An offline target can see the builder's device tree. Identify the old
+    # package-owned block by its header and the option line it generated.
+    awk -v header="$managed_comment" '
+      previous == header && /^options apple_sep xart_writes=1 provision_keybag=1 (xart_guard=1 )?xart_guard_pins=1([[:space:]]|$)/ { found = 1 }
+      { previous = $0 }
+      END { exit !found }
+    ' "$options" || exit 0
   fi
+  guarded=1
+  if [[ -e $agreed ]]; then action=--write; else action=--remove; fi
 else
   omarchy-hw-apple-silicon || exit 1
   source "$helpers/touchid-board.sh" || exit 1
   if guarded_m1; then
     guarded=1
-  elif [[ $action != "--remove" ]] && ! other_touchid_board; then
-    exit 1
+  elif ! other_touchid_board; then
+    case $action in
+      --ensure) exit 2 ;; # No package-managed driver options on this board.
+      --remove) grep -Fxq "$managed_comment" "$options" 2>/dev/null || exit 0 ;;
+      *) exit 1 ;;
+    esac
   fi
 fi
 
