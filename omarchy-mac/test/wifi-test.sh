@@ -95,7 +95,12 @@ if [[ $* == *"--show-cursor"* ]]; then
   exit 0
 fi
 
-reject="wlan0: Association failed: status ${STATUS_CODE:-16}"
+case "${REJECT_FORMAT:-assoc-failed}" in
+  iwd) reject="iwd[1234]: event: connect-failed, status: ${STATUS_CODE:-16}" ;;
+  iwd-reason) reject="iwd[1234]: event: connect-failed, reason: ${STATUS_CODE:-16}" ;;
+  wpa) reject="wlan0: CTRL-EVENT-ASSOC-REJECT bssid=00:00:00:00:00:00 status_code=${STATUS_CODE:-16}" ;;
+  *) reject="wlan0: Association failed: status ${STATUS_CODE:-16}" ;;
+esac
 kscan="ieee80211 phy0: brcmf_cfg80211_scan: scan error (${SCAN_ERR:--52})"
 uscan="wlan0: CTRL-EVENT-SCAN-FAILED ret=${SCAN_ERR:--52}"
 lines=()
@@ -177,7 +182,7 @@ run_fix() {
     SUPPLICANT_SCAN_LINES="${SUPPLICANT_SCAN_LINES:-0}" SCAN_ERR="${SCAN_ERR:--52}" \
     SINCE_EMPTY="${SINCE_EMPTY:-0}" \
     CURSOR_FAILS="${CURSOR_FAILS:-0}" STALE_REJECTS="${STALE_REJECTS:-0}" \
-    STATUS_CODE="${STATUS_CODE:-16}" \
+    STATUS_CODE="${STATUS_CODE:-16}" REJECT_FORMAT="${REJECT_FORMAT:-assoc-failed}" \
     UNLOAD_FAILS="${UNLOAD_FAILS:-0}" LOAD_FAILS="${LOAD_FAILS:-0}" \
     RELOAD_MARKER="${RELOAD_MARKER-$reload_marker}" \
     PATH="$stub_bin:$PATH" TEST_LOG="$calls" \
@@ -219,6 +224,50 @@ grep -Fxq $'modprobe\tbrcmfmac' "$calls" ||
 grep -q 'reconnected' <<<"$out" ||
   fail "the reload is followed by a reconnect" "$out"
 pass "two association rejects confirm the wedge and reload the driver"
+
+# iwd 3.12 logs "event: connect-failed, status: 16" when a join is rejected with
+# status 16; repeated post-resume occurrences confirm a wedge, while a single
+# occurrence, status 160/161, or reason 16 must not reload.
+out=$(REJECT_FORMAT=iwd REJECT_LINES=2 run_fix) || fail "repeated iwd status 16 confirms a wedge" "$out"
+grep -q 'wedged firmware confirmed after 0s' <<<"$out" ||
+  fail "two iwd status 16 rejects confirm the wedge immediately" "$out"
+grep -Fq $'modprobe\t-r\tbrcmfmac_wcc\tbrcmfmac' "$calls" ||
+  fail "confirmed iwd wedge unloads the driver stack" "$(cat "$calls")"
+grep -Fxq $'modprobe\tbrcmfmac' "$calls" ||
+  fail "confirmed iwd wedge reloads the driver" "$(cat "$calls")"
+grep -q 'reconnected' <<<"$out" ||
+  fail "confirmed iwd wedge reconnects after reload" "$out"
+pass "two iwd connect-failed status 16 lines confirm the wedge and reload the driver"
+
+out=$(REJECT_FORMAT=iwd REJECT_LINES=1 run_fix) || fail "a single iwd status 16 stands down cleanly" "$out"
+! grep -q 'wedged firmware confirmed' <<<"$out" ||
+  fail "one iwd status 16 does not confirm a wedge" "$out"
+grep -q 'no wedge detected after 12s' <<<"$out" ||
+  fail "one iwd status 16 waits out the observation window and stands down" "$out"
+[[ ! -s $calls ]] ||
+  fail "one iwd status 16 leaves the driver untouched" "$(cat "$calls")"
+pass "a single iwd connect-failed status 16 stands down without reloading"
+
+for code in 160 161; do
+  out=$(REJECT_FORMAT=iwd REJECT_LINES=2 STATUS_CODE=$code run_fix) ||
+    fail "iwd status $code stands down cleanly" "$out"
+  ! grep -q 'wedged firmware confirmed' <<<"$out" ||
+    fail "iwd status: $code must not match status: 16" "$out"
+  [[ ! -s $calls ]] ||
+    fail "iwd status: $code leaves the driver untouched" "$(cat "$calls")"
+done
+out=$(REJECT_FORMAT=iwd-reason REJECT_LINES=2 STATUS_CODE=16 run_fix) ||
+  fail "iwd reason 16 stands down cleanly" "$out"
+[[ ! -s $calls ]] ||
+  fail "iwd connect-failed reason: 16 must not match status: 16" "$(cat "$calls")"
+pass "iwd status 160/161 and reason 16 do not confirm a wedge"
+
+out=$(REJECT_FORMAT=wpa REJECT_LINES=2 run_fix) || fail "wpa_supplicant ASSOC-REJECT still recovers" "$out"
+grep -q 'wedged firmware confirmed after 0s' <<<"$out" ||
+  fail "two wpa_supplicant ASSOC-REJECT lines still confirm a wedge" "$out"
+grep -Fxq $'modprobe\tbrcmfmac' "$calls" ||
+  fail "wpa_supplicant ASSOC-REJECT reloads the driver" "$(cat "$calls")"
+pass "wpa_supplicant ASSOC-REJECT status_code=16 still confirms the wedge"
 
 # Repeated -52 (EBADE) scan failures from either brcmfmac or wpa_supplicant
 # also confirm a wedge even before association is attempted.
