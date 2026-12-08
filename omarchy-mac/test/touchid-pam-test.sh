@@ -230,6 +230,69 @@ sync && [[ $(grep -Fxc -- "$module" "$work/pam.d/greetd") == 1 ]] ||
 printf 'auth include greetd\n-auth optional pam_gnome_keyring.so\naccount include greetd\n' >"$work/pam.d/omarchy-login"
 sync && [[ $(grep -Fxc -- "$module" "$work/pam.d/greetd") == 1 ]] ||
   fail 'omarchy-login with bare optional pam_gnome_keyring keeps the block in greetd' "$(cat "$work/out")"
+# omacom/omarchy#22516's fingerprint block before the include keeps the block in greetd:
+# a fingerprint conversation ends before greetd's stack, a password one jumps to the include.
+gate='auth      [success=ignore ignore=ignore default=3]  pam_exec.so quiet quiet_log /usr/bin/omarchy-login-fingerprint'
+reader='-auth     [success=1 default=ignore]                pam_fprintd.so max-tries=3 timeout=3'
+deny='auth      [cred_err=ignore default=die]             pam_deny.so'
+done_line='auth      [success=done ignore=ignore default=die]  pam_exec.so quiet quiet_log /usr/bin/true'
+fingerprint=$gate$'\n'$reader$'\n'$deny$'\n'$done_line
+cat >"$work/fingerprint-login" <<'EOF'
+#%PAM-1.0
+# Fingerprint, when the login screen asks for it (omarchy-login-fingerprint).
+auth      [success=ignore ignore=ignore default=3]  pam_exec.so quiet quiet_log /usr/bin/omarchy-login-fingerprint
+-auth     [success=1 default=ignore]                pam_fprintd.so max-tries=3 timeout=3
+auth      [cred_err=ignore default=die]             pam_deny.so
+auth      [success=done ignore=ignore default=die]  pam_exec.so quiet quiet_log /usr/bin/true
+auth      include                     greetd
+auth      [success=ignore ignore=ignore default=1]  pam_exec.so quiet quiet_log /bin/sh -c [PATH=/usr/bin; test -n "$PAM_USER" && home=$(getent passwd "$PAM_USER" | cut -d: -f6) && test -n "$home" && test -f "$home/.local/share/keyrings/login.keyring"]
+-auth     optional                    pam_gnome_keyring.so
+account   include                     greetd
+session   required                    pam_env.so conffile=/usr/share/omarchy/default/splash/login-session.env readenv=0
+session   include                     greetd
+-session  optional                    pam_gnome_keyring.so auto_start
+EOF
+[[ $(grep -E '^-?auth' "$work/fingerprint-login" | head -4) == "$fingerprint" ]] ||
+  fail 'the fixture carries the same four lines as the cases below'
+for safe_wrapper in \
+  "$(<"$work/fingerprint-login")" \
+  $'\tAUTH [default=3   success=ignore ignore=ignore]\tpam_exec.so  quiet quiet_log /usr/bin/omarchy-login-fingerprint  \n-Auth [ default=ignore success=1 ] pam_fprintd.so max-tries=3 timeout=3\nauth [default=die cred_err=ignore] pam_deny.so\naccount include greetd\nauth [ignore=ignore default=die success=done] pam_exec.so quiet quiet_log /usr/bin/true\nauth include greetd'; do
+  printf '%s\n' "$safe_wrapper" >"$work/pam.d/omarchy-login"
+  sync && [[ $(grep -Fxc -- "$module" "$work/pam.d/greetd") == 1 ]] ||
+    fail "omarchy-login with the login screen's fingerprint block keeps the block in greetd" "$safe_wrapper"$'\n'"$(cat "$work/out")"
+done
+for unsafe_fingerprint in \
+  "${fingerprint/default=3/default=2}" \
+  "${fingerprint/success=done/success=ok}" \
+  "${fingerprint/cred_err=ignore/cred_err=ok}" \
+  "${fingerprint/'[success=1 default=ignore]'/'[success=1 default=ignore default=ignore]'}" \
+  "${fingerprint/'[success=1 default=ignore]'/'[success=1 default=ignore new_authtok_reqd=ok]'}" \
+  "${fingerprint/'[success=ignore ignore=ignore default=3]'/'[SUCCESS=ignore ignore=ignore default=3]'}" \
+  "${fingerprint/\/usr\/bin\/omarchy-login-fingerprint//tmp/omarchy-login-fingerprint}" \
+  "${fingerprint/\/usr\/bin\/omarchy-login-fingerprint/\/usr\/bin\/true}" \
+  "${fingerprint/quiet_log \/usr\/bin\/omarchy-login-fingerprint/quiet_log expose_authtok /usr/bin/omarchy-login-fingerprint}" \
+  "${fingerprint/\/usr\/bin\/true/\/usr\/bin\/omarchy-login-fingerprint}" \
+  "${fingerprint/-auth /auth }" \
+  "${fingerprint/pam_fprintd.so/pam_u2f.so}" \
+  "${fingerprint/pam_deny.so/pam_permit.so}" \
+  "${fingerprint/timeout=3/timeout=3 debug}" \
+  "$gate"$'\n'"$reader"$'\n'"$done_line" \
+  "$fingerprint"$'\nauth required pam_u2f.so' \
+  $'auth required pam_u2f.so\n'"$fingerprint"; do
+  wrapper_text=$unsafe_fingerprint$'\nauth include greetd\naccount include greetd'
+  printf '%s\n' "$wrapper_text" >"$work/pam.d/omarchy-login"
+  sync && cmp -s "$work/greetd" "$work/pam.d/greetd" && grep -Fq 'omarchy-login has auth lines outside' "$work/out" ||
+    fail 'a changed fingerprint block before the include withdraws the block from greetd' "$wrapper_text"$'\n'"$(cat "$work/out")"
+done
+printf 'auth include greetd\n%s\naccount include greetd\n' "$fingerprint" >"$work/pam.d/omarchy-login"
+sync && cmp -s "$work/greetd" "$work/pam.d/greetd" && grep -Fq 'omarchy-login has auth lines outside' "$work/out" ||
+  fail 'the fingerprint block after the include withdraws the block from greetd' "$(cat "$work/out")"
+cp "$work/fingerprint-login" "$work/pam.d/greetd-greeter"
+cp "$work/omarchy-login" "$work/pam.d/omarchy-login"
+sync && [[ $(grep -Fxc -- "$module" "$work/pam.d/greetd") == 1 ]] ||
+  fail 'the fingerprint block is accepted in greetd-greeter too' "$(cat "$work/out")"
+cp "$work/greetd-greeter" "$work/pam.d/greetd-greeter"
+pass "greetd keeps the block beside the login screen's fingerprint block, exactly as omacom/omarchy#22516 writes it, and nothing else"
 for unsafe_wrapper in \
   $'auth include greetd\nauth required pam_u2f.so\naccount include greetd' \
   $'auth include greetd\nauth [success=ignore ignore=ignore default=1] pam_exec.so quiet /bin/true\nauth required pam_u2f.so\naccount include greetd' \
