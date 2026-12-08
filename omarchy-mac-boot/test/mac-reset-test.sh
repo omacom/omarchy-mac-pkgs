@@ -72,6 +72,7 @@ cat >"$stub_bin/btrfs" <<SH
 echo "btrfs \$*" >>"$calls"
 [[ "\$1 \$2 \$3 \$5" == "property set -ts ro" && -d \$4 ]] || exit 1
 [[ \$6 != false || ! -e $test_tmp/fail-unseal ]] || exit 1
+[[ \$6 != true || ! -e $test_tmp/fail-seal ]] || exit 1
 if [[ \$6 == true ]]; then chmod -R a-w "\$4"; else chmod -R u+w "\$4"; fi
 SH
 for tool in mount umount update-grub update-m1n1; do
@@ -303,7 +304,7 @@ fixture
 before=$(boot_tree)
 : >"$test_tmp/fail-unseal"
 if run reset-prepare "$next" "$root/dev/luks"; then fail "an @factory that cannot be unsealed fails prepare"; fi
-error_says "first-boot markers from the @factory snapshot"
+error_says "Could not update the @factory snapshot."
 ! grep -Eq '^(mount|chroot)' "$calls" || fail "the scrub comes before the rebuild" "$(cat "$calls")"
 run reset-rollback || fail "rollback" "$(cat "$test_tmp/err")"
 [[ $(boot_tree) == "$before" && -f $baseline/var/lib/omarchy/mac-first-boot/deferred-steps ]] ||
@@ -548,8 +549,9 @@ if probe_menu "  path: boot():/EFI/Linux/a.efi"; then fail "a UKI path without a
 pass "menus are checked against every active UKI path form"
 
 # Touch Bar kmscon seat drop-in: install stages the template and tmpfiles rule
-# without owning /etc/kmscon/seat0.seat.conf, and reset-prepare copies it into
-# pre-fix @factory clones when absent without overwriting an existing file.
+# without owning /etc/kmscon/seat0.seat.conf, systemd-tmpfiles materializes it
+# without clobbering edits, and reset-prepare persists it into pre-fix @factory
+# baselines as well as the active clone so consecutive resets stay fixed.
 stage=$test_tmp/kmscon-stage
 "$ROOT/install" "$stage"
 [[ -f $stage/usr/share/omarchy-mac/kmscon/seat0.seat.conf ]] || fail "install stages the kmscon seat template"
@@ -560,19 +562,170 @@ grep -Fq 'C /etc/kmscon/seat0.seat.conf - - - - /usr/share/omarchy-mac/kmscon/se
   "$stage/usr/lib/tmpfiles.d/omarchy-mac-kmscon.conf" || fail "tmpfiles copies seat0.seat.conf with C"
 [[ ! -e $stage/etc/kmscon/seat0.seat.conf ]] || fail "the package must not directly own /etc/kmscon/seat0.seat.conf"
 
+if command -v systemd-tmpfiles >/dev/null 2>&1; then
+  tmpfiles_root=$test_tmp/kmscon-tmpfiles-root
+  "$ROOT/install" "$tmpfiles_root"
+  systemd-tmpfiles --create --root="$tmpfiles_root" "$tmpfiles_root/usr/lib/tmpfiles.d/omarchy-mac-kmscon.conf" ||
+    fail "systemd-tmpfiles materializes seat0.seat.conf from the staged tree"
+  cmp -s "$tmpfiles_root/usr/share/omarchy-mac/kmscon/seat0.seat.conf" "$tmpfiles_root/etc/kmscon/seat0.seat.conf" ||
+    fail "systemd-tmpfiles creates missing /etc/kmscon and copies the staged template"
+  printf 'screen=normal\n' >"$tmpfiles_root/etc/kmscon/seat0.seat.conf"
+  systemd-tmpfiles --create --root="$tmpfiles_root" "$tmpfiles_root/usr/lib/tmpfiles.d/omarchy-mac-kmscon.conf" ||
+    fail "systemd-tmpfiles succeeds when seat0.seat.conf already exists"
+  [[ $(cat "$tmpfiles_root/etc/kmscon/seat0.seat.conf") == "screen=normal" ]] ||
+    fail "systemd-tmpfiles preserves an edited /etc/kmscon/seat0.seat.conf"
+elif [[ $(uname -s) == Linux ]]; then
+  fail "systemd-tmpfiles is required on Linux to test omarchy-mac-kmscon.conf"
+fi
+
+# Reset #1 on a pre-fix @factory copies the packaged template (never live /etc
+# edits) into both the active clone and @factory inside one unseal/re-seal,
+# survives rollback, and leaves Reset #2 fixed even when cloned by pre-fix code.
 limine_fixture
-mkdir -p "$root/etc/kmscon" "$root/usr/share/omarchy-mac/kmscon"
+mkdir -p "$root/etc/kmscon"
 printf 'font-size=16\n' >"$root/etc/kmscon/seat0.seat.conf"
-printf 'screen=[DSI-1]disabled\n' >"$root/usr/share/omarchy-mac/kmscon/seat0.seat.conf"
 run reset-prepare "$next" "$root/dev/luks" || fail "prepare copies packaged seat template" "$(cat "$test_tmp/err")"
-[[ $(cat "$next/etc/kmscon/seat0.seat.conf") == "screen=[DSI-1]disabled" ]] ||
+cmp -s "$root/usr/share/omarchy-mac/kmscon/seat0.seat.conf" "$next/etc/kmscon/seat0.seat.conf" ||
   fail "reset-prepare copies the packaged template rather than live admin edits into a pre-fix factory root"
+cmp -s "$root/usr/share/omarchy-mac/kmscon/seat0.seat.conf" "$baseline/etc/kmscon/seat0.seat.conf" ||
+  fail "reset-prepare persists the packaged template into a pre-fix @factory baseline"
+[[ $(grep '^btrfs' "$calls") == "btrfs property set -ts $baseline ro false"$'\n'"btrfs property set -ts $baseline ro true" ]] ||
+  fail "scrubbing and seeding @factory share one unseal/re-seal" "$(cat "$calls")"
+(( EUID == 0 )) || [[ ! -w $baseline/etc/kmscon/seat0.seat.conf ]] || fail "@factory is left sealed after seeding"
+run reset-rollback || fail "rollback after seeding @factory" "$(cat "$test_tmp/err")"
+cmp -s "$root/usr/share/omarchy-mac/kmscon/seat0.seat.conf" "$baseline/etc/kmscon/seat0.seat.conf" ||
+  fail "rollback keeps the seeded seat0.seat.conf in @factory"
+
+# Consecutive reset #2: a fresh clone of the updated @factory already carries
+# seat0.seat.conf even when a pre-fix boot package runs reset-prepare without
+# stage_reset_kmscon_seat_conf, and a fixed reset-prepare keeps @factory sealed.
+next2=$top/@omarchy-reset-next-2
+cp -a "$next" "$next2"
+rm -rf "$next2/etc/kmscon"
+cp -a "$baseline/etc/kmscon" "$next2/etc/kmscon"
+chmod -R u+w "$next2"
+sed -i "s|$next|$next2|g" "$next2/usr/bin/omarchy-mac-boot-update"
+cmp -s "$root/usr/share/omarchy-mac/kmscon/seat0.seat.conf" "$next2/etc/kmscon/seat0.seat.conf" ||
+  fail "a second reset cloning @factory keeps seat0.seat.conf even on a pre-fix boot package"
+: >"$calls"
+run reset-prepare "$next2" "$root/dev/luks" || fail "second prepare on fresh clone of seeded @factory" "$(cat "$test_tmp/err")"
+! grep -q '^btrfs' "$calls" || fail "an already-seeded clean @factory stays sealed" "$(cat "$calls")"
+cmp -s "$root/usr/share/omarchy-mac/kmscon/seat0.seat.conf" "$next2/etc/kmscon/seat0.seat.conf" ||
+  fail "second prepare preserves the seeded seat0.seat.conf in the new clone"
+run reset-rollback || fail "rollback after second prepare" "$(cat "$test_tmp/err")"
+
+# If re-sealing @factory fails during reset-prepare, reset-rollback re-seals it
+# (and refuses to clear the marker while @factory is detached/unmounted) so a
+# later reset never silently leaves @factory writable.
+limine_fixture
+: >"$test_tmp/fail-seal"
+if run reset-prepare "$next" "$root/dev/luks"; then fail "a failed @factory re-seal refuses prepare"; fi
+error_says "Could not update the @factory snapshot."
+[[ -f $reset_dir/baseline-unsealed ]] || fail "a failed re-seal records @factory for rollback"
+if run reset-rollback; then fail "rollback fails while @factory still cannot be sealed"; fi
+rm -f "$test_tmp/fail-seal"
+mv "$top" "$test_tmp/detached-top"
+if run reset-rollback; then fail "rollback fails when an unsealed @factory is no longer mounted"; fi
+[[ -f $reset_dir/baseline-unsealed ]] || fail "rollback keeps baseline-unsealed while @factory is absent"
+mv "$test_tmp/detached-top" "$top"
+run reset-rollback || fail "retried rollback re-seals @factory" "$(cat "$test_tmp/err")"
+(( EUID == 0 )) || [[ ! -w $baseline/etc/kmscon/seat0.seat.conf ]] || fail "retried rollback leaves @factory sealed"
+
+# A clean post-fix @factory (carries BOTH the tmpfiles rule and template, no
+# markers) stays sealed; carrying only the tmpfiles rule without its template
+# still gets seeded so systemd-tmpfiles cannot silently skip it.
+limine_fixture
+chmod -R u+w "$baseline"
+rm -rf -- "$baseline/var/lib/omarchy/mac-first-boot" "$baseline/var/lib/omarchy/provisioning" "$baseline/boot/efi/omarchy"
+install -Dm644 "$root/usr/lib/tmpfiles.d/omarchy-mac-kmscon.conf" \
+  "$baseline/usr/lib/tmpfiles.d/omarchy-mac-kmscon.conf"
+install -Dm644 "$root/usr/share/omarchy-mac/kmscon/seat0.seat.conf" \
+  "$baseline/usr/share/omarchy-mac/kmscon/seat0.seat.conf"
+chmod -R a-w "$baseline"
+: >"$calls"
+run reset-prepare "$next" "$root/dev/luks" || fail "prepare on post-fix @factory" "$(cat "$test_tmp/err")"
+! grep -q '^btrfs' "$calls" || fail "a clean post-fix @factory with rule and template stays sealed" "$(cat "$calls")"
+[[ ! -e $baseline/etc/kmscon/seat0.seat.conf ]] || fail "a post-fix @factory is not modified"
+run reset-rollback || fail "rollback after post-fix prepare" "$(cat "$test_tmp/err")"
 
 limine_fixture
-mkdir -p "$root/usr/share/omarchy-mac/kmscon" "$next/etc/kmscon"
-printf 'screen=[DSI-1]disabled\n' >"$root/usr/share/omarchy-mac/kmscon/seat0.seat.conf"
+chmod -R u+w "$baseline"
+rm -rf -- "$baseline/var/lib/omarchy/mac-first-boot" "$baseline/var/lib/omarchy/provisioning" "$baseline/boot/efi/omarchy"
+install -Dm644 "$root/usr/lib/tmpfiles.d/omarchy-mac-kmscon.conf" \
+  "$baseline/usr/lib/tmpfiles.d/omarchy-mac-kmscon.conf"
+chmod -R a-w "$baseline"
+: >"$calls"
+run reset-prepare "$next" "$root/dev/luks" || fail "prepare on incomplete post-fix @factory" "$(cat "$test_tmp/err")"
+cmp -s "$root/usr/share/omarchy-mac/kmscon/seat0.seat.conf" "$baseline/etc/kmscon/seat0.seat.conf" ||
+  fail "an @factory with tmpfiles rule but missing template still gets seeded"
+run reset-rollback || fail "rollback after incomplete post-fix prepare" "$(cat "$test_tmp/err")"
+
+# An existing /etc/kmscon directory with non-default mode keeps its permissions
+# when seeding a missing seat0.seat.conf, and a symlinked /etc/kmscon refuses.
+limine_fixture
+install -d -m 0750 "$next/etc/kmscon"
+run reset-prepare "$next" "$root/dev/luks" || fail "prepare preserves /etc/kmscon mode" "$(cat "$test_tmp/err")"
+[[ $(stat -c '%a' "$next/etc/kmscon") == 750 ]] || fail "seeding seat0.seat.conf preserves existing /etc/kmscon mode"
+run reset-rollback || fail "rollback after mode preservation check" "$(cat "$test_tmp/err")"
+
+limine_fixture
+outside_dir=$test_tmp/outside-kmscon
+mkdir -p "$outside_dir"
+ln -s "$outside_dir" "$next/etc/kmscon"
+if run reset-prepare "$next" "$root/dev/luks"; then fail "a symlinked /etc/kmscon parent refuses prepare"; fi
+error_says "kmscon seat configuration"
+[[ ! -e $outside_dir/seat0.seat.conf ]] || fail "a symlinked /etc/kmscon never writes outside the target root"
+run reset-rollback || fail "rollback after symlinked parent refusal" "$(cat "$test_tmp/err")"
+
+# A pre-fix @factory already scrubbed of markers still gets seeded once.
+limine_fixture
+chmod -R u+w "$baseline"
+rm -rf -- "$baseline/var/lib/omarchy/mac-first-boot" "$baseline/var/lib/omarchy/provisioning" "$baseline/boot/efi/omarchy"
+chmod -R a-w "$baseline"
+: >"$calls"
+run reset-prepare "$next" "$root/dev/luks" || fail "prepare on pre-scrubbed pre-fix @factory" "$(cat "$test_tmp/err")"
+cmp -s "$root/usr/share/omarchy-mac/kmscon/seat0.seat.conf" "$baseline/etc/kmscon/seat0.seat.conf" ||
+  fail "a marker-free pre-fix @factory still receives seat0.seat.conf"
+[[ $(grep '^btrfs' "$calls") == "btrfs property set -ts $baseline ro false"$'\n'"btrfs property set -ts $baseline ro true" ]] ||
+  fail "seeding a marker-free pre-fix @factory unseals and seals once" "$(cat "$calls")"
+run reset-rollback || fail "rollback after marker-free seed" "$(cat "$test_tmp/err")"
+
+# Existing files or symlinks in @factory or the clone are preserved untouched.
+limine_fixture
+chmod -R u+w "$baseline"
+rm -rf -- "$baseline/var/lib/omarchy/mac-first-boot" "$baseline/var/lib/omarchy/provisioning" "$baseline/boot/efi/omarchy"
+mkdir -p "$baseline/etc/kmscon" "$next/etc/kmscon"
+printf 'screen=normal\n' >"$baseline/etc/kmscon/seat0.seat.conf"
 printf 'screen=normal\n' >"$next/etc/kmscon/seat0.seat.conf"
+chmod -R a-w "$baseline"
+: >"$calls"
 run reset-prepare "$next" "$root/dev/luks" || fail "prepare preserves existing factory seat0.seat.conf" "$(cat "$test_tmp/err")"
-[[ $(cat "$next/etc/kmscon/seat0.seat.conf") == "screen=normal" ]] ||
-  fail "reset-prepare does not overwrite an existing factory /etc/kmscon/seat0.seat.conf"
-pass "Touch Bar kmscon seat configuration is staged unowned via tmpfiles and carried across factory reset"
+[[ $(cat "$next/etc/kmscon/seat0.seat.conf") == "screen=normal" && $(cat "$baseline/etc/kmscon/seat0.seat.conf") == "screen=normal" ]] ||
+  fail "reset-prepare does not overwrite an existing /etc/kmscon/seat0.seat.conf"
+! grep -q '^btrfs' "$calls" || fail "a clean @factory with an existing seat0.seat.conf stays sealed" "$(cat "$calls")"
+run reset-rollback || fail "rollback after preserving file" "$(cat "$test_tmp/err")"
+
+limine_fixture
+chmod -R u+w "$baseline"
+rm -rf -- "$baseline/var/lib/omarchy/mac-first-boot" "$baseline/var/lib/omarchy/provisioning" "$baseline/boot/efi/omarchy"
+mkdir -p "$baseline/etc/kmscon" "$next/etc/kmscon"
+ln -s /nonexistent/custom.conf "$baseline/etc/kmscon/seat0.seat.conf"
+ln -s /nonexistent/custom.conf "$next/etc/kmscon/seat0.seat.conf"
+chmod -R a-w "$baseline"
+: >"$calls"
+run reset-prepare "$next" "$root/dev/luks" || fail "prepare preserves existing seat0.seat.conf symlink" "$(cat "$test_tmp/err")"
+[[ -L $baseline/etc/kmscon/seat0.seat.conf && -L $next/etc/kmscon/seat0.seat.conf ]] ||
+  fail "reset-prepare does not replace an existing /etc/kmscon/seat0.seat.conf symlink"
+! grep -q '^btrfs' "$calls" || fail "a clean @factory with a seat0.seat.conf symlink stays sealed" "$(cat "$calls")"
+run reset-rollback || fail "rollback after preserving symlink" "$(cat "$test_tmp/err")"
+
+# Missing packaged template refuses the reset before unsealing @factory.
+limine_fixture
+mv "$root/usr/share/omarchy-mac/kmscon/seat0.seat.conf" "$test_tmp/seat0.seat.conf.saved"
+: >"$calls"
+if run reset-prepare "$next" "$root/dev/luks"; then fail "a missing kmscon seat template refuses reset-prepare"; fi
+error_says "kmscon seat configuration"
+! grep -q '^btrfs' "$calls" || fail "a missing kmscon seat template refuses before unsealing @factory" "$(cat "$calls")"
+mv "$test_tmp/seat0.seat.conf.saved" "$root/usr/share/omarchy-mac/kmscon/seat0.seat.conf"
+run reset-rollback || fail "rollback after missing template refusal" "$(cat "$test_tmp/err")"
+pass "Touch Bar kmscon seat configuration is staged unowned via tmpfiles and persisted across factory resets"
