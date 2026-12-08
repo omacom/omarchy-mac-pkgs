@@ -448,6 +448,37 @@ if run_drop_growfs >/dev/null 2>&1; then fail "symlink fstab must be refused"; f
 rm -rf "$growfs_tmp"
 echo 'ok - omarchy_mac_encrypt_drop_growfs removes x-systemd.growfs from / only and preserves everything else'
 
+# Capture the cryptsetup invocation without opening a device. Even a probe
+# that emits 4096 and then fails must retain cryptsetup's default.
+conversion_args() (
+  source "$SCRIPT"
+  ROOT_DEV=/dev/test
+  BOOT_KEY=/test-key
+  DEVICE_SIZE=67108864
+  lsblk() { [[ $* == "-dnro LOG-SEC /dev/test" ]] || return 1; printf '%s' "$probe_output"; return "$probe_status"; }
+  omarchy_mac_encrypt_ensure_key() { :; }
+  omarchy_mac_encrypt_progress() { :; }
+  omarchy_mac_encrypt_say() { :; }
+  omarchy_mac_encrypt_run() { shift; printf '%s\n' "$@"; exit 0; }
+  omarchy_mac_encrypt_reencrypt encrypt
+)
+for probe in 4096 512 empty failed; do
+  probe_output=$probe
+  probe_status=0
+  case $probe in
+    empty) probe_output="" ;;
+    failed) probe_output=4096; probe_status=1 ;;
+  esac
+  args=$(conversion_args) || fail "fresh conversion arguments for $probe"
+  [[ $args == *$'reencrypt\n--encrypt\n'* ]] || fail "fresh conversion for $probe"
+  if [[ $probe == 4096 ]]; then
+    [[ $args == *$'\n--sector-size\n4096\n'* ]] || fail "4K logical sectors select 4K encryption"
+  else
+    [[ $args != *--sector-size* ]] || fail "$probe retains the default encryption sector size"
+  fi
+done
+echo 'ok - fresh conversion selects 4K encryption only for confirmed 4K logical sectors'
+
 if [[ ${OMARCHY_DISPOSABLE_BOOT_TESTS:-0} != "1" && ${OMARCHY_MAC_ENCRYPT_TEST_INNER:-0} != "1" ]]; then
   echo 'ok - source checks passed; disposable initramfs/block tests not run (OMARCHY_DISPOSABLE_BOOT_TESTS=1 opts in)'
   exit 0
@@ -539,7 +570,7 @@ forget_pid() {
 
 attach_loop() {
   local img=$1
-  ATTACHED_LOOP=$(losetup --find --show --sector-size 512 "$img")
+  ATTACHED_LOOP=$(losetup --find --show --sector-size "${2:-512}" "$img")
   loops+=("$ATTACHED_LOOP")
 }
 
@@ -601,9 +632,9 @@ wait_part() {
 make_root_disk() {
   local img=$1 megas=${2:-384} byte_count=${3:-} map
   dd if=/dev/zero of="$img" bs=1M count="$megas" status=none
-  sgdisk -n 1:2048:0 -t 1:8300 "$img" >/dev/null
-  attach_loop "$img"
+  attach_loop "$img" "${4:-512}"
   ROOT_DISK=$ATTACHED_LOOP
+  sgdisk -n 1:2048:0 -t 1:8300 "$ROOT_DISK" >/dev/null
   kpartx -av "$ROOT_DISK" >/dev/null
   kpartx_disks+=("$ROOT_DISK")
   map=${ROOT_DISK##*/}p1
@@ -1108,6 +1139,7 @@ grep -Fq "btrfs extent ${fs_spare} bytes" "$case_dir/out" || fail "PRE-shrink ex
 grep -Fq -- "--device-size $((fs_spare - REDUCE_BYTES))" "$tmp/cryptsetup.log" ||
   fail "cryptsetup --device-size is the measured extent minus the 32 MiB header"
 [[ $(blkid -c /dev/null -o value -s TYPE "$ROOT_PART") == crypto_LUKS ]] || fail "spare-space path produced LUKS"
+cryptsetup status root | grep -Eq 'sector size:[[:space:]]+512' || fail "512-byte root keeps 512-byte encryption sectors"
 echo 'ok - shrink uses PRE-shrink extent and always reduces 32 MiB'
 cryptsetup close root 2>/dev/null || true
 drop_root_disk
@@ -1307,7 +1339,8 @@ drop_root_disk
 cryptsetup close root 2>/dev/null || true
 : >"$tmp/cryptsetup.log"
 rm -f "$tmp/cryptsetup.reencrypt.pid" "$boot_mnt/omarchy/luks-key" "$boot_mnt/omarchy/encrypt.state"
-make_root_disk "$tmp/resume.img" 512
+make_root_disk "$tmp/resume.img" 512 "" 4096
+[[ $(lsblk -dnro LOG-SEC "$ROOT_PART") == 4096 ]] || fail "resume fixture must be a native 4K device"
 mkdir -p "$tmp/mnt-resume"
 mount "$ROOT_PART" "$tmp/mnt-resume"
 populate_root "$tmp/mnt-resume"
@@ -1355,6 +1388,7 @@ grep -Fq -- '--resume-only' "$tmp/cryptsetup.log" ||
 [[ $(blkid -c /dev/null -o value -s TYPE "$ROOT_PART") == crypto_LUKS ]] || fail "resumed device is LUKS"
 [[ -e /dev/mapper/root ]] || cryptsetup open --batch-mode --key-file "$boot_mnt/omarchy/luks-key" --keyfile-size 64 "$ROOT_PART" root ||
   fail "could not open the resumed LUKS volume"
+cryptsetup status root | grep -Eq 'sector size:[[:space:]]+4096' || fail "native 4K root uses 4K encryption sectors after resume"
 mkdir -p "$tmp/mnt-resume2"
 mount -o subvol=@ /dev/mapper/root "$tmp/mnt-resume2"
 [[ $(hash_tree "$tmp/mnt-resume2") == "$resume_before" ]] || fail "sha256 after resume matches the pre-encrypt files"
