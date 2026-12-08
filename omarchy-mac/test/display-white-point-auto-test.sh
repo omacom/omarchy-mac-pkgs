@@ -84,7 +84,7 @@ printf '#!/bin/bash\necho "start $*" >>"$CALLS"\n' >"$t/bin/uwsm-app"
 printf '#!/bin/bash\necho "shell $*" >>"$CALLS"\n' >"$t/bin/omarchy-shell"
 # The fade's short pauses are skipped and the loop's 3 s poll is shortened.
 # shellcheck disable=SC2016 # the stand-in expands its own $1 when it runs
-printf '#!/bin/bash\n[[ $1 == 0.* ]] && exit 0\n[[ $1 == 3 ]] && set -- 0.01\nexec "$REAL_SLEEP" "$@"\n' >"$t/bin/sleep"
+printf '#!/bin/bash\n[[ $1 == 0.* ]] && exit 0\n[[ $1 == 3 ]] && set -- "${POLL_STUB:-0.01}"\nexec "$REAL_SLEEP" "$@"\n' >"$t/bin/sleep"
 chmod +x "$t/bin/"*
 export PATH="$t/bin:$PATH" HOME="$t/home" XDG_RUNTIME_DIR="$t/run" SCREEN="$t/screen" CALLS="$t/calls" PAUSED="$t/paused" RELEASE="$t/release"
 unset XDG_STATE_HOME
@@ -305,3 +305,40 @@ for _ in $(seq 50); do grep -q "^shell" "$CALLS" && break; "$REAL_SLEEP" 0.1; do
 : >"$CALLS"; kill -TERM "$loop"; wait "$loop" || true; loop=""
 [[ $(screen) == 6500 && $(tail -n 1 "$CALLS") == "shell -q nightlight refresh" ]] || fail "the bar is refreshed after native white is restored" "$(tr '\n' ' ' <"$CALLS")"
 pass "the bar's night light indicator is refreshed after a fade and after native white is restored"
+
+# Stopping while night light holds the screen leaves it alone and drops the record, so a later night light
+# at the old value is not claimed. The long poll keeps the loop from noticing before it is stopped.
+reset 6000; room 300 2700; rm -f "$state"
+POLL_STUB=5 "$auto" & loop=$!
+for _ in $(seq 50); do [[ $(screen) == 4800 && -e $state ]] && break; "$REAL_SLEEP" 0.1; done
+[[ $(screen) == 4800 && $(<"$state") == 4800 ]] || fail "the loop warms the screen and records it" "$(screen) $(cat "$state" 2>/dev/null)"
+echo 4000 >"$SCREEN"; : >"$CALLS"
+kill -TERM "$loop"; wait "$loop" || true; loop=""
+[[ $(screen) == 4000 && ! -s $CALLS ]] || fail "stopping leaves night light alone" "$(screen) $(tr '\n' ' ' <"$CALLS")"
+[[ ! -e $state ]] || fail "stopping over night light clears the record" "$(<"$state")"
+reset 4800; room 300 2700; "$auto" --once
+[[ ! -s $CALLS ]] || fail "a night light at the old value is not claimed after the stop" "$(tr '\n' ' ' <"$CALLS")"
+pass "a stop while night light holds the screen clears the record"
+
+# A white point of 6000 to 6499 K that the loop did not write is faded from where it is, not from 6500 K.
+for start in 6000 6200; do
+  rm -f "$state"; reset "$start"; room 300 2700; "$auto" --once
+  first=$(grep -m1 '^temperature' "$CALLS")
+  [[ $first == "temperature $(( start - 20 ))" && $(screen) == 4800 && $(<"$state") == 4800 ]] ||
+    fail "a fade from $start K starts at $start K" "$first $(screen)"
+done
+rm -f "$state"; reset 6000; room 1000 7000; "$auto" --once
+[[ ! -s $CALLS && $(screen) == 6000 ]] || fail "daylight leaves a near-native white point it did not write" "$(tr '\n' ' ' <"$CALLS")"
+pass "an unowned 6000 to 6499 K is faded from its own value, and daylight still leaves it"
+
+# The same value seen mid-fade is no different from one seen at a check: the loop takes over again.
+rm -f "$state"; reset 6500; room 300 2700
+pause_fade 6100
+"$auto" & loop=$!
+wait_paused
+echo 6200 >"$SCREEN"
+release_fade
+for _ in $(seq 100); do [[ $(screen) == 4800 ]] && break; "$REAL_SLEEP" 0.1; done
+[[ $(screen) == 4800 ]] || fail "a foreign 6200 K seen mid-fade is faded from at the next check" "$(screen)"
+kill -TERM "$loop"; wait "$loop" || true; loop=""
+pass "a foreign 6000 to 6499 K seen mid-fade is not held as native white"

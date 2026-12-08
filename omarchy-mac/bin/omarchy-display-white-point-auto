@@ -290,8 +290,9 @@ tick() {
       aside_value=$current
       return 0
     fi
-    # Anything at or above the identity point is native white as far as the screen goes.
+    # A warm target fades on from a near-native value that is not ours; otherwise it counts as native white.
     effective=$NATIVE_KELVIN
+    (( current < NATIVE_KELVIN && target < NATIVE_KELVIN )) && effective=$current
     let_go
   else
     effective=$current
@@ -307,7 +308,7 @@ tick() {
       # Another writer took the screen part-way through: whatever it wrote is not ours.
       let_go
       stepped_aside=1
-      if (( current >= IDENTITY_KELVIN )); then
+      if (( current >= NATIVE_KELVIN )); then
         aside_target=$target
         aside_value=$current
       fi
@@ -322,7 +323,11 @@ tick() {
 restore_native() {
   [[ -n $last_set || -n $pending ]] || return 0
   read_current || return 0
-  [[ $current == "$last_set" || $current == "$pending" ]] || return 0
+  if [[ $current != "$last_set" && $current != "$pending" ]]; then
+    # Another writer took the screen since the last check: leave it, and drop the record of ours.
+    let_go
+    return 0
+  fi
   set_temperature "$NATIVE_KELVIN" || return 0
   last_set=""
   pending=""
