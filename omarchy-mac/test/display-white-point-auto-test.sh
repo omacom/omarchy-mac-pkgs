@@ -84,7 +84,7 @@ printf '#!/bin/bash\necho "start $*" >>"$CALLS"\n' >"$t/bin/uwsm-app"
 printf '#!/bin/bash\necho "shell $*" >>"$CALLS"\n' >"$t/bin/omarchy-shell"
 # The fade's short pauses are skipped and the loop's 3 s poll is shortened.
 # shellcheck disable=SC2016 # the stand-in expands its own $1 when it runs
-printf '#!/bin/bash\n[[ $1 == 0.* ]] && exit 0\n[[ $1 == 3 ]] && set -- 0.05\nexec "$REAL_SLEEP" "$@"\n' >"$t/bin/sleep"
+printf '#!/bin/bash\n[[ $1 == 0.* ]] && exit 0\n[[ $1 == 3 ]] && set -- 0.01\nexec "$REAL_SLEEP" "$@"\n' >"$t/bin/sleep"
 chmod +x "$t/bin/"*
 export PATH="$t/bin:$PATH" HOME="$t/home" XDG_RUNTIME_DIR="$t/run" SCREEN="$t/screen" CALLS="$t/calls" PAUSED="$t/paused" RELEASE="$t/release"
 unset XDG_STATE_HOME
@@ -191,6 +191,7 @@ reset 6000; room 300 2700; rm -f "$state"
 "$auto" & loop=$!
 for _ in $(seq 50); do [[ $(screen) == 4800 ]] && break; "$REAL_SLEEP" 0.1; done
 [[ $(screen) == 4800 ]] || fail "the loop warms the screen" "$(screen)"
+for _ in $(seq 50); do grep -q "^shell" "$CALLS" && break; "$REAL_SLEEP" 0.1; done
 : >"$CALLS"; echo 6500 >"$SCREEN"
 "$REAL_SLEEP" 2
 [[ $(screen) == 6500 && ! -s $CALLS ]] || fail "a toggle to native white is held" "$(screen) $(tr '\n' ' ' <"$CALLS")"
@@ -300,6 +301,7 @@ printf '#!/bin/bash\necho "shell $*" >>"$CALLS"\n' >"$t/bin/omarchy-shell"
 reset 6000; rm -f "$state"
 "$auto" & loop=$!
 for _ in $(seq 50); do [[ $(screen) == 4800 ]] && break; "$REAL_SLEEP" 0.1; done
+for _ in $(seq 50); do grep -q "^shell" "$CALLS" && break; "$REAL_SLEEP" 0.1; done
 : >"$CALLS"; kill -TERM "$loop"; wait "$loop" || true; loop=""
 [[ $(screen) == 6500 && $(tail -n 1 "$CALLS") == "shell -q nightlight refresh" ]] || fail "the bar is refreshed after native white is restored" "$(tr '\n' ' ' <"$CALLS")"
 pass "the bar's night light indicator is refreshed after a fade and after native white is restored"
