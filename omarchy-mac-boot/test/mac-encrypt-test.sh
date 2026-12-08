@@ -853,6 +853,11 @@ echo 'ok - phase=declined outlives install.conf and a factory reset'
 drop_root_disk
 rm -f "$boot_mnt/omarchy/encrypt.state"
 
+# Remove the fixture itself so udev cannot publish its UUID during the missing-Boot cases.
+umount "$boot_mnt"
+detach_loop "$BOOT_LOOP"
+if command -v udevadm >/dev/null; then udevadm settle; fi
+
 # no Boot partition: an installed Mac with its own layout is left alone, a
 # fresh image with a missing Boot is an error (no journal to encrypt with)
 case_dir=$tmp/run
@@ -890,9 +895,8 @@ drop_root_disk
 # A legacy Mac the quattro guided installer encrypted, migrated to sd-encrypt:
 # it has neither the image's ESP nor its Boot partition, and its passphrase
 # unlocks the root. The unit leaves it alone and never touches the header.
-umount "$esp_mnt" "$boot_mnt"
+umount "$esp_mnt"
 detach_loop "$ESP_LOOP"
-detach_loop "$BOOT_LOOP"
 make_root_disk "$tmp/legacy-luks.img" 128
 printf 'legacy-passphrase' >"$tmp/legacy.pass"
 cryptsetup luksFormat --type luks2 --batch-mode --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --key-file "$tmp/legacy.pass" "$ROOT_PART"
@@ -910,9 +914,6 @@ drop_root_disk
 attach_loop "$tmp/esp.img"
 ESP_LOOP=$ATTACHED_LOOP
 mount "$ESP_LOOP" "$esp_mnt"
-attach_loop "$tmp/boot.img"
-BOOT_LOOP=$ATTACHED_LOOP
-mount "$BOOT_LOOP" "$boot_mnt"
 make_root_disk "$tmp/noboot.img" 256
 mkdir -p "$tmp/mnt-noboot"
 mount "$ROOT_PART" "$tmp/mnt-noboot"
@@ -935,6 +936,10 @@ fi
 grep -Fq 'Boot partition is not mounted' "$tmp/chroot-out" ||
   fail "chroot names the missing Boot mount"
 echo 'ok - chroot fails when Boot is not mounted'
+
+attach_loop "$tmp/boot.img"
+BOOT_LOOP=$ATTACHED_LOOP
+mount "$BOOT_LOOP" "$boot_mnt"
 
 # no state + crypto_LUKS is inconsistent (decisions by state, not crypto_LUKS alone)
 printf 'format=1\nencrypt=1\n' >"$esp_mnt/omarchy/install.conf"
