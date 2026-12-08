@@ -114,6 +114,11 @@ OMARCHY_IIO_DEVICES_DIR="$t/lid" "$auto" --available && fail "--available with o
 printf '#!/bin/bash\nexit 1\n' >"$t/bin/omarchy-hw-apple-silicon"
 OMARCHY_IIO_DEVICES_DIR="$t/iio" "$auto" --available && fail "--available off Apple Silicon"
 printf '#!/bin/bash\nexit 0\n' >"$t/bin/omarchy-hw-apple-silicon"
+printf '#!/bin/bash\nexit 1\n' >"$t/bin/omarchy-hw-apple-silicon"
+if map_out=$("$auto" --map-cct 2700 2>"$t/map-err"); then fail "--map-cct off Apple Silicon should fail"; fi
+[[ -z $map_out ]] || fail "--map-cct off Apple Silicon prints nothing" "$map_out"
+grep -q 'Apple Silicon' "$t/map-err" || fail "--map-cct off Apple Silicon says why" "$(<"$t/map-err")"
+"$auto" --once || fail "the loop off Apple Silicon has nothing to do and exits 0"
 printf '#!/bin/bash\nexit 0\n' >"$t/bin/omarchy-hw-apple-silicon"
 pass "--available needs an ambient light sensor with a colour temperature channel"
 export OMARCHY_IIO_DEVICES_DIR="$t/iio"
@@ -177,6 +182,30 @@ echo 4800 >"$state"; reset 4000; room 1000 7000; "$auto" --once
 reset 4800; room 300 2700; "$auto" --once
 [[ ! -s $CALLS ]] || fail "a later night light at the old value is not claimed" "$(tr '\n' ' ' <"$CALLS")"
 pass "the state file is cleared when night light takes over without a fade"
+
+# The loop holds 4800 K and night light is toggled: native white (6500 K) is left alone until night light
+# is toggled again or the room shifts.
+reset 6000; room 300 2700; rm -f "$state"
+"$auto" & loop=$!
+for _ in $(seq 50); do [[ $(screen) == 4800 ]] && break; /usr/bin/sleep 0.1; done
+[[ $(screen) == 4800 ]] || fail "the loop warms the screen" "$(screen)"
+: >"$CALLS"; echo 6500 >"$SCREEN"
+/usr/bin/sleep 2
+[[ $(screen) == 6500 && ! -s $CALLS ]] || fail "a toggle to native white is held" "$(screen) $(tr '\n' ' ' <"$CALLS")"
+echo 4000 >"$SCREEN"; /usr/bin/sleep 1
+[[ $(screen) == 4000 && ! -s $CALLS ]] || fail "night light on is left alone" "$(screen) $(tr '\n' ' ' <"$CALLS")"
+echo 6500 >"$SCREEN"
+for _ in $(seq 60); do [[ $(screen) == 4800 ]] && break; /usr/bin/sleep 0.1; done
+[[ $(screen) == 4800 ]] || fail "night light turned off lets the room's white point back" "$(screen)"
+echo 6500 >"$SCREEN"; /usr/bin/sleep 1
+[[ $(screen) == 6500 ]] || fail "native white is held again after the next toggle" "$(screen)"
+room 300 4000
+for _ in $(seq 100); do (( $(screen) < 6500 )) && break; /usr/bin/sleep 0.1; done
+/usr/bin/sleep 3
+(( $(screen) >= 5500 && $(screen) <= 5650 )) || fail "the room shifting ends the step aside" "$(screen)"
+kill -TERM "$loop"; wait "$loop" || true; loop=""
+[[ $(screen) == 6500 ]] || fail "stopping restores native white" "$(screen)"
+pass "an unowned native white is held until night light is toggled again or the room shifts"
 
 rm -f "$SCREEN"; : >"$CALLS"; room 300 2700; "$auto" --once
 for _ in $(seq 30); do grep -q '^start' "$CALLS" && break; /usr/bin/sleep 0.1; done
@@ -254,3 +283,21 @@ for foreign in 4000 6500; do
   [[ $(screen) == "$foreign" && ! -e $state ]] || fail "the fade steps aside for $foreign K and claims nothing" "$(screen) $(cat "$state" 2>/dev/null)"
 done
 pass "a white point written during a fade is left alone and never recorded as the loop's"
+
+# The bar's night light indicator is refreshed once a fade or a restore has settled, and a failing shell is no matter.
+rm -f "$state"; reset 6000; room 300 2700; "$auto" --once
+grep -q '^temperature 4800' "$CALLS" || fail "the fade ran" "$(tr '\n' ' ' <"$CALLS")"
+[[ $(tail -n 1 "$CALLS") == "shell -q nightlight refresh" ]] || fail "the bar is refreshed after a fade" "$(tail -n 2 "$CALLS" | tr '\n' ' ')"
+reset 4800; room 300 2700; "$auto" --once
+[[ ! -s $CALLS ]] || fail "the bar is not refreshed when nothing was written" "$(tr '\n' ' ' <"$CALLS")"
+printf '#!/bin/bash\nexit 1\n' >"$t/bin/omarchy-shell"
+reset 6000; rm -f "$state"; "$auto" --once || fail "a failing omarchy-shell does not fail the loop"
+[[ $(screen) == 4800 ]] || fail "the fade completes without the shell" "$(screen)"
+# shellcheck disable=SC2016 # the stand-in expands $CALLS when it runs
+printf '#!/bin/bash\necho "shell $*" >>"$CALLS"\n' >"$t/bin/omarchy-shell"
+reset 6000; rm -f "$state"
+"$auto" & loop=$!
+for _ in $(seq 50); do [[ $(screen) == 4800 ]] && break; /usr/bin/sleep 0.1; done
+: >"$CALLS"; kill -TERM "$loop"; wait "$loop" || true; loop=""
+[[ $(screen) == 6500 && $(tail -n 1 "$CALLS") == "shell -q nightlight refresh" ]] || fail "the bar is refreshed after native white is restored" "$(tr '\n' ' ' <"$CALLS")"
+pass "the bar's night light indicator is refreshed after a fade and after native white is restored"
