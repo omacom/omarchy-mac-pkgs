@@ -148,11 +148,14 @@ fi
 pass 'omarchy-vendorfw.service carries ConditionPathExists=/etc/initrd-release'
 
 # Build a real firmware.cpio archive for fallback ESP extraction cases.
+# Support both GNU cpio and libarchive's bsdcpio (shipped in CI's Arch container).
+cpio_bin=$(command -v cpio || command -v bsdcpio || true)
+[[ -n $cpio_bin ]] || fail 'cpio or bsdcpio is available to build firmware.cpio fixture'
 esp_partuuid=5e1f0c2a-0d6b-4c3e-9a7f-1b2c3d4e5f60
 cpio_src=$work/cpio-src
 mkdir -p "$cpio_src/vendorfw/brcm"
 printf 'wifi-blob\n' >"$cpio_src/vendorfw/brcm/brcmfmac.bin"
-(cd "$cpio_src" && find . -print | cpio -o -H newc --quiet) >"$work/firmware.cpio"
+(cd "$cpio_src" && find . -print | "$cpio_bin" -o -H newc --quiet) >"$work/firmware.cpio"
 
 # Case 3: ESP already mounted (multiple targets, first with spaces) -> reuse existing mount and never mount or unmount it.
 work3=$work/case3
@@ -178,6 +181,7 @@ printf 'umount %s\n' "\$*" >>"$calls3"
 exit 0
 SH
 chmod +x "$work3/bin"/{findmnt,mount,umount}
+ln -s "$cpio_bin" "$work3/bin/cpio"
 
 PATH="$work3/bin:$PATH" \
   OMARCHY_VENDORFW_STAGED="$work3/no-staged" \
@@ -234,6 +238,7 @@ rm -rf "\${1:?}"/*
 exit 0
 SH
 chmod +x "$work4/bin"/{findmnt,mount,umount}
+ln -s "$cpio_bin" "$work4/bin/cpio"
 
 PATH="$work4/bin:$PATH" \
   OMARCHY_VENDORFW_STAGED="$work4/no-staged" \
