@@ -129,6 +129,7 @@ fi
 [[ -e $ON_TOGGLE ]] || exit 0
 
 last_set=""
+pending=""
 settled=""
 average=""
 stepped_aside=0
@@ -171,9 +172,16 @@ set_temperature() {
   fi
 }
 
+# Writes the steps from one white point to the next, each recorded as it is written. Before every
+# step after the first it reads the temperature back; another writer's value stops the fade (status 2).
 fade_to() {
-  local from=$1 to=$2 step=$1
+  local step=$1 to=$2 expected=$current first=1
   while (( step != to )); do
+    if (( ! first )); then
+      read_current || return 1
+      [[ $current == "$expected" ]] || return 2
+    fi
+    first=0
     if (( to > step )); then
       step=$(( step + FADE_STEP_KELVIN ))
       (( step > to )) && step=$to
@@ -181,7 +189,17 @@ fade_to() {
       step=$(( step - FADE_STEP_KELVIN ))
       (( step < to )) && step=$to
     fi
-    set_temperature "$step" || return 1
+    pending=$step
+    if set_temperature "$step"; then
+      last_set=$step
+      (( step == NATIVE_KELVIN )) && last_set=""
+      pending=""
+    else
+      pending=""
+      return 1
+    fi
+    save_state
+    expected=$step
     (( step == to )) || sleep 0.05
   done
 }
@@ -203,16 +221,24 @@ read_room() {
   fi
 }
 
+# Ownership is lost: the screen shows a white point this loop did not write.
+let_go() {
+  last_set=""
+  save_state
+}
+
 # hyprsunset is asked when the room asks for another white point, and otherwise once every RECHECK_POLLS,
 # so a night light turned off, or a hyprsunset restart, is noticed.
 tick() {
-  local effective
+  local effective status
   read_room
   [[ -n $average ]] || return 0
   millimired_to_target "$average"
 
-  if [[ $target == "$settled" ]] || (( stepped_aside )); then
-    (( polls % RECHECK_POLLS == 0 )) || return 0
+  if (( polls % RECHECK_POLLS != 0 )); then
+    if [[ $target == "$settled" ]] || (( stepped_aside )); then
+      return 0
+    fi
   fi
 
   if ! read_current; then
@@ -224,12 +250,13 @@ tick() {
   if [[ $current != "$last_set" ]]; then
     # A warm temperature this loop did not write is night light (or a schedule): leave it.
     if (( current < IDENTITY_KELVIN )); then
+      let_go
       stepped_aside=1
       return 0
     fi
     # Anything at or above the identity point is native white as far as the screen goes.
     effective=$NATIVE_KELVIN
-    last_set=""
+    let_go
   else
     effective=$current
   fi
@@ -238,34 +265,37 @@ tick() {
   local difference=$(( target - effective ))
   (( difference < 0 )) && difference=$(( -difference ))
   if (( difference >= DEADBAND_KELVIN )) || (( target == NATIVE_KELVIN && effective != NATIVE_KELVIN )); then
-    if fade_to "$effective" "$target"; then
-      last_set=$target
-      (( target == NATIVE_KELVIN )) && last_set=""
+    status=0
+    fade_to "$effective" "$target" || status=$?
+    if (( status == 2 )); then
+      # Another writer took the screen part-way through: whatever it wrote is not ours.
+      let_go
+      stepped_aside=1
     fi
-    save_state
+    (( status != 2 )) || return 0
   fi
   settled=$target
 }
 
 # On the way out, put native white back if the screen still shows this loop's white point.
 restore_native() {
-  [[ -n $last_set ]] || return 0
+  [[ -n $last_set || -n $pending ]] || return 0
   read_current || return 0
-  [[ $current == "$last_set" ]] || return 0
+  [[ $current == "$last_set" || $current == "$pending" ]] || return 0
   set_temperature "$NATIVE_KELVIN" || return 0
   last_set=""
+  pending=""
   save_state
 }
 
 mkdir -p "${STATE_FILE%/*}" 2>/dev/null || true
 load_state
+trap 'restore_native; exit 0' TERM INT
 tick
 
 if (( once )); then
   exit 0
 fi
-
-trap 'restore_native; exit 0' TERM INT
 
 while true; do
   sleep "$POLL_SECONDS" &
