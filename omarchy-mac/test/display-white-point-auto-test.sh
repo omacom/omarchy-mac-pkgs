@@ -10,6 +10,8 @@ cleanup() {
   rm -rf "$t"
 }
 trap cleanup EXIT
+REAL_SLEEP=$(command -v sleep)
+export REAL_SLEEP
 "$ROOT/install" "$t/stage"
 auto="$t/stage/usr/bin/omarchy-display-white-point-auto"
 units="$t/stage/usr/lib/systemd/user"
@@ -65,7 +67,7 @@ case $2 in
       echo "$3" >"$SCREEN"; echo "temperature $3" >>"$CALLS"
       if [[ ${PAUSE_AT:-} == "$3" ]]; then
         : >"$PAUSED"
-        while [[ ! -e $RELEASE ]]; do /usr/bin/sleep 0.05; done
+        while [[ ! -e $RELEASE ]]; do "$REAL_SLEEP" 0.05; done
       fi
       echo ok
     else
@@ -82,7 +84,7 @@ printf '#!/bin/bash\necho "start $*" >>"$CALLS"\n' >"$t/bin/uwsm-app"
 printf '#!/bin/bash\necho "shell $*" >>"$CALLS"\n' >"$t/bin/omarchy-shell"
 # The fade's short pauses are skipped and the loop's 3 s poll is shortened.
 # shellcheck disable=SC2016 # the stand-in expands its own $1 when it runs
-printf '#!/bin/bash\n[[ $1 == 0.* ]] && exit 0\n[[ $1 == 3 ]] && set -- 0.05\nexec /usr/bin/sleep "$@"\n' >"$t/bin/sleep"
+printf '#!/bin/bash\n[[ $1 == 0.* ]] && exit 0\n[[ $1 == 3 ]] && set -- 0.05\nexec "$REAL_SLEEP" "$@"\n' >"$t/bin/sleep"
 chmod +x "$t/bin/"*
 export PATH="$t/bin:$PATH" HOME="$t/home" XDG_RUNTIME_DIR="$t/run" SCREEN="$t/screen" CALLS="$t/calls" PAUSED="$t/paused" RELEASE="$t/release"
 unset XDG_STATE_HOME
@@ -187,38 +189,38 @@ pass "the state file is cleared when night light takes over without a fade"
 # is toggled again or the room shifts.
 reset 6000; room 300 2700; rm -f "$state"
 "$auto" & loop=$!
-for _ in $(seq 50); do [[ $(screen) == 4800 ]] && break; /usr/bin/sleep 0.1; done
+for _ in $(seq 50); do [[ $(screen) == 4800 ]] && break; "$REAL_SLEEP" 0.1; done
 [[ $(screen) == 4800 ]] || fail "the loop warms the screen" "$(screen)"
 : >"$CALLS"; echo 6500 >"$SCREEN"
-/usr/bin/sleep 2
+"$REAL_SLEEP" 2
 [[ $(screen) == 6500 && ! -s $CALLS ]] || fail "a toggle to native white is held" "$(screen) $(tr '\n' ' ' <"$CALLS")"
-echo 4000 >"$SCREEN"; /usr/bin/sleep 1
+echo 4000 >"$SCREEN"; "$REAL_SLEEP" 1
 [[ $(screen) == 4000 && ! -s $CALLS ]] || fail "night light on is left alone" "$(screen) $(tr '\n' ' ' <"$CALLS")"
 echo 6500 >"$SCREEN"
-for _ in $(seq 60); do [[ $(screen) == 4800 ]] && break; /usr/bin/sleep 0.1; done
+for _ in $(seq 60); do [[ $(screen) == 4800 ]] && break; "$REAL_SLEEP" 0.1; done
 [[ $(screen) == 4800 ]] || fail "night light turned off lets the room's white point back" "$(screen)"
-echo 6500 >"$SCREEN"; /usr/bin/sleep 1
+echo 6500 >"$SCREEN"; "$REAL_SLEEP" 1
 [[ $(screen) == 6500 ]] || fail "native white is held again after the next toggle" "$(screen)"
 room 300 4000
-for _ in $(seq 100); do (( $(screen) < 6500 )) && break; /usr/bin/sleep 0.1; done
-/usr/bin/sleep 3
+for _ in $(seq 100); do (( $(screen) < 6500 )) && break; "$REAL_SLEEP" 0.1; done
+"$REAL_SLEEP" 3
 (( $(screen) >= 5500 && $(screen) <= 5650 )) || fail "the room shifting ends the step aside" "$(screen)"
 kill -TERM "$loop"; wait "$loop" || true; loop=""
 [[ $(screen) == 6500 ]] || fail "stopping restores native white" "$(screen)"
 pass "an unowned native white is held until night light is toggled again or the room shifts"
 
 rm -f "$SCREEN"; : >"$CALLS"; room 300 2700; "$auto" --once
-for _ in $(seq 30); do grep -q '^start' "$CALLS" && break; /usr/bin/sleep 0.1; done
+for _ in $(seq 30); do grep -q '^start' "$CALLS" && break; "$REAL_SLEEP" 0.1; done
 grep -q '^start -- hyprsunset' "$CALLS" || fail "a missing hyprsunset is started" "$(tr '\n' ' ' <"$CALLS")"
 pass "hyprsunset is started when it does not answer"
 
 # The loop: turning the toggle off, or stopping the unit, puts native white back.
 reset 6000; room 300 2700; rm -f "$state"
 "$auto" & loop=$!
-for _ in $(seq 50); do [[ $(screen) == 4800 ]] && break; /usr/bin/sleep 0.1; done
+for _ in $(seq 50); do [[ $(screen) == 4800 ]] && break; "$REAL_SLEEP" 0.1; done
 [[ $(screen) == 4800 ]] || fail "the loop warms the screen" "$(screen)"
 rm -f "$toggle"
-for _ in $(seq 60); do kill -0 "$loop" 2>/dev/null || break; /usr/bin/sleep 0.1; done
+for _ in $(seq 60); do kill -0 "$loop" 2>/dev/null || break; "$REAL_SLEEP" 0.1; done
 kill -0 "$loop" 2>/dev/null && fail "the loop stops when the toggle goes"
 loop=""
 [[ $(screen) == 6500 ]] || fail "turning it off restores native white" "$(screen)"
@@ -227,12 +229,12 @@ pass "removing the toggle stops the loop and restores native white"
 
 : >"$toggle"; reset 6000
 "$auto" & loop=$!
-for _ in $(seq 50); do [[ $(screen) == 4800 ]] && break; /usr/bin/sleep 0.1; done
+for _ in $(seq 50); do [[ $(screen) == 4800 ]] && break; "$REAL_SLEEP" 0.1; done
 kill -TERM "$loop"; wait "$loop" || true; loop=""
 [[ $(screen) == 6500 ]] || fail "stopping the unit restores native white" "$(screen)"
 echo 4000 >"$SCREEN"; echo 4800 >"$state"
 "$auto" & loop=$!
-/usr/bin/sleep 0.5; kill -TERM "$loop"; wait "$loop" || true; loop=""
+"$REAL_SLEEP" 0.5; kill -TERM "$loop"; wait "$loop" || true; loop=""
 [[ $(screen) == 4000 ]] || fail "stopping leaves night light alone" "$(screen)"
 pass "stopping the unit restores native white, but never undoes night light"
 
@@ -242,7 +244,7 @@ pause_fade() {
   export PAUSE_AT=$1
 }
 wait_paused() {
-  for _ in $(seq 100); do [[ -e $PAUSED ]] && return 0; /usr/bin/sleep 0.05; done
+  for _ in $(seq 100); do [[ -e $PAUSED ]] && return 0; "$REAL_SLEEP" 0.05; done
   fail "the fade reached its pause"
 }
 release_fade() {
@@ -297,7 +299,7 @@ reset 6000; rm -f "$state"; "$auto" --once || fail "a failing omarchy-shell does
 printf '#!/bin/bash\necho "shell $*" >>"$CALLS"\n' >"$t/bin/omarchy-shell"
 reset 6000; rm -f "$state"
 "$auto" & loop=$!
-for _ in $(seq 50); do [[ $(screen) == 4800 ]] && break; /usr/bin/sleep 0.1; done
+for _ in $(seq 50); do [[ $(screen) == 4800 ]] && break; "$REAL_SLEEP" 0.1; done
 : >"$CALLS"; kill -TERM "$loop"; wait "$loop" || true; loop=""
 [[ $(screen) == 6500 && $(tail -n 1 "$CALLS") == "shell -q nightlight refresh" ]] || fail "the bar is refreshed after native white is restored" "$(tr '\n' ' ' <"$CALLS")"
 pass "the bar's night light indicator is refreshed after a fade and after native white is restored"
