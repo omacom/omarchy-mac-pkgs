@@ -109,6 +109,8 @@ This applies to the M4 laptops: the MacBook Pro 14" and the MacBook Air 13" and 
 
 When the running kernel has these options, Omarchy adds both to `GRUB_CMDLINE_LINUX` in `/etc/default/grub` at install, which feeds Limine and GRUB alike. A kernel without them gets nothing. To keep the display with the boot loader, set `apple_dart.j713_dcp=0` in `/etc/default/grub` and run `sudo omarchy-mac-boot-update`; Omarchy then adds neither option and never changes the one you set.
 
+On the 14-inch M4 MacBook Pro (`apple,j604`), Touch ID is offered through the experimental consent flow once the running kernel's device tree marks its R3 sensor (`apple,mesa-r3-fingerprint`), carving `apple/mesacal-j604.bin` from the iBoot System Container without a sealed sensor root key.
+
 ### Experimental J514C login
 
 The 14-inch M3 Max J514C is admitted but untested. On a J514C/T6031 install whose boot loader handed the native display and GPU over, the login manager waits for them before opening the login screen, for up to 30 seconds plus at most 10 seconds for device events to settle. If either device stays unavailable, login still proceeds for diagnosis. This wait runs automatically and needs no enable parameter; it changes no graphics driver setting.

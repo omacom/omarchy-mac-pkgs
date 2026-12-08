@@ -213,6 +213,25 @@ machine apple,j504 apple,t8122 apple,arm-platform
 [[ $(eligibility) == "unsupported:board" ]] || fail 'a T8122 board whose wiring the driver has not read is unsupported'
 machine apple,j613 apple,t8122 apple,arm-platform
 [[ $(eligibility) == "available" ]] || fail 'the M3 Air J613 is available'
+machine apple,j999 apple,t8132 apple,arm-platform
+printf 'apple,mesa-r3-fingerprint\0apple,mesa-fingerprint\0' >"$tree/soc/spi@39b108000/fingerprint@0/compatible"
+[[ $(eligibility) == "unsupported:board" ]] || fail 'an unlisted T8132 board is unsupported even with an R3 sensor compatible'
+machine apple,j604 apple,t8122 apple,arm-platform
+printf 'apple,mesa-r3-fingerprint\0apple,mesa-fingerprint\0' >"$tree/soc/spi@39b108000/fingerprint@0/compatible"
+[[ $(eligibility) == "unsupported:board" ]] || fail 'J604 is admitted only on T8132'
+machine apple,j604 apple,t8132 apple,arm-platform
+printf 'apple/mesacal-j604.bin\0apple/msrk-j604.bin\0' >"$tree/soc/spi@39b108000/fingerprint@0/firmware-name"
+[[ $(eligibility) == "unsupported:board" ]] || fail 'J604 on an older kernel DT without apple,mesa-r3-fingerprint is not offered'
+machine apple,j604 apple,t8132 apple,arm-platform
+printf 'apple,mesa-r3-fingerprint\0apple,mesa-fingerprint\0' >"$tree/soc/spi@39b108000/fingerprint@0/compatible"
+printf 'apple/mesacal-j604.bin\0' >"$tree/soc/spi@39b108000/fingerprint@0/firmware-name"
+[[ $(eligibility) == "available" ]] || fail 'the 14-inch M4 MacBook Pro J604 with apple,mesa-r3-fingerprint is available without a root key'
+python=no-such-python
+[[ $(eligibility) == "unsupported:no-calibration" ]] || fail 'J604 without Python or installed calibration cannot extract mesacal-j604.bin'
+mkdir -p "$fixture/firmware/vendor/apple"
+printf cal >"$fixture/firmware/vendor/apple/mesacal-j604.bin"
+[[ $(eligibility) == "available" ]] || fail 'J604 with installed mesacal-j604.bin needs no root key or Python'
+unset python
 rm "$tree/chosen/apfs-preboot-uuid"
 [[ $(eligibility) == "unsupported:no-os-identity" ]] || fail 'without the forwarded identity there is no lane for Linux'
 neo
