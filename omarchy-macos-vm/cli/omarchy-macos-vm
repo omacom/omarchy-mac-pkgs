@@ -86,6 +86,9 @@ Commands:
                        old-root opens the other Omarchy install here read-only
   apple-services enable
                        Enroll the VM with them (restarts it)
+  apple-services repin
+                       After a kernel or omvm update: refresh the helpers and
+                       re-pin the UID1 module to the installed kernel's
   apple-services status
   help                 Show this help message
 
@@ -1272,7 +1275,7 @@ apple_services_enable() {
 apple_services() {
   local cmd=${1:-status}
   shift || true
-  if [[ $cmd == import || $cmd == enable ]] && ! apple_board_ok; then
+  if [[ $cmd == import || $cmd == enable || $cmd == repin ]] && ! apple_board_ok; then
     echo "❌ $apple_board_refusal" >&2
     return 1
   fi
@@ -1286,8 +1289,9 @@ apple_services() {
     ;;
   enable) apple_services_enable ;;
   status) sudo "$apple_helper" status ;;
+  repin) sudo "$apple_helper" repin ;;
   *)
-    echo "Usage: omarchy-macos-vm apple-services import|enable|status" >&2
+    echo "Usage: omarchy-macos-vm apple-services import|enable|repin|status" >&2
     return 1
     ;;
   esac

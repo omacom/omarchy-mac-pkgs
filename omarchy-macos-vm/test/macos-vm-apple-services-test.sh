@@ -348,6 +348,51 @@ fi
         self.assertIn('J314c board:            no', status_out)
         self.assertIn('apple-services ready:   no', status_out)
 
+    def import_unified(self):
+        self.run_as_alice(['import', str(self.src), '--user', 'alice',
+                           '--os-uuid', '11111111-2222-3333-4444-555555555555'])
+        (self.host / 'run/omvm-identity').mkdir(parents=True)
+        (self.host / 'run/omvm-identity/sep.sock').write_text('')
+        (self.host / 'dev').mkdir(parents=True)
+        (self.host / 'dev/omvm-uid1-provider').write_text('')
+        (self.host / 'etc/omvm/apple-helpers.json').write_text(json.dumps({
+            'provider': json.loads((self.host / 'etc/omvm/apple-helpers.template.json').read_text())['provider'],
+            'vms': {'macos': {'identifier': {'path': '/x', 'sha256': '0' * 64}}},
+        }))
+
+    def test_kernel_update_shows_a_stale_pin_and_enable_points_to_repin(self):
+        self.import_unified()
+        self.assertIn('UID1 module pin:        yes', self.run_as_alice(['status']))
+        # linux-aurora replaced the packaged module.
+        self.pkg_ko.write_bytes(b'packaged-uid1-ko-rebuilt')
+        out = self.run_as_alice(['status'])
+        self.assertIn('UID1 module pin:        no (the packaged UID1 module changed since it was pinned '
+                      '(kernel update); run: omarchy-macos-vm apple-services repin)', out)
+        self.assertIn('apple-services ready:   no', out)
+        with self.assertRaisesRegex(MOD.Failure, 'run omarchy-macos-vm apple-services repin first'):
+            self.run_as_alice(['enable', 'macos', '--uuid', '11111111-2222-3333-4444-555555555555'])
+
+    def test_repin_runs_omvms_refresh_then_reports_status(self):
+        self.import_unified()
+        installer = self.host / 'usr/lib/omvm/share/install-apple-helpers.py'
+        log = self.td / 'installer-args'
+        installer.write_text('import sys\nopen(%r, "w").write(" ".join(sys.argv[1:]))\n'
+                             'print("UID1 provider re-pinned to linux-aurora")\n' % str(log))
+        out = self.run_as_alice(['repin'])
+        self.assertEqual(log.read_text(), '--refresh')
+        self.assertIn('UID1 provider re-pinned to linux-aurora', out)
+        self.assertIn('apple-services ready:   yes', out)
+        installer.write_text('import sys\nprint("UID1 provider not re-pinned: not owned")\nsys.exit(1)\n')
+        with self.assertRaisesRegex(MOD.Failure, 'was not re-pinned'):
+            self.run_as_alice(['repin'])
+
+    def test_repin_is_refused_on_other_boards_and_before_import(self):
+        with self.assertRaisesRegex(MOD.Failure, 'import the Apple services first'):
+            self.run_as_alice(['repin'])
+        (self.dt_dir / 'compatible').write_bytes(b'apple,j316c\0apple,t6001\0')
+        with self.assertRaisesRegex(MOD.Failure, 'only on the J314c'):
+            self.run_as_alice(['repin'])
+
     def test_missing_device_tree_compatible_is_refused(self):
         (self.dt_dir / 'compatible').unlink()
         with self.assertRaisesRegex(MOD.Failure, 'this Mac is an unknown board'):

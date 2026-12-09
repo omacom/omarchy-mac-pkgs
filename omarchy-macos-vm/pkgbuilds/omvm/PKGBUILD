@@ -7,6 +7,9 @@ _commit=0968986ffc8b8296ca56d43808a5e8c700b1c208
 # clone: a shallow mirror or core.abbrev must not change the version.
 pkgver=0.1.0.r208.0968986
 pkgrel=1
+# omvm's history was squashed at 673329f (r197), below the r207/r208 builds
+# already installed; only a higher epoch lets pacman upgrade past them.
+epoch=1
 pkgdesc="Run macOS guest VMs under KVM on Omarchy (Apple Silicon M1/M2); ships no Apple software"
 # The guests run under KVM on the host's own Apple Silicon CPU, so aarch64 only
 # (and only M1/M2 SoCs: omvm checks the device tree at run time).
@@ -103,6 +106,9 @@ package() {
   install -Dm644 packaging/systemd/omvm-power.service "$pkgdir/usr/lib/systemd/user/omvm-power.service"
   install -Dm644 packaging/sysusers-omvm.conf "$pkgdir/usr/lib/sysusers.d/omvm.conf"
   install -Dm644 packaging/tmpfiles/omvm-udmabuf.conf "$pkgdir/usr/lib/tmpfiles.d/omvm-udmabuf.conf"
+  # After kernel or omvm updates: refresh the installed Apple helpers and re-pin
+  # the UID1 module (install-apple-helpers.py --refresh); a no-op without them.
+  install -Dm644 packaging/pacman/omvm-apple-helpers.hook "$pkgdir/usr/share/libalpm/hooks/omvm-apple-helpers.hook"
 
   install -Dm644 -t "$pkgdir/usr/share/doc/omvm" README.md AGENTS.md LICENSING.md
   cp -r --no-preserve=ownership docs "$pkgdir/usr/share/doc/omvm/docs"

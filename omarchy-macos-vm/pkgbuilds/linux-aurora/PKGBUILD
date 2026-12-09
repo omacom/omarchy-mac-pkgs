@@ -60,8 +60,10 @@ groups=('omarchy-platform-apple-silicon')
 url="https://github.com/omacom/linux-aurora"
 license=('GPL2')
 
+# Any LLVM from 18 on (ALARM no longer ships LLVM 18; 7.2.11-15-5 was qualified
+# with 22.1.8). prepare() checks the version; AURORA_LLVM picks another toolchain.
 makedepends=(
-  base-devel bc dtc kmod libelf pahole cpio perl rustup clang llvm lld clang18 llvm18 lld18
+  base-devel bc dtc kmod libelf pahole cpio perl rustup 'clang>=18' 'llvm>=18' 'lld>=18'
   tar xz xmlto python git patch
 )
 options=('!strip')
@@ -92,8 +94,8 @@ export KBUILD_BUILD_TIMESTAMP="$(date -Ru${SOURCE_DATE_EPOCH:+d @$SOURCE_DATE_EP
 _make() {
   AURORA_BINDGEN_REAL="$srcdir/private-bindgen/rust-bindgen-$_bindgen_version/target/release/bindgen" \
     RUSTFMT="$(rustup which --toolchain 1.99.0 rustfmt)" \
-    LIBCLANG_PATH="${AURORA_LIBCLANG_PATH:-/usr/lib/llvm18/lib}" \
-    RUSTUP_TOOLCHAIN=1.85.0 make LLVM="${AURORA_LLVM:-/usr/lib/llvm18/bin/}" \
+    LIBCLANG_PATH="${AURORA_LIBCLANG_PATH:-/usr/lib}" \
+    RUSTUP_TOOLCHAIN=1.85.0 make LLVM="${AURORA_LLVM:-1}" \
     BINDGEN="$srcdir/bindgen-kernel.py" LOCALVERSION= "$@"
 }
 
@@ -124,12 +126,18 @@ prepare() {
   echo "Pinning the Rust toolchain..."
   cp ../rust-toolchain.toml .
 
-  # ALARM's clang18, llvm18 and lld18 install their tools under this prefix only.
-  export LLVM="${AURORA_LLVM:-/usr/lib/llvm18/bin/}"
-  local clang_command="clang${LLVM}"
-  [[ $LLVM != */ ]] || clang_command="${LLVM}clang"
-  "$clang_command" --version | head -1 | grep -Eq 'clang version 18\.' || {
-    echo 'linux-aurora requires the qualified LLVM 18 build environment' >&2; return 1;
+  # LLVM=1 (default): clang, ld.lld and llvm-* from PATH. Kbuild also takes a
+  # prefix (/usr/lib/llvm22/bin/) or a suffix (-22) for a side-installed one.
+  export LLVM="${AURORA_LLVM:-1}"
+  local clang_command=clang clang_major
+  if [[ $LLVM == */ ]]; then
+    clang_command="${LLVM}clang"
+  elif [[ $LLVM == -* ]]; then
+    clang_command="clang${LLVM}"
+  fi
+  clang_major=$("$clang_command" --version | head -1 | sed -nE 's/.*clang version ([0-9]+)\..*/\1/p')
+  [[ $clang_major =~ ^[0-9]+$ ]] && ((clang_major >= 18)) || {
+    echo "linux-aurora needs clang 18 or newer (LLVM=$LLVM: ${clang_major:-no version})" >&2; return 1;
   }
   # Bindgen's checked output and the compatibility adapter need formatted Rust.
   rustup toolchain install 1.99.0 --profile minimal --component rustfmt
@@ -168,7 +176,7 @@ prepare() {
 build() {
   cd $_srcname
   echo "Building base..."
-  export LLVM="${AURORA_LLVM:-/usr/lib/llvm18/bin/}" RUSTUP_TOOLCHAIN=1.85.0
+  export LLVM="${AURORA_LLVM:-1}" RUSTUP_TOOLCHAIN=1.85.0
   export AURORA_BINDGEN_REAL="$srcdir/private-bindgen/rust-bindgen-$_bindgen_version/target/release/bindgen"
   _make O="$PWD/build/base" -j"${OMARCHY_BUILD_JOBS:-10}" Image modules dtbs
   echo "Building omvm-uid1-provider..."

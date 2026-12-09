@@ -6,6 +6,7 @@
     omarchy-macos-vm-apple-services import SRC|old-root [--home DIR] [--user NAME]
                                      [--os-uuid UUID] [--qemu PATH]
     omarchy-macos-vm-apple-services enable VM --uuid IOPlatformUUID
+    omarchy-macos-vm-apple-services repin
 
 Only the J314c (MacBookPro18,4, 14-inch M1 Max) is supported: its SEP, FairPlay
 and AES resources are the only ones verified. On any other board `import` and
@@ -20,7 +21,10 @@ device tree, and identity-enabled QEMU. `import` copies them from another Linux
 install on this Mac (SRC is its mounted root; `old-root` opens the other
 Omarchy install on this disk read-only and imports from it). `enable` adds one
 stopped VM with its own identifier (its IOPlatformUUID) and an empty FairPlay
-checkpoint.
+checkpoint. `repin` follows a linux-aurora or omvm update: it refreshes the
+installed omvm helpers and re-pins the UID1 module to the one the installed
+kernel package owns (omvm's pacman hook does the same after every such update;
+this is the manual recovery, and needs no other install).
 
 Secrets are copied with their modes and never printed. Nothing is written to
 SRC. A file that already exists here with other contents is never replaced.
@@ -613,6 +617,38 @@ def cmd_import(a):
 
 # --- enable / status ---------------------------------------------------------
 
+def module_pin_problem(provider):
+    """Why PROVIDER's UID1 module pin does not match the packaged module and the
+    running kernel, or None. Only a pin of the packaged module is judged here: a
+    legacy imported module keeps its own pin."""
+    module = provider.get('module') if isinstance(provider, dict) else None
+    ko = pkg_uid1_ko()
+    if not isinstance(module, dict) or module.get('path') != str(ko) or not ko.is_file():
+        return None
+    if sha256(ko) != module.get('sha256'):
+        return 'the packaged UID1 module changed since it was pinned (kernel update)'
+    kernel = provider.get('kernel')
+    if kernel not in ('auto', platform.release()):
+        return f'pinned to kernel {kernel}, running {platform.release()}'
+    return None
+
+
+def cmd_repin(_a):
+    """Refresh omvm's installed helpers and re-pin the UID1 module (omvm
+    share/install-apple-helpers.py --refresh, which checks the module against
+    pacman's record of the installed kernel package and fails closed)."""
+    require(sys_path('/etc/omvm/apple-helpers.template.json').is_file()
+            or sys_path('/etc/omvm/apple-helpers.json').is_file(),
+            'import the Apple services first: omarchy-macos-vm apple-services import')
+    installer = omvm_share() / 'install-apple-helpers.py'
+    require(installer.is_file(), f'missing Apple helpers installer: {installer}')
+    result = subprocess.run([sys.executable, '-I', str(installer), '--refresh'], text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    print(result.stdout, end='', flush=True)
+    require(result.returncode == 0, 'the UID1 module was not re-pinned (above); nothing else was changed')
+    cmd_status(_a)
+
+
 def cmd_enable(a):
     require(re.fullmatch(r'[A-Za-z0-9_-]{1,32}', a.vm), 'invalid VM name')
     template = sys_path('/etc/omvm/apple-helpers.template.json')
@@ -623,6 +659,11 @@ def cmd_enable(a):
     require(template.is_file(), 'import the Apple services first: omarchy-macos-vm apple-services import')
     identifier = uuid.UUID(a.uuid).bytes
     cfg = json.loads(template.read_text())
+    # A kernel update replaced the packaged module: the pins this copies would
+    # fail closed in every helper. (A restart into a re-pinned kernel is fine.)
+    stale = module_pin_problem(cfg.get('provider'))
+    require(stale is None or stale.startswith('pinned to kernel'),
+            f'{stale}; run omarchy-macos-vm apple-services repin first')
     if manifest.is_file():
         cfg['vms'] = json.loads(manifest.read_text()).get('vms', {})
     path = identifiers / f'{a.vm}.identifier'
@@ -691,12 +732,21 @@ def cmd_status(_a):
         else:
             boot_ok = False
             say('AES boot image staged:  no')
+    pin_ok = True
+    if has_template:
+        problem = module_pin_problem(json.loads(template.read_text()).get('provider'))
+        if problem is None and manifest.is_file():
+            problem = module_pin_problem(json.loads(manifest.read_text()).get('provider'))
+        pin_ok = problem is None
+        say(f'UID1 module pin:        {ok(pin_ok)}'
+            + ('' if pin_ok else f' ({problem}; run: omarchy-macos-vm apple-services repin)'))
     say(f'UID1 provider READY:    {ok(has_uid1)}')
     enrolled = []
     if manifest.is_file():
         enrolled = sorted(json.loads(manifest.read_text()).get('vms', {}))
         say('enrolled VMs:           ' + ' '.join(enrolled))
-    ready = board_ok and has_template and has_sep and sep_running and has_qemu and boot_ok and has_uid1 and bool(enrolled)
+    ready = (board_ok and has_template and has_sep and sep_running and has_qemu and boot_ok and pin_ok
+             and has_uid1 and bool(enrolled))
     say(f'apple-services ready:   {ok(ready)}')
 
 
@@ -713,11 +763,12 @@ def main():
     e.add_argument('vm')
     e.add_argument('--uuid', required=True)
     sub.add_parser('status')
+    sub.add_parser('repin')
     a = p.parse_args()
     require(os.geteuid() == 0, 'run as root (omarchy-macos-vm apple-services does)')
-    if a.cmd in ('import', 'enable'):
+    if a.cmd in ('import', 'enable', 'repin'):
         require_supported_board()
-    {'import': cmd_import, 'enable': cmd_enable, 'status': cmd_status}[a.cmd](a)
+    {'import': cmd_import, 'enable': cmd_enable, 'status': cmd_status, 'repin': cmd_repin}[a.cmd](a)
 
 
 if __name__ == '__main__':
