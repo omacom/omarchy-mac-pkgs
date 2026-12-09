@@ -95,6 +95,11 @@ else
       [[ -e $dev/dri/by-path/platform-soc:display-subsystem-card ]] && break
       sleep 0.05
     done
+  elif [[ -e $proc/device-tree/display-subsystem ]]; then
+    for _ in {1..200}; do
+      [[ -e $dev/dri/by-path/platform-display-subsystem-card ]] && break
+      sleep 0.05
+    done
   fi
 fi
 exit 0
