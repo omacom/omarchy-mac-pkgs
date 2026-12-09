@@ -86,6 +86,7 @@ case $1 in
         touch "$TEST_VMDIR/apple_xml"
       fi
     else
+      echo "virt-size RAM_GIB=${RAM_GIB:-} CPUS=${CPUS:-}" >>"$TEST_CALLS"
       [[ -z ${TEST_VIRT_FAIL:-} ]] || exit 1
       if [[ -z ${TEST_VIRT_SKIP:-} ]]; then
         touch "$TEST_VMDIR/exists"
@@ -581,3 +582,12 @@ run_cli status
 board=$test_tmp/compatible-j314c
 pass "Apple services are refused on other boards, and a request there still finishes the basic VM"
 
+# 2l. With no saved settings the VM is sized from this host, never a fixed 16G and 8 cores.
+reset_cli
+touch "$state/done" "$state/vmxfer-ready" "$kvm_param"
+printf 'MemTotal:        8388608 kB\n' >"$test_tmp/meminfo-8g"
+stub nproc 'echo 8'
+OMARCHY_MACOS_VM_MEMINFO="$test_tmp/meminfo-8g" run_cli create
+(( status == 0 )) && grep -Fxq 'virt-size RAM_GIB=4 CPUS=6' "$calls" ||
+  fail "an 8G, 8-core host without saved settings gets a 4G, 6-core VM" "status=$status $(cat "$test_tmp/out"; cat "$calls")"
+pass "unsaved VM size follows the host (half the RAM, all but two cores)"
