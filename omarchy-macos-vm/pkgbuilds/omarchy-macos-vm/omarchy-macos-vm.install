@@ -1,0 +1,15 @@
+# In an image being built (it has the image manifest), copy omvm's KVM drop-in in
+# before the UKI is made, so the first boot already runs with the switches.
+# Unowned on purpose: omvm kvm-params undo deletes it without upsetting pacman.
+
+_omvm_kvm_template=/usr/lib/omarchy-macos-vm/omvm-kvm.conf
+_omvm_kvm_dropin=/etc/limine-entry-tool.d/omvm-kvm.conf
+_image_manifest=/var/lib/omarchy/image/target
+
+post_install() {
+  [[ -e $_image_manifest && -f $_omvm_kvm_template ]] || return 0
+  [[ ! -e $_omvm_kvm_dropin && ! -L $_omvm_kvm_dropin ]] || return 0
+  if ! install -D -m 0644 "$_omvm_kvm_template" "$_omvm_kvm_dropin"; then
+    echo "omarchy-macos-vm: could not write $_omvm_kvm_dropin; the setup's omvm kvm-params apply adds it, then one restart" >&2
+  fi
+}

@@ -169,6 +169,7 @@ state=$root/var/lib/omarchy/mac-first-boot
   echo "pending=$([[ -e $state/pending ]] && echo yes || echo no)"
   echo deferred
 } >>"$CASE/deferred.log"
+echo "kvm-dropin=$([[ -e $root/etc/limine-entry-tool.d/omvm-kvm.conf ]] && echo yes || echo no)" >>"$CASE/deferred-kvm.log"
 if [[ -e $CASE/deferred-fails ]]; then
   rm -f "$CASE/deferred-fails"
   echo "deferred failed" >&2
@@ -353,6 +354,59 @@ expect_handoff "macos_vm=1 in an image without omarchy-macos-vm"
 grep -Fq 'does not carry omarchy-macos-vm' "$root/var/log/omarchy-mac-first-boot.log" ||
   fail "an unbaked macos_vm=1 request is logged"
 echo 'ok - macos_vm=1 writes /etc/omarchy/macos-vm.enabled only in an image with the hook; its absence or another value writes nothing'
+
+# ── the image's KVM switches stay only when the VM was asked for ──────────
+# An image with omarchy-macos-vm is built with omvm's Limine drop-in (the
+# package's scriptlet copies its template); first boot takes it back off before
+# the deferred setup rebuilds the UKI unless macos_vm=1.
+kvm_text=$'# omvm: macOS-guest KVM switches, off by default in the patched kernel.\n# Written by `omvm kvm-params apply`; `omvm kvm-params undo` takes them out.\nKERNEL_CMDLINE[default]+="kvm.emulate_nisv_ldst=1 kvm.apple_pauth=1"'
+bake_kvm_dropin() {
+  mkdir -p "$root/usr/lib/omarchy-macos-vm" "$root/etc/limine-entry-tool.d"
+  printf '%s\n' "$kvm_text" >"$root/usr/lib/omarchy-macos-vm/omvm-kvm.conf"
+  printf '%s\n' "${1:-$kvm_text}" >"$root/etc/limine-entry-tool.d/omvm-kvm.conf"
+}
+new_case kvm-ticked
+bake_macos_vm_hook
+bake_kvm_dropin
+write_esp 'format=1' 'encrypt=0' 'macos_vm=1'
+expect_handoff "macos_vm=1 in an image built with the KVM drop-in"
+[[ $(<"$root/etc/limine-entry-tool.d/omvm-kvm.conf") == "$kvm_text" ]] || fail "macos_vm=1 keeps the image's KVM drop-in"
+grep -Fxq 'kvm-dropin=yes' "$case_dir/deferred-kvm.log" || fail "the UKI rebuild after a ticked box keeps the switches"
+for value in 0 '' yes; do
+  new_case "kvm-unticked-${value:-none}"
+  bake_macos_vm_hook
+  bake_kvm_dropin
+  if [[ -n $value ]]; then write_esp 'format=1' 'encrypt=0' "macos_vm=$value"; else write_esp 'format=1' 'encrypt=0'; fi
+  expect_handoff "macos_vm=${value:-(none)} in an image built with the KVM drop-in"
+  [[ ! -e $root/etc/limine-entry-tool.d/omvm-kvm.conf ]] || fail "macos_vm=${value:-(none)} removes the image's KVM drop-in"
+  grep -Fxq 'kvm-dropin=no' "$case_dir/deferred-kvm.log" ||
+    fail "the drop-in is gone before the deferred setup rebuilds the UKI (macos_vm=${value:-(none)})"
+  [[ -f $root/usr/lib/omarchy-macos-vm/omvm-kvm.conf ]] || fail "the package's template stays"
+  grep -Fq 'removed /etc/limine-entry-tool.d/omvm-kvm.conf' "$root/var/log/omarchy-mac-first-boot.log" ||
+    fail "the removal is logged"
+done
+new_case kvm-unticked-edited
+bake_macos_vm_hook
+bake_kvm_dropin $'KERNEL_CMDLINE[default]+="kvm.emulate_nisv_ldst=1 kvm.apple_pauth=1 loglevel=4"'
+write_esp 'format=1' 'encrypt=0' 'macos_vm=0'
+expect_handoff "macos_vm=0 with a drop-in that is not the image's"
+[[ -f $root/etc/limine-entry-tool.d/omvm-kvm.conf ]] || fail "a drop-in that differs from the template is kept"
+new_case kvm-unticked-requested
+bake_macos_vm_hook
+bake_kvm_dropin
+mkdir -p "$root/etc/omarchy"
+printf '{}\n' >"$root/etc/omarchy/macos-vm.enabled"
+write_esp 'format=1' 'encrypt=0'
+expect_handoff "no macos_vm line on a Mac that already requested the VM"
+[[ -f $root/etc/limine-entry-tool.d/omvm-kvm.conf ]] || fail "a requested VM keeps the drop-in"
+new_case kvm-no-template
+bake_macos_vm_hook
+bake_kvm_dropin
+rm "$root/usr/lib/omarchy-macos-vm/omvm-kvm.conf"
+write_esp 'format=1' 'encrypt=0' 'macos_vm=0'
+expect_handoff "macos_vm=0 with no template to compare against"
+[[ -f $root/etc/limine-entry-tool.d/omvm-kvm.conf ]] || fail "without the template the drop-in is not touched"
+echo 'ok - first boot keeps the image KVM drop-in for macos_vm=1 and removes only its own byte-identical copy otherwise, before the UKI rebuild'
 
 # ── the installer's macOS account rides along in the marker, root-only ─────
 creds=macos-vm-credentials

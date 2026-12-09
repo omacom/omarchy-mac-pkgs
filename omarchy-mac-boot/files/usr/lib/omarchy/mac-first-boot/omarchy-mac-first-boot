@@ -30,6 +30,10 @@ keyring_import_dir=$root/usr/share/pacman/keyrings
 image_target=$root/var/lib/omarchy/image/target
 macos_vm_marker=$root/etc/omarchy/macos-vm.enabled
 macos_vm_hook=$root/usr/lib/systemd/system/omarchy-macos-vm-setup.service
+# An image with omarchy-macos-vm is built with omvm's KVM drop-in (copied from
+# the template), so a ticked box boots with kvm.apple_pauth=1 from the start.
+macos_vm_kvm_dropin=$root/etc/limine-entry-tool.d/omvm-kvm.conf
+macos_vm_kvm_template=$root/usr/lib/omarchy-macos-vm/omvm-kvm.conf
 
 
 say() { printf '%s\n' "$*"; }
@@ -153,12 +157,28 @@ request_macos_vm() {
         log "install.conf requests the macOS VM stack; wrote $macos_vm_marker${extra:+ (with the macOS account from the installer)}"
       fi
       ;;
-    "" | 0) ;;
-    *) log "install.conf sets macos_vm=$1, which is not 0 or 1; no macOS VM requested" ;;
+    "" | 0) drop_macos_vm_kvm_switches ;;
+    *)
+      log "install.conf sets macos_vm=$1, which is not 0 or 1; no macOS VM requested"
+      drop_macos_vm_kvm_switches
+      ;;
   esac
   # Consumed (or not wanted): the plaintext password does not stay on the ESP.
   if [[ -e $esp_vm_credentials || -L $esp_vm_credentials ]]; then
     rm -f "$esp_vm_credentials" || log "could not delete $esp_vm_credentials"
+  fi
+}
+
+# No macOS VM requested: drop the image's own KVM drop-in (byte for byte the
+# template, nothing else) before the deferred setup rebuilds the UKI.
+# Never stops first boot.
+drop_macos_vm_kvm_switches() {
+  [[ ! -e $macos_vm_marker && -f $macos_vm_kvm_dropin && ! -L $macos_vm_kvm_dropin ]] || return 0
+  [[ -f $macos_vm_kvm_template ]] && cmp -s "$macos_vm_kvm_template" "$macos_vm_kvm_dropin" || return 0
+  if rm -f "$macos_vm_kvm_dropin"; then
+    log "no macOS VM requested; removed ${macos_vm_kvm_dropin#"$root"}, so the next boot runs without kvm.emulate_nisv_ldst=1 kvm.apple_pauth=1"
+  else
+    log "could not remove ${macos_vm_kvm_dropin#"$root"}; the macOS VM's KVM switches stay on"
   fi
 }
 

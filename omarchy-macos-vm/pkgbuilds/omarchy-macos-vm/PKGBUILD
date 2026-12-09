@@ -6,7 +6,7 @@
 
 pkgname=omarchy-macos-vm
 pkgver=0.1.0
-pkgrel=14
+pkgrel=15
 pkgdesc="Omarchy Mac: install the macOS VM stack (omvm) when the installer asked for it"
 arch=('any')
 url="https://github.com/omacom/omarchy-mac-pkgs/tree/main/omarchy-macos-vm"
@@ -20,6 +20,9 @@ optdepends=('vte3: legacy apple-services QEMU' 'virglrenderer: legacy apple-serv
 # name itself, so the pin trails this recipe by one commit; OMARCHY_MAC_PKGS_GIT may
 # point makepkg at another clone, which must hold the same commit.
 _commit=313527d160c9cc44d1af31872ec294b76fdfcca0
+# Puts the KVM drop-in into an image being built. Its template comes from
+# _commit: until the pin holds it, the scriptlet does nothing.
+install=omarchy-macos-vm.install
 source=("omarchy-mac-pkgs::${OMARCHY_MAC_PKGS_GIT:-git+https://github.com/omacom/omarchy-mac-pkgs.git}#commit=$_commit")
 sha256sums=('SKIP')
 
