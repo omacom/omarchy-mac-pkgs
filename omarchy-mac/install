@@ -15,6 +15,7 @@ while IFS= read -r -d '' file; do
   install -d "$destination/usr/lib/$(dirname "${file#vendor/}")"
   ln -sfn "$(readlink "$file")" "$destination/usr/lib/${file#vendor/}"
 done < <(find vendor -type l -print0)
+for file in profile.d/*; do install -Dm644 "$file" "$destination/etc/profile.d/${file##*/}"; done
 while IFS= read -r -d '' file; do
   install -Dm644 "$file" "$destination/usr/$file"
 done < <(find share -type f -print0)
