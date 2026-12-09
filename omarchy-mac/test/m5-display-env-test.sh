@@ -47,3 +47,28 @@ pass 'M5 with DCP card emits two-card Zink environment'
 # profile.d snippet passes sh -n
 sh -n "$stage/etc/profile.d/60-omarchy-mac-m5-display.sh"
 pass 'profile.d drop-in passes POSIX sh syntax check'
+
+# Sourcing the profile.d drop-in exports exactly the helper's valid KEY=VALUE lines
+profile="$stage/etc/profile.d/60-omarchy-mac-m5-display.sh"
+helper="$work/m5-display-env"
+sed "s|/usr/lib/omarchy-mac/m5-display-env|$helper|g" "$profile" >"$work/profile.sh"
+check_profile() {
+  local shell=$1 output=$2 expected=$3 description=$4 got
+  printf '#!/bin/sh\n%s\n' "$output" >"$helper"
+  chmod +x "$helper"
+  got=$(env -i PATH="$PATH" "$shell" -c '. "$1"; for name in AQ_DRM_DEVICES AQ_NO_MODIFIERS MESA_LOADER_DRIVER_OVERRIDE ASAHI_M5_BRINGUP BAD_AFTER _omarchy_m5_kv; do eval "value=\${$name-unset}"; printf "%s=%s\n" "$name" "$value"; done' sh "$work/profile.sh")
+  [[ $got == "$expected" ]] || fail "$shell: $description" "$got"
+  pass "$shell: $description"
+}
+unset_all=$'AQ_DRM_DEVICES=unset\nAQ_NO_MODIFIERS=unset\nMESA_LOADER_DRIVER_OVERRIDE=unset\nASAHI_M5_BRINGUP=unset\nBAD_AFTER=unset\n_omarchy_m5_kv=unset'
+for shell in sh dash zsh; do
+  if ! command -v "$shell" >/dev/null 2>&1; then
+    printf 'skip: %s not installed\n' "$shell"
+    continue
+  fi
+  check_profile "$shell" "printf 'AQ_DRM_DEVICES=/dev/dri/by-path/platform-display-subsystem-card\nAQ_NO_MODIFIERS=1\nMESA_LOADER_DRIVER_OVERRIDE=zink\nASAHI_M5_BRINGUP=1\n'" \
+    $'AQ_DRM_DEVICES=/dev/dri/by-path/platform-display-subsystem-card\nAQ_NO_MODIFIERS=1\nMESA_LOADER_DRIVER_OVERRIDE=zink\nASAHI_M5_BRINGUP=1\nBAD_AFTER=unset\n_omarchy_m5_kv=unset' \
+    'profile.d drop-in exports all four display variables'
+  check_profile "$shell" 'exit 0' "$unset_all" 'profile.d drop-in exports nothing for empty helper output'
+  check_profile "$shell" "printf '1BAD=x\nBAD-NAME=x\n=x\nno equals sign\nBAD AFTER=x\n'" "$unset_all" 'profile.d drop-in rejects invalid variable names'
+done
