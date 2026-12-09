@@ -29,6 +29,7 @@ keyring_record=$state_dir/keyring
 keyring_import_dir=$root/usr/share/pacman/keyrings
 image_target=$root/var/lib/omarchy/image/target
 macos_vm_marker=$root/etc/omarchy/macos-vm.enabled
+macos_vm_hook=$root/usr/lib/systemd/system/omarchy-macos-vm-setup.service
 
 
 say() { printf '%s\n' "$*"; }
@@ -135,12 +136,14 @@ parse_install_conf() {
 }
 
 # The installer's macOS VM tick (macos_vm=1) becomes the marker that
-# omarchy-macos-vm-setup.service starts on. Any other value requests nothing,
-# and never stops first boot.
+# omarchy-macos-vm-setup.service starts on, only in an image that carries that
+# service. Any other value requests nothing, and never stops first boot.
 request_macos_vm() {
   case $1 in
     1)
-      if [[ ! -f $macos_vm_marker ]]; then
+      if [[ ! -f $macos_vm_hook ]]; then
+        log "install.conf requests the macOS VM stack, but this image does not carry omarchy-macos-vm; no marker written (Install > macOS in the Omarchy menu sets it up)"
+      elif [[ ! -f $macos_vm_marker ]]; then
         local body mode=0644 extra
         extra=$(macos_vm_credentials)
         [[ -z $extra ]] || mode=0600

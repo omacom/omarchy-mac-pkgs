@@ -253,6 +253,12 @@ expect_handoff() {
   grep -Fxq 'pending=no' "$case_dir/sync.log" || fail "$1: the commit syncs after removing pending"
 }
 
+bake_macos_vm_hook() {
+  mkdir -p "$root/usr/lib/systemd/system"
+  printf '[Unit]\nDescription=Omarchy: install the macOS VM stack\n' \
+    >"$root/usr/lib/systemd/system/omarchy-macos-vm-setup.service"
+}
+
 write_esp() {
   printf '%s\n' "$@" >"$root/boot/efi/omarchy/install.conf"
 }
@@ -321,6 +327,7 @@ echo 'ok - install.conf is consumed onto the root and deleted from the ESP'
 
 # ── macos_vm=1 requests the macOS VM stack ─────────────────────────────────
 new_case macos-vm
+bake_macos_vm_hook
 write_esp 'format=1' 'encrypt=0' 'lane=rc' 'macos_vm=1'
 expect_handoff "an install.conf with macos_vm=1"
 [[ $(<"$root/etc/omarchy/macos-vm.enabled") == '{"version":1,"requested_by":"installer"}' ]] ||
@@ -328,18 +335,29 @@ expect_handoff "an install.conf with macos_vm=1"
 [[ $(<"$root/var/lib/omarchy/mac-first-boot/install.conf") == $'format=1\nencrypt=0\nlane=rc\nmacos_vm=1' ]] ||
   fail "the consumed file keeps the macos_vm line"
 new_case macos-vm-off
+bake_macos_vm_hook
 write_esp 'format=1' 'encrypt=0' 'lane=rc'
 expect_handoff "a three-line install.conf"
 [[ ! -e $root/etc/omarchy/macos-vm.enabled ]] || fail "without macos_vm=1 no marker is written"
 new_case macos-vm-odd
+bake_macos_vm_hook
 write_esp 'format=1' 'encrypt=0' 'macos_vm=yes'
 expect_handoff "an install.conf with an unknown macos_vm value"
 [[ ! -e $root/etc/omarchy/macos-vm.enabled ]] || fail "macos_vm=yes writes no marker"
-echo 'ok - macos_vm=1 writes /etc/omarchy/macos-vm.enabled; its absence or another value writes nothing'
+new_case macos-vm-not-baked
+write_esp 'format=1' 'encrypt=0' 'macos_vm=1'
+printf '%s\n' 'macos_vm_user=jdoe' 'macos_vm_password=macos' >"$root/boot/efi/omarchy/macos-vm-credentials"
+expect_handoff "macos_vm=1 in an image without omarchy-macos-vm"
+[[ ! -e $root/etc/omarchy/macos-vm.enabled ]] || fail "an image without the hook gets no dangling macOS VM marker"
+[[ ! -e $root/boot/efi/omarchy/macos-vm-credentials ]] || fail "an image without the hook still deletes the ESP credentials file"
+grep -Fq 'does not carry omarchy-macos-vm' "$root/var/log/omarchy-mac-first-boot.log" ||
+  fail "an unbaked macos_vm=1 request is logged"
+echo 'ok - macos_vm=1 writes /etc/omarchy/macos-vm.enabled only in an image with the hook; its absence or another value writes nothing'
 
 # ── the installer's macOS account rides along in the marker, root-only ─────
 creds=macos-vm-credentials
 new_case macos-vm-credentials
+bake_macos_vm_hook
 write_esp 'format=1' 'encrypt=0' 'macos_vm=1'
 printf '%s\n' 'macos_vm_user=jdoe' 'macos_vm_password=ab"c\d e' >"$root/boot/efi/omarchy/$creds"
 expect_handoff "an install.conf with macos_vm=1 and a credentials file"
@@ -351,6 +369,7 @@ python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["guest_pas
 [[ ! -e $root/boot/efi/omarchy/$creds ]] || fail "the ESP credentials file is deleted"
 ! grep -q password "$root/var/lib/omarchy/mac-first-boot/install.conf" || fail "install.conf never holds the password"
 new_case macos-vm-credentials-invalid
+bake_macos_vm_hook
 write_esp 'format=1' 'encrypt=0' 'macos_vm=1'
 printf '%s\n' 'macos_vm_user=Bad User' 'macos_vm_password=x' >"$root/boot/efi/omarchy/$creds"
 expect_handoff "an invalid credentials file"
@@ -359,12 +378,14 @@ expect_handoff "an invalid credentials file"
 [[ $(stat -c %a "$root/etc/omarchy/macos-vm.enabled") == 644 ]] || fail "a marker without a password stays 0644"
 [[ ! -e $root/boot/efi/omarchy/$creds ]] || fail "an invalid ESP credentials file is deleted too"
 new_case macos-vm-credentials-quote
+bake_macos_vm_hook
 write_esp 'format=1' 'encrypt=0' 'macos_vm=1'
 printf '%s\n' 'macos_vm_user=jdoe' "macos_vm_password=it's" >"$root/boot/efi/omarchy/$creds"
 expect_handoff "a password with a single quote"
 [[ $(<"$root/etc/omarchy/macos-vm.enabled") == '{"version":1,"requested_by":"installer"}' ]] ||
   fail "a password with ' is refused (omvm types it inside single quotes)"
 new_case macos-vm-credentials-unwanted
+bake_macos_vm_hook
 write_esp 'format=1' 'encrypt=0'
 printf '%s\n' 'macos_vm_user=jdoe' 'macos_vm_password=macos' >"$root/boot/efi/omarchy/$creds"
 expect_handoff "a credentials file without macos_vm=1"
