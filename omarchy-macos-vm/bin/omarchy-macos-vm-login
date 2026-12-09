@@ -98,6 +98,13 @@ notify() {
 }
 
 has_kvm_vmapple() { [[ -e $kvm_vmapple_param ]]; }
+kvm_switches_on() {
+  local file value
+  for file in "$kvm_vmapple_param" "${kvm_vmapple_param%/*}/apple_pauth"; do
+    value=$(cat "$file" 2>/dev/null) || return 1
+    [[ $value == Y || $value == y || $value == 1 ]] || return 1
+  done
+}
 
 if omvm mode "$vm_name" >/dev/null 2>&1; then
   if setup_incomplete_or_failed; then
@@ -119,6 +126,11 @@ fi
 if ! has_kvm_vmapple; then
   notify -u critical "macOS VM: KVM support missing" \
     "The running kernel lacks macOS VM KVM support ($kvm_vmapple_param missing); update linux-aurora and restart to finish the macOS VM."
+  exit 0
+fi
+if ! kvm_switches_on; then
+  notify -u critical "macOS VM: restart to finish" \
+    "Restart Omarchy so the kernel runs with kvm.emulate_nisv_ldst=1 kvm.apple_pauth=1 (omvm kvm-params status); the VM is finished at the next login."
   exit 0
 fi
 

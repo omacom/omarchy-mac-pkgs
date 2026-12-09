@@ -2,9 +2,11 @@
 
 # omarchy-macos-vm-setup.service: once /etc/omarchy/macos-vm.enabled exists,
 # install the macOS VM stack (qemu-vmapple, mesa-honeykrisp-vmapple, omvm), set
-# up the host side omvm needs, and stage the one-time macOS step. On first boot
-# the host already runs the unified linux-aurora kernel with KVM vmapple
-# support, so no reboot is required for the stack itself.
+# up the host side omvm needs, and stage the one-time macOS step. The unified
+# linux-aurora carries the KVM vmapple support, but it is opt-in: omvm
+# kvm-params apply puts kvm.emulate_nisv_ldst=1 kvm.apple_pauth=1 on the kernel
+# command line, and until the kernel runs with both the owner is asked to
+# restart once.
 # It never downloads Apple software. Idempotent: every step checks before it
 # acts, and a failure leaves the done stamp unwritten. Without internet it
 # waits, then exits 75 so the unit restarts (and NetworkManager starts it when
@@ -33,6 +35,8 @@ users_helper=${OMARCHY_MACOS_VM_USERS:-/usr/lib/omarchy-macos-vm/omarchy-macos-v
 credentials_helper=${OMARCHY_MACOS_VM_CREDENTIALS:-/usr/lib/omarchy-macos-vm/omarchy-macos-vm-credentials}
 # How long one run waits for internet before it exits 75 and the unit restarts.
 network_wait=${OMARCHY_MACOS_VM_NETWORK_WAIT:-900}
+# The two opt-in KVM switches the macOS guest needs, read back from the running kernel.
+kvm_vmapple_param=${OMARCHY_MACOS_VM_KVM_PARAM:-/sys/module/kvm/parameters/emulate_nisv_ldst}
 
 current_stage=init
 stages_file=$state_dir/stages
@@ -73,6 +77,14 @@ set_status() {
 }
 
 users() { [[ -x $users_helper ]] && "$users_helper" "$@"; }
+
+kvm_switches_on() {
+  local file value
+  for file in "$kvm_vmapple_param" "${kvm_vmapple_param%/*}/apple_pauth"; do
+    value=$(cat "$file" 2>/dev/null) || return 1
+    [[ $value == Y || $value == y || $value == 1 ]] || return 1
+  done
+}
 
 # The hosts pacman downloads from: the first server of each repository, and the
 # marker's repository.
@@ -234,6 +246,9 @@ host_setup() {
   systemctl enable omarchy-macos-vm-vmxfer.service >/dev/null 2>&1 ||
     fail "cannot enable omarchy-macos-vm-vmxfer.service"
   systemctl disable omarchy-macos-vm-oneshot-restore.service >/dev/null 2>&1 || true
+  # Idempotent: the Limine drop-in gains both switches once; they take effect at the next boot.
+  omvm kvm-params apply ||
+    fail "cannot add kvm.emulate_nisv_ldst=1 kvm.apple_pauth=1 to the kernel command line (omvm kvm-params apply)"
   set_stage_outcome host ok
 }
 
@@ -283,6 +298,18 @@ stage_macos_step() {
   set_stage_outcome macos_step ok
 }
 
+# Until the running kernel has both KVM switches on, the owner's first step is a restart.
+note_restart() {
+  local tmp
+  kvm_switches_on && return 0
+  tmp=$(mktemp "$state_dir/.next-steps.XXXXXX") || fail "cannot write $next_steps"
+  {
+    printf 'Restart Omarchy once first: the kernel command line now carries kvm.emulate_nisv_ldst=1 kvm.apple_pauth=1, which the macOS VM needs (omvm kvm-params status).\n\n'
+    cat "$next_steps"
+  } >"$tmp" && mv -f "$tmp" "$next_steps" || { rm -f "$tmp"; fail "cannot write $next_steps"; }
+  say "restart needed: the KVM switches take effect at the next boot"
+}
+
 verify_setup_complete() {
   local stage
   for stage in stack host macos_step; do
@@ -305,6 +332,7 @@ main() {
   install_stack || fail "install_stack failed"
   host_setup || fail "host_setup failed"
   stage_macos_step || fail "stage_macos_step failed"
+  note_restart
   current_stage=finalize
   verify_setup_complete
   pkg_versions=$(pacman -Q "${packages[@]}") || fail "cannot verify installed macOS VM package versions"

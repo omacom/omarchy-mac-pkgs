@@ -223,8 +223,11 @@ printf 'apple,j314c\0apple,t6001\0apple,arm-platform\0' >"$test_tmp/compatible-j
 printf 'apple,j316c\0apple,t6001\0apple,arm-platform\0' >"$test_tmp/compatible-j316c"
 board=$test_tmp/compatible-j314c
 
+# Both opt-in KVM switches on, as after omvm kvm-params apply and a restart.
+kvm_on() { printf 'Y\n' >"$kvm_param"; printf 'Y\n' >"${kvm_param%/*}/apple_pauth"; }
+
 reset_cli() {
-  rm -rf "$state" "$vm" "$home" "$kvm_param" "$marker" "$test_tmp/apple" "$test_tmp/run"
+  rm -rf "$state" "$vm" "$home" "$kvm_param" "${kvm_param%/*}/apple_pauth" "$marker" "$test_tmp/apple" "$test_tmp/run"
   mkdir -p "$state" "$vm" "$home" "$test_tmp/run"
   : >"$calls"
 }
@@ -301,14 +304,14 @@ pass "stack install failure stops create, progress, and status with diagnostics"
 
 # 2b. VMXFER ingest failure & silent skip
 reset_cli
-touch "$state/done" "$state/vmxfer-ready" "$kvm_param"
+touch "$state/done" "$state/vmxfer-ready"; kvm_on
 TEST_INGEST_FAIL=1 run_cli create --auto
 (( status == 1 )) && [[ $(pval stage) == failed && $(pval failed_stage) == ingest && $(sval ingest) == failed ]] ||
   fail "omvm ingest failure must fail closed" "status=$status $(cat "$test_tmp/out"; cat "$progress")"
 assert_not_ready "ingest fail"
 
 reset_cli
-touch "$state/done" "$state/vmxfer-ready" "$kvm_param"
+touch "$state/done" "$state/vmxfer-ready"; kvm_on
 TEST_INGEST_SKIP=1 run_cli create --auto
 (( status == 1 )) && [[ $(pval stage) == failed && $(pval failed_stage) == ingest && $(sval ingest) == skipped ]] &&
   grep -Fq '.ingested' "$progress" ||
@@ -338,14 +341,14 @@ pass "unpatched kernel exits 1, records kernel=failed, diagnoses missing KVM sup
 
 # 2d. omvm setup failure & silent skip
 reset_cli
-touch "$state/done" "$state/vmxfer-ready" "$kvm_param"
+touch "$state/done" "$state/vmxfer-ready"; kvm_on
 TEST_SETUP_FAIL=1 run_cli create --auto
 (( status == 1 )) && [[ $(pval stage) == failed && $(pval failed_stage) == setup && $(sval setup) == failed ]] ||
   fail "omvm setup failure must fail closed" "status=$status $(cat "$test_tmp/out"; cat "$progress")"
 assert_not_ready "setup fail"
 
 reset_cli
-touch "$state/done" "$state/vmxfer-ready" "$kvm_param"
+touch "$state/done" "$state/vmxfer-ready"; kvm_on
 TEST_SETUP_SKIP=1 run_cli create --auto
 (( status == 1 )) && [[ $(pval stage) == failed && $(pval failed_stage) == setup && $(sval setup) == skipped ]] &&
   grep -Fq '*-v0' "$progress" ||
@@ -355,14 +358,14 @@ pass "omvm setup failure and silent skip both fail closed with setup diagnostics
 
 # 2e. omvm virt failure & silent skip
 reset_cli
-touch "$state/done" "$state/vmxfer-ready" "$kvm_param"
+touch "$state/done" "$state/vmxfer-ready"; kvm_on
 TEST_VIRT_FAIL=1 run_cli create --auto
 (( status == 1 )) && [[ $(pval stage) == failed && $(pval failed_stage) == virt && $(sval virt) == failed ]] ||
   fail "omvm virt failure must fail closed" "status=$status $(cat "$test_tmp/out"; cat "$progress")"
 assert_not_ready "virt fail"
 
 reset_cli
-touch "$state/done" "$state/vmxfer-ready" "$kvm_param"
+touch "$state/done" "$state/vmxfer-ready"; kvm_on
 TEST_VIRT_SKIP=1 run_cli create --auto
 (( status == 1 )) && [[ $(pval stage) == failed && $(pval failed_stage) == virt && $(sval virt) == skipped ]] &&
   grep -Fq 'without defining VM' "$progress" ||
@@ -372,7 +375,7 @@ pass "omvm virt failure and silent skip both fail closed with virt diagnostics"
 
 # 2f. Launcher creation failure (even though vm_exists is now true!)
 reset_cli
-touch "$state/done" "$state/vmxfer-ready" "$kvm_param"
+touch "$state/done" "$state/vmxfer-ready"; kvm_on
 mkdir -p "$desktop_file"
 run_cli create --auto
 (( status == 1 )) && [[ $(pval stage) == failed && $(pval failed_stage) == launcher && $(sval launcher) == failed ]] ||
@@ -399,7 +402,7 @@ pass "launcher creation failure fails closed across create/progress/status/launc
 
 # 2g. Requested Apple services skipped due to missing prerequisites (flag, marker, and partial files)
 reset_cli
-touch "$state/done" "$state/vmxfer-ready" "$kvm_param"
+touch "$state/done" "$state/vmxfer-ready"; kvm_on
 run_cli create --auto --apple-services
 (( status == 1 )) && [[ $(pval stage) == failed && $(pval failed_stage) == apple_services && $(pval tier) == apple-services && $(sval apple_services) == skipped ]] &&
   grep -Fq 'prerequisites are missing' "$progress" && grep -Fq 'apple-services import' "$progress" ||
@@ -419,7 +422,7 @@ run_login_cli
 
 # Partial host apple-services files (only sep-identity.conf present) must also fail closed, never silently skip
 reset_cli
-touch "$state/done" "$state/vmxfer-ready" "$kvm_param"
+touch "$state/done" "$state/vmxfer-ready"; kvm_on
 mkdir -p "$test_tmp/apple"
 echo 'SEP_IDENTITY_PUBLIC_KEY=/var/lib/sep.pub' >"$apple_sep_conf"
 run_cli create --auto
@@ -429,7 +432,7 @@ assert_not_ready "partial apple-services prereqs"
 
 # Marker-requested apple-services with missing prereqs must also fail closed
 reset_cli
-touch "$state/done" "$state/vmxfer-ready" "$kvm_param"
+touch "$state/done" "$state/vmxfer-ready"; kvm_on
 printf '{"version":1,"requested_by":"installer","apple_services":true}\n' >"$marker"
 run_cli create --auto
 (( status == 1 )) && [[ $(pval stage) == failed && $(pval failed_stage) == apple_services && $(sval apple_services) == skipped ]] ||
@@ -439,7 +442,7 @@ pass "requested/partial Apple services with missing prerequisites fails closed a
 
 # 2h. Requested Apple services enablement fails (helper error) & silent skip (virt omits apple_services)
 reset_cli
-touch "$state/done" "$state/vmxfer-ready" "$kvm_param"
+touch "$state/done" "$state/vmxfer-ready"; kvm_on
 install_apple_prereqs
 TEST_APPLE_HELPER_FAIL=1 run_cli create --auto --apple-services
 (( status == 1 )) && [[ $(pval stage) == failed && $(pval failed_stage) == apple_services && $(sval apple_services) == failed ]] ||
@@ -450,7 +453,7 @@ run_cli progress
   fail "progress must show Apple services failure" "$(cat "$test_tmp/out")"
 
 reset_cli
-touch "$state/done" "$state/vmxfer-ready" "$kvm_param"
+touch "$state/done" "$state/vmxfer-ready"; kvm_on
 install_apple_prereqs
 TEST_APPLE_VIRT_SKIP=1 run_cli create --auto --apple-services
 (( status == 1 )) && [[ $(pval stage) == failed && $(pval failed_stage) == apple_services ]] ||
@@ -483,7 +486,7 @@ pass "progress and status fail closed even if progress file has stale stage=read
 
 # 2j. Clean full basic-tier setup run (no Apple services requested/present)
 reset_cli
-touch "$state/done" "$state/vmxfer-ready" "$kvm_param"
+touch "$state/done" "$state/vmxfer-ready"; kvm_on
 run_cli create --auto
 (( status == 0 )) || fail "clean basic-tier create must succeed" "status=$status $(cat "$test_tmp/out")"
 [[ -s $vm_created && $(pval stage) == ready && $(pval percent) == 100 && $(pval tier) == basic ]] ||
@@ -528,7 +531,7 @@ pass "missing and pending stage evidence is rejected across login, status, progr
 
 # Optional tools do not opt a basic VM into Apple services.
 reset_cli
-touch "$state/done" "$state/vmxfer-ready" "$kvm_param"
+touch "$state/done" "$state/vmxfer-ready"; kvm_on
 mkdir -p "$test_tmp/apple"
 printf '#!/bin/bash\nexit 0\n' >"$apple_qemu"
 chmod +x "$apple_qemu"
@@ -558,7 +561,7 @@ pass "explicit basic tier wins while partial legacy Apple setup still fails clos
 # 2k. Apple services on another board: refused when asked for, basic VM otherwise.
 board=$test_tmp/compatible-j316c
 reset_cli
-touch "$state/done" "$state/vmxfer-ready" "$kvm_param"
+touch "$state/done" "$state/vmxfer-ready"; kvm_on
 install_apple_prereqs
 run_cli create --auto --apple-services
 (( status == 1 )) && grep -Fq 'supported only on the J314c (MacBookPro18,4' "$test_tmp/out" &&
@@ -584,7 +587,7 @@ pass "Apple services are refused on other boards, and a request there still fini
 
 # 2l. With no saved settings the VM is sized from this host, never a fixed 16G and 8 cores.
 reset_cli
-touch "$state/done" "$state/vmxfer-ready" "$kvm_param"
+touch "$state/done" "$state/vmxfer-ready"; kvm_on
 printf 'MemTotal:        8388608 kB\n' >"$test_tmp/meminfo-8g"
 stub nproc 'echo 8'
 OMARCHY_MACOS_VM_MEMINFO="$test_tmp/meminfo-8g" run_cli create

@@ -58,7 +58,9 @@ run_cmd() {
   status=$?
   set -e
 }
-reset() { rm -rf "$state" "$vm" "$home" "$kvm_param" "$marker" "$test_tmp/run"; mkdir -p "$state" "$vm" "$test_tmp/run"; }
+reset() { rm -rf "$state" "$vm" "$home" "$kvm_param" "${kvm_param%/*}/apple_pauth" "$marker" "$test_tmp/run"; mkdir -p "$state" "$vm" "$test_tmp/run"; }
+# Both opt-in KVM switches on, as after omvm kvm-params apply and a restart.
+kvm_on() { printf 'Y\n' >"$kvm_param"; printf 'Y\n' >"${kvm_param%/*}/apple_pauth"; }
 value() { sed -n "s/^$1=//p" "$progress"; }
 
 # create on an unpatched kernel (missing emulate_nisv_ldst): fails cleanly at kernel (exit 1, no reboot/Limine switch prompt).
@@ -77,7 +79,7 @@ pass "without emulate_nisv_ldst create fails cleanly with a KVM diagnostic"
 
 # On unified linux-aurora (emulate_nisv_ldst present): Importing -> Setting up -> Ready in one pass, no reboot needed.
 reset
-touch "$state/done" "$state/vmxfer-ready" "$kvm_param"
+touch "$state/done" "$state/vmxfer-ready"; kvm_on
 WAYLAND_DISPLAY=wayland-1 HYPRLAND_INSTANCE_SIGNATURE=sig-create-1 TEST_NO_LAUNCH="" run_cmd create --auto
 (( status == 0 )) && [[ $(value stage) == ready && $(value percent) == 100 ]] || fail "create ends Ready at 100%" "$(cat "$test_tmp/out")"
 grep -q '^notify macOS VM ready — open it from Super+Space' "$log" &&
@@ -106,9 +108,24 @@ grep -Fq "  Username:  $me" "$test_tmp/out" && grep -Fq '  Password:  macos' "$t
   fail "the Ready screen shows the username and password" "$(cat "$test_tmp/out")"
 pass "create --auto defaults to this user's name and the password macos, 0600, and Ready shows them"
 
+# Kernel with the patches but the opt-in switches off (before the restart that follows kvm-params apply).
+reset
+touch "$state/done" "$state/vmxfer-ready"
+printf 'N\n' >"$kvm_param"; printf 'N\n' >"${kvm_param%/*}/apple_pauth"
+run_cmd create --auto
+(( status == 2 )) && [[ $(value stage) == restart-needed ]] && ! grep -q '^omvm setup' "$log" &&
+  grep -Fq 'kvm.apple_pauth=1' "$test_tmp/out" && grep -q '^notify .*restart to finish' "$log" ||
+  fail "with the KVM switches off create asks for a restart instead of starting the guest" "$(cat "$test_tmp/out"; cat "$log")"
+run_cmd progress
+grep -Fq 'Restart needed' "$test_tmp/out" || fail "the progress view says a restart is needed" "$(cat "$test_tmp/out")"
+printf 'Y\n' >"$kvm_param"
+run_cmd create --auto
+(( status == 2 )) && ! grep -q '^omvm setup' "$log" || fail "emulate_nisv_ldst alone is not enough; apple_pauth must be on too" "$(cat "$test_tmp/out")"
+pass "with kvm.emulate_nisv_ldst or kvm.apple_pauth off create waits for a restart"
+
 # The installer's account (handed over by omarchy-macos-vm-credentials) wins.
 reset
-touch "$state/done" "$kvm_param"
+touch "$state/done"; kvm_on
 mkdir -p "$images/b-restore" "${creds%/*}"; touch "$images/b-restore/.ingested"
 printf 'USERNAME=jdoe\nPASSWORD=pa ss=word\n' >"$creds"; chmod 600 "$creds"
 run_cmd create --auto
@@ -125,7 +142,7 @@ pass "a stored account goes to omvm as is, and status shows it"
 
 # Handed over at the next boot: create waits instead of making the account with defaults.
 reset
-touch "$state/done" "$kvm_param" "$state/credentials-pending"
+touch "$state/done" "$state/credentials-pending"; kvm_on
 mkdir -p "$images/b-restore"; touch "$images/b-restore/.ingested"
 run_cmd create --auto
 (( status == 2 )) && ! grep -q '^omvm setup' "$log" && [[ ! -e $creds ]] ||
@@ -133,7 +150,7 @@ run_cmd create --auto
 pass "with the installer's account still to be handed over, create waits for the restart"
 
 reset
-touch "$state/done" "$kvm_param"
+touch "$state/done"; kvm_on
 mkdir -p "$images/b-restore"; touch "$images/b-restore/.ingested"
 TEST_SETUP_FAIL=1 run_cmd create --auto
 (( status == 1 )) && [[ $(value stage) == failed ]] || fail "a failed setup is recorded" "$(cat "$progress")"
@@ -174,7 +191,21 @@ grep -Fxq 'pkg-remove omvm qemu-vmapple mesa-honeykrisp-vmapple' "$log" &&
   fail "remove removes the 3 VM packages without touching linux-aurora-vmapple or boot-default" "$(cat "$log")"
 [[ ! -e $marker && ! -e $state/done && ! -e $state/oneshot-armed ]] ||
   fail "remove cleans up marker and state" "$(cat "$log")"
+undo_line=$(grep -n '^omvm kvm-params undo' "$log" | cut -d: -f1 | head -1)
+remove_line=$(grep -n '^pkg-remove' "$log" | cut -d: -f1 | head -1)
+[[ -n $undo_line ]] && (( undo_line < remove_line )) ||
+  fail "remove takes the KVM switches off the kernel command line while omvm is still installed" "$(cat "$log")"
 pass "remove removes the VM stack and cleans up state without boot-default"
+
+reset
+touch "$marker" "$state/done"
+cp "$stub_bin/omvm" "$test_tmp/omvm.stub"
+stub omvm 'echo "omvm $*" >>"$TEST_LOG"; [[ $1 != kvm-params ]]'
+run_cmd remove
+mv "$test_tmp/omvm.stub" "$stub_bin/omvm"
+(( status == 0 )) && grep -Fxq 'pkg-remove omvm qemu-vmapple mesa-honeykrisp-vmapple' "$log" &&
+  grep -Fq 'omvm-kvm.conf' "$test_tmp/out" || fail "a failed kvm-params undo warns and remove goes on" "$(cat "$test_tmp/out"; cat "$log")"
+pass "a failed kvm-params undo is a warning that names the drop-in, not a stopped removal"
 
 # install wires hypr-macos-vm.lua and omvm-gui --install (and reloads Hyprland) idempotently.
 reset

@@ -67,7 +67,7 @@ run_setup() {
   set +e
   env -u HOME OMARCHY_MACOS_VM_ROOT="$root" OMARCHY_ESP="$root/boot/efi" OMARCHY_MACOS_VM_SKIP_HW=1 \
     OMARCHY_MACOS_VM_USERS="$stub_bin/users" OMARCHY_MACOS_VM_CREDENTIALS="$stub_bin/credentials" \
-    OMARCHY_MACOS_VM_NETWORK_WAIT="${NETWORK_WAIT:-0}" \
+    OMARCHY_MACOS_VM_NETWORK_WAIT="${NETWORK_WAIT:-0}" OMARCHY_MACOS_VM_KVM_PARAM="$test_tmp/kvm-setup/emulate_nisv_ldst" \
     TEST_CALLS="$calls" TEST_INSTALLED="$test_tmp/installed" PATH="$stub_bin:$PATH" \
     bash "$setup" >"$test_tmp/out" 2>&1
   status=$?
@@ -108,12 +108,37 @@ grep -q '^getent ahosts mirror.example.invalid' "$calls" || fail "the setup chec
 grep -Fxq 'users kick' "$calls" || fail "the setup starts the per-user steps in running sessions" "$(cat "$calls")"
 grep -Fxq 'credentials ' "$calls" || fail "the setup hands the installer's macOS account to the owner" "$(cat "$calls")"
 grep -Fxq 'stage=done' "$root/var/lib/omarchy/macos-vm/status" || fail "the status says done"
+apply_line=$(grep -n '^omvm kvm-params apply' "$calls" | cut -d: -f1 | head -1)
+step_line=$(grep -n '^omvm macos-step' "$calls" | cut -d: -f1 | head -1)
+[[ -n $apply_line ]] && (( apply_line < step_line )) || fail "host setup puts the KVM switches on the kernel command line" "$(cat "$calls")"
+head -1 "$root/var/lib/omarchy/macos-vm/next-steps.txt" | grep -q '^Restart Omarchy once first: .*kvm.emulate_nisv_ldst=1 kvm.apple_pauth=1' ||
+  fail "with the switches not yet on, the first next step is a restart" "$(cat "$root/var/lib/omarchy/macos-vm/next-steps.txt")"
 pass "a marker installs the 3 VM ESP packages without linux-aurora-vmapple or boot-default and stages the macOS step"
 
 : >"$calls"
 run_setup
 (( status == 0 )) && ! grep -q pacman "$calls" || fail "a second run does nothing" "$(cat "$calls")"
 pass "a finished setup does not run again"
+
+new_root kvm-on
+: >"$root/etc/omarchy/macos-vm.enabled"
+add_archives "$root/boot/efi/omarchy/macos-vm/repo"
+mkdir -p "$test_tmp/kvm-setup"; printf 'Y\n' >"$test_tmp/kvm-setup/emulate_nisv_ldst"; printf 'Y\n' >"$test_tmp/kvm-setup/apple_pauth"
+run_setup
+(( status == 0 )) && ! grep -q '^Restart' "$root/var/lib/omarchy/macos-vm/next-steps.txt" ||
+  fail "with both switches already on no restart is asked for" "$(cat "$root/var/lib/omarchy/macos-vm/next-steps.txt")"
+rm -rf "$test_tmp/kvm-setup"
+pass "a kernel already running with both KVM switches needs no restart"
+
+new_root kvm-apply-fails
+: >"$root/etc/omarchy/macos-vm.enabled"
+add_archives "$root/boot/efi/omarchy/macos-vm/repo"
+stub omvm 'echo "omvm $* home=${HOME:-}" >>"$TEST_CALLS"; [[ $1 != kvm-params ]] || exit 1; echo "The one-time macOS step"'
+run_setup
+(( status == 1 )) && [[ ! -e $root/var/lib/omarchy/macos-vm/done ]] && grep -q 'kvm-params apply' "$root/var/lib/omarchy/macos-vm/last-error" ||
+  fail "a failed kvm-params apply fails host setup and leaves no done stamp" "status $status: $(cat "$test_tmp/out")"
+stub omvm 'echo "omvm $* home=${HOME:-}" >>"$TEST_CALLS"; echo "The one-time macOS step"'
+pass "a kernel command line that cannot be changed fails the setup"
 
 new_root fails
 : >"$root/etc/omarchy/macos-vm.enabled"
@@ -404,11 +429,12 @@ run_login() {
   status=$?
   set -e
 }
-rm -rf "$lstate" "$limages" "$kvm" "$user_home/.local/state/omarchy-macos-vm/vm-created"
+kvm_on() { printf 'Y\n' >"$kvm"; printf 'Y\n' >"${kvm%/*}/apple_pauth"; }
+rm -rf "$lstate" "$limages" "$kvm" "${kvm%/*}/apple_pauth" "$user_home/.local/state/omarchy-macos-vm/vm-created"
 mkdir -p "$lstate"
 run_login
 (( status == 0 )) && ! grep -q '^\(notify\|terminal\)' "$calls" || fail "before the macOS step login does nothing" "$(cat "$calls")"
-touch "$lstate/vmxfer-ready" "$kvm"
+touch "$lstate/vmxfer-ready"; kvm_on
 run_login
 grep -q "^systemd-run --user --unit=omarchy-macos-vm-creating .*SuccessExitStatus=2 $stub_bin/omarchy-macos-vm create --auto" "$calls" &&
   grep -q "^notify Creating the macOS VM .*--exec omarchy-launch-floating-terminal-with-presentation 'omarchy-macos-vm progress'" "$calls" &&
@@ -431,7 +457,11 @@ run_login
 (( status == 0 )) && grep -q '^notify .*KVM support missing' "$calls" &&
   ! grep -qi 'linux-aurora-vmapple\|limine' "$calls" && ! grep -q '^systemd-run' "$calls" ||
   fail "ingested on an unpatched kernel login notifies about missing KVM support" "$(cat "$calls")"
-touch "$kvm"
+printf 'Y\n' >"$kvm"; printf 'N\n' >"${kvm%/*}/apple_pauth"
+run_login
+(( status == 0 )) && grep -q '^notify .*restart to finish.*kvm.apple_pauth=1' "$calls" && ! grep -q '^systemd-run' "$calls" ||
+  fail "with kvm.apple_pauth off login asks for a restart and does not start create" "$(cat "$calls")"
+kvm_on
 run_login
 grep -q '^systemd-run .*create --auto' "$calls" || fail "with emulate_nisv_ldst present login finishes the VM" "$(cat "$calls")"
 TEST_VM=1 run_login

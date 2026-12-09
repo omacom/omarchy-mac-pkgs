@@ -231,6 +231,15 @@ bundle_ingested() { compgen -G "$omvm_images/*-restore/.ingested" >/dev/null; }
 # VMXFER for the macOS step's output and leaves this stamp when it is there.
 vmxfer_ready() { [[ -e $state_dir/vmxfer-ready ]]; }
 has_kvm_vmapple() { [[ -e $kvm_vmapple_param ]]; }
+# Both opt-in switches on in the running kernel (omvm kvm-params apply, then a restart).
+kvm_switches_on() {
+  local file value
+  for file in "$kvm_vmapple_param" "${kvm_vmapple_param%/*}/apple_pauth"; do
+    value=$(cat "$file" 2>/dev/null) || return 1
+    [[ $value == Y || $value == y || $value == 1 ]] || return 1
+  done
+}
+kvm_switches_hint="Restart Omarchy so the kernel runs with kvm.emulate_nisv_ldst=1 kvm.apple_pauth=1 (omvm kvm-params status; if they are not on the command line: omvm kvm-params apply, then restart)"
 # omarchy-macos-vm-vmxfer.service keeps VMXFER mounted read-only here, so
 # omvm ingest needs no sudo password.
 vmxfer_mount() { sed -n 's/^mount=//p' "$state_dir/vmxfer-ready" 2>/dev/null | tail -1; }
@@ -674,6 +683,8 @@ pending_step() {
   elif bundle_ingested || vmxfer_ready; then
     if ! has_kvm_vmapple; then
       echo "The running kernel lacks macOS VM KVM support ($kvm_vmapple_param missing); update linux-aurora and restart."
+    elif ! kvm_switches_on; then
+      echo "$kvm_switches_hint."
     else
       echo "Finish it: omarchy-macos-vm create (ingest, setup, virt)."
     fi
@@ -952,6 +963,7 @@ verify_create_readiness() {
   }
   bundle_ingested || { echo "VMXFER bundle is not ingested"; return 1; }
   has_kvm_vmapple || { echo "running kernel lacks macOS VM KVM support ($kvm_vmapple_param missing)"; return 1; }
+  kvm_switches_on || { echo "kvm.emulate_nisv_ldst and kvm.apple_pauth are not both on in the running kernel"; return 1; }
   account_created || { echo "guest image (*-v0) was not created by omvm setup"; return 1; }
   vm_exists || { echo "VM $vm_name is not defined in libvirt"; return 1; }
   if [[ $tier == apple-services ]]; then
@@ -1089,6 +1101,13 @@ create_macos() {
       "The running kernel lacks macOS VM KVM support ($kvm_vmapple_param missing); update linux-aurora and restart before running omarchy-macos-vm create" \
       "The running kernel lacks macOS VM KVM support; update linux-aurora and restart, then run omarchy-macos-vm create."
     return 1
+  fi
+  if ! kvm_switches_on; then
+    set_stage_outcome kernel waiting
+    set_progress restart-needed 0 "$kvm_switches_hint."
+    echo "$kvm_switches_hint; the VM is finished at the next login." >&2
+    notify -u critical "macOS VM: restart to finish" "$kvm_switches_hint."
+    return 2
   fi
   set_stage_outcome kernel ok
 
@@ -1299,6 +1318,11 @@ remove_macos() {
     echo "Guest images kept in $omvm_images."
   fi
 
+  # Take the KVM switches back off the kernel command line while omvm is still here.
+  if command -v omvm >/dev/null; then
+    omvm kvm-params undo || echo "⚠ Could not take kvm.emulate_nisv_ldst=1 kvm.apple_pauth=1 off the kernel command line; remove /etc/limine-entry-tool.d/omvm-kvm.conf and run limine-update." >&2
+  fi
+
   local installed=() package
   for package in "${stack[@]}"; do
     omarchy-pkg-present "$package" && installed+=("$package")
@@ -1332,7 +1356,7 @@ launch_macos() {
       exit 0
     fi
     steps=$(pending_step)
-    if [[ -e $state_dir/done ]] && { bundle_ingested || vmxfer_ready; } && has_kvm_vmapple; then
+    if [[ -e $state_dir/done ]] && { bundle_ingested || vmxfer_ready; } && has_kvm_vmapple && kvm_switches_on; then
       open=(--exec "omarchy-launch-floating-terminal-with-presentation 'omarchy-macos-vm create'")
     elif [[ -s $state_dir/next-steps.txt ]]; then
       # The numbered steps fit a notification; a click shows the whole file.
