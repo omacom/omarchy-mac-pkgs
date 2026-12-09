@@ -149,6 +149,7 @@ class AppleServicesTests(unittest.TestCase):
         # Live DT with native AES.
         self.dt_dir = self.td / 'dt'
         (self.dt_dir / 'soc/crypto@39b060000').mkdir(parents=True)
+        (self.dt_dir / 'compatible').write_bytes(b'apple,j314c\0apple,t6001\0apple,arm-platform\0')
         (self.dt_dir / 'soc/crypto@39b060000/status').write_bytes(b'okay\0')
         self.board_dir = self.td / 'board-39b060000.crypto'
         (self.board_dir / 'of_node').mkdir(parents=True)
@@ -259,6 +260,7 @@ fi
         }))
 
         status_out = self.run_as_alice(['status'])
+        self.assertIn('J314c board:            yes', status_out)
         self.assertIn('imported prerequisites: yes', status_out)
         self.assertIn('AES boot image / DT:    yes (native DT)', status_out)
         self.assertIn('apple-services ready:   yes', status_out)
@@ -329,6 +331,27 @@ fi
         self.assertIn('update-m1n1', calls_text)
         self.assertIn('depmod 7.2.11-15-4-ARCH', calls_text)
         self.assertIn('ldd ', calls_text)
+
+    def test_other_boards_are_refused_before_anything_changes(self):
+        # A 16-inch M1 Max (J316c) shares the SoC but not the verified AES/SEP setup.
+        (self.dt_dir / 'compatible').write_bytes(b'apple,j316c\0apple,t6001\0apple,arm-platform\0')
+        before = sorted(str(p) for p in self.host.rglob('*'))
+        for argv in (['import', str(self.src), '--user', 'alice',
+                      '--os-uuid', '11111111-2222-3333-4444-555555555555'],
+                     ['enable', 'macos', '--uuid', '11111111-2222-3333-4444-555555555555']):
+            with self.subTest(cmd=argv[0]):
+                with self.assertRaisesRegex(MOD.Failure, r'only on the J314c .*this Mac is apple,j316c'):
+                    self.run_as_alice(argv)
+        self.assertEqual(sorted(str(p) for p in self.host.rglob('*')), before)
+        self.assertEqual(self.calls.read_text(), '')
+        status_out = self.run_as_alice(['status'])
+        self.assertIn('J314c board:            no', status_out)
+        self.assertIn('apple-services ready:   no', status_out)
+
+    def test_missing_device_tree_compatible_is_refused(self):
+        (self.dt_dir / 'compatible').unlink()
+        with self.assertRaisesRegex(MOD.Failure, 'this Mac is an unknown board'):
+            self.run_as_alice(['enable', 'macos', '--uuid', '11111111-2222-3333-4444-555555555555'])
 
 
 if __name__ == '__main__':

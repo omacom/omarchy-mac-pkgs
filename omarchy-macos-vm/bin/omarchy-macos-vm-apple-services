@@ -7,6 +7,9 @@
                                      [--os-uuid UUID] [--qemu PATH]
     omarchy-macos-vm-apple-services enable VM --uuid IOPlatformUUID
 
+Only the J314c (MacBookPro18,4, 14-inch M1 Max) is supported: its SEP, FairPlay
+and AES resources are the only ones verified. On any other board `import` and
+`enable` refuse before changing anything; the basic macOS VM needs none of this.
 omvm's Linux SEP signer, UID1 provider and FairPlay helpers (omvm
 docs/apple-services.md, apple-helpers.md) need per-owner material that cannot
 ship in a package: the enclave keybag and machine ref-key this Mac's SEP made
@@ -46,6 +49,8 @@ SEP_STATE = ['aurora-sep-keybag.bin', 'aurora-sep-refkey.bin', 'aurora-sep-refke
 QEMU_LIBS = {'libvte-2.91': 'vte3', 'libvirglrenderer': 'virglrenderer',
              'libcacard': 'libcacard', 'libusbredirparser': 'usbredir'}
 STAMP = datetime.date.today().strftime('%Y%m%d')
+# The one board whose SEP, FairPlay and AES (39b060000.crypto) setup is verified.
+SUPPORTED_BOARD = 'apple,j314c'
 reboot_reasons = []
 
 
@@ -93,6 +98,28 @@ class Failure(Exception):
 def require(ok, message):
     if not ok:
         raise Failure(message)
+
+
+def board_compatible():
+    """The live device tree's compatible strings, most specific first."""
+    try:
+        raw = (device_tree_dir() / 'compatible').read_bytes()
+    except OSError:
+        return []
+    return [c.decode('ascii', errors='replace') for c in raw.split(b'\0') if c]
+
+
+def supported_board():
+    return SUPPORTED_BOARD in board_compatible()
+
+
+def require_supported_board():
+    compatible = board_compatible()
+    require(SUPPORTED_BOARD in compatible,
+            'Apple services (SEP, FairPlay, AES) are supported only on the J314c '
+            '(MacBookPro18,4, 14-inch M1 Max); this Mac is '
+            + (compatible[0] if compatible else 'an unknown board')
+            + '. Nothing was changed; the basic macOS VM works without them.')
 
 
 def say(message):
@@ -644,7 +671,9 @@ def cmd_status(_a):
     sep_running = sys_path('/run/omvm-identity/sep.sock').exists()
     has_qemu = apple_qemu_path().is_file()
     has_uid1 = sys_path('/dev/omvm-uid1-provider').exists()
+    board_ok = supported_board()
     boot_ok = False
+    say(f'J314c board:            {ok(board_ok)}')
     say(f'imported prerequisites: {ok(has_template)}')
     say(f'SEP identity:           {ok(has_sep)}')
     say(f'SEP signer running:     {ok(sep_running)}')
@@ -667,7 +696,7 @@ def cmd_status(_a):
     if manifest.is_file():
         enrolled = sorted(json.loads(manifest.read_text()).get('vms', {}))
         say('enrolled VMs:           ' + ' '.join(enrolled))
-    ready = has_template and has_sep and sep_running and has_qemu and boot_ok and has_uid1 and bool(enrolled)
+    ready = board_ok and has_template and has_sep and sep_running and has_qemu and boot_ok and has_uid1 and bool(enrolled)
     say(f'apple-services ready:   {ok(ready)}')
 
 
@@ -686,6 +715,8 @@ def main():
     sub.add_parser('status')
     a = p.parse_args()
     require(os.geteuid() == 0, 'run as root (omarchy-macos-vm apple-services does)')
+    if a.cmd in ('import', 'enable'):
+        require_supported_board()
     {'import': cmd_import, 'enable': cmd_enable, 'status': cmd_status}[a.cmd](a)
 
 

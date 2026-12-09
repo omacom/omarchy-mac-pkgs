@@ -26,6 +26,7 @@ unit=omarchy-macos-vm-creating
 progress_cmd="omarchy-launch-floating-terminal-with-presentation 'omarchy-macos-vm progress'"
 apple_provider=${XDG_CONFIG_HOME:-$HOME/.config}/omvm/apple-services/identity-provider.json
 apple_sep_conf=${OMARCHY_MACOS_VM_APPLE_SEP_CONF:-/etc/omvm/sep-identity.conf}
+apple_compatible=${OMARCHY_APPLE_COMPATIBLE:-/proc/device-tree/compatible}
 
 progress_value() { sed -n "s/^$1=//p" "$progress_file" 2>/dev/null | tail -1; }
 apple_services_selection() {
@@ -51,7 +52,12 @@ except Exception:
     pass' "$marker" 2>/dev/null
 }
 
+# Apple services are verified on the J314c only; elsewhere a request finishes
+# the basic VM (omarchy-macos-vm create says why).
+apple_board_ok() { tr '\0' '\n' 2>/dev/null <"$apple_compatible" | grep -Fxq 'apple,j314c'; }
+
 apple_services_requested() {
+  apple_board_ok || return 1
   case $(apple_services_selection) in
     apple-services) return 0 ;;
     basic) return 1 ;;

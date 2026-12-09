@@ -105,6 +105,13 @@ supported_mac() {
   grep -Eaq 'apple,(t8103|t6000|t6001|t6002|t8112|t6020|t6021|t6022)' "${OMARCHY_APPLE_COMPATIBLE:-/proc/device-tree/compatible}"
 }
 
+# Apple services (SEP, FairPlay, AES) are verified on the J314c only; the basic
+# VM runs on every supported M1/M2.
+apple_board_ok() {
+  tr '\0' '\n' 2>/dev/null <"${OMARCHY_APPLE_COMPATIBLE:-/proc/device-tree/compatible}" | grep -Fxq 'apple,j314c'
+}
+apple_board_refusal="Apple services (SEP, FairPlay, AES) are supported only on the J314c (MacBookPro18,4, 14-inch M1 Max); this Mac is not one. The basic macOS VM works without them."
+
 # At login the notification daemon (Omarchy's shell) can start after us: wait
 # for it up to OMARCHY_MACOS_VM_NOTIFY_WAIT seconds, then fall back to
 # notify-send (which drops --exec) and the journal.
@@ -525,7 +532,7 @@ apple_services_requested() {
 }
 
 active_tier() {
-  if apple_services_requested; then
+  if apple_services_requested && apple_board_ok; then
     echo "apple-services"
   else
     echo "basic"
@@ -581,7 +588,7 @@ readiness_problems() {
   vm_exists || problems+=("VM $vm_name is not defined in libvirt")
   [[ -s $user_state/vm-created ]] || problems+=("completion marker missing ($user_state/vm-created)")
   verify_desktop_entry || problems+=("macOS launcher missing or invalid ($desktop_file)")
-  if apple_services_requested; then
+  if [[ $(active_tier) == apple-services ]]; then
     missing=$(apple_services_missing_prereqs)
     if [[ -n $missing ]]; then
       problems+=("Apple services requested/triggered but prerequisites are missing: $missing")
@@ -721,6 +728,10 @@ install_macos() {
     echo "macOS VMs need an M1 or M2 Mac running Omarchy." >&2
     exit 1
   }
+  if ((request_apple_services)) && ! apple_board_ok; then
+    echo "❌ $apple_board_refusal Run omarchy-macos-vm install without --apple-services." >&2
+    exit 1
+  fi
   omarchy-pkg-add gum >/dev/null 2>&1 || command -v gum >/dev/null || exit 1
 
   local total_ram total_ram_gb total_cores ram_options="" size selected_ram selected_cores
@@ -956,6 +967,10 @@ create_macos() {
       ;;
     esac
   done
+  if ((request_apple_services)) && ! apple_board_ok; then
+    echo "❌ $apple_board_refusal Run omarchy-macos-vm create without --apple-services." >&2
+    return 1
+  fi
   if vm_ready; then
     echo "The macOS VM $vm_name already exists. Launch 'macOS' via Super + Space"
     return 0
@@ -1129,6 +1144,10 @@ create_macos() {
       return 1
     fi
     set_stage_outcome apple_services ok
+  elif apple_services_requested; then
+    set_stage_outcome apple_services unsupported-board
+    echo "⚠️  $apple_board_refusal" >&2
+    notify "macOS VM: Apple services unavailable" "$apple_board_refusal"
   else
     set_stage_outcome apple_services not-requested
   fi
@@ -1224,6 +1243,10 @@ apple_services_enable() {
 apple_services() {
   local cmd=${1:-status}
   shift || true
+  if [[ $cmd == import || $cmd == enable ]] && ! apple_board_ok; then
+    echo "❌ $apple_board_refusal" >&2
+    return 1
+  fi
   case $cmd in
   import)
     [[ -n ${1:-} ]] || {
@@ -1320,7 +1343,7 @@ launch_macos() {
     notify -u critical "macOS VM setup incomplete" "${detail:-Run omarchy-macos-vm create to finish setup.}"
     exit 1
   fi
-  if apple_services_requested && ! apple_services_enabled; then
+  if [[ $(active_tier) == apple-services ]] && ! apple_services_enabled; then
     echo "❌ Apple services were requested/triggered for $vm_name but are not enabled." >&2
     echo "   Finish setup: omarchy-macos-vm create" >&2
     notify -u critical "macOS VM: Apple services not enabled" "Run omarchy-macos-vm create to finish Apple services setup."

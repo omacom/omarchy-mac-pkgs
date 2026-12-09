@@ -217,6 +217,10 @@ progress=$user_state/progress
 stages=$user_state/stages
 vm_created=$user_state/vm-created
 desktop_file=$home/.local/share/applications/macos-vm.desktop
+# Apple services are verified on the J314c only; the other board shares its SoC.
+printf 'apple,j314c\0apple,t6001\0apple,arm-platform\0' >"$test_tmp/compatible-j314c"
+printf 'apple,j316c\0apple,t6001\0apple,arm-platform\0' >"$test_tmp/compatible-j316c"
+board=$test_tmp/compatible-j314c
 
 reset_cli() {
   rm -rf "$state" "$vm" "$home" "$kvm_param" "$marker" "$test_tmp/apple" "$test_tmp/run"
@@ -230,7 +234,7 @@ run_cli() {
   env PATH="$stub_bin:$PATH" TEST_CALLS="$calls" TEST_VMDIR="$vm" \
     HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_STATE_HOME="$home/.local/state" XDG_DATA_HOME="$home/.local/share" \
     XDG_RUNTIME_DIR="$test_tmp/run" OMVM_IMAGES="$images" OMARCHY_MACOS_VM_STATE="$state" \
-    OMARCHY_MACOS_VM_MARKER="$marker" \
+    OMARCHY_MACOS_VM_MARKER="$marker" OMARCHY_APPLE_COMPATIBLE="$board" \
     OMARCHY_MACOS_VM_APPLE_SEP_CONF="$apple_sep_conf" \
     OMARCHY_MACOS_VM_APPLE_TEMPLATE="$apple_template" \
     OMVM_APPLE_QEMU="$apple_qemu" \
@@ -248,7 +252,7 @@ run_login_cli() {
   env PATH="$stub_bin:$PATH" TEST_CALLS="$calls" TEST_VMDIR="$vm" \
     HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_STATE_HOME="$home/.local/state" XDG_DATA_HOME="$home/.local/share" \
     OMVM_IMAGES="$images" OMARCHY_MACOS_VM_STATE="$state" \
-    OMARCHY_MACOS_VM_MARKER="$marker" \
+    OMARCHY_MACOS_VM_MARKER="$marker" OMARCHY_APPLE_COMPATIBLE="$board" \
     OMARCHY_MACOS_VM_APPLE_SEP_CONF="$apple_sep_conf" \
     OMARCHY_MACOS_VM_APPLE_TEMPLATE="$apple_template" \
     OMVM_APPLE_QEMU="$apple_qemu" \
@@ -549,3 +553,31 @@ run_cli create --auto
 (( status == 1 )) && [[ $(pval failed_stage) == apple_services ]] ||
   fail "partially imported legacy identity must still fail closed without explicit basic selection" "$(cat "$test_tmp/out")"
 pass "explicit basic tier wins while partial legacy Apple setup still fails closed"
+
+# 2k. Apple services on another board: refused when asked for, basic VM otherwise.
+board=$test_tmp/compatible-j316c
+reset_cli
+touch "$state/done" "$state/vmxfer-ready" "$kvm_param"
+install_apple_prereqs
+run_cli create --auto --apple-services
+(( status == 1 )) && grep -Fq 'supported only on the J314c (MacBookPro18,4' "$test_tmp/out" &&
+  [[ ! -e $progress && ! -e $vm_created ]] && ! grep -q 'apple-helper\|^omvm ' "$calls" ||
+  fail "create --apple-services on another board must refuse before changing anything" "status=$status $(cat "$test_tmp/out"; cat "$calls")"
+for cmd in import enable; do
+  run_cli apple-services "$cmd" old-root
+  (( status == 1 )) && grep -Fq 'supported only on the J314c' "$test_tmp/out" && ! grep -q 'apple-helper' "$calls" ||
+    fail "apple-services $cmd on another board must refuse without running the helper" "status=$status $(cat "$test_tmp/out"; cat "$calls")"
+done
+printf '{"version":1,"requested_by":"installer","apple_services":true}\n' >"$marker"
+run_cli create --auto
+(( status == 0 )) && [[ -s $vm_created && $(pval stage) == ready && $(pval tier) == basic && $(sval apple_services) == unsupported-board ]] &&
+  grep -Fq 'supported only on the J314c' "$test_tmp/out" && ! grep -q 'apple-helper\|experimental-apple-services' "$calls" ||
+  fail "a marker request on another board must finish the basic VM without Apple services" "status=$status $(cat "$test_tmp/out"; cat "$progress"; cat "$stages")"
+run_login_cli
+(( login_status == 0 )) || fail "login must accept the basic VM on another board" "$(cat "$test_tmp/login_out")"
+run_cli status
+(( status == 0 )) && ! grep -Fq 'Apple services: enabled' "$test_tmp/out" ||
+  fail "status on another board must report the basic VM without Apple services" "$(cat "$test_tmp/out")"
+board=$test_tmp/compatible-j314c
+pass "Apple services are refused on other boards, and a request there still finishes the basic VM"
+

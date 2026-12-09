@@ -211,3 +211,14 @@ OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible" OMARCHY_MACOS_VM_HYPR_BINDINGS="
 (( status == 0 )) && cmp -s "$test_tmp/install-bindings.after1" "$home/.config/hypr/bindings.lua" ||
   fail "re-running install is idempotent for bindings.lua" "$(cat "$home/.config/hypr/bindings.lua")"
 pass "install wires hypr-macos-vm.lua, runs omvm-gui --install, and reloads Hyprland idempotently"
+
+# install --apple-services refuses on any board but the J314c, before asking anything.
+cp "$home/.config/hypr/bindings.lua" "$test_tmp/install-bindings.before-apple"
+: >"$log"
+OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible" OMARCHY_MACOS_VM_HYPR_BINDINGS="$hypr_fixture" \
+  run_cmd install --apple-services
+(( status == 1 )) && grep -Fq 'supported only on the J314c (MacBookPro18,4, 14-inch M1 Max)' "$test_tmp/out" &&
+  grep -Fq 'without --apple-services' "$test_tmp/out" && [[ ! -s $log ]] &&
+  cmp -s "$test_tmp/install-bindings.before-apple" "$home/.config/hypr/bindings.lua" ||
+  fail "install --apple-services on another board refuses before changing anything" "status=$status $(cat "$test_tmp/out"; cat "$log")"
+pass "install --apple-services fails closed with a clear message on boards other than the J314c"
