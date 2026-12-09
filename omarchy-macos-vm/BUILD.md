@@ -17,6 +17,8 @@ This stack makes a fresh Omarchy Mac install able to come up as an [omvm](https:
 
 Because `linux-aurora` itself carries the macOS guest KVM patches and replaces stock `linux-aurora` (`7.2.11.aurora15-4` > `7.2.11.aurora14-1`), there is no second kernel, no side-kernel Limine entry, and no extra reboot into a side kernel.
 
+GPU stack, benchmarked on a J314c on 2026-12-08 (cold boots, Metal compute/render/onscreen runs and a 25-minute soak per stack): the October pins stay (qemu-reims-vgpu `1b41f5f5`, reims-vgpu `1fe0acb6`, metal2vulkan `219f0136`). aquarat's Mesa patch 0003 is adopted as `mesa-honeykrisp-vmapple` `26.2.6-3`: it measured neutral (within run-to-run noise, confirmed by a back-to-back A/B control), with no crashes, hangs or GPU resets, and it turns an abort into a recoverable import failure. Steelbrain's latest heads are not promoted: upstream's new vmapple memory layout (RAM from 4 GiB with a PCIe window below it) leaves AVPBooter looping in firmware, so the identity boot that SEP/FairPlay need cannot come up (only Ambrosia boots it, bypassing iBoot), and onscreen drawable rate fell 13% with twice the hitches, despite +34% FMA and +40% copy bandwidth. Revisit once upstream has an identity-capable boot path.
+
 ## The contract with the installer (item c) and the image (item d)
 
 - Installer: ticked box = a fourth line `macos_vm=1` in `omarchy/install.conf` on the Omarchy ESP (installer commit `c416c0c`). Unticked = the old three-line file.

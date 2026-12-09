@@ -1,3 +1,13 @@
+aquarat's Mesa patch 0003 for Honeykrisp (author: aquarat), the diff below
+unchanged from aquarat/apple-macos-arm64-vm-guest
+716f0820813ba311323a2f536c97c62b5014366c,
+patches/mesa/0003-asahi-fail-dma-buf-imports-instead-of-aborting.patch
+(sha256 of that file e2c282b4f170451f70197ba0024bf4363632abe50f53cbacbf2bfd12b6d3afac).
+agx_bo_import() no longer aborts when an imported dma-buf cannot get a VA or
+be bound: it undoes the VA, dup'd fd and GEM handle and returns NULL, which
+Honeykrisp reports as VK_ERROR_INVALID_EXTERNAL_HANDLE. MIT, as Mesa (the
+upstream LICENSING.md lists patches/mesa/*.patch as MIT).
+
 diff --git a/src/asahi/lib/agx_device.c b/src/asahi/lib/agx_device.c
 --- a/src/asahi/lib/agx_device.c
 +++ b/src/asahi/lib/agx_device.c

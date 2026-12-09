@@ -27,7 +27,7 @@ source=("mesa::git+https://gitlab.freedesktop.org/mesa/mesa.git#commit=$_mesa_co
         0003-asahi-fail-dma-buf-imports-instead-of-aborting.patch)
 sha256sums=('SKIP'
             '866cba2fd923c89fe3b295222d279c37e4944c6390b03ac7ee32acaaa1a31b2a'
-            'e2c282b4f170451f70197ba0024bf4363632abe50f53cbacbf2bfd12b6d3afac')
+            '7fea2418c112e5377ee65d94943696e213f20da694d46fb7085865ded531b6fb')
 _prefix=/usr/lib/mesa-honeykrisp-vmapple
 
 prepare() {
