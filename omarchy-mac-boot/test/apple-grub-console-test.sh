@@ -212,6 +212,63 @@ OMARCHY_SYSTEMD_RUN="$test_tmp/no-systemd" no_display "a root without a booted s
 OMARCHY_MAC_IMAGE_BUILD=1 no_display "an image build gets nothing"
 pass "nothing changes without both switches in the running kernel, off an M4, or outside the booted Mac"
 
+# The M4 Max sleeps in s2idle unless the owner chose a mode.
+printf 'apple,j616c\0apple,t6041\0apple,arm-platform\0' >"$test_tmp/compatible"
+rm -f "$TEST_CALLS"
+printf 'GRUB_VIDEO_BACKEND="efi_gop"\nGRUB_CMDLINE_LINUX="zswap.enabled=0 rootfstype=btrfs"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n' >"$test_tmp/grub"
+TEST_NOT_LIMINE=0 run
+grep -Fxq 'GRUB_CMDLINE_LINUX="zswap.enabled=0 rootfstype=btrfs rootflags=x-systemd.device-timeout=0 mem_sleep_default=s2idle"' "$test_tmp/grub" ||
+  fail "an M4 Max gets s2idle after its own options" "$(cat "$test_tmp/grub")"
+[[ $(tail -n 1 "$TEST_CALLS") == omarchy-mac-boot-update ]] || fail "an M4 Max on Limine rebuilds its UKI"
+cp "$test_tmp/grub" "$test_tmp/t6041-configured"
+calls=$(wc -l <"$TEST_CALLS")
+run
+cmp -s "$test_tmp/grub" "$test_tmp/t6041-configured" || fail "the M4 Max default is idempotent"
+[[ $(wc -l <"$TEST_CALLS") == "$calls" ]] || fail "a configured M4 Max is not rebuilt again"
+printf 'UUID=test-root / btrfs subvol=@ 0 0\n' >"$test_tmp/fstab"
+printf 'KERNEL_CMDLINE[default]=""\n' >"$test_tmp/limine"
+mkdir -p "$test_tmp/limine-entry-tool.d"
+OMARCHY_LIMINE_DEFAULT="$test_tmp/limine" OMARCHY_FSTAB="$test_tmp/fstab" OMARCHY_LIMINE_DROPINS="$test_tmp/limine-entry-tool.d" \
+  bash "$ROOT/bin/omarchy-mac-limine-cmdline"
+grep -Eq '^KERNEL_CMDLINE\[default\]\+?="[^"]* mem_sleep_default=s2idle quiet splash"$' "$test_tmp/limine" ||
+  fail "Limine's entry gets s2idle from the GRUB defaults" "$(cat "$test_tmp/limine")"
+pass "an M4 Max gets s2idle once, and Limine carries it"
+
+for choice in mem_sleep_default=deep mem_sleep_default=s2idle mem-sleep-default=deep; do
+  for variable in GRUB_CMDLINE_LINUX GRUB_CMDLINE_LINUX_DEFAULT; do
+    if [[ $variable == "GRUB_CMDLINE_LINUX" ]]; then
+      printf 'GRUB_VIDEO_BACKEND="efi_gop"\nGRUB_CMDLINE_LINUX="rootflags=subvol=@,x-systemd.device-timeout=0 %s"\n' "$choice" >"$test_tmp/grub"
+    else
+      printf 'GRUB_VIDEO_BACKEND="efi_gop"\nGRUB_CMDLINE_LINUX="rootflags=subvol=@,x-systemd.device-timeout=0"\n' >"$test_tmp/grub"
+      printf '%s="quiet %s"\n' "$variable" "$choice" >>"$test_tmp/grub"
+    fi
+    cp "$test_tmp/grub" "$test_tmp/owner"
+    run
+    cmp -s "$test_tmp/grub" "$test_tmp/owner" || fail "the owner's $choice in $variable is kept and nothing is added" "$(cat "$test_tmp/grub")"
+  done
+done
+pass "an owner's own sleep mode, in either variable, is kept and nothing is added"
+
+no_sleep_default() {
+  printf 'GRUB_VIDEO_BACKEND="efi_gop"\nGRUB_CMDLINE_LINUX="rootflags=subvol=@,x-systemd.device-timeout=0"\n' >"$test_tmp/grub"
+  cp "$test_tmp/grub" "$test_tmp/before"
+  run
+  cmp -s "$test_tmp/grub" "$test_tmp/before" || fail "$1" "$(cat "$test_tmp/grub")"
+}
+TEST_CHROOT=0 no_sleep_default "a chroot gets no sleep default"
+OMARCHY_SYSTEMD_RUN="$test_tmp/no-systemd" no_sleep_default "a root without a booted systemd gets no sleep default"
+OMARCHY_MAC_IMAGE_BUILD=1 no_sleep_default "an image build gets no sleep default"
+printf 'apple,j616c\0apple,t6041x\0' >"$test_tmp/compatible"
+no_sleep_default "only the whole compatible apple,t6041 counts"
+printf 'apple,j604\0apple,t8132\0apple,arm-platform\0' >"$test_tmp/compatible"
+rm -r "$OMARCHY_APPLE_DART_PARAMETERS"
+no_sleep_default "an M4 without the display switches gets no sleep default either"
+mkdir -p "$OMARCHY_APPLE_DART_PARAMETERS"
+touch "$OMARCHY_APPLE_DART_PARAMETERS/j713_dcp" "$OMARCHY_APPLE_DART_PARAMETERS/j713_display"
+rm "$test_tmp/compatible"
+no_sleep_default "a Mac without a readable device tree gets no sleep default"
+pass "nothing changes off an M4 Max or outside the booted Mac"
+
 # Off an M4 from here, so the display switches stay out of these lines.
 rm -f "$test_tmp/compatible"
 # Aurora uses host mixed-page support; Asahi's muvm Steam path does not.
@@ -335,3 +392,14 @@ printf 'GRUB_VIDEO_BACKEND="efi_gop"\nGRUB_CMDLINE_LINUX="rd.luks.name=%s=root"\
 MKINITCPIO_CONF=$busybox_conf TEST_KERNEL=linux-asahi run
 ! grep -Fq 'rd.luks.options=' "$test_tmp/grub" || fail "busybox initramfs gets no sd-encrypt tries=0" "$(cat "$test_tmp/grub")"
 pass "encrypted systemd roots get tries=0 in GRUB defaults while preserving owner choices and busybox installs"
+
+# An Aurora M4 Max: the J616c's own line gets user4k and s2idle once each.
+printf 'apple,j616c\0apple,t6041\0apple,arm-platform\0' >"$test_tmp/compatible"
+printf 'GRUB_VIDEO_BACKEND="efi_gop"\nGRUB_CMDLINE_LINUX="zswap.enabled=0 rootfstype=btrfs rd.luks.name=%s=root"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n' "$luks_uuid" >"$test_tmp/grub"
+TEST_KERNEL=linux-aurora run
+grep -Fxq "GRUB_CMDLINE_LINUX=\"zswap.enabled=0 rootfstype=btrfs rd.luks.name=$luks_uuid=root rootflags=x-systemd.device-timeout=0 rd.luks.options=$luks_uuid=tries=0 user4k=on mem_sleep_default=s2idle\"" "$test_tmp/grub" ||
+  fail "an Aurora M4 Max gets user4k=on, then s2idle" "$(cat "$test_tmp/grub")"
+cp "$test_tmp/grub" "$test_tmp/aurora-m4-max"
+TEST_KERNEL=linux-aurora run
+cmp -s "$test_tmp/grub" "$test_tmp/aurora-m4-max" || fail "a second Aurora M4 Max run changes nothing" "$(cat "$test_tmp/grub")"
+pass "an Aurora M4 Max gets user4k and s2idle together, and a second run is a no-op"
