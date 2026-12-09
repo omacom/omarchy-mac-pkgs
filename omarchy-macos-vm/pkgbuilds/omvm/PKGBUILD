@@ -1,7 +1,6 @@
 # omvm for omarchy-mac-pkgs macos-vm-beta: packaging/aur/PKGBUILD
 # (omvm branch macos-vm-beta), built from omvm 0968986,
 # which finds qemu-vmapple and mesa-honeykrisp-vmapple. Named omvm; provides omvm-git.
-# Maintainer: Izzy Mansurov <47342870+sapoepsilon@users.noreply.github.com>
 pkgname=omvm
 _commit=0968986ffc8b8296ca56d43808a5e8c700b1c208
 # 0.1.0.r<commits up to _commit>.<its 7-character hash>, counted once on a full
