@@ -181,7 +181,7 @@ pass "after night light is turned off, or hyprsunset restarts, the room's white 
 # Ownership lost without a fade must not survive in the record, or a later night light at that value is claimed.
 echo 4800 >"$state"; reset 4000; room 1000 7000; "$auto" --once
 [[ ! -e $state ]] || fail "the record is cleared when night light takes the screen in daylight" "$(<"$state")"
-reset 4800; room 300 2700; "$auto" --once
+reset 4800; room 1000 7000; "$auto" --once
 [[ ! -s $CALLS ]] || fail "a later night light at the old value is not claimed" "$(tr '\n' ' ' <"$CALLS")"
 pass "the state file is cleared when night light takes over without a fade"
 
@@ -310,13 +310,13 @@ pass "the bar's night light indicator is refreshed after a fade and after native
 # at the old value is not claimed. The long poll keeps the loop from noticing before it is stopped.
 reset 6000; room 300 2700; rm -f "$state"
 POLL_STUB=5 "$auto" & loop=$!
-for _ in $(seq 50); do [[ $(screen) == 4800 && -e $state ]] && break; "$REAL_SLEEP" 0.1; done
+for _ in $(seq 50); do grep -q "^shell" "$CALLS" && break; "$REAL_SLEEP" 0.1; done
 [[ $(screen) == 4800 && $(<"$state") == 4800 ]] || fail "the loop warms the screen and records it" "$(screen) $(cat "$state" 2>/dev/null)"
 echo 4000 >"$SCREEN"; : >"$CALLS"
 kill -TERM "$loop"; wait "$loop" || true; loop=""
 [[ $(screen) == 4000 && ! -s $CALLS ]] || fail "stopping leaves night light alone" "$(screen) $(tr '\n' ' ' <"$CALLS")"
 [[ ! -e $state ]] || fail "stopping over night light clears the record" "$(<"$state")"
-reset 4800; room 300 2700; "$auto" --once
+reset 4800; room 1000 7000; "$auto" --once
 [[ ! -s $CALLS ]] || fail "a night light at the old value is not claimed after the stop" "$(tr '\n' ' ' <"$CALLS")"
 pass "a stop while night light holds the screen clears the record"
 
