@@ -341,9 +341,9 @@ echo 'ok - macos_vm=1 writes /etc/omarchy/macos-vm.enabled; its absence or anoth
 creds=macos-vm-credentials
 new_case macos-vm-credentials
 write_esp 'format=1' 'encrypt=0' 'macos_vm=1'
-printf '%s\n' 'macos_vm_user=izzy' 'macos_vm_password=ab"c\d e' >"$root/boot/efi/omarchy/$creds"
+printf '%s\n' 'macos_vm_user=jdoe' 'macos_vm_password=ab"c\d e' >"$root/boot/efi/omarchy/$creds"
 expect_handoff "an install.conf with macos_vm=1 and a credentials file"
-[[ $(<"$root/etc/omarchy/macos-vm.enabled") == '{"version":1,"requested_by":"installer","guest_user":"izzy","guest_password":"ab\"c\\d e"}' ]] ||
+[[ $(<"$root/etc/omarchy/macos-vm.enabled") == '{"version":1,"requested_by":"installer","guest_user":"jdoe","guest_password":"ab\"c\\d e"}' ]] ||
   fail "the marker carries the account" "$(cat "$root/etc/omarchy/macos-vm.enabled")"
 python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["guest_password"] == "ab\"c\\d e", d' \
   "$root/etc/omarchy/macos-vm.enabled" || fail "the marker is JSON with the password as typed"
@@ -360,13 +360,13 @@ expect_handoff "an invalid credentials file"
 [[ ! -e $root/boot/efi/omarchy/$creds ]] || fail "an invalid ESP credentials file is deleted too"
 new_case macos-vm-credentials-quote
 write_esp 'format=1' 'encrypt=0' 'macos_vm=1'
-printf '%s\n' 'macos_vm_user=izzy' "macos_vm_password=it's" >"$root/boot/efi/omarchy/$creds"
+printf '%s\n' 'macos_vm_user=jdoe' "macos_vm_password=it's" >"$root/boot/efi/omarchy/$creds"
 expect_handoff "a password with a single quote"
 [[ $(<"$root/etc/omarchy/macos-vm.enabled") == '{"version":1,"requested_by":"installer"}' ]] ||
   fail "a password with ' is refused (omvm types it inside single quotes)"
 new_case macos-vm-credentials-unwanted
 write_esp 'format=1' 'encrypt=0'
-printf '%s\n' 'macos_vm_user=izzy' 'macos_vm_password=macos' >"$root/boot/efi/omarchy/$creds"
+printf '%s\n' 'macos_vm_user=jdoe' 'macos_vm_password=macos' >"$root/boot/efi/omarchy/$creds"
 expect_handoff "a credentials file without macos_vm=1"
 [[ ! -e $root/etc/omarchy/macos-vm.enabled && ! -e $root/boot/efi/omarchy/$creds ]] ||
   fail "without macos_vm=1 no marker, and the ESP credentials file is still deleted"

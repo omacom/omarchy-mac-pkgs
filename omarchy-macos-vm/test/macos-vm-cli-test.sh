@@ -110,15 +110,15 @@ pass "create --auto defaults to this user's name and the password macos, 0600, a
 reset
 touch "$state/done" "$kvm_param"
 mkdir -p "$images/b-restore" "${creds%/*}"; touch "$images/b-restore/.ingested"
-printf 'USERNAME=izzy\nPASSWORD=pa ss=word\n' >"$creds"; chmod 600 "$creds"
+printf 'USERNAME=jdoe\nPASSWORD=pa ss=word\n' >"$creds"; chmod 600 "$creds"
 run_cmd create --auto
 (( status == 0 )) || fail "create with the installer's account" "$(cat "$test_tmp/out")"
-[[ $(<"$home/.local/share/omvm/guest-password") == 'pa ss=word' ]] && grep -Fxq 'OMVM_GUEST_USER=izzy' "$home/.config/omvm/gui.env" ||
+[[ $(<"$home/.local/share/omvm/guest-password") == 'pa ss=word' ]] && grep -Fxq 'OMVM_GUEST_USER=jdoe' "$home/.config/omvm/gui.env" ||
   fail "omvm gets the installer's account" "$(cat "$home/.config/omvm/gui.env")"
 stub gum 'shift; while [[ $1 == --* ]]; do shift 2; done; printf "%s\n" "$@"'
 printf 'running\n' >"$vm/state"
 run_cmd status
-grep -Fxq 'Username:  izzy' "$test_tmp/out" && grep -Fxq 'Password:  pa ss=word' "$test_tmp/out" ||
+grep -Fxq 'Username:  jdoe' "$test_tmp/out" && grep -Fxq 'Password:  pa ss=word' "$test_tmp/out" ||
   fail "status shows the username and password" "$(cat "$test_tmp/out")"
 rm -f "$stub_bin/gum" "$vm/state"
 pass "a stored account goes to omvm as is, and status shows it"
@@ -194,7 +194,7 @@ stub omvm-gui 'echo "omvm-gui $*" >>"$TEST_LOG"'
 stub hyprctl 'echo "hyprctl $*" >>"$TEST_LOG"'
 stub gum 'case $1 in
   choose) echo "8G" ;;
-  input) if [[ $* == *CPU* ]]; then echo "4"; elif [[ $* == *password* ]]; then echo ""; else echo "izzy"; fi ;;
+  input) if [[ $* == *CPU* ]]; then echo "4"; elif [[ $* == *password* ]]; then echo ""; else echo "jdoe"; fi ;;
   confirm) exit 0 ;;
 esac'
 OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible" OMARCHY_MACOS_VM_HYPR_BINDINGS="$hypr_fixture" \
