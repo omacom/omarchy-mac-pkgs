@@ -42,7 +42,7 @@ case $1 in
           mkdir -p "$OMVM_IMAGES/b-restore" && touch "$OMVM_IMAGES/b-restore/.ingested" ;;
   setup) echo "==> creating guest account x"; [[ -z ${TEST_SETUP_FAIL:-} ]] || exit 1; mkdir -p "$OMVM_IMAGES/b-v0" ;;
   virt) touch "$TEST_VMDIR/exists" ;;
-  kvm-params) [[ $2 != status || -z ${TEST_KVM_OFF:-} ]] ;;
+  kvm-params) [[ $2 != status ]] || { printf "%b" "${TEST_KVM_OUTPUT:-}"; [[ -z ${TEST_KVM_OFF:-} ]]; } ;;
 esac'
 
 run_cmd() {
@@ -114,7 +114,28 @@ kvm_caps="" TEST_KVM_OFF=1 run_cmd create --auto
 (( status == 1 )) && [[ $(value failed_stage) == kernel ]] && grep -q '^omvm kvm-params status' "$log" &&
   ! grep -q '^omvm setup' "$log" ||
   fail "create asks omvm kvm-params status and stops before the guest when it fails" "$(cat "$test_tmp/out"; cat "$log")"
+grep -Fq 'KVM capabilities' "$test_tmp/out" && grep -Fq 'update linux-aurora' "$test_tmp/out" ||
+  fail "when omvm names no problem create falls back to asking for a newer linux-aurora" "$(cat "$test_tmp/out")"
 pass "without an override create checks the KVM capabilities through omvm kvm-params status"
+
+chip_line="this Mac's chip (M3) doesn't give VMs Apple's pointer-authentication registers; macOS VMs need an M1 or M2 Mac"
+reset
+touch "$state/done" "$state/vmxfer-ready"
+kvm_caps="" TEST_KVM_OFF=1 TEST_KVM_OUTPUT="  \e[31m✗\e[0m $chip_line\n  ✓ no kernel command line switches needed\n" run_cmd create --auto
+(( status == 1 )) && [[ $(value failed_stage) == kernel ]] && grep -Fq "$chip_line (omvm kvm-params status)" "$test_tmp/out" &&
+  grep -Fq "$chip_line" "$progress" && ! grep -Fq 'update linux-aurora' "$test_tmp/out" &&
+  ! grep -Fq 'no kernel command line' "$test_tmp/out" && ! grep -q $'\e' "$test_tmp/out" && ! grep -q '^omvm setup' "$log" ||
+  fail "on a chip omvm rejects, create shows omvm's line and no kernel update hint" "$(cat "$test_tmp/out"; cat "$log")"
+grep -Fq "macOS VM setup failed (kernel) $chip_line (omvm kvm-params status)" "$log" ||
+  fail "the failure notification carries omvm's line" "$(cat "$log")"
+reset
+touch "$state/done" "$state/vmxfer-ready"
+kernel_line="the running kernel (7.2.0-ARCH) lacks KVM_CAP_ARM_NISV_LDST: boot a linux-aurora with the macOS-guest KVM support"
+pauth_line="the running kernel (7.2.0-ARCH) does not offer KVM_CAP_ARM_APPLE_PAUTH"
+kvm_caps="" TEST_KVM_OFF=1 TEST_KVM_OUTPUT="  ✗ $kernel_line\n  ✗ $pauth_line\n" run_cmd create --auto
+(( status == 1 )) && grep -Fq "$kernel_line; $pauth_line (omvm kvm-params status)" "$test_tmp/out" ||
+  fail "on an M1 or M2 without the kernel support create shows each of omvm's lines" "$(cat "$test_tmp/out")"
+pass "create passes omvm kvm-params status's failing lines on, an M3-style chip line included"
 
 reset
 touch "$state/done"; kvm_on

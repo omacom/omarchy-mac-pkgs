@@ -97,6 +97,7 @@ case $1 in
       echo "\"IOPlatformUUID\" = \"11111111-2222-3333-4444-555555555555\""
     fi ;;
   stop) exit 0 ;;
+  kvm-params) [[ $2 != status ]] || { printf "%b" "${TEST_KVM_OUTPUT:-}"; [[ -z ${TEST_KVM_OFF:-} ]]; } ;;
 esac'
 stub virsh 'echo "virsh $*" >>"$TEST_CALLS"
 case "$*" in
@@ -324,6 +325,16 @@ run_login_cli
   [[ ! -e $vm_created ]] ||
   fail "login on unpatched kernel must diagnose missing KVM support without launching create" "status=$login_status $(cat "$calls")"
 pass "unpatched kernel exits 1, records kernel=failed, diagnoses missing KVM support and never reports ready"
+
+chip_line="this Mac's chip (M4) doesn't give VMs Apple's pointer-authentication registers; macOS VMs need an M1 or M2 Mac"
+kvm_caps="" TEST_KVM_OFF=1 TEST_KVM_OUTPUT="  ✗ $chip_line\n" run_login_cli
+(( login_status == 0 )) && grep -Fq "KVM support missing $chip_line (omvm kvm-params status)." "$calls" &&
+  ! grep -Fq 'update linux-aurora' "$calls" && ! grep -q '^systemd-run' "$calls" ||
+  fail "login on a chip omvm rejects passes omvm's line on instead of asking for a kernel update" "status=$login_status $(cat "$calls")"
+kvm_caps="" TEST_KVM_OFF=1 run_login_cli
+(( login_status == 0 )) && grep -Fq 'update linux-aurora' "$calls" && ! grep -q '^systemd-run' "$calls" ||
+  fail "login falls back to the kernel update hint when omvm names no problem" "status=$login_status $(cat "$calls")"
+pass "login shows omvm kvm-params status's failing line, an M4-style chip line included, and falls back to the kernel hint"
 
 reset_cli
 touch "$state/done" "$state/vmxfer-ready"; kvm_on

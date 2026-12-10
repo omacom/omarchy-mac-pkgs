@@ -89,12 +89,19 @@ notify() {
   notify-send "${args[@]}" 2>/dev/null || true
 }
 
+kvm_caps_problem=
 kvm_caps_on() {
+  kvm_caps_problem=
   if [[ -n $kvm_caps_file ]]; then
     grep -qx 'nisv_ldst 1' "$kvm_caps_file" 2>/dev/null && grep -qx 'apple_pauth 1' "$kvm_caps_file"
     return
   fi
-  omvm kvm-params status >/dev/null 2>&1
+  local output line
+  output=$(omvm kvm-params status 2>&1) && return 0
+  while IFS= read -r line; do
+    kvm_caps_problem+=${kvm_caps_problem:+; }$line
+  done < <(sed -E $'s/\x1b\\[[0-9;]*m//g' <<<"$output" | sed -nE 's/^[[:space:]]*✗[[:space:]]*//p')
+  return 1
 }
 
 waiting_for_macos_step() { [[ $(sed -n 's/^ingest=//p' "$stages_file" 2>/dev/null | tail -1) == waiting ]]; }
@@ -117,8 +124,12 @@ if ((!ingested)) && [[ ! -e $state_dir/vmxfer-ready ]]; then
 fi
 
 if ! kvm_caps_on; then
-  notify -u critical "macOS VM: KVM support missing" \
-    "The running kernel lacks the macOS-guest KVM capabilities (omvm kvm-params status); update linux-aurora and restart into it to finish the macOS VM."
+  if [[ -n $kvm_caps_problem ]]; then
+    notify -u critical "macOS VM: KVM support missing" "$kvm_caps_problem (omvm kvm-params status)."
+  else
+    notify -u critical "macOS VM: KVM support missing" \
+      "The running kernel lacks the macOS-guest KVM capabilities (omvm kvm-params status); update linux-aurora and restart into it to finish the macOS VM."
+  fi
   exit 0
 fi
 
