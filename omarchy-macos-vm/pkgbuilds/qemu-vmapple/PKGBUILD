@@ -12,7 +12,7 @@
 
 pkgname=qemu-vmapple
 pkgver=11.1.50.r1b41f5f5
-pkgrel=4
+pkgrel=5
 pkgdesc="QEMU vmapple machine on KVM with the reims-vgpu GPU, for omvm's macOS guests"
 arch=('aarch64')
 url="https://github.com/sapoepsilon/omvm"
@@ -30,7 +30,7 @@ _qemu_commit=1b41f5f5db4d1067d023973b9bd74c7b341e0d28
 _reims_commit=1fe0acb68b287db36f1e6c7b9f45383940b8a76f
 _m2v_commit=219f01365dc4c8eb346816c405b5b17403793764
 # The omvm commit whose patches/ and contrib/apple-services/ this build applies (bump with omvm).
-_omvm_commit=b5e270519292d762c2dc214a77336a75f1ad013f
+_omvm_commit=6f50e165c37a26d9efed4ac4f88ca85c210eacda
 # pacman sees a new _omvm_commit only through the version: each pin gets a new
 # pkgrel, recorded here as "pkgver-pkgrel omvm-commit", newest last
 # (test/macos-vm-pkgbuild-test.sh checks the last entry against the recipe).
@@ -39,6 +39,7 @@ _omvm_pins=(
   '11.1.50.r1b41f5f5-2 61d4167aba5b51d92c87403f85ab8dfa48833f26'
   '11.1.50.r1b41f5f5-3 0968986ffc8b8296ca56d43808a5e8c700b1c208'
   '11.1.50.r1b41f5f5-4 b5e270519292d762c2dc214a77336a75f1ad013f'
+  '11.1.50.r1b41f5f5-5 6f50e165c37a26d9efed4ac4f88ca85c210eacda'
 )
 # The meson wraps configure resolves, at their revisions in qemu's subprojects/*.wrap.
 _keycodemapdb_commit=f5772a62ec52591ff6870b7e8ef32482371f22c6

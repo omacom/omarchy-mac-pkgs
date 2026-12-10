@@ -1,11 +1,11 @@
 # omvm for omarchy-mac-pkgs macos-vm-beta: packaging/aur/PKGBUILD
-# (omvm branch macos-vm-beta), built from omvm b5e2705,
+# (omvm branch macos-vm-beta), built from omvm 6f50e16,
 # which finds qemu-vmapple and mesa-honeykrisp-vmapple. Named omvm; provides omvm-git.
 pkgname=omvm
-_commit=b5e270519292d762c2dc214a77336a75f1ad013f
+_commit=6f50e165c37a26d9efed4ac4f88ca85c210eacda
 # 0.1.0.r<commits up to _commit>.<its 7-character hash>, counted once on a full
 # clone: a shallow mirror or core.abbrev must not change the version.
-pkgver=0.1.0.r201.b5e2705
+pkgver=0.1.0.r205.6f50e16
 pkgrel=1
 # omvm's history was squashed at 673329f (r197), below the r207/r208 builds
 # already installed; only a higher epoch lets pacman upgrade past them.
@@ -47,7 +47,7 @@ provides=('omvm-git')
 conflicts=('omvm-git')
 backup=('etc/libvirt/hooks/qemu.d/50-omvm')
 install=omvm.install
-# omvm b5e2705 (macos-vm-beta).
+# omvm 6f50e16 (macos-vm-beta).
 # OMVM_GIT may point makepkg at another clone holding the same commit.
 source=("$pkgname::${OMVM_GIT:-git+$url.git}#commit=$_commit")
 sha256sums=('SKIP')
