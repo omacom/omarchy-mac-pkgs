@@ -450,6 +450,114 @@ case $1 in
 esac'
 pass "unavailable optional package does not fail the VM stack and still installs python-gobject, gtk4, libadwaita, usbutils"
 
+# status, stages and next-steps.txt are for the owner's session: 0644 under any
+# umask, while last-error, the done stamp and the marker keep theirs.
+mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
+temporary_left() { compgen -G "$1/.status.*" || compgen -G "$1/.stages.*" || compgen -G "$1/.next-steps.*"; } >/dev/null
+state=$test_tmp/root-public/var/lib/omarchy/macos-vm
+saved_umask=$(umask)
+for kvm_state in off on; do
+  new_root public
+  rm -rf "$state"
+  printf '{"version":1,"requested_by":"installer"}\n' >"$root/etc/omarchy/macos-vm.enabled"
+  chmod 0600 "$root/etc/omarchy/macos-vm.enabled"
+  add_archives "$root/boot/efi/omarchy/macos-vm/repo"
+  if [[ $kvm_state == "on" ]]; then
+    mkdir -p "$test_tmp/kvm-setup"; printf 'Y\n' >"$test_tmp/kvm-setup/emulate_nisv_ldst"; printf 'Y\n' >"$test_tmp/kvm-setup/apple_pauth"
+  fi
+  umask 077
+  run_setup
+  umask "$saved_umask"
+  rm -rf "$test_tmp/kvm-setup"
+  (( status == 0 )) || fail "the setup succeeds under umask 077 (kvm $kvm_state)" "$(cat "$test_tmp/out")"
+  for file in status stages next-steps.txt; do
+    [[ $(mode "$state/$file") == 644 ]] || fail "$file is 0644 under umask 077 (kvm $kvm_state)" "$(ls -l "$state")"
+  done
+  [[ $kvm_state == "on" ]] || head -1 "$state/next-steps.txt" | grep -q '^Restart Omarchy once first' ||
+    fail "note_restart rewrote next-steps.txt" "$(cat "$state/next-steps.txt")"
+  [[ $(mode "$state/done") == 600 && $(mode "$root/etc/omarchy/macos-vm.enabled") == 600 ]] ||
+    fail "the done stamp and the marker are not made readable (kvm $kvm_state)" "$(ls -l "$state" "$root/etc/omarchy")"
+  ! temporary_left "$state" || fail "no temporary state file is left (kvm $kvm_state)" "$(ls -la "$state")"
+done
+new_root public-failed
+printf '{"version":1,"requested_by":"installer"}\n' >"$root/etc/omarchy/macos-vm.enabled"
+add_archives "$root/boot/efi/omarchy/macos-vm/repo"
+umask 077
+TEST_PACMAN_FAIL=1 run_setup
+umask "$saved_umask"
+state=$root/var/lib/omarchy/macos-vm
+(( status == 75 )) && [[ $(mode "$state/last-error") == 600 ]] &&
+  [[ $(mode "$state/status") == 644 && $(mode "$state/stages") == 644 ]] && grep -Fxq 'stack=failed' "$state/stages" ||
+  fail "after a failure last-error stays 0600 while status and stages are 0644" "status $status: $(ls -l "$state")"
+pass "status, stages and next-steps.txt are 0644 under umask 077; last-error, the done stamp and the marker are not loosened"
+
+# A chmod that fails leaves the previous public files as they were, and no temporary file.
+real_chmod=$(command -v chmod)
+printf '#!/bin/bash\nfor a; do [[ ${a##*/} == $TEST_CHMOD_FAIL ]] && exit 1; done\nexec %q "$@"\n' "$real_chmod" >"$stub_bin/chmod"
+"$real_chmod" +x "$stub_bin/chmod"
+new_root chmod-fails
+printf '{"version":1,"requested_by":"installer"}\n' >"$root/etc/omarchy/macos-vm.enabled"
+add_archives "$root/boot/efi/omarchy/macos-vm/repo"
+state=$root/var/lib/omarchy/macos-vm
+mkdir -p "$state"
+printf 'stage=earlier\n' >"$state/status"; printf 'stack=earlier\n' >"$state/stages"; printf 'Earlier steps\n' >"$state/next-steps.txt"
+"$real_chmod" 0640 "$state/status" "$state/stages" "$state/next-steps.txt"
+TEST_CHMOD_FAIL='.st*' run_setup
+(( status == 1 )) && [[ ! -e $state/done ]] && grep -Fxq 'install_stack failed' "$state/last-error" ||
+  fail "a failed chmod of the new stages file fails the setup" "status $status: $(cat "$test_tmp/out")"
+for file in status:stage=earlier stages:stack=earlier next-steps.txt:'Earlier steps'; do
+  [[ $(cat "$state/${file%%:*}") == "${file#*:}" && $(mode "$state/${file%%:*}") == 640 ]] ||
+    fail "${file%%:*} keeps its previous content and mode" "$(ls -l "$state"; cat "$state/${file%%:*}")"
+done
+! temporary_left "$state" || fail "no temporary state file is left after a failed chmod" "$(ls -la "$state")"
+cp -p "$state/next-steps.txt" "$test_tmp/next-steps.before"
+TEST_CHMOD_FAIL='.next-steps.*' run_setup
+(( status == 1 )) && [[ ! -e $state/done ]] && grep -Fxq "cannot write $state/next-steps.txt" "$state/last-error" ||
+  fail "a failed chmod of the new next-steps.txt fails the setup" "status $status: $(cat "$test_tmp/out")"
+cmp -s "$test_tmp/next-steps.before" "$state/next-steps.txt" && [[ $(mode "$state/next-steps.txt") == 640 ]] ||
+  fail "next-steps.txt keeps its previous bytes and mode" "$(ls -l "$state"; cat "$state/next-steps.txt")"
+! temporary_left "$state" || fail "no temporary next-steps file is left after a failed chmod" "$(ls -la "$state")"
+rm -f "$stub_bin/chmod"
+pass "a failed chmod leaves status, stages and next-steps.txt as they were, with no temporary file"
+
+# A failing omvm macos-step, or a failed read of next-steps.txt in note_restart,
+# leaves the file as it was; an earlier 0600 file ends 0644 on success.
+new_root next-steps
+printf '{"version":1,"requested_by":"installer"}\n' >"$root/etc/omarchy/macos-vm.enabled"
+add_archives "$root/boot/efi/omarchy/macos-vm/repo"
+state=$root/var/lib/omarchy/macos-vm
+mkdir -p "$state"
+printf 'Earlier steps\nsecond line\n' >"$state/next-steps.txt"
+chmod 0600 "$state/next-steps.txt"
+cp -p "$state/next-steps.txt" "$test_tmp/next-steps.before"
+stub omvm 'echo "omvm $* home=${HOME:-}" >>"$TEST_CALLS"; [[ $1 != macos-step ]] || { echo "partial output"; echo "no space on the ESP"; exit 1; }'
+run_setup
+stub omvm 'echo "omvm $* home=${HOME:-}" >>"$TEST_CALLS"; echo "The one-time macOS step"'
+(( status == 1 )) && [[ ! -e $state/done ]] && grep -Fxq 'omvm macos-step failed: no space on the ESP' "$state/last-error" ||
+  fail "a failing omvm macos-step fails the setup with its last line" "status $status: $(cat "$test_tmp/out")"
+cmp -s "$test_tmp/next-steps.before" "$state/next-steps.txt" && [[ $(mode "$state/next-steps.txt") == 600 ]] ||
+  fail "a failing omvm macos-step leaves next-steps.txt byte-identical with its mode" "$(ls -l "$state"; cat "$state/next-steps.txt")"
+! temporary_left "$state" || fail "no temporary next-steps file is left after a failing omvm macos-step" "$(ls -la "$state")"
+real_cat=$(command -v cat)
+printf '#!/bin/bash\nfor a; do [[ ${a##*/} == next-steps.txt ]] && exit 1; done\nexec %q "$@"\n' "$real_cat" >"$stub_bin/cat"
+chmod +x "$stub_bin/cat"
+run_setup
+rm -f "$stub_bin/cat"
+(( status == 1 )) && [[ ! -e $state/done ]] && grep -Fxq "cannot write $state/next-steps.txt" "$state/last-error" ||
+  fail "a failed read of next-steps.txt in note_restart fails the setup" "status $status: $(cat "$test_tmp/out")"
+head -1 "$state/next-steps.txt" | grep -Fxq 'The one-time macOS step' && ! grep -q '^Restart' "$state/next-steps.txt" &&
+  [[ $(mode "$state/next-steps.txt") == 644 ]] ||
+  fail "a failed read in note_restart does not replace next-steps.txt" "$(ls -l "$state"; cat "$state/next-steps.txt")"
+! temporary_left "$state" || fail "no temporary next-steps file is left after a failed read" "$(ls -la "$state")"
+chmod 0600 "$state/next-steps.txt"
+run_setup
+(( status == 0 )) && [[ $(mode "$state/next-steps.txt") == 644 ]] &&
+  head -1 "$state/next-steps.txt" | grep -q '^Restart Omarchy once first' &&
+  [[ $(grep -c '^The one-time macOS step$' "$state/next-steps.txt") == 1 ]] && ! grep -q 'Earlier steps' "$state/next-steps.txt" ||
+  fail "an earlier 0600 next-steps.txt is replaced by a 0644 one on success" "status $status: $(ls -l "$state"; cat "$state/next-steps.txt")"
+! temporary_left "$state" || fail "no temporary next-steps file is left after success" "$(ls -la "$state")"
+pass "a failing omvm macos-step or read keeps next-steps.txt byte-identical with no temporary file; success makes an earlier 0600 file 0644"
+
 # The installer already put the restored VM on VMXFER: next steps require no restart.
 new_root installer-vm
 : >"$root/etc/omarchy/macos-vm.enabled"

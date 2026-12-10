@@ -43,6 +43,8 @@ stages_file=$state_dir/stages
 
 say() { printf 'omarchy-macos-vm-setup: %s\n' "$*"; }
 # Record explicit per-stage outcomes in $state_dir/stages (atomic update).
+# status, stages and next-steps.txt are read by the owner's session: 0644, set
+# before the rename since mktemp makes 0600.
 set_stage_outcome() {
   local stage=$1 outcome=$2 tmp
   mkdir -p "$state_dir" || return 1
@@ -50,7 +52,7 @@ set_stage_outcome() {
   {
     [[ -f $stages_file ]] && grep -v "^$stage=" "$stages_file" || true
     printf '%s=%s\n' "$stage" "$outcome"
-  } >"$tmp" && mv -f "$tmp" "$stages_file" || { rm -f "$tmp"; return 1; }
+  } >"$tmp" && chmod 0644 "$tmp" && mv -f "$tmp" "$stages_file" || { rm -f "$tmp"; return 1; }
 }
 stage_outcome() { sed -n "s/^$1=//p" "$stages_file" 2>/dev/null | tail -1; }
 
@@ -73,7 +75,7 @@ set_status() {
     printf 'stage=%s\n' "$stage"
     [[ -n $failed_stage ]] && printf 'failed_stage=%s\n' "$failed_stage"
     printf 'updated=%s\n' "$(date -u +%FT%TZ)"
-  } >"$tmp" && mv -f "$tmp" "$state_dir/status" || { rm -f "$tmp"; return 1; }
+  } >"$tmp" && chmod 0644 "$tmp" && mv -f "$tmp" "$state_dir/status" || { rm -f "$tmp"; return 1; }
 }
 
 users() { [[ -x $users_helper ]] && "$users_helper" "$@"; }
@@ -358,31 +360,45 @@ vm_on_vmxfer() {
   return $found
 }
 
+# Move a finished next-steps temp file into place, 0644 for the owner's session;
+# on any failure the temp goes and an earlier next-steps.txt stays as it was.
+publish_next_steps() {
+  local tmp=$1
+  [[ -s $tmp ]] || { rm -f "$tmp"; fail "$next_steps is empty"; }
+  chmod 0644 "$tmp" && mv -f "$tmp" "$next_steps" || { rm -f "$tmp"; fail "cannot write $next_steps"; }
+}
+
 # What is next for the owner. With the VM already on VMXFER, no extra restart
 # is needed; otherwise the one-time macOS step, staged on the ESP.
 stage_macos_step() {
+  local tmp error
   current_stage=macos_step
   set_stage_outcome macos_step pending
   set_status staging-macos-step
+  tmp=$(mktemp "$state_dir/.next-steps.XXXXXX") || fail "cannot write $next_steps"
   if vm_on_vmxfer; then
     {
-      printf 'The restored macOS VM is on VMXFER (the installer made it before this first boot).\n\n'
-      printf '1. Log in: Omarchy imports, sets up, and defines the VM in the background (omvm ingest, setup, virt; 20-40 minutes).\n\n'
-      printf 'Then open "macOS" from the launcher (Super + Space), or "macOS VM" for Start/Stop/Restart controls.\n'
-      printf 'Shortcuts: Ctrl+Alt+M switches macOS <-> Omarchy; Ctrl+Alt+Super releases input.\n'
-      printf 'Progress: omarchy-macos-vm progress (opens by itself in a terminal)\n'
-    } >"$next_steps" || fail "cannot write $next_steps"
-    [[ -s $next_steps ]] || fail "$next_steps is empty"
+      printf 'The restored macOS VM is on VMXFER (the installer made it before this first boot).\n\n' &&
+        printf '1. Log in: Omarchy imports, sets up, and defines the VM in the background (omvm ingest, setup, virt; 20-40 minutes).\n\n' &&
+        printf 'Then open "macOS" from the launcher (Super + Space), or "macOS VM" for Start/Stop/Restart controls.\n' &&
+        printf 'Shortcuts: Ctrl+Alt+M switches macOS <-> Omarchy; Ctrl+Alt+Super releases input.\n' &&
+        printf 'Progress: omarchy-macos-vm progress (opens by itself in a terminal)\n'
+    } >"$tmp" || { rm -f "$tmp"; fail "cannot write $next_steps"; }
+    publish_next_steps "$tmp"
     say "the restored VM is on VMXFER; next steps for the owner are in $next_steps"
     set_stage_outcome macos_step ok
     return 0
   fi
-  omvm macos-step >"$next_steps" 2>&1 || fail "omvm macos-step failed: $(tail -n 1 "$next_steps")"
+  if ! omvm macos-step >"$tmp" 2>&1; then
+    error=$(tail -n 1 "$tmp")
+    rm -f "$tmp"
+    fail "omvm macos-step failed: $error"
+  fi
   {
-    printf '\nAfter the macOS step, return to Omarchy: the VM is finished automatically at login (omvm ingest, setup, virt).\n'
-    printf 'Then open "macOS" from Super + Space, or "macOS VM" for Start/Stop/Restart controls (Ctrl+Alt+M: switch macOS <-> Omarchy; Ctrl+Alt+Super: release input).\n'
-  } >>"$next_steps" || fail "cannot append to $next_steps"
-  [[ -s $next_steps ]] || fail "$next_steps is empty"
+    printf '\nAfter the macOS step, return to Omarchy: the VM is finished automatically at login (omvm ingest, setup, virt).\n' &&
+      printf 'Then open "macOS" from Super + Space, or "macOS VM" for Start/Stop/Restart controls (Ctrl+Alt+M: switch macOS <-> Omarchy; Ctrl+Alt+Super: release input).\n'
+  } >>"$tmp" || { rm -f "$tmp"; fail "cannot append to $next_steps"; }
+  publish_next_steps "$tmp"
   say "next steps for the owner are in $next_steps"
   set_stage_outcome macos_step ok
 }
@@ -393,9 +409,9 @@ note_restart() {
   kvm_switches_on && return 0
   tmp=$(mktemp "$state_dir/.next-steps.XXXXXX") || fail "cannot write $next_steps"
   {
-    printf 'Restart Omarchy once first: the kernel command line now carries kvm.emulate_nisv_ldst=1 kvm.apple_pauth=1, which the macOS VM needs (omvm kvm-params status).\n\n'
-    cat "$next_steps"
-  } >"$tmp" && mv -f "$tmp" "$next_steps" || { rm -f "$tmp"; fail "cannot write $next_steps"; }
+    printf 'Restart Omarchy once first: the kernel command line now carries kvm.emulate_nisv_ldst=1 kvm.apple_pauth=1, which the macOS VM needs (omvm kvm-params status).\n\n' &&
+      cat "$next_steps"
+  } >"$tmp" && chmod 0644 "$tmp" && mv -f "$tmp" "$next_steps" || { rm -f "$tmp"; fail "cannot write $next_steps"; }
   say "restart needed: the KVM switches take effect at the next boot"
 }
 
