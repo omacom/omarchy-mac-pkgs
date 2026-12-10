@@ -173,13 +173,96 @@ archives_in() {
   done
 }
 
+repository_conf=$root/etc/pacman.d/omarchy-macos-vm.conf
+repository_header='# Written by omarchy-macos-vm-setup from the marker'"'"'s repo; it is rewritten, not edited.'
+# Packages must carry a signature from a key the host keyring already trusts.
+# TrustedOnly is spelled out so a TrustAll in [options] is not inherited.
+repository_siglevel='SigLevel = Required DatabaseOptional TrustedOnly'
+repository_url_pattern='^https://[A-Za-z0-9._~:/%@+-]+$'
+
+# The Server of a repository file this setup wrote, in its current or its
+# earlier Optional TrustAll form; fails for anything else, such as an owner's edit.
+generated_repository_url() {
+  local -a lines
+  [[ -f $repository_conf && ! -L $repository_conf ]] || return 1
+  mapfile -t lines <"$repository_conf" || return 1
+  if ((${#lines[@]} == 4)) && [[ ${lines[0]} == "$repository_header" ]]; then
+    lines=("${lines[@]:1}")
+    [[ ${lines[1]} == "$repository_siglevel" ]] || return 1
+  elif ((${#lines[@]} == 3)); then
+    [[ ${lines[1]} == 'SigLevel = Optional TrustAll' ]] || return 1
+  else
+    return 1
+  fi
+  [[ ${lines[0]} == '[omarchy-macos-vm]' && ${lines[2]} == 'Server = '* ]] || return 1
+  [[ ${lines[2]#Server = } =~ $repository_url_pattern ]] || return 1
+  printf '%s\n' "${lines[2]#Server = }"
+}
+
+write_repository_conf() {
+  local url=$1 tmp
+  mkdir -p "${repository_conf%/*}" || fail "cannot create ${repository_conf%/*}"
+  tmp=$(mktemp "${repository_conf%/*}/.omarchy-macos-vm.conf.XXXXXX") || fail "cannot write $repository_conf"
+  printf '%s\n[omarchy-macos-vm]\n%s\nServer = %s\n' "$repository_header" "$repository_siglevel" "$url" >"$tmp" &&
+    chmod 0644 "$tmp" && mv -f "$tmp" "$repository_conf" || { rm -f "$tmp"; fail "cannot write $repository_conf"; }
+}
+
+# Whether pacman can use a repository file this setup did not write only with
+# trusted package signatures: each repository it defines is either not in
+# pacman's configuration or, there, Required and TrustedOnly for packages.
+repository_conf_trusted() {
+  local probe defined effective repo level line required trusted
+  probe=$(mktemp) || return 1
+  if ! printf '[options]\nInclude = %s\n' "$repository_conf" >"$probe" ||
+    ! defined=$(pacman-conf --config "$probe" --repo-list); then
+    rm -f "$probe"
+    return 1
+  fi
+  rm -f "$probe"
+  # A file that defines no repository is not one pacman's output can vouch for.
+  [[ -n $defined ]] || return 1
+  effective=$(pacman-conf --repo-list) || return 1
+  while IFS= read -r repo; do
+    [[ -n $repo ]] || return 1
+    grep -Fxq -- "$repo" <<<"$effective" || continue
+    level=$(pacman-conf -r "$repo" SigLevel) || return 1
+    required=0 trusted=0
+    while IFS= read -r line; do
+      case $line in
+        PackageRequired) required=1 ;;
+        PackageTrustedOnly) trusted=1 ;;
+        DatabaseRequired | DatabaseOptional | DatabaseNever | DatabaseTrustedOnly | DatabaseTrustAll) ;;
+        *) return 1 ;;
+      esac
+    done <<<"$level"
+    ((required && trusted)) || return 1
+  done <<<"$defined"
+}
+
+# A file this setup wrote gets the signed policy. One it did not write is left
+# as it is: replacing it stops the setup, and so does a sync pacman could make
+# with it, unless pacman only takes trusted signatures through it.
+check_repository_conf() {
+  local mode=${1:-sync} url
+  [[ -e $repository_conf || -L $repository_conf ]] || return 0
+  if url=$(generated_repository_url); then
+    if [[ $(head -1 "$repository_conf") != "$repository_header" ]]; then
+      write_repository_conf "$url"
+      say "$repository_conf now requires signatures from the host keyring"
+    fi
+  elif [[ $mode == "replace" ]]; then
+    fail "$repository_conf was not written by this setup, so the marker's repo is not written over it; move it aside"
+  elif [[ $mode == "sync" ]] && ! repository_conf_trusted; then
+    fail "$repository_conf was not written by this setup and pacman may use it without trusted package signatures; check its SigLevel, then remove it or move it aside"
+  fi
+}
+
 add_repository() {
-  local url=$1 conf=$root/etc/pacman.d/omarchy-macos-vm.conf
-  [[ $url =~ ^https://[A-Za-z0-9._~:/%@+-]+$ ]] || fail "the marker's repo $url is not an https:// URL"
-  # The owner's own private repository, built on their own Mac (omarchy-macos-vm/BUILD.md).
-  mkdir -p "${conf%/*}" || fail "cannot create ${conf%/*}"
-  printf '[omarchy-macos-vm]\nSigLevel = Optional TrustAll\nServer = %s\n' "$url" >"$conf" ||
-    fail "cannot write $conf"
+  local url=$1
+  [[ $url =~ $repository_url_pattern ]] || fail "the marker's repo $url is not an https:// URL"
+  # The owner's own private repository, signed by a key they trusted on this Mac (omarchy-macos-vm/BUILD.md).
+  check_repository_conf replace
+  write_repository_conf "$url"
   grep -Fqx "Include = /etc/pacman.d/omarchy-macos-vm.conf" "$root/etc/pacman.conf" ||
     printf '\nInclude = /etc/pacman.d/omarchy-macos-vm.conf\n' >>"$root/etc/pacman.conf" ||
     fail "cannot add the omarchy-macos-vm repository to /etc/pacman.conf"
@@ -190,6 +273,7 @@ install_stack() {
   local -a archives=()
   current_stage=stack
   set_stage_outcome stack pending
+  check_repository_conf repair-only
   if all_installed; then
     say "the macOS VM packages are installed"
     set_stage_outcome stack ok
@@ -205,6 +289,11 @@ install_stack() {
   wait_for_network
   set_status installing
   wait_for_pacman
+  if (( ${#archives[@]} == 0 )) && [[ $repo == https://* ]]; then
+    check_repository_conf replace
+  else
+    check_repository_conf
+  fi
   if (( ${#archives[@]} )); then
     # The archives' dependencies come from the sync repos; an image's databases are stale.
     pacman -Sy --noconfirm || say "could not refresh the package databases; trying with the old ones"

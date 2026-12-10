@@ -41,7 +41,14 @@ stub systemd-tmpfiles 'echo "systemd-tmpfiles $*" >>"$TEST_CALLS"'
 stub systemd-sysusers 'echo "systemd-sysusers $*" >>"$TEST_CALLS"'
 stub omvm 'echo "omvm $* home=${HOME:-}" >>"$TEST_CALLS"; echo "The one-time macOS step"'
 # Online unless a test says otherwise: the mirrors resolve and answer.
-stub pacman-conf 'if [[ $1 == --repo-list ]]; then echo core; else echo "https://mirror.example.invalid/aarch64/core"; fi'
+# TEST_ACTIVE_REPOS joins core in the configuration, TEST_SIGLEVEL is every
+# repository's effective SigLevel, and a call whose arguments hold TEST_CONF_FAIL fails.
+stub pacman-conf 'if [[ -n ${TEST_CONF_FAIL:-} && $* == *"$TEST_CONF_FAIL"* ]]; then exit 1
+elif [[ $1 == --config && $3 == --repo-list ]]; then
+  while read -r file; do sed -n "s/^\[\(.*\)\]$/\1/p" "$file"; done < <(sed -n "s/^Include = //p" "$2")
+elif [[ $1 == --repo-list ]]; then printf "%s\n" core ${TEST_ACTIVE_REPOS:-}
+elif [[ $3 == SigLevel ]]; then printf "%s\n" ${TEST_SIGLEVEL-PackageRequired PackageTrustedOnly DatabaseOptional DatabaseTrustedOnly}
+else echo "https://mirror.example.invalid/aarch64/core"; fi'
 stub getent 'echo "getent $*" >>"$TEST_CALLS"; [[ -z ${TEST_OFFLINE:-} ]]'
 stub curl 'printf 404'
 stub users 'echo "users $*" >>"$TEST_CALLS"'
@@ -191,6 +198,166 @@ grep -q '^pacman -S --needed --noconfirm qemu-vmapple mesa-honeykrisp-vmapple om
 grep -Fxq 'pacman -S --needed --noconfirm virt-manager python-gobject gtk4 libadwaita usbutils' "$calls" ||
   fail "the remote repo path installs virt-manager, GTK4/libadwaita GUI, and usbutils packages" "$(cat "$calls")"
 pass "a marker's https repo becomes the omarchy-macos-vm pacman repository"
+
+repository_header="# Written by omarchy-macos-vm-setup from the marker's repo; it is rewritten, not edited."
+expected_repository() {
+  printf '%s\n[omarchy-macos-vm]\nSigLevel = Required DatabaseOptional TrustedOnly\nServer = %s\n' "$repository_header" "$1"
+}
+[[ $(cat "$root/etc/pacman.d/omarchy-macos-vm.conf") == "$(expected_repository https://example.invalid/aarch64)" ]] ||
+  fail "the repository requires trusted signatures for packages" "$(cat "$root/etc/pacman.d/omarchy-macos-vm.conf")"
+! grep -qE 'TrustAll|Optional TrustAll|Never' "$root/etc/pacman.d/omarchy-macos-vm.conf" ||
+  fail "the repository is never TrustAll, Optional or Never"
+[[ $(stat -c %a "$root/etc/pacman.d/omarchy-macos-vm.conf" 2>/dev/null || stat -f %Lp "$root/etc/pacman.d/omarchy-macos-vm.conf") == 644 ]] ||
+  fail "the repository file is world-readable and owner-writable only"
+! compgen -G "$root/etc/pacman.d/.omarchy-macos-vm.conf.*" >/dev/null || fail "no temporary repository file is left"
+pass "the marker's https repo requires package signatures from the host keyring, trusted only"
+
+# A permissive [options] does not leak in: TrustedOnly is spelled out, and a
+# second run leaves the file as it is.
+new_root repo-global-trustall
+printf '[options]\nSigLevel = Optional TrustAll\n' >"$root/etc/pacman.conf"
+printf '{"version":1,"requested_by":"installer","repo":"https://example.invalid/aarch64"}\n' >"$root/etc/omarchy/macos-vm.enabled"
+rm -rf "$root/boot/efi/omarchy/macos-vm/repo"
+mkdir -p "$root/etc/pacman.d"
+expected_repository https://example.invalid/aarch64 >"$root/etc/pacman.d/omarchy-macos-vm.conf"
+run_setup
+(( status == 0 )) && grep -Fxq 'SigLevel = Required DatabaseOptional TrustedOnly' "$root/etc/pacman.d/omarchy-macos-vm.conf" &&
+  [[ $(grep -c '^Include = /etc/pacman.d/omarchy-macos-vm.conf$' "$root/etc/pacman.conf") == 1 ]] ||
+  fail "a current repository file is kept and the include is added once" "$(cat "$test_tmp/out")"
+! grep -q 'now requires signatures' "$test_tmp/out" || fail "a current repository file is not rewritten" "$(cat "$test_tmp/out")"
+pass "the repository's TrustedOnly overrides a TrustAll in [options], and a current file is not rewritten"
+
+# An earlier setup wrote Optional TrustAll: the next online install, or any later
+# run with the stack installed, rewrites that file and nothing else.
+for scenario in online installed other-url; do
+  new_root "stale-$scenario"
+  printf '{"version":1,"requested_by":"installer","repo":"https://example.invalid/aarch64"}\n' >"$root/etc/omarchy/macos-vm.enabled"
+  rm -rf "$root/boot/efi/omarchy/macos-vm/repo"
+  mkdir -p "$root/etc/pacman.d"
+  stale_url=https://example.invalid/aarch64
+  [[ $scenario != other-url ]] || stale_url=https://old.example.invalid/repo/aarch64
+  printf '[omarchy-macos-vm]\nSigLevel = Optional TrustAll\nServer = %s\n' "$stale_url" >"$root/etc/pacman.d/omarchy-macos-vm.conf"
+  printf '\nInclude = /etc/pacman.d/omarchy-macos-vm.conf\n' >>"$root/etc/pacman.conf"
+  [[ $scenario != installed ]] || printf '%s\n' qemu-vmapple mesa-honeykrisp-vmapple omvm >"$test_tmp/installed"
+  run_setup
+  (( status == 0 )) || fail "a stale generated repository file ($scenario) does not stop the setup" "$(cat "$test_tmp/out")"
+  if [[ $scenario == installed ]]; then
+    [[ $(cat "$root/etc/pacman.d/omarchy-macos-vm.conf") == "$(expected_repository "$stale_url")" ]] &&
+      ! grep -q '^pacman -S' "$calls" ||
+      fail "with the stack installed the stale file is still repaired, keeping its server" "$(cat "$root/etc/pacman.d/omarchy-macos-vm.conf"; cat "$calls")"
+  else
+    [[ $(cat "$root/etc/pacman.d/omarchy-macos-vm.conf") == "$(expected_repository https://example.invalid/aarch64)" ]] ||
+      fail "the stale file ($scenario) is replaced before pacman syncs" "$(cat "$root/etc/pacman.d/omarchy-macos-vm.conf")"
+  fi
+  [[ $(grep -c '^Include = /etc/pacman.d/omarchy-macos-vm.conf$' "$root/etc/pacman.conf") == 1 ]] ||
+    fail "the include stays single ($scenario)" "$(cat "$root/etc/pacman.conf")"
+done
+pass "an Optional TrustAll file an earlier setup wrote is rewritten to the trusted policy on the next run"
+
+# The ESP archives path syncs too: a stale generated file is repaired first.
+new_root stale-esp
+printf '{"version":1,"requested_by":"installer"}\n' >"$root/etc/omarchy/macos-vm.enabled"
+add_archives "$root/boot/efi/omarchy/macos-vm/repo"
+mkdir -p "$root/etc/pacman.d"
+printf '[omarchy-macos-vm]\nSigLevel = Optional TrustAll\nServer = https://example.invalid/aarch64\n' >"$root/etc/pacman.d/omarchy-macos-vm.conf"
+run_setup
+(( status == 0 )) && grep -q '^pacman -U --needed --noconfirm .*omvm-1.0-1-aarch64.pkg.tar.zst' "$calls" &&
+  [[ $(cat "$root/etc/pacman.d/omarchy-macos-vm.conf") == "$(expected_repository https://example.invalid/aarch64)" ]] ||
+  fail "the local archives still install, after the stale file is repaired" "$(cat "$test_tmp/out"; cat "$calls")"
+pass "the local archive path still installs, and repairs a stale generated repository file first"
+
+# A file this setup did not write is the owner's: a marker's repo is never
+# written over it, whether pacman uses it or not.
+owner_files=(
+  $'[omarchy-macos-vm]\nSigLevel = Optional TrustAll\nServer = https://example.invalid/aarch64\nServer = https://mirror.example.invalid/aarch64'
+  $'[omarchy-macos-vm]\nSigLevel = Never\nServer = https://example.invalid/aarch64'
+  $'[omarchy-macos-vm]\nSigLevel = Required\nServer = file:///home/owner/omarchy-macos-vm-repo/$arch'
+  "$(expected_repository https://example.invalid/aarch64 | sed 's/TrustedOnly/TrustAll/')"
+)
+for index in "${!owner_files[@]}"; do
+  for active in '' omarchy-macos-vm; do
+    new_root "owner-$index-${active:-inactive}"
+    printf '{"version":1,"requested_by":"installer","repo":"https://example.invalid/aarch64"}\n' >"$root/etc/omarchy/macos-vm.enabled"
+    rm -rf "$root/boot/efi/omarchy/macos-vm/repo"
+    mkdir -p "$root/etc/pacman.d"
+    printf '%s\n' "${owner_files[index]}" >"$root/etc/pacman.d/omarchy-macos-vm.conf"
+    TEST_ACTIVE_REPOS=$active TEST_CONF_FAIL=--config run_setup
+    (( status == 1 )) && [[ ! -e $root/var/lib/omarchy/macos-vm/done ]] &&
+      [[ $(cat "$root/etc/pacman.d/omarchy-macos-vm.conf") == "${owner_files[index]}" ]] &&
+      ! grep -qE '^pacman -(Sy|S |U)' "$calls" &&
+      grep -Fxq "$root/etc/pacman.d/omarchy-macos-vm.conf was not written by this setup, so the marker's repo is not written over it; move it aside" "$root/var/lib/omarchy/macos-vm/last-error" ||
+      fail "a marker's repo never replaces an owner's repository file ($index, ${active:-inactive})" "status $status: $(cat "$test_tmp/out"; cat "$calls")"
+  done
+done
+pass "a marker's repo is never written over an owner's repository file, without asking pacman-conf"
+
+# Installing from local archives or the configured repositories, an owner's file
+# is fine when pacman does not use it or takes only trusted signatures through it.
+insecure_error=" was not written by this setup and pacman may use it without trusted package signatures; check its SigLevel, then remove it or move it aside"
+owner_cases=(
+  'inactive|0||PackageOptional PackageTrustAll DatabaseOptional DatabaseTrustAll|'
+  'secure-active|0|omarchy-macos-vm||'
+  'insecure-active|1|omarchy-macos-vm|PackageOptional PackageTrustAll DatabaseOptional DatabaseTrustAll|'
+  'inherited-trustall|1|omarchy-macos-vm|PackageRequired PackageTrustAll DatabaseOptional DatabaseTrustAll|'
+  'no-trust-level|1|omarchy-macos-vm|PackageRequired DatabaseOptional|'
+  'unknown-siglevel|1|omarchy-macos-vm|PackageRequired PackageTrustedOnly SigLevel=Never|'
+  'empty-siglevel|1|omarchy-macos-vm|-|'
+  'failed-siglevel|1|omarchy-macos-vm||SigLevel'
+  'failed-defined-repos|1|||--config'
+)
+for owner_case in "${owner_cases[@]}"; do
+  IFS='|' read -r name expected active level conf_fail <<<"$owner_case"
+  for path in esp sync; do
+    new_root "owner-$name-$path"
+    printf '{"version":1,"requested_by":"installer"}\n' >"$root/etc/omarchy/macos-vm.enabled"
+    if [[ $path == esp ]]; then
+      add_archives "$root/boot/efi/omarchy/macos-vm/repo"
+    else
+      rm -rf "$root/boot/efi/omarchy/macos-vm/repo"
+    fi
+    mkdir -p "$root/etc/pacman.d"
+    printf '%s\n' "${owner_files[0]}" >"$root/etc/pacman.d/omarchy-macos-vm.conf"
+    if [[ -z $level ]]; then
+      TEST_ACTIVE_REPOS=$active TEST_CONF_FAIL=$conf_fail run_setup
+    else
+      siglevel=$level
+      [[ $siglevel != '-' ]] || siglevel=''
+      TEST_ACTIVE_REPOS=$active TEST_CONF_FAIL=$conf_fail TEST_SIGLEVEL=$siglevel run_setup
+    fi
+    [[ $(cat "$root/etc/pacman.d/omarchy-macos-vm.conf") == "${owner_files[0]}" ]] ||
+      fail "an owner's repository file ($name, $path) is never changed" "$(cat "$root/etc/pacman.d/omarchy-macos-vm.conf")"
+    if (( expected == 0 )); then
+      (( status == 0 )) && [[ -e $root/var/lib/omarchy/macos-vm/done ]] && grep -qE '^pacman -(U|S --needed --noconfirm qemu-vmapple)' "$calls" ||
+        fail "an owner's repository file ($name, $path) does not stop the install" "status $status: $(cat "$test_tmp/out"; cat "$calls")"
+    else
+      (( status == 1 )) && [[ ! -e $root/var/lib/omarchy/macos-vm/done ]] && ! grep -qE '^pacman -(Sy|S |U)' "$calls" &&
+        [[ $(cat "$root/var/lib/omarchy/macos-vm/last-error") == "$root/etc/pacman.d/omarchy-macos-vm.conf$insecure_error" ]] ||
+        fail "an owner's repository file ($name, $path) fails closed before pacman syncs" "status $status: $(cat "$test_tmp/out"; cat "$calls")"
+    fi
+  done
+done
+pass "an owner's repository file stops a local or configured install only when pacman may use it without trusted signatures, or cannot say"
+new_root owner-installed
+printf '{"version":1,"requested_by":"installer","repo":"https://example.invalid/aarch64"}\n' >"$root/etc/omarchy/macos-vm.enabled"
+mkdir -p "$root/etc/pacman.d"
+printf '%s\n' "${owner_files[2]}" >"$root/etc/pacman.d/omarchy-macos-vm.conf"
+printf '%s\n' qemu-vmapple mesa-honeykrisp-vmapple omvm >"$test_tmp/installed"
+run_setup
+(( status == 0 )) && [[ $(cat "$root/etc/pacman.d/omarchy-macos-vm.conf") == "${owner_files[2]}" ]] ||
+  fail "with nothing to install an owner's file is left alone without failing" "status $status: $(cat "$test_tmp/out")"
+pass "with the stack installed an owner's repository file is left alone without failing"
+
+new_root owner-symlink
+printf '{"version":1,"requested_by":"installer","repo":"https://example.invalid/aarch64"}\n' >"$root/etc/omarchy/macos-vm.enabled"
+rm -rf "$root/boot/efi/omarchy/macos-vm/repo"
+mkdir -p "$root/etc/pacman.d"
+printf '[omarchy-macos-vm]\nSigLevel = Optional TrustAll\nServer = https://example.invalid/aarch64\n' >"$test_tmp/symlink-target"
+ln -s "$test_tmp/symlink-target" "$root/etc/pacman.d/omarchy-macos-vm.conf"
+run_setup
+(( status == 1 )) && [[ -L $root/etc/pacman.d/omarchy-macos-vm.conf ]] &&
+  grep -Fxq 'SigLevel = Optional TrustAll' "$test_tmp/symlink-target" && ! grep -q '^pacman -S' "$calls" ||
+  fail "a symlink at the repository file is not followed or replaced" "status $status: $(cat "$test_tmp/out")"
+pass "a symlink at the repository file fails closed and is left alone"
 
 new_root optional-missing
 printf '{"version":1,"requested_by":"installer"}\n' >"$root/etc/omarchy/macos-vm.enabled"
