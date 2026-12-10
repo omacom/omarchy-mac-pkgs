@@ -1,0 +1,15 @@
+# Pin the Apple Studio Display microphone out of runtime suspend when an
+# install or update brings its udev rule. A display plugged in before the
+# update never sends the add event the rule waits for, so re-trigger it.
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Target = usr/lib/udev/rules.d/99-studio-display-audio.rules
+
+[Action]
+Description = Applying the Studio Display microphone power rule...
+When = PostTransaction
+# Skipped in a chroot or an unbooted root (offline provisioning, image builds,
+# pacman --root), as systemd's own hooks are. Never fails the transaction.
+Exec = /usr/bin/sh -c 'systemd-detect-virt --quiet --chroot || ! systemd-notify --booted || { udevadm trigger --action=change --subsystem-match=usb --attr-match=idVendor=05ac --attr-match=idProduct=1114; true; }'
