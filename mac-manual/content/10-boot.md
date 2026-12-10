@@ -19,6 +19,8 @@ An Apple Silicon Mac has no UEFI of its own. Everything up to U-Boot is Apple's 
 | Kernel and initramfs | `linux-aurora`, `omarchy-mac-boot` | A systemd initramfs built by mkinitcpio, carrying the vendor firmware and the Apple input drivers, bundled with the kernel as a unified kernel image |
 | Root | Omarchy | A btrfs root on the `@` subvolume, with snapper snapshots and, optionally, LUKS |
 
+On a Mac whose SSD reports 4 KiB logical sectors, first-boot encryption creates the LUKS root with 4 KiB encryption sectors. Existing encrypted roots keep the sector size recorded in their LUKS header.
+
 ## Limine
 
 - U-Boot loads Limine from `EFI/BOOT/BOOTAA64.EFI` on the EFI system partition.
