@@ -1228,6 +1228,13 @@ create_macos() {
   fi
 }
 
+install_uid1_provider() {
+  omarchy-pkg-missing omvm-uid1-provider || return 0
+  omarchy-pkg-add omvm-uid1-provider && return 0
+  echo "❌ Could not install omvm-uid1-provider, the UID1 module Apple services need (/usr/lib/omvm-apple-services/omvm-uid1-provider.ko); it must match the running linux-aurora (sudo pacman -S omvm-uid1-provider)." >&2
+  return 1
+}
+
 apple_services_enable() {
   local missing
   missing=$(apple_services_missing_prereqs)
@@ -1239,6 +1246,7 @@ apple_services_enable() {
     echo "The macOS VM $vm_name does not exist yet." >&2
     return 1
   }
+  install_uid1_provider || return 1
   if apple_services_enabled; then
     echo "$vm_name already has the Apple services."
     return 0
@@ -1284,6 +1292,7 @@ apple_services() {
       echo "Usage: omarchy-macos-vm apple-services import SRC|old-root [--os-uuid UUID] [--qemu PATH]" >&2
       return 1
     }
+    install_uid1_provider || return 1
     sudo "$apple_helper" import "$@" --user "$(id -un)"
     ;;
   enable) apple_services_enable ;;

@@ -109,6 +109,8 @@ case "$*" in
   *start*) echo running >"$TEST_VMDIR/state" ;;
 esac'
 stub sudo '"$@"'
+stub omarchy-pkg-missing 'echo "pkg-missing $*" >>"$TEST_CALLS"; [[ -n ${TEST_UID1_MISSING:-} ]]'
+stub omarchy-pkg-add 'echo "pkg-add $*" >>"$TEST_CALLS"; [[ -z ${TEST_PKG_ADD_FAIL:-} ]]'
 stub omarchy-notification-send 'printf "notify %s\n" "$*" >>"$TEST_CALLS"'
 stub gum 'shift; while [[ $1 == --* ]]; do shift 2; done; printf "%s\n" "$@"'
 
@@ -444,12 +446,26 @@ run_cli progress
 reset_cli
 touch "$state/done" "$state/vmxfer-ready"; kvm_on
 install_apple_prereqs
+TEST_UID1_MISSING=1 TEST_PKG_ADD_FAIL=1 run_cli create --auto --apple-services
+(( status == 1 )) && [[ $(pval failed_stage) == apple_services && $(sval apple_services) == failed ]] &&
+  grep -Fxq 'pkg-add omvm-uid1-provider' "$calls" && ! grep -q '^apple-helper enable' "$calls" &&
+  grep -Fq 'Could not install omvm-uid1-provider' "$test_tmp/out" ||
+  fail "a failed omvm-uid1-provider install stops apple-services enable before the helper" "status=$status $(cat "$test_tmp/out"; cat "$calls")"
+assert_not_ready "omvm-uid1-provider install fail"
+
+reset_cli
+touch "$state/done" "$state/vmxfer-ready"; kvm_on
+install_apple_prereqs
 TEST_APPLE_VIRT_SKIP=1 run_cli create --auto --apple-services
 (( status == 1 )) && [[ $(pval stage) == failed && $(pval failed_stage) == apple_services ]] ||
   fail "apple-services silent skip (no relay XML / marker) must fail closed" "status=$status $(cat "$test_tmp/out"; cat "$progress")"
 assert_not_ready "apple-services silent skip"
 
-run_cli create --auto --apple-services
+TEST_UID1_MISSING=1 run_cli create --auto --apple-services
+add_line=$(grep -nFx 'pkg-add omvm-uid1-provider' "$calls" | cut -d: -f1 | head -1)
+enable_line=$(grep -n '^apple-helper enable macos' "$calls" | cut -d: -f1 | head -1)
+[[ -n $add_line && -n $enable_line ]] && (( add_line < enable_line )) ||
+  fail "apple-services enable installs omvm-uid1-provider before the helper enrolls the VM" "$(cat "$calls")"
 (( status == 0 )) && [[ -s $vm_created && $(pval stage) == ready && $(pval percent) == 100 &&
   $(pval tier) == apple-services && $(sval apple_services) == ok && $(sval launcher) == ok ]] ||
   fail "clean apple-services retry must succeed and report ready" "status=$status $(cat "$test_tmp/out"; cat "$progress"; cat "$stages")"

@@ -16,9 +16,9 @@ omvm's Linux SEP signer, UID1 provider and FairPlay helpers (omvm
 docs/apple-services.md, apple-helpers.md) need per-owner material that cannot
 ship in a package: the enclave keybag and machine ref-key this Mac's SEP made
 for a Linux install, the Apple-issued certificate chain for that key, the
-reviewed helper binaries/assets, and (when not already provided by the unified
-linux-aurora and qemu-vmapple packages) the UID1 module, AES device tree, and
-identity-enabled QEMU. `import` copies them from another Linux install on this
+reviewed helper binaries/assets, and (when not already provided by the
+omvm-uid1-provider and qemu-vmapple packages and the linux-aurora device tree)
+the UID1 module, AES device tree, and identity-enabled QEMU. `import` copies them from another Linux install on this
 Mac (SRC is its mounted root; `old-root` opens the other Omarchy install on this
 disk read-only and imports from it). The running kernel must offer the SEP
 attestation export (SEP_BIO_EXPORT_ATTESTATION), and apple_sep is built in, so
@@ -26,7 +26,7 @@ its options go on the kernel command line through a Limine drop-in. `enable`
 adds one stopped VM with its own identifier (its IOPlatformUUID) and an empty
 FairPlay checkpoint. `repin` follows a linux-aurora or omvm update: it refreshes the
 installed omvm helpers and re-pins the UID1 module to the one the installed
-kernel package owns (omvm's pacman hook does the same after every such update;
+omvm-uid1-provider package owns (omvm's pacman hook does the same after every such update;
 this is the manual recovery, and needs no other install).
 
 Secrets are copied with their modes and never printed. Nothing is written to
@@ -754,7 +754,7 @@ def module_pin_problem(provider):
 def cmd_repin(_a):
     """Refresh omvm's installed helpers and re-pin the UID1 module (omvm
     share/install-apple-helpers.py --refresh, which checks the module against
-    pacman's record of the installed kernel package and fails closed)."""
+    pacman's record of the installed omvm-uid1-provider package and fails closed)."""
     require(sys_path('/etc/omvm/apple-helpers.template.json').is_file()
             or sys_path('/etc/omvm/apple-helpers.json').is_file(),
             'import the Apple services first: omarchy-macos-vm apple-services import')

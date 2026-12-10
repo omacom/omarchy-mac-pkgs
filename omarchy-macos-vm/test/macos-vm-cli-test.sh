@@ -279,8 +279,28 @@ OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible-j314c" OMVM_APPLE_SERVICES_SUPPOR
   run_cmd apple-services status
 (( status == 0 )) && grep -Fq "aren't available on this Mac yet" "$test_tmp/out" && [[ ! -s $log ]] ||
   fail "a missing support table means unsupported" "status=$status $(cat "$test_tmp/out"; cat "$log")"
-rm -f "$stub_bin/sudo"
 pass "apple-services follows the support table: unsupported Macs explain and only enable fails"
+
+stub omarchy-pkg-missing 'echo "pkg-missing $*" >>"$TEST_LOG"; [[ -n ${TEST_UID1_MISSING:-} ]]'
+stub omarchy-pkg-add 'echo "pkg-add $*" >>"$TEST_LOG"; [[ -z ${TEST_PKG_ADD_FAIL:-} ]]'
+helper_import="sudo $test_tmp/no-apple-helper import old-root --user $(id -un)"
+TEST_UID1_MISSING=1 OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible-j314c" run_cmd apple-services import old-root
+add_line=$(grep -nFx 'pkg-add omvm-uid1-provider' "$log" | cut -d: -f1 | head -1)
+import_line=$(grep -nFx "$helper_import" "$log" | cut -d: -f1 | head -1)
+(( status == 0 )) && [[ -n $add_line && -n $import_line ]] && (( add_line < import_line )) ||
+  fail "apple-services import installs omvm-uid1-provider before the helper runs" "status=$status $(cat "$test_tmp/out"; cat "$log")"
+OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible-j314c" run_cmd apple-services import old-root
+(( status == 0 )) && grep -Fxq 'pkg-missing omvm-uid1-provider' "$log" && ! grep -q '^pkg-add' "$log" &&
+  grep -Fxq "$helper_import" "$log" ||
+  fail "apple-services import with omvm-uid1-provider installed adds nothing" "status=$status $(cat "$test_tmp/out"; cat "$log")"
+TEST_UID1_MISSING=1 TEST_PKG_ADD_FAIL=1 OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible-j314c" run_cmd apple-services import old-root
+(( status == 1 )) && grep -Fxq 'pkg-add omvm-uid1-provider' "$log" && ! grep -q '^sudo' "$log" &&
+  grep -Fq 'Could not install omvm-uid1-provider' "$test_tmp/out" ||
+  fail "a failed omvm-uid1-provider install stops the import with a clear message" "status=$status $(cat "$test_tmp/out"; cat "$log")"
+stub omarchy-pkg-missing 'exit 1'
+stub omarchy-pkg-add 'exit 0'
+rm -f "$stub_bin/sudo"
+pass "apple-services import installs omvm-uid1-provider first and stops when it cannot"
 
 reset
 touch "$marker" "$state/done" "$vm/exists"
