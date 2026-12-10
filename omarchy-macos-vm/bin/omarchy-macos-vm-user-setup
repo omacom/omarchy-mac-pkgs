@@ -66,13 +66,30 @@ resolve_hypr_bindings_src() {
   return 1
 }
 
-# Prints the owner's bindings, the marker and SRC; fails if any read or write fails,
-# so a short copy never replaces bindings.lua.
+# Prints the file to replace for bindings.lua: bindings.lua itself, or, when it is a
+# symlink (or a chain of them), the regular file the link ends at, provided this user
+# owns it and may replace it in its directory; the links stay as a dotfile manager
+# made them. Fails for a link to anything else.
+resolve_hypr_bindings_target() {
+  local target dir
+  if [[ ! -L $bindings_file ]]; then
+    printf '%s\n' "$bindings_file"
+    return 0
+  fi
+  target=$(readlink -e -- "$bindings_file") || return 1
+  dir=${target%/*}
+  [[ -n $dir ]] || dir=/
+  [[ -f $target && ! -L $target && -O $target && -r $target && -w $target && -d $dir && -w $dir && -x $dir ]] || return 1
+  printf '%s\n' "$target"
+}
+
+# Prints the owner's bindings in TARGET, the marker and SRC; fails if any read or
+# write fails, so a short copy never replaces bindings.lua.
 compose_hypr_bindings() {
-  local src=$1 newlines
-  if [[ -s $bindings_file ]]; then
-    cat -- "$bindings_file" || return 1
-    newlines=$(tail -c 1 -- "$bindings_file" | wc -l) || return 1
+  local src=$1 target=$2 newlines
+  if [[ -s $target ]]; then
+    cat -- "$target" || return 1
+    newlines=$(tail -c 1 -- "$target" | wc -l) || return 1
     if (( newlines != 1 )); then
       printf '\n' || return 1
     fi
@@ -89,7 +106,7 @@ compose_hypr_bindings() {
 }
 
 install_hypr_bindings() {
-  local src tmp
+  local src target tmp
   if ! src=$(resolve_hypr_bindings_src); then
     echo "omarchy-macos-vm-user-setup: notice: hypr-macos-vm.lua not found; skipping Hyprland bindings"
     return 0
@@ -101,13 +118,17 @@ install_hypr_bindings() {
   if grep -Fiq 'CTRL + ALT + M' "$bindings_file" || grep -Fq 'hypr-macos-vm.lua' "$bindings_file"; then
     return 0
   fi
-  tmp=$(mktemp "${bindings_file%/*}/.bindings.lua.XXXXXX") || {
+  if ! target=$(resolve_hypr_bindings_target); then
+    echo "omarchy-macos-vm-user-setup: notice: $bindings_file links to a file this user cannot safely replace; skipping Hyprland bindings"
+    return 0
+  fi
+  tmp=$(mktemp "${target%/*}/.bindings.lua.XXXXXX") || {
     echo "omarchy-macos-vm-user-setup: warning: could not create temporary file for $bindings_file" >&2
     return 0
   }
-  if ! compose_hypr_bindings "$src" >"$tmp" ||
-    ! chmod --reference="$bindings_file" "$tmp" 2>/dev/null ||
-    ! mv -fT "$tmp" "$bindings_file"; then
+  if ! compose_hypr_bindings "$src" "$target" >"$tmp" ||
+    ! chmod --reference="$target" "$tmp" 2>/dev/null ||
+    ! mv -fT "$tmp" "$target"; then
     rm -f "$tmp"
     echo "omarchy-macos-vm-user-setup: warning: could not update $bindings_file" >&2
     return 0

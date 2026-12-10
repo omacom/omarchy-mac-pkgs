@@ -2,6 +2,8 @@
 # omarchy-macos-vm-user-setup --ui against a temporary home: the Hyprland
 # bindings gain the macOS VM shortcuts once, keep the owner's lines and mode, and
 # stay untouched when the new file cannot be written in full or take the old mode.
+# A bindings.lua symlink (a dotfile manager's) keeps its links; the regular file
+# it ends at takes the change, and a link to anything else is skipped.
 
 set -euo pipefail
 
@@ -121,3 +123,108 @@ grep -q 'warning: could not update' "$test_tmp/out" || fail "the helper warns th
 [[ -z $(temporary_files) ]] || fail "no temporary file is left after a failed mode copy" "$(temporary_files)"
 ! grep -q '^hyprctl reload' "$stubs/calls" 2>/dev/null || fail "Hyprland does not reload when nothing changed" "$(cat "$stubs/calls")"
 pass "a mode that cannot be copied leaves the private bindings.lua untouched"
+
+# A dotfile manager's relative link into another directory: OWNER_FILE moves to
+# dotfiles/hypr/bindings.lua and bindings.lua points at it, through a second link with CHAIN.
+link_home() {
+  local chain=${2:-}
+  new_home "$1"
+  dotfile=$home/dotfiles/hypr/bindings.lua
+  mkdir -p "${dotfile%/*}"
+  mv "$bindings" "$dotfile"
+  if [[ -n $chain ]]; then
+    ln -s ../dotfiles/hypr/bindings.lua "$home/.config/bindings-link.lua"
+    ln -s ../bindings-link.lua "$bindings"
+  else
+    ln -s ../../dotfiles/hypr/bindings.lua "$bindings"
+  fi
+  link_before=$(readlink -- "$bindings")
+}
+
+# Names, modes, sizes and times under dotfiles/, and the dotfile's checksum when it is a file.
+dotfiles_state() {
+  find "$home/dotfiles" -exec stat -c '%n %a %s %Y' {} + | sort
+  if [[ -f $dotfile ]]; then
+    checksum "$dotfile"
+  fi
+}
+
+dotfile_temporary_files() { find "${dotfile%/*}" "${bindings%/*}" -maxdepth 1 -name '.bindings.lua.*' -print; }
+
+for chain in "" chain; do
+  name=${chain:-link}
+  link_home "$name" "$chain"
+  run_helper
+  (( status == 0 )) || fail "--ui through a $name succeeds" "$(cat "$test_tmp/out")"
+  [[ -L $bindings && $(readlink -- "$bindings") == "$link_before" ]] ||
+    fail "bindings.lua stays the same $name" "$(ls -l "$bindings")"
+  [[ -z $chain || $(readlink -- "$home/.config/bindings-link.lua") == ../dotfiles/hypr/bindings.lua ]] ||
+    fail "the middle link of the chain stays as it was"
+  [[ -f $dotfile && ! -L $dotfile ]] || fail "the dotfile stays a regular file"
+  [[ $(cat "$dotfile"; printf x) == "${expected}x" ]] ||
+    fail "the dotfile behind the $name holds the owner's lines, then the shortcuts" "$(cat "$dotfile")"
+  [[ $(stat -c %a "$dotfile") == 640 ]] || fail "the dotfile keeps mode 0640" "$(stat -c %a "$dotfile")"
+  [[ -z $(dotfile_temporary_files) ]] || fail "no temporary file is left beside either file" "$(dotfile_temporary_files)"
+  grep -q '^hyprctl reload' "$stubs/calls" || fail "Hyprland reloads after a change through a $name" "$(cat "$stubs/calls")"
+  before=$(checksum "$dotfile")
+  : >"$stubs/calls"
+  # A failing omvm-gui --install leaves only a bindings change to reload Hyprland.
+  printf '#!/bin/bash\nexit 1\n' >"$stubs/omvm-gui"
+  run_helper
+  (( status == 0 )) || fail "a second --ui through a $name succeeds" "$(cat "$test_tmp/out")"
+  [[ $(checksum "$dotfile") == "$before" && $(readlink -- "$bindings") == "$link_before" ]] ||
+    fail "a second run through a $name changes nothing" "$(cat "$dotfile")"
+  ! grep -q '^hyprctl reload' "$stubs/calls" || fail "a second run through a $name does not reload Hyprland"
+  pass "a $name to a dotfile in another directory stays, and the dotfile takes the shortcuts once"
+done
+
+link_home link-fail
+stub_failing_cat "$(readlink -f -- "$dotfile")"
+before=$(checksum "$dotfile")
+run_helper
+(( status == 0 )) || fail "a failed copy through a link is a warning" "$(cat "$test_tmp/out")"
+[[ $(checksum "$dotfile") == "$before" && $(readlink -- "$bindings") == "$link_before" ]] ||
+  fail "a failed copy through a link leaves the link and the dotfile as they were" "$(cat "$dotfile")"
+grep -q 'warning: could not update' "$test_tmp/out" || fail "the helper warns that it could not update" "$(cat "$test_tmp/out")"
+[[ $(stat -c %a "$dotfile") == 640 ]] || fail "the dotfile keeps mode 0640 after a failed copy"
+[[ -z $(dotfile_temporary_files) ]] || fail "no temporary file is left after a failed copy through a link" "$(dotfile_temporary_files)"
+pass "a cat of the linked dotfile that fails partway leaves the link and the dotfile untouched"
+
+for unsupported in read-only-dir read-only-file directory; do
+  link_home "link-$unsupported"
+  case $unsupported in
+    read-only-dir) chmod 0555 "${dotfile%/*}" ;;
+    read-only-file) chmod 0440 "$dotfile" ;;
+    directory)
+      rm "$dotfile"
+      mkdir "$dotfile"
+      ;;
+  esac
+  printf '#!/bin/bash\nexit 1\n' >"$stubs/omvm-gui"
+  before=$(dotfiles_state)
+  run_helper
+  (( status == 0 )) || fail "a link to a $unsupported target is skipped, not an error" "$(cat "$test_tmp/out")"
+  if [[ $unsupported == directory ]]; then
+    grep -q 'does not exist; skipping Hyprland bindings' "$test_tmp/out" ||
+      fail "a link to a directory is skipped as before" "$(cat "$test_tmp/out")"
+  else
+    grep -q 'cannot safely replace; skipping Hyprland bindings' "$test_tmp/out" ||
+      fail "the helper says why it skips a link to a $unsupported target" "$(cat "$test_tmp/out")"
+  fi
+  after=$(dotfiles_state)
+  chmod 0755 "${dotfile%/*}"
+  [[ $after == "$before" && $(readlink -- "$bindings") == "$link_before" ]] ||
+    fail "a link to a $unsupported target leaves the link and its target untouched" "$after"
+  [[ -z $(dotfile_temporary_files) ]] || fail "no temporary file is left for a $unsupported target" "$(dotfile_temporary_files)"
+  ! grep -q '^hyprctl reload' "$stubs/calls" 2>/dev/null || fail "Hyprland does not reload when a $unsupported target is skipped"
+  pass "a link to a $unsupported target is skipped with a notice and left untouched"
+done
+
+link_home dangling
+rm "$dotfile"
+run_helper
+(( status == 0 )) || fail "a dangling link is skipped, not an error" "$(cat "$test_tmp/out")"
+grep -q 'does not exist; skipping Hyprland bindings' "$test_tmp/out" || fail "a dangling link is skipped as a missing file" "$(cat "$test_tmp/out")"
+[[ -L $bindings && $(readlink -- "$bindings") == "$link_before" && ! -e $dotfile ]] ||
+  fail "a dangling link stays dangling and nothing is created behind it"
+pass "a dangling bindings.lua link is skipped as before"
