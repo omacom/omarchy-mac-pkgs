@@ -33,6 +33,13 @@ done
 expect_mode "$stage/usr/lib/NetworkManager/dispatcher.d/90-omarchy-macos-vm" 755
 pass "install stages the units and preset 0644 and the dispatcher hook 0755"
 
+# vmxfer runs omarchy-macos-vm-users only when it is executable, whatever its mode in git.
+expect_mode "$stage/usr/lib/omarchy-macos-vm/omarchy-macos-vm-users" 755
+for helper in "$package"/bin/*; do
+  expect_mode "$stage/usr/lib/omarchy-macos-vm/${helper##*/}" 755
+done
+pass "install stages every helper, omarchy-macos-vm-users included, 0755"
+
 # A copy of the package, so fixtures and a stub find never touch the real tree.
 copy_package() {
   copy=$test_tmp/package-$1
