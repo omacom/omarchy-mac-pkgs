@@ -33,6 +33,23 @@ def sha256_bytes(data):
     return hashlib.sha256(data).hexdigest()
 
 
+POINT = b'\x04' + bytes(range(1, 65))
+OTHER_POINT = b'\x04' + bytes(range(65, 129))
+RELEASE = '7.3.0-11-2-ARCH'
+
+
+def tlv(tag, body):
+    if len(body) < 0x80:
+        return bytes([tag, len(body)]) + body
+    return bytes([tag, 0x82, len(body) >> 8, len(body) & 0xff]) + body
+
+
+def refkey_blob(point, filler=b''):
+    pub = tlv(0x30, tlv(0x0c, b'pub') + tlv(0x04, point))
+    rk = tlv(0x31, tlv(0x30, tlv(0x0c, b'acl') + tlv(0x04, filler)) + pub)
+    return tlv(0x31, tlv(0x30, tlv(0x0c, b'ver') + tlv(0x02, b'\x01')) + tlv(0x30, tlv(0x0c, b'rk') + rk))
+
+
 def write_stub(path, content):
     path.write_text('#!/bin/bash\n' + content + '\n')
     path.chmod(0o755)
@@ -69,9 +86,10 @@ class AppleServicesTests(unittest.TestCase):
             ('/var/lib/omvm/aes-snapshot/board.dtb', b'dtb-bytes', 0o644),
             (self.boot_rel, b'reviewed-boot-bin', 0o644),
             ('/var/lib/aurora-sep-keybag.bin', b'keybag', 0o600),
-            ('/var/lib/aurora-sep-refkey.bin', b'refkey', 0o600),
-            ('/var/lib/omvm/identity/macos/sep-pub.pem', b'pubkey', 0o644),
-            ('/etc/modprobe.d/apple-sep.conf', b'options apple_sep xart_writes=1\n', 0o644),
+            ('/var/lib/aurora-sep-refkey.bin', refkey_blob(POINT), 0o600),
+            ('/var/lib/omvm/identity/macos/public-key.x963', POINT, 0o644),
+            ('/etc/modprobe.d/apple-sep.conf',
+             b'options apple_sep xart_writes=1 provision_keybag=1 refkey_attest_acl=1 xart_guard=1\n', 0o644),
         ]:
             p = Path(str(self.src) + rel)
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -80,7 +98,7 @@ class AppleServicesTests(unittest.TestCase):
 
         sep_conf = Path(str(self.src) + '/etc/omvm/sep-identity.conf')
         sep_conf.parent.mkdir(parents=True, exist_ok=True)
-        sep_conf.write_text('SEP_IDENTITY_PUBLIC_KEY=/var/lib/omvm/identity/macos/sep-pub.pem\nSEP_IDENTITY_ALLOW_UID=1000\n')
+        sep_conf.write_text('SEP_IDENTITY_PUBLIC_KEY=/var/lib/omvm/identity/macos/public-key.x963\nSEP_IDENTITY_ALLOW_UID=1000\n')
 
         old_manifest = {
             'version': 1,
@@ -110,9 +128,6 @@ class AppleServicesTests(unittest.TestCase):
             'trust_root': 'identity-issued/root.pem',
         }))
 
-        old_sep_ko = Path(str(self.src) + '/usr/lib/modules/7.2.11-15-4-ARCH/kernel/drivers/soc/apple/apple-sep.ko')
-        old_sep_ko.parent.mkdir(parents=True, exist_ok=True)
-        old_sep_ko.write_bytes(b'old-sep-ko')
         old_qemu = Path(str(self.src) + '/usr/local/bin/qemu-legacy')
         old_qemu.parent.mkdir(parents=True, exist_ok=True)
         write_stub(old_qemu, 'echo "apple-fairplay-pci"')
@@ -143,6 +158,11 @@ class AppleServicesTests(unittest.TestCase):
         self.support.write_text(json.dumps(
             {'schema': 1, 'default': 'unsupported', 'models': {'apple,j314c': 'experimental'}}))
 
+        self.uapi = self.host / f'usr/lib/modules/{RELEASE}/build/include/uapi/linux/apple-sep.h'
+        self.uapi.parent.mkdir(parents=True)
+        self.uapi.write_text('#define SEP_BIO_EXPORT_ATTESTATION _IOR(SEP_BIO_IOC_MAGIC, 0x11, '
+                             'struct sep_bio_export_attestation)\n')
+
         self.dt_dir = self.td / 'dt'
         (self.dt_dir / 'soc/crypto@39b060000').mkdir(parents=True)
         (self.dt_dir / 'compatible').write_bytes(b'apple,j314c\0apple,t6001\0apple,arm-platform\0')
@@ -153,6 +173,7 @@ class AppleServicesTests(unittest.TestCase):
 
         write_stub(self.stub_bin / 'systemctl', 'echo "systemctl $*" >>"$TEST_CALLS"')
         write_stub(self.stub_bin / 'depmod', 'echo "depmod $*" >>"$TEST_CALLS"')
+        write_stub(self.stub_bin / 'limine-update', 'echo "limine-update $*" >>"$TEST_CALLS"; exit "${TEST_LIMINE_RC:-0}"')
         write_stub(self.stub_bin / 'ldd', 'echo "ldd $*" >>"$TEST_CALLS"')
         write_stub(self.stub_bin / 'pacman', 'echo "pacman $*" >>"$TEST_CALLS"')
         write_stub(self.stub_bin / 'update-m1n1', 'echo "update-m1n1 $*" >>"$TEST_CALLS"; printf "reviewed-boot-bin" > "$1"')
@@ -162,14 +183,8 @@ if [[ $1 == -F && $2 == vermagic ]]; then
   if [[ $3 == *old-root* ]]; then
     echo "${TEST_OLD_KO_VERMAGIC:-7.2.11-15vmapple-1-ARCH SMP preempt mod_unload aarch64}"
   else
-    echo "${TEST_PKG_KO_VERMAGIC:-7.2.11-15-4-ARCH SMP preempt mod_unload aarch64}"
+    echo "${TEST_PKG_KO_VERMAGIC:-7.3.0-11-2-ARCH SMP preempt mod_unload aarch64}"
   fi
-elif [[ $1 == -F && $2 == parm && $3 == apple_sep ]]; then
-  echo "${TEST_APPLE_SEP_PARM:-parm:           refkey_attest_acl:bool}"
-elif [[ $1 == -F && $2 == parm ]]; then
-  echo "parm:           refkey_attest_acl:bool"
-elif [[ $1 == -n && $2 == apple_sep ]]; then
-  echo "/nonexistent/apple-sep.ko"
 fi
 """)
 
@@ -193,7 +208,7 @@ fi
              mock.patch.object(MOD.os, 'geteuid', return_value=0), \
              mock.patch.object(MOD.os, 'chown'), \
              mock.patch.object(MOD.os, 'fchown'), \
-             mock.patch.object(MOD.platform, 'release', return_value='7.2.11-15-4-ARCH'), \
+             mock.patch.object(MOD.platform, 'release', return_value=RELEASE), \
              mock.patch.object(MOD.pwd, 'getpwnam', return_value=alice), \
              mock.patch.object(MOD.sys, 'argv', ['omarchy-macos-vm-apple-services', *argv]), \
              mock.patch('sys.stdout', buf):
@@ -214,7 +229,7 @@ fi
 
         tpl = json.loads((self.host / 'etc/omvm/apple-helpers.template.json').read_text())
         prov = tpl['provider']
-        self.assertEqual(prov['kernel'], '7.2.11-15-4-ARCH')
+        self.assertEqual(prov['kernel'], RELEASE)
         self.assertEqual(prov['module'], {
             'path': str(self.pkg_ko),
             'sha256': sha256_bytes(b'packaged-uid1-ko'),
@@ -227,7 +242,6 @@ fi
         self.assertEqual(Path(str(self.host) + self.backend_rel).read_bytes(), b'backend-bin')
         self.assertEqual(Path(str(self.host) + self.cache_rel + '/asset.bin').read_bytes(), b'asset-bytes')
         self.assertFalse(Path(str(self.host) + self.old_ko_rel).exists())
-        self.assertFalse((self.host / 'usr/lib/modules/7.2.11-15-4-ARCH/updates/apple-sep.ko').exists())
 
         self.assertEqual(um1.read_text(), 'export LC_ALL=C\n')
         calls_text = self.calls.read_text()
@@ -236,9 +250,19 @@ fi
         self.assertNotIn('ldd', calls_text)
         self.assertNotIn('pacman', calls_text)
 
-        modprobe = (self.host / 'etc/modprobe.d/omvm-apple-sep.conf').read_text()
-        self.assertIn('os_uuid_hi=', modprobe)
-        self.assertIn('os_uuid_lo=', modprobe)
+        self.assertNotIn('modinfo -F parm', calls_text)
+        self.assertFalse((self.host / 'etc/modprobe.d/omvm-apple-sep.conf').exists())
+        dropin = (self.host / 'etc/limine-entry-tool.d/omvm-apple-sep.conf').read_text()
+        cmdline = [l for l in dropin.splitlines() if l.startswith('KERNEL_CMDLINE[default]+=" ')]
+        self.assertEqual(len(cmdline), 1)
+        self.assertIn(' apple_sep.xart_guard=1 apple_sep.os_uuid_hi=', cmdline[0])
+        self.assertIn(' apple_sep.os_uuid_lo=', cmdline[0])
+        for removed in ('xart_writes', 'provision_keybag', 'refkey_attest_acl'):
+            self.assertNotIn(removed, dropin)
+        self.assertIn('limine-update', calls_text)
+        self.assertIn('Restart Omarchy to attach the SEP with the imported identity.', out)
+        self.assertNotIn("own SEP ref-key", out)
+        self.assertEqual((self.host / 'var/lib/aurora-sep-refkey.bin').read_bytes(), refkey_blob(POINT))
         self.assertIn('systemctl enable omvm-sep-identity.service', calls_text)
 
         (self.host / 'run/omvm-identity').mkdir(parents=True)
@@ -291,7 +315,7 @@ fi
         with self.assertRaisesRegex(MOD.Failure, 'vermagic'):
             self.run_as_alice(
                 ['import', str(self.src), '--user', 'alice', '--os-uuid', '11111111-2222-3333-4444-555555555555'],
-                extra_env={'TEST_PKG_KO_VERMAGIC': '7.2.11-15-3-ARCH SMP preempt mod_unload aarch64'},
+                extra_env={'TEST_PKG_KO_VERMAGIC': '7.3.0-11-1-ARCH SMP preempt mod_unload aarch64'},
             )
         self.assertFalse(Path(str(self.host) + self.old_ko_rel).exists())
 
@@ -303,22 +327,96 @@ fi
 
         out = self.run_as_alice(
             ['import', str(self.src), '--user', 'alice', '--os-uuid', '11111111-2222-3333-4444-555555555555'],
-            extra_env={
-                'TEST_OLD_KO_VERMAGIC': '7.2.11-15-4-ARCH SMP preempt mod_unload aarch64',
-                'TEST_APPLE_SEP_PARM': 'parm:           other_param:bool',
-            },
+            extra_env={'TEST_OLD_KO_VERMAGIC': f'{RELEASE} SMP preempt mod_unload aarch64'},
         )
         self.assertIn('Imported.', out)
         tpl = json.loads((self.host / 'etc/omvm/apple-helpers.template.json').read_text())
         self.assertEqual(tpl['provider']['module']['path'], self.old_ko_rel)
         self.assertEqual(tpl['provider']['boot']['path'], self.boot_rel)
         self.assertIn('update_m1n1', tpl['provider'])
-        self.assertTrue((self.host / 'usr/lib/modules/7.2.11-15-4-ARCH/updates/apple-sep.ko').is_file())
+        self.assertFalse((self.host / f'usr/lib/modules/{RELEASE}/updates/apple-sep.ko').exists())
         self.assertTrue(self.pkg_qemu.is_file())
         calls_text = self.calls.read_text()
         self.assertIn('update-m1n1', calls_text)
-        self.assertIn('depmod 7.2.11-15-4-ARCH', calls_text)
+        self.assertNotIn('depmod', calls_text)
         self.assertIn('ldd ', calls_text)
+
+    def import_args(self):
+        return ['import', str(self.src), '--user', 'alice', '--os-uuid', '11111111-2222-3333-4444-555555555555']
+
+    def place(self, rel, data):
+        path = Path(str(self.host) + rel)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        path.chmod(0o600)
+        return path
+
+    def test_kernel_without_the_export_is_refused_before_anything_is_written(self):
+        self.uapi.write_text('#define SEP_BIO_REQUIRE_PASSWORD _IO(SEP_BIO_IOC_MAGIC, 0x10)\n')
+        before = sorted(str(p) for p in self.host.rglob('*'))
+        with self.assertRaisesRegex(MOD.Failure, 'no SEP attestation export'):
+            self.run_as_alice(self.import_args())
+        self.assertEqual(sorted(str(p) for p in self.host.rglob('*')), before)
+        self.assertEqual(self.calls.read_text(), '')
+
+    def test_export_tool_is_found_without_the_headers(self):
+        self.uapi.unlink()
+        write_stub(self.stub_bin / 'aurora-sep-export-attestation', 'exit 1')
+        self.assertIn('Imported.', self.run_as_alice(self.import_args()))
+        self.assertTrue((self.host / 'var/lib/aurora-sep-refkey.bin').is_file())
+
+    def test_own_refkey_is_kept_as_a_backup_and_replaced(self):
+        self.place('/var/lib/aurora-sep-keybag.bin', b'keybag')
+        own = self.place('/var/lib/aurora-sep-refkey.bin', refkey_blob(OTHER_POINT))
+        out = self.run_as_alice(self.import_args())
+        self.assertIn('Imported.', out)
+        self.assertEqual(own.read_bytes(), refkey_blob(POINT))
+        self.assertEqual(own.stat().st_mode & 0o777, 0o600)
+        backups = sorted(own.parent.glob('aurora-sep-refkey.bin.pre-apple-services-*'))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_bytes(), refkey_blob(OTHER_POINT))
+        self.assertEqual(backups[0].stat().st_mode & 0o777, 0o600)
+        self.assertIn(f"replaced this install's own SEP ref-key {own}", out)
+        self.assertIn(f'kept as {backups[0]}', out)
+        self.assertIn('load the imported SEP ref-key', out)
+        self.assertNotIn(POINT.hex(), out)
+        self.assertNotIn(OTHER_POINT.hex(), out)
+        again = self.run_as_alice(self.import_args())
+        self.assertNotIn("own SEP ref-key", again)
+        self.assertEqual(len(list(own.parent.glob('aurora-sep-refkey.bin.pre-apple-services-*'))), 1)
+
+    def test_own_key_store_stops_the_import(self):
+        keybag = self.place('/var/lib/aurora-sep-keybag.bin', b'this-install-keybag')
+        own = self.place('/var/lib/aurora-sep-refkey.bin', refkey_blob(OTHER_POINT))
+        with self.assertRaisesRegex(MOD.Failure, 'its own SEP state .* nothing was imported'):
+            self.run_as_alice(self.import_args())
+        self.assertEqual(keybag.read_bytes(), b'this-install-keybag')
+        self.assertEqual(own.read_bytes(), refkey_blob(OTHER_POINT))
+        self.assertEqual(list(own.parent.glob('*.pre-apple-services-*')), [])
+        self.assertFalse((self.host / 'etc/omvm/apple-helpers.template.json').exists())
+        self.assertNotIn('limine-update', self.calls.read_text())
+
+    def test_source_refkey_must_be_the_pinned_key(self):
+        Path(str(self.src) + '/var/lib/aurora-sep-refkey.bin').write_bytes(refkey_blob(OTHER_POINT))
+        with self.assertRaisesRegex(MOD.Failure, 'is not the key its SEP identity pins'):
+            self.run_as_alice(self.import_args())
+        self.assertFalse((self.host / 'var/lib/aurora-sep-refkey.bin').exists())
+        Path(str(self.src) + '/var/lib/aurora-sep-refkey.bin').write_bytes(b'not a ref-key')
+        with self.assertRaisesRegex(MOD.Failure, 'is not the key its SEP identity pins'):
+            self.run_as_alice(self.import_args())
+
+    def test_old_modprobe_options_move_to_the_command_line(self):
+        legacy = self.host / 'etc/modprobe.d/omvm-apple-sep.conf'
+        legacy.parent.mkdir(parents=True)
+        legacy.write_text('options apple_sep os_uuid_hi=1 os_uuid_lo=2\n')
+        out = self.run_as_alice(self.import_args())
+        self.assertFalse(legacy.exists())
+        self.assertIn(f'removed {legacy}', out)
+        self.assertTrue((self.host / 'etc/limine-entry-tool.d/omvm-apple-sep.conf').is_file())
+
+    def test_failed_limine_update_fails_the_import(self):
+        with self.assertRaisesRegex(MOD.Failure, 'limine-update failed'):
+            self.run_as_alice(self.import_args(), extra_env={'TEST_LIMINE_RC': '1'})
 
     def test_unsupported_macs_change_nothing_and_only_enable_fails(self):
         (self.dt_dir / 'compatible').write_bytes(b'apple,j316c\0apple,t6001\0apple,arm-platform\0')

@@ -17,18 +17,23 @@ docs/apple-services.md, apple-helpers.md) need per-owner material that cannot
 ship in a package: the enclave keybag and machine ref-key this Mac's SEP made
 for a Linux install, the Apple-issued certificate chain for that key, the
 reviewed helper binaries/assets, and (when not already provided by the unified
-linux-aurora and qemu-vmapple packages) the UID1 module, SEP module, AES
-device tree, and identity-enabled QEMU. `import` copies them from another Linux
-install on this Mac (SRC is its mounted root; `old-root` opens the other
-Omarchy install on this disk read-only and imports from it). `enable` adds one
-stopped VM with its own identifier (its IOPlatformUUID) and an empty FairPlay
-checkpoint. `repin` follows a linux-aurora or omvm update: it refreshes the
+linux-aurora and qemu-vmapple packages) the UID1 module, AES device tree, and
+identity-enabled QEMU. `import` copies them from another Linux install on this
+Mac (SRC is its mounted root; `old-root` opens the other Omarchy install on this
+disk read-only and imports from it). The running kernel must offer the SEP
+attestation export (SEP_BIO_EXPORT_ATTESTATION), and apple_sep is built in, so
+its options go on the kernel command line through a Limine drop-in. `enable`
+adds one stopped VM with its own identifier (its IOPlatformUUID) and an empty
+FairPlay checkpoint. `repin` follows a linux-aurora or omvm update: it refreshes the
 installed omvm helpers and re-pins the UID1 module to the one the installed
 kernel package owns (omvm's pacman hook does the same after every such update;
 this is the manual recovery, and needs no other install).
 
 Secrets are copied with their modes and never printed. Nothing is written to
-SRC. A file that already exists here with other contents is never replaced.
+SRC. A file that already exists here with other contents is never replaced,
+except this install's own SEP ref-key: the imported identity pins the source's
+ref-key, so that one is installed and the existing one kept as a dated backup.
+This install's own SEP key store is never replaced; the import stops instead.
 """
 import argparse
 import datetime
@@ -50,6 +55,10 @@ import xml.etree.ElementTree as ET
 
 SEP_STATE = ['aurora-sep-keybag.bin', 'aurora-sep-refkey.bin', 'aurora-sep-refkey-v2.bin',
              'aurora-sep-host-state.bin', 'aurora-sep-xart-owned.bin']
+SEP_REFKEYS = ('aurora-sep-refkey.bin', 'aurora-sep-refkey-v2.bin')
+SEP_REMOVED_OPTIONS = ('os_uuid', 'xart_writes', 'provision_keybag', 'refkey_attest_acl')
+SEP_OPTION = re.compile(r'[A-Za-z0-9_]+(=[A-Za-z0-9_.,:-]*)?')
+SEP_EXPORT_IOCTL = 'SEP_BIO_EXPORT_ATTESTATION'
 QEMU_LIBS = {'libvte-2.91': 'vte3', 'libvirglrenderer': 'virglrenderer',
              'libcacard': 'libcacard', 'libusbredirparser': 'usbredir'}
 STAMP = datetime.date.today().strftime('%Y%m%d')
@@ -96,6 +105,10 @@ def support_table():
 
 def update_m1n1_conf():
     return env_path('OMVM_UPDATE_M1N1_DEFAULT', '/etc/default/update-m1n1')
+
+
+def sep_limine_dropin():
+    return env_path('OMVM_APPLE_SEP_LIMINE_DROPIN', '/etc/limine-entry-tool.d/omvm-apple-sep.conf')
 
 
 class Failure(Exception):
@@ -376,61 +389,167 @@ class OldRoot:
             subprocess.run(['cryptsetup', 'close', self.mapper])
 
 
-def import_sep(src, uid, os_uuid):
-    say('SEP signer (enclave keybag and machine ref-key):')
-    present = [n for n in SEP_STATE if under(src, '/var/lib/' + n).is_file()]
-    require('aurora-sep-keybag.bin' in present and 'aurora-sep-refkey.bin' in present,
-            'the source install has no SEP identity (/var/lib/aurora-sep-keybag.bin, -refkey.bin)')
-    for n in present:
-        copy_file(under(src, '/var/lib/' + n), sys_path('/var/lib/' + n), mode=0o600)
-    conf = under(src, '/etc/omvm/sep-identity.conf').read_text()
-    key = re.search(r'^SEP_IDENTITY_PUBLIC_KEY=(\S+)$', conf, re.M)
-    require(key, 'the source sep-identity.conf names no public key')
-    key_dir = Path(key.group(1)).parent
-    copy_tree(under(src, key_dir), sys_path(key_dir))
-    conf = re.sub(r'^SEP_IDENTITY_ALLOW_UID=.*$', f'SEP_IDENTITY_ALLOW_UID={uid}', conf, flags=re.M)
-    sep_conf = sys_path('/etc/omvm/sep-identity.conf')
-    if not sep_conf.exists() or sep_conf.read_text() != conf:
-        write_private(sep_conf, conf.encode())
-    os.chmod(sep_conf.parent, 0o755)
-    release = platform.release()
-    try:
-        ours_parms = run(['modinfo', '-F', 'parm', 'apple_sep'])
-    except subprocess.CalledProcessError:
-        ours_parms = ''
-    if 'refkey_attest_acl' not in ours_parms:
-        theirs = under(src, f'/usr/lib/modules/{release}/kernel/drivers/soc/apple/apple-sep.ko')
-        require(theirs.is_file() and 'refkey_attest_acl' in run(['modinfo', '-F', 'parm', str(theirs)]),
-                'neither this kernel nor the source install has the SEP attestation-export module')
-        require(modinfo_vermagic(theirs).split()[0] == release,
-                'the source apple-sep module is for another kernel')
-        ours = run(['modinfo', '-n', 'apple_sep']).strip()
-        if not same(theirs, ours):
-            target = sys_path(f'/usr/lib/modules/{release}/updates/apple-sep.ko')
-            if target.exists() and not same(theirs, target):
-                raise Failure(f'{target} already holds another apple-sep build')
-            copy_file(theirs, target, mode=0o644)
-            run(['depmod', release])
-            reboot_reasons.append('load the imported apple-sep module')
+def sep_export_available(release):
+    for header in (f'/usr/lib/modules/{release}/build/include/uapi/linux/apple-sep.h',
+                   '/usr/include/linux/apple-sep.h'):
+        try:
+            if SEP_EXPORT_IOCTL in sys_path(header).read_text(errors='replace'):
+                return True
+        except OSError:
+            pass
+    tool = 'aurora-sep-export-attestation'
+    return bool(shutil.which(tool)) or sys_path(f'/usr/lib/linux-aurora/{tool}').is_file()
+
+
+def der_take(buf):
+    if len(buf) < 2:
+        return None
+    first = buf[1]
+    if first < 0x80:
+        length, offset = first, 2
+    elif first == 0x81 and len(buf) >= 3:
+        length, offset = buf[2], 3
+    elif first == 0x82 and len(buf) >= 4:
+        length, offset = (buf[2] << 8) | buf[3], 4
+    else:
+        return None
+    if length > 4096 or len(buf) < offset + length:
+        return None
+    return buf[0], buf[offset:offset + length], buf[offset + length:]
+
+
+def refkey_find(blob, key):
+    outer = der_take(blob)
+    if not outer or outer[0] != 0x31 or outer[2]:
+        return None
+    body = outer[1]
+    while body:
+        item = der_take(body)
+        if not item or item[0] != 0x30:
+            return None
+        name = der_take(item[1])
+        if not name or name[0] != 0x0c:
+            return None
+        if name[1] == key:
+            value = der_take(name[2])
+            return name[2] if value and not value[2] else None
+        body = item[2]
+    return None
+
+
+def refkey_point(blob):
+    rk = refkey_find(blob, b'rk')
+    pub = refkey_find(rk, b'pub') if rk else None
+    octets = der_take(pub) if pub else None
+    if not octets or octets[0] != 0x04 or octets[2] or len(octets[1]) != 65:
+        return None
+    return octets[1]
+
+
+def sep_options(src):
     options = []
     for path in sorted(glob.glob(str(under(src, '/etc/modprobe.d/*.conf')))):
         for line in Path(path).read_text().splitlines():
             parts = line.split()
             if parts[:2] == ['options', 'apple_sep']:
-                options += [p for p in parts[2:] if not p.startswith(('os_uuid', 'xart_writes'))]
+                options += [p for p in parts[2:] if not p.startswith(SEP_REMOVED_OPTIONS)]
+    for option in options:
+        require(SEP_OPTION.fullmatch(option), 'the source install sets an apple_sep option this import cannot carry')
+    return list(dict.fromkeys(options))
+
+
+def plan_sep(src, os_uuid):
+    release = platform.release()
+    require(sep_export_available(release),
+            f'the running kernel ({release}) shows no SEP attestation export ({SEP_EXPORT_IOCTL}): '
+            'boot a linux-aurora with it, with linux-aurora-headers installed')
+    present = [n for n in SEP_STATE if under(src, '/var/lib/' + n).is_file()]
+    require('aurora-sep-keybag.bin' in present and 'aurora-sep-refkey.bin' in present,
+            'the source install has no SEP identity (/var/lib/aurora-sep-keybag.bin, -refkey.bin)')
+    conf = under(src, '/etc/omvm/sep-identity.conf').read_text()
+    key = re.search(r'^SEP_IDENTITY_PUBLIC_KEY=(\S+)$', conf, re.M)
+    require(key, 'the source sep-identity.conf names no public key')
+    pinned = under(src, key.group(1)).read_bytes()
+    require(len(pinned) == 65 and pinned[0] == 4, 'the source SEP identity pins no P-256 public point')
+    options = sep_options(src)
+    v2 = any(o.split('=', 1)[0] == 'refkey_v2' and o.split('=', 1)[-1] not in ('0', 'N', 'n', '')
+             for o in options)
+    refkey = 'aurora-sep-refkey-v2.bin' if v2 else 'aurora-sep-refkey.bin'
+    require(refkey in present, f'the source install has no {refkey} for its refkey_v2 option')
+    require(refkey_point(under(src, '/var/lib/' + refkey).read_bytes()) == pinned,
+            f'the source {refkey} is not the key its SEP identity pins; nothing was imported')
+    for n in present:
+        dst = sys_path('/var/lib/' + n)
+        if n not in SEP_REFKEYS and dst.exists():
+            require(same(under(src, '/var/lib/' + n), dst),
+                    f'this install has its own SEP state ({dst}, made when Touch ID was turned on here); '
+                    'importing another identity would move this install to that install\'s Secure Enclave '
+                    'lane and orphan what is enrolled here, so nothing was imported')
     if os_uuid is None:
         os_uuid = detect_os_uuid()
-    b = uuid.UUID(os_uuid).bytes
-    options += [f'os_uuid_hi={int.from_bytes(b[:8], "big")}', f'os_uuid_lo={int.from_bytes(b[8:], "big")}']
+    return {'present': present, 'conf': conf, 'key_dir': Path(key.group(1)).parent,
+            'options': options, 'os_uuid': uuid.UUID(os_uuid)}
+
+
+def backup_name(path):
+    stamp = datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
+    backup = Path(f'{path}.pre-apple-services-{stamp}')
+    n = 1
+    while backup.exists():
+        backup = Path(f'{path}.pre-apple-services-{stamp}.{n}')
+        n += 1
+    return backup
+
+
+def install_refkey(src, dst):
+    if not dst.exists():
+        copy_file(src, dst, mode=0o600)
+        return
+    if same(src, dst):
+        return
+    backup = backup_name(dst)
+    write_private(backup, dst.read_bytes())
+    write_private(dst, src.read_bytes())
+    say(f'  replaced this install\'s own SEP ref-key {dst} with the one the imported identity pins; '
+        f'the old one is kept as {backup} (anything sealed to it here needs it back)')
+    reboot_reasons.append('load the imported SEP ref-key')
+
+
+def import_sep(src, uid, plan):
+    say('SEP signer (enclave keybag and machine ref-key):')
+    for n in plan['present']:
+        source, dst = under(src, '/var/lib/' + n), sys_path('/var/lib/' + n)
+        if n in SEP_REFKEYS:
+            install_refkey(source, dst)
+        else:
+            copy_file(source, dst, mode=0o600)
+    copy_tree(under(src, plan['key_dir']), sys_path(plan['key_dir']))
+    conf = re.sub(r'^SEP_IDENTITY_ALLOW_UID=.*$', f'SEP_IDENTITY_ALLOW_UID={uid}', plan['conf'], flags=re.M)
+    sep_conf = sys_path('/etc/omvm/sep-identity.conf')
+    if not sep_conf.exists() or sep_conf.read_text() != conf:
+        write_private(sep_conf, conf.encode())
+    os.chmod(sep_conf.parent, 0o755)
+    b = plan['os_uuid'].bytes
+    options = plan['options'] + [f'os_uuid_hi={int.from_bytes(b[:8], "big")}',
+                                 f'os_uuid_lo={int.from_bytes(b[8:], "big")}']
     text = ('# omvm Apple services (omarchy-macos-vm apple-services import): the SEP identity\n'
             '# another Linux install on this Mac made. os_uuid is that install\'s preboot\n'
-            '# (Data volume) UUID, which keys its xART session; the enclave must be able\n'
-            '# to write its anti-replay record when it loads the keybag.\n'
-            'options apple_sep ' + ' '.join(dict.fromkeys(options)) + '\n')
-    sep_modprobe = sys_path('/etc/modprobe.d/omvm-apple-sep.conf')
-    if not sep_modprobe.exists() or sep_modprobe.read_text() != text:
-        write_private(sep_modprobe, text.encode(), mode=0o644)
+            '# (Data volume) UUID, which selects its Secure Enclave lane.\n'
+            'KERNEL_CMDLINE[default]+=" ' + ' '.join('apple_sep.' + o for o in options) + '"\n')
+    dropin = sep_limine_dropin()
+    if not dropin.exists() or dropin.read_text() != text:
+        require(shutil.which('limine-update'),
+                f'no limine-update: apple_sep is built in, so its options need the kernel command line ({dropin})')
+        write_private(dropin, text.encode(), mode=0o644)
+        try:
+            run(['limine-update'])
+        except subprocess.CalledProcessError:
+            raise Failure(f'limine-update failed: the boot entries lack {dropin}; fix it and run sudo limine-update')
         reboot_reasons.append('attach the SEP with the imported identity')
+    legacy = sys_path('/etc/modprobe.d/omvm-apple-sep.conf')
+    if legacy.exists():
+        legacy.unlink()
+        say(f'  removed {legacy}: apple_sep is built in, so its options are on the kernel command line now')
     libexec = sys_path('/usr/local/libexec')
     share = omvm_share()
     if not (libexec / 'omvm-sep-identity-provider.py').exists():
@@ -599,8 +718,9 @@ def cmd_import(a):
         src = Path(src).resolve()
         require(src != Path('/') and (src / 'etc').is_dir(), 'SRC must be the root of another install')
         say(f'Importing Apple services from {src}')
+        plan = plan_sep(src, a.os_uuid)
         import_helpers(src, user.pw_uid)
-        import_sep(src, user.pw_uid, a.os_uuid)
+        import_sep(src, user.pw_uid, plan)
         import_qemu(src, homes, a.qemu)
         import_identity(homes, user)
         say('Imported. Per VM: omarchy-macos-vm apple-services enable')
