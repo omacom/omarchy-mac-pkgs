@@ -59,7 +59,7 @@ With that on the host, `create` enrolls the new VM by itself (its IOPlatformUUID
 
 ## Recipes
 
-`pkgbuilds/` holds the recipes for the stack and for this package; [BUILD.md](BUILD.md) has the commands. Every git source is pinned to a commit and every other downloaded file to a sha256. The unified `linux-aurora` (`+ linux-aurora-headers`) recipe builds `linux-aurora` at `392bb3fa8b60034b1eaaec9d476feaa1de70730c` from `sapoepsilon/linux-aurora` (`pr/macos-vm-beta`, until `omacom/linux-aurora` merges it; `LINUX_AURORA_GIT` overrides the source) (version `7.2.11.aurora15-7`, kernel release `7.2.11-15-7-ARCH`) plus `omvm-uid1-provider.ko` from `sapoepsilon/omvm` at `6f50e165c37a26d9efed4ac4f88ca85c210eacda`.
+The recipes for this package and its stack (`omvm`, `qemu-vmapple`, `mesa-honeykrisp-vmapple`, and the `linux-aurora` that builds `omvm-uid1-provider.ko`) live in [omacom/omarchy-pkgs](https://github.com/omacom/omarchy-pkgs) under `pkgbuilds/`, which pins this repository by full commit SHA. Every git source there is pinned to a commit and every other downloaded file to a sha256. [BUILD.md](BUILD.md) has the build commands.
 
 ## Tests
 

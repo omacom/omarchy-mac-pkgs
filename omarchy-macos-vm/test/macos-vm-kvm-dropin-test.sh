@@ -2,8 +2,6 @@
 set -euo pipefail
 
 package=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-recipe=$package/pkgbuilds/omarchy-macos-vm
-scriptlet=$recipe/omarchy-macos-vm.install
 template=$package/files/usr/lib/omarchy-macos-vm/omvm-kvm.conf
 test_tmp=$(mktemp -d)
 trap 'rm -rf "$test_tmp"' EXIT
@@ -27,55 +25,6 @@ stage=$test_tmp/stage
 [[ $(stat -c %a "$stage/usr/lib/omarchy-macos-vm/omvm-kvm.conf") == 644 ]] || fail "the template is 0644"
 [[ ! -e $stage/etc/limine-entry-tool.d ]] || fail "the package itself ships no active drop-in"
 pass "the package installs the template inertly, outside limine-entry-tool.d"
-
-grep -Fxq 'install=omarchy-macos-vm.install' "$recipe/PKGBUILD" || fail "the recipe names its install scriptlet"
-bash -n "$scriptlet" || fail "the scriptlet parses"
-! grep -Eq '^(pre|post)_(upgrade|remove)\(\)' "$scriptlet" || fail "only a first install writes the drop-in"
-pass "the recipe runs omarchy-macos-vm.install, which acts on first install only"
-
-run_scriptlet() {
-  local root=$1
-  sed -e "s#^_omvm_kvm_template=/#_omvm_kvm_template=$root/#" \
-    -e "s#^_omvm_kvm_dropin=/#_omvm_kvm_dropin=$root/#" \
-    -e "s#^_image_manifest=/#_image_manifest=$root/#" "$scriptlet" >"$test_tmp/scriptlet"
-  grep -Fq "_image_manifest=$root/" "$test_tmp/scriptlet" || fail "the scriptlet's paths can be staged"
-  bash -c '. "$1"; post_install 0.1.0-15' scriptlet "$test_tmp/scriptlet"
-}
-new_root() {
-  root=$test_tmp/root-$1
-  mkdir -p "$root"
-  cp -a "$stage/." "$root/"
-}
-dropin() { printf '%s' "$root/etc/limine-entry-tool.d/omvm-kvm.conf"; }
-
-new_root image
-mkdir -p "$root/var/lib/omarchy/image"
-: >"$root/var/lib/omarchy/image/target"
-run_scriptlet "$root"
-cmp -s "$template" "$(dropin)" || fail "in an image being built the scriptlet writes the drop-in"
-[[ $(stat -c %a "$(dropin)") == 644 ]] || fail "the drop-in is 0644"
-pass "in an image being built (image manifest present) the drop-in is written before the boot entry is made"
-
-new_root booted
-mkdir -p "$root/var/lib/omarchy/image"
-: >"$root/var/lib/omarchy/image/target.booted"
-run_scriptlet "$root"
-[[ ! -e $(dropin) ]] || fail "on an installed system the scriptlet writes nothing"
-pass "on an installed system (no image manifest) the scriptlet writes nothing; the setup's omvm kvm-params apply does"
-
-new_root kept
-mkdir -p "$root/var/lib/omarchy/image" "$root/etc/limine-entry-tool.d"
-: >"$root/var/lib/omarchy/image/target"
-printf 'KERNEL_CMDLINE[default]+="kvm.apple_pauth=1"\n' >"$(dropin)"
-run_scriptlet "$root"
-[[ $(<"$(dropin)") == 'KERNEL_CMDLINE[default]+="kvm.apple_pauth=1"' ]] || fail "an existing drop-in is left as it is"
-new_root no-template
-mkdir -p "$root/var/lib/omarchy/image"
-: >"$root/var/lib/omarchy/image/target"
-rm "$root/usr/lib/omarchy-macos-vm/omvm-kvm.conf"
-run_scriptlet "$root"
-[[ ! -e $(dropin) ]] || fail "without the template (a pin from before it) the scriptlet does nothing"
-pass "the scriptlet never overwrites a drop-in and needs the template"
 
 if [[ -n ${OMVM_SHARE:-} ]]; then
   editor=$OMVM_SHARE/kvm-cmdline.py
