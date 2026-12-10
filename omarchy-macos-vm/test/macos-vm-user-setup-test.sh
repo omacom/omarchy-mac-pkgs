@@ -1,7 +1,7 @@
 #!/bin/bash
 # omarchy-macos-vm-user-setup --ui against a temporary home: the Hyprland
-# bindings gain the macOS VM shortcuts once, keep the owner's lines and mode,
-# and stay untouched when the new file cannot be written in full.
+# bindings gain the macOS VM shortcuts once, keep the owner's lines and mode, and
+# stay untouched when the new file cannot be written in full or take the old mode.
 
 set -euo pipefail
 
@@ -43,6 +43,15 @@ stub_failing_cat() {
   printf '#!/bin/bash\nfor arg; do\n  if [[ $arg == "%s" ]]; then\n    head -n 1 -- "$arg"\n    exit 1\n  fi\ndone\nexec "%s" "$@"\n' \
     "$file" "$real_cat" >"$stubs/cat"
   chmod 755 "$stubs/cat"
+}
+
+# A chmod that fails to copy a mode with --reference, and runs the real chmod otherwise.
+stub_failing_chmod_reference() {
+  local real_chmod
+  real_chmod=$(type -P chmod)
+  printf '#!/bin/bash\nfor arg; do\n  if [[ $arg == "--reference"* ]]; then\n    exit 1\n  fi\ndone\nexec "%s" "$@"\n' \
+    "$real_chmod" >"$stubs/chmod"
+  chmod 755 "$stubs/chmod"
 }
 
 run_helper() {
@@ -96,3 +105,19 @@ for failing in source owner; do
   [[ -z $(temporary_files) ]] || fail "no temporary file is left after a failed copy" "$(temporary_files)"
   pass "a cat of the $failing bindings that fails partway leaves bindings.lua untouched"
 done
+
+new_home private-mode
+chmod 0600 "$bindings"
+stub_failing_chmod_reference
+# A failing omvm-gui --install leaves only a bindings change to reload Hyprland.
+printf '#!/bin/bash\nexit 1\n' >"$stubs/omvm-gui"
+before=$(checksum "$bindings")
+run_helper
+(( status == 0 )) || fail "a mode that cannot be copied is a warning" "$(cat "$test_tmp/out")"
+[[ $(checksum "$bindings") == "$before" ]] ||
+  fail "a mode that cannot be copied leaves bindings.lua as it was" "$(cat "$bindings")"
+[[ $(stat -c %a "$bindings") == 600 ]] || fail "bindings.lua keeps mode 0600" "$(stat -c %a "$bindings")"
+grep -q 'warning: could not update' "$test_tmp/out" || fail "the helper warns that it could not update" "$(cat "$test_tmp/out")"
+[[ -z $(temporary_files) ]] || fail "no temporary file is left after a failed mode copy" "$(temporary_files)"
+! grep -q '^hyprctl reload' "$stubs/calls" 2>/dev/null || fail "Hyprland does not reload when nothing changed" "$(cat "$stubs/calls")"
+pass "a mode that cannot be copied leaves the private bindings.lua untouched"

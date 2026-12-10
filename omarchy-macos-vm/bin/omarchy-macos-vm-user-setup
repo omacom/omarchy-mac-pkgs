@@ -106,7 +106,7 @@ install_hypr_bindings() {
     return 0
   }
   if ! compose_hypr_bindings "$src" >"$tmp" ||
-    ! { chmod --reference="$bindings_file" "$tmp" 2>/dev/null || chmod 0644 "$tmp" 2>/dev/null || true; } ||
+    ! chmod --reference="$bindings_file" "$tmp" 2>/dev/null ||
     ! mv -fT "$tmp" "$bindings_file"; then
     rm -f "$tmp"
     echo "omarchy-macos-vm-user-setup: warning: could not update $bindings_file" >&2
