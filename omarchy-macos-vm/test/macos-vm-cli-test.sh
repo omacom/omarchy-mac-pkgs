@@ -8,6 +8,12 @@ package=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 command=$package/cli/omarchy-macos-vm
 test_tmp=$(mktemp -d)
 trap 'rm -rf "$test_tmp"' EXIT
+
+# The host's session, Apple opt-in, omvm settings and stub knobs never reach a case;
+# cases that need one pass it explicitly, and the board defaults to none.
+unset XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_RUNTIME_DIR WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE
+unset $(compgen -v | grep -E '^(OMARCHY_|OMVM_|TEST_)' || true)
+export OMARCHY_APPLE_COMPATIBLE=$test_tmp/no-compatible
 stub_bin=$test_tmp/bin
 log=$test_tmp/calls
 mkdir -p "$stub_bin"

@@ -70,13 +70,14 @@ add_archives() {
   : >"$1/linux-aurora-headers-1.0-1-aarch64.pkg.tar.zst"
   : >"$1/omvm-debug-1.0-1-aarch64.pkg.tar.zst"
 }
+# Arguments are NAME=value assignments; NOTIFY_SOCKET is set only when a test says so.
 run_setup() {
   set +e
-  env -u HOME OMARCHY_MACOS_VM_ROOT="$root" OMARCHY_ESP="$root/boot/efi" OMARCHY_MACOS_VM_SKIP_HW=1 \
+  env -u HOME -u NOTIFY_SOCKET OMARCHY_MACOS_VM_ROOT="$root" OMARCHY_ESP="$root/boot/efi" OMARCHY_MACOS_VM_SKIP_HW=1 \
     OMARCHY_MACOS_VM_USERS="$stub_bin/users" OMARCHY_MACOS_VM_CREDENTIALS="$stub_bin/credentials" \
     OMARCHY_MACOS_VM_NETWORK_WAIT="${NETWORK_WAIT:-0}" OMARCHY_MACOS_VM_KVM_PARAM="$test_tmp/kvm-setup/emulate_nisv_ldst" \
     TEST_CALLS="$calls" TEST_INSTALLED="$test_tmp/installed" PATH="$stub_bin:$PATH" \
-    bash "$setup" >"$test_tmp/out" 2>&1
+    "$@" bash "$setup" >"$test_tmp/out" 2>&1
   status=$?
   set -e
 }
@@ -178,18 +179,70 @@ add_archives "$root/boot/efi/omarchy/macos-vm/repo"
 TEST_PACMAN_FAIL=1 run_setup
 (( status == 75 )) || fail "a pacman failure (a mirror's 404) is retried"
 unit=$package/files/usr/lib/systemd/system/omarchy-macos-vm-setup.service
-grep -Fxq 'Restart=on-failure' "$unit" && grep -Fxq 'RestartPreventExitStatus=1' "$unit" && grep -Fxq 'StartLimitIntervalSec=0' "$unit" ||
-  fail "the unit restarts after exit 75, not after a hard failure"
+grep -Fxq 'Restart=no' "$unit" && grep -Fxq 'RestartForceExitStatus=75' "$unit" && grep -Fxq 'StartLimitIntervalSec=0' "$unit" &&
+  ! grep -Eq '^(Restart=on-failure|RestartPreventExitStatus=)' "$unit" ||
+  fail "the unit restarts only after exit 75, not after a hard failure, timeout or signal"
+# systemd refuses RestartForceExitStatus= on Type=oneshot; the start must still block until setup succeeded.
+grep -Fxq 'Type=notify' "$unit" && grep -Fxq 'NotifyAccess=main' "$unit" &&
+  [[ $(grep '^ExecStart=' "$unit") == 'ExecStart=/usr/lib/omarchy-macos-vm/omarchy-macos-vm-setup' ]] &&
+  ! { grep -Fxq 'Type=oneshot' "$unit" && grep -q '^RestartForceExitStatus=' "$unit"; } ||
+  fail "the unit is Type=notify with NotifyAccess=main and ExecStart the setup itself, never oneshot with RestartForceExitStatus" "$(cat "$unit")"
 hook=$package/files/usr/lib/NetworkManager/dispatcher.d/90-omarchy-macos-vm
 bash -n "$hook" && grep -q 'systemctl start --no-block omarchy-macos-vm-setup.service' "$hook" || fail "NetworkManager starts the setup when a link comes up"
 "$package/install" "$test_tmp/stage" && [[ -x $test_tmp/stage/usr/lib/NetworkManager/dispatcher.d/90-omarchy-macos-vm ]] ||
   fail "the dispatcher hook is installed executable"
 pass "without internet the setup waits, tells the owner, and is restarted (and started by NetworkManager) until it is online"
 
+# Under the unit the setup's own PID sends READY once, after the done stamp, and only on success.
+notified=$test_tmp/notified
+stub systemd-notify 'printf "%s done=%s\n" "$*" "$([[ -e $TEST_DONE ]] && echo yes || echo no)" >>"$TEST_NOTIFIED"'
+notify_env=(NOTIFY_SOCKET=/run/test-notify TEST_NOTIFIED="$notified")
+new_root notify-ok
+: >"$root/etc/omarchy/macos-vm.enabled"
+add_archives "$root/boot/efi/omarchy/macos-vm/repo"
+: >"$notified"
+run_setup "${notify_env[@]}" TEST_DONE="$root/var/lib/omarchy/macos-vm/done"
+(( status == 0 )) && [[ $(cat "$notified") == '--ready done=yes' ]] ||
+  fail "a successful setup sends READY exactly once, after the done stamp" "status $status: $(cat "$notified" "$test_tmp/out")"
+: >"$notified"
+run_setup "${notify_env[@]}" TEST_DONE="$root/var/lib/omarchy/macos-vm/done"
+(( status == 0 )) && [[ $(cat "$notified") == '--ready done=yes' ]] || fail "an already finished setup sends READY once" "status $status: $(cat "$notified")"
+new_root notify-transient
+: >"$root/etc/omarchy/macos-vm.enabled"
+add_archives "$root/boot/efi/omarchy/macos-vm/repo"
+: >"$notified"
+TEST_PACMAN_FAIL=1 run_setup "${notify_env[@]}" TEST_DONE="$root/var/lib/omarchy/macos-vm/done"
+(( status == 75 )) && [[ ! -s $notified ]] || fail "exit 75 sends no READY and keeps its status" "status $status: $(cat "$notified")"
+new_root notify-hard
+: >"$root/etc/omarchy/macos-vm.enabled"
+add_archives "$root/boot/efi/omarchy/macos-vm/repo"
+stub omvm 'echo "omvm $* home=${HOME:-}" >>"$TEST_CALLS"; [[ $1 != kvm-params ]] || exit 1; echo "The one-time macOS step"'
+: >"$notified"
+run_setup "${notify_env[@]}" TEST_DONE="$root/var/lib/omarchy/macos-vm/done"
+stub omvm 'echo "omvm $* home=${HOME:-}" >>"$TEST_CALLS"; echo "The one-time macOS step"'
+(( status == 1 )) && [[ ! -s $notified ]] || fail "exit 1 sends no READY and keeps its status" "status $status: $(cat "$notified")"
+: >"$notified"
+run_setup TEST_NOTIFIED="$notified"
+[[ ! -s $notified ]] || fail "without NOTIFY_SOCKET the setup never calls systemd-notify"
+rm -f "$stub_bin/systemd-notify"
+if command -v systemd-analyze >/dev/null; then
+  # A minimal sysinit.target lets the verifier load the unit's default dependencies.
+  printf '[Unit]\nDescription=Test sysinit target\nDefaultDependencies=no\n' >"$test_tmp/stage/usr/lib/systemd/system/sysinit.target"
+  systemd-analyze verify --root="$test_tmp/stage" --man=no omarchy-macos-vm-setup.service >"$test_tmp/verify" 2>&1 ||
+    fail "systemd-analyze verify accepts the staged setup unit" "$(cat "$test_tmp/verify")"
+  pass "systemd-analyze verify accepts the staged setup unit"
+else
+  printf 'ok - systemd-analyze verify of the setup unit # SKIP no systemd-analyze\n'
+fi
+pass "the setup unit's start completes only when the setup succeeded: READY once on success, none on exit 75 or 1"
+
 new_root repo
 printf '{"version":1,"requested_by":"installer","repo":"https://example.invalid/aarch64"}\n' >"$root/etc/omarchy/macos-vm.enabled"
 rm -rf "$root/boot/efi/omarchy/macos-vm/repo"
 run_setup
+(( status == 0 )) && grep -q '^package=omvm' "$root/var/lib/omarchy/macos-vm/done" &&
+  grep -Fxq 'stage=done' "$root/var/lib/omarchy/macos-vm/status" && grep -Fxq omvm "$test_tmp/installed" ||
+  fail "the setup from a marker's https repo finishes with the stack installed" "status $status: $(cat "$test_tmp/out")"
 grep -Fq 'Server = https://example.invalid/aarch64' "$root/etc/pacman.d/omarchy-macos-vm.conf" || fail "a repository URL is configured" "$(cat "$test_tmp/out")"
 grep -Fqx 'Include = /etc/pacman.d/omarchy-macos-vm.conf' "$root/etc/pacman.conf" || fail "pacman.conf includes it"
 grep -q '^pacman -S --needed --noconfirm qemu-vmapple mesa-honeykrisp-vmapple omvm$' "$calls" &&
@@ -211,6 +264,15 @@ expected_repository() {
   fail "the repository file is world-readable and owner-writable only"
 ! compgen -G "$root/etc/pacman.d/.omarchy-macos-vm.conf.*" >/dev/null || fail "no temporary repository file is left"
 pass "the marker's https repo requires package signatures from the host keyring, trusted only"
+
+new_root repo-malformed
+printf '{"version":1,"requested_by":"installer","repo":"https://exa mple.invalid/x"}\n' >"$root/etc/omarchy/macos-vm.enabled"
+rm -rf "$root/boot/efi/omarchy/macos-vm/repo"
+run_setup
+(( status == 1 )) && ! grep -q '^pacman -S' "$calls" && [[ ! -e $root/etc/pacman.d/omarchy-macos-vm.conf ]] &&
+  [[ ! -e $root/var/lib/omarchy/macos-vm/done ]] && grep -q 'is not an https:// URL' "$root/var/lib/omarchy/macos-vm/last-error" ||
+  fail "a malformed repo URL is rejected before pacman runs" "status $status: $(cat "$test_tmp/out"; cat "$calls")"
+pass "a marker's repo with a space in its URL fails the setup without configuring or installing anything"
 
 # A permissive [options] does not leak in: TrustedOnly is spelled out, and a
 # second run leaves the file as it is.
@@ -395,12 +457,14 @@ add_archives "$root/boot/efi/omarchy/macos-vm/repo"
 mkdir -p "$test_tmp/esp-xfer"
 : >"$test_tmp/esp-xfer/vmxfer.sha256"; : >"$test_tmp/esp-xfer/tahoe-26.4-25E246-restore.tar.gz"
 stub lsblk 'printf "/dev/nvme0n1p3 VMXFER\n"'
+mkdir -p "$test_tmp/kvm-setup"; printf 'Y\n' >"$test_tmp/kvm-setup/emulate_nisv_ldst"; printf 'Y\n' >"$test_tmp/kvm-setup/apple_pauth"
 OMARCHY_MACOS_VM_VMXFER_DIR=$test_tmp/esp-xfer run_setup
+rm -rf "$test_tmp/kvm-setup"
 stub lsblk 'exit 0'
 next=$root/var/lib/omarchy/macos-vm/next-steps.txt
 (( status == 0 )) && grep -q 'restored macOS VM is on VMXFER' "$next" &&
   grep -Fq 'omvm ingest, setup, virt' "$next" &&
-  ! grep -qi 'restart once' "$next" && ! grep -q 'linux-aurora-vmapple' "$next" &&
+  ! grep -q '^Restart' "$next" && ! grep -q 'linux-aurora-vmapple' "$next" &&
   grep -Fq '"macOS VM"' "$next" && grep -Fq 'Ctrl+Alt+M' "$next" && grep -Fq 'Ctrl+Alt+Super' "$next" &&
   ! grep -q '^omvm macos-step' "$calls" && ! grep -qi xcode "$next" ||
   fail "with the installer's VM on VMXFER the next steps finish in one login with no restart" "$(cat "$test_tmp/out" "$next")"
@@ -583,16 +647,21 @@ kvm=$test_tmp/kvm-param
 stub omvm 'echo "omvm $*" >>"$TEST_CALLS"; [[ $1 != mode || -n ${TEST_VM:-} ]]'
 stub omarchy-notification-send 'echo "notify $*" >>"$TEST_CALLS"'
 stub omarchy-launch-floating-terminal-with-presentation 'echo "terminal $*" >>"$TEST_CALLS"'
+# Arguments are NAME=value assignments for the login's environment, which
+# otherwise carries none of the host session's graphical or Apple settings.
 run_login() {
   : >"$calls"
   set +e
-  env -u XDG_STATE_HOME -u XDG_DATA_HOME HOME="$user_home" TEST_CALLS="$calls" PATH="$stub_bin:$PATH" \
+  env -u XDG_STATE_HOME -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u WAYLAND_DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE \
+    -u OMARCHY_MACOS_VM_NO_TERMINAL -u OMARCHY_MACOS_VM_APPLE_SERVICES -u OMVM_VM -u TEST_VM -u TEST_ACTIVE \
+    HOME="$user_home" TEST_CALLS="$calls" PATH="$stub_bin:$PATH" \
     OMARCHY_MACOS_VM_STATE="$lstate" OMARCHY_MACOS_VM_MARKER="$test_tmp/no-marker" \
     OMARCHY_MACOS_VM_APPLE_SEP_CONF="$test_tmp/no-sep-conf" \
     OMARCHY_MACOS_VM_APPLE_TEMPLATE="$test_tmp/no-apple-template" \
+    OMARCHY_APPLE_COMPATIBLE="$test_tmp/no-compatible" \
     OMVM_APPLE_QEMU="$test_tmp/no-apple-qemu" \
     OMVM_IMAGES="$limages" OMARCHY_MACOS_VM_KVM_PARAM="$kvm" \
-    OMARCHY_MACOS_VM_NOTIFY_WAIT=0 bash "$login" >"$test_tmp/out" 2>&1
+    OMARCHY_MACOS_VM_NOTIFY_WAIT=0 "$@" bash "$login" >"$test_tmp/out" 2>&1
   status=$?
   set -e
 }
@@ -608,11 +677,11 @@ grep -q "^systemd-run --user --unit=omarchy-macos-vm-creating .*SuccessExitStatu
   ! grep -qi 'restart\|limine\|linux-aurora-vmapple' "$calls" &&
   ! grep -q 'progress-view' "$calls" ||
   fail "with the VM on VMXFER and emulate_nisv_ldst present login runs create --auto immediately with no reboot prompt" "$(cat "$calls")"
-WAYLAND_DISPLAY=wayland-1 HYPRLAND_INSTANCE_SIGNATURE=sig-test-1 run_login
+run_login WAYLAND_DISPLAY=wayland-1 HYPRLAND_INSTANCE_SIGNATURE=sig-test-1
 grep -q '^systemd-run --user --unit=omarchy-macos-vm-creating .*--setenv=WAYLAND_DISPLAY=wayland-1 --setenv=HYPRLAND_INSTANCE_SIGNATURE=sig-test-1 .*SuccessExitStatus=2' "$calls" &&
   grep -q '^systemd-run --user --unit=omarchy-macos-vm-progress-view .*omarchy-launch-floating-terminal-with-presentation omarchy-macos-vm progress' "$calls" ||
   fail "in a graphical session login forwards Wayland/Hyprland env and opens the progress view in a floating terminal" "$(cat "$calls")"
-TEST_ACTIVE=1 run_login
+run_login TEST_ACTIVE=1
 ! grep -q '^systemd-run' "$calls" || fail "a create already running is not started twice" "$(cat "$calls")"
 rm -f "$kvm"
 run_login
@@ -631,7 +700,7 @@ run_login
 kvm_on
 run_login
 grep -q '^systemd-run .*create --auto' "$calls" || fail "with emulate_nisv_ldst present login finishes the VM" "$(cat "$calls")"
-TEST_VM=1 run_login
+run_login TEST_VM=1
 (( status == 1 )) && [[ ! -e $user_home/.local/state/omarchy-macos-vm/vm-created ]] ||
   fail "an existing VM without readiness evidence must not get a completion marker" "$(cat "$calls")"
 login_state=$user_home/.local/state/omarchy-macos-vm
@@ -639,7 +708,7 @@ mkdir -p "$login_state"
 printf 'stage=ready\n' >"$login_state/progress"
 for stage in stack credentials ingest kernel setup virt launcher; do printf '%s=ok\n' "$stage"; done >"$login_state/stages"
 printf 'verified\n' >"$login_state/vm-created"
-TEST_VM=1 run_login
+run_login TEST_VM=1
 (( status == 0 )) && ! grep -q '^systemd-run' "$calls" ||
   fail "a verified VM needs no further login setup" "$(cat "$calls")"
 unit=$package/files/usr/lib/systemd/user/omarchy-macos-vm-create.service

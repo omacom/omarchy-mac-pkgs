@@ -448,3 +448,10 @@ main() {
 }
 
 main "$@"
+setup_status=$?
+# Under the unit (Type=notify) start completes only now: this PID sends READY.
+if (( setup_status == 0 )) && [[ -n ${NOTIFY_SOCKET:-} ]]; then
+  exec systemd-notify --ready
+else
+  exit "$setup_status"
+fi
