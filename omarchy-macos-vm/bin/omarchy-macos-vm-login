@@ -10,7 +10,7 @@ images=${OMVM_IMAGES:-${XDG_DATA_HOME:-$HOME/.local/share}/omvm/images}
 created=$user_state/vm-created
 progress_file=$user_state/progress
 stages_file=$user_state/stages
-kvm_vmapple_param=${OMARCHY_MACOS_VM_KVM_PARAM:-/sys/module/kvm/parameters/emulate_nisv_ldst}
+kvm_caps_file=${OMARCHY_MACOS_VM_KVM_CAPS:-}
 vm_name=${OMVM_VM:-macos}
 unit=omarchy-macos-vm-creating
 progress_cmd="omarchy-launch-floating-terminal-with-presentation 'omarchy-macos-vm progress'"
@@ -89,13 +89,12 @@ notify() {
   notify-send "${args[@]}" 2>/dev/null || true
 }
 
-has_kvm_vmapple() { [[ -e $kvm_vmapple_param ]]; }
-kvm_switches_on() {
-  local file value
-  for file in "$kvm_vmapple_param" "${kvm_vmapple_param%/*}/apple_pauth"; do
-    value=$(cat "$file" 2>/dev/null) || return 1
-    [[ $value == Y || $value == y || $value == 1 ]] || return 1
-  done
+kvm_caps_on() {
+  if [[ -n $kvm_caps_file ]]; then
+    grep -qx 'nisv_ldst 1' "$kvm_caps_file" 2>/dev/null && grep -qx 'apple_pauth 1' "$kvm_caps_file"
+    return
+  fi
+  omvm kvm-params status >/dev/null 2>&1
 }
 
 waiting_for_macos_step() { [[ $(sed -n 's/^ingest=//p' "$stages_file" 2>/dev/null | tail -1) == waiting ]]; }
@@ -117,14 +116,9 @@ if ((!ingested)) && [[ ! -e $state_dir/vmxfer-ready ]]; then
   exit 0
 fi
 
-if ! has_kvm_vmapple; then
+if ! kvm_caps_on; then
   notify -u critical "macOS VM: KVM support missing" \
-    "The running kernel lacks macOS VM KVM support ($kvm_vmapple_param missing); update linux-aurora and restart to finish the macOS VM."
-  exit 0
-fi
-if ! kvm_switches_on; then
-  notify -u critical "macOS VM: restart to finish" \
-    "Restart Omarchy so the kernel runs with kvm.emulate_nisv_ldst=1 kvm.apple_pauth=1 (omvm kvm-params status); the VM is finished at the next login."
+    "The running kernel lacks the macOS-guest KVM capabilities (omvm kvm-params status); update linux-aurora and restart into it to finish the macOS VM."
   exit 0
 fi
 

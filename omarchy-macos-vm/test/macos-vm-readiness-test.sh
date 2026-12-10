@@ -198,7 +198,7 @@ state=$test_tmp/state
 vm=$test_tmp/vm
 home=$test_tmp/home
 images=$home/.local/share/omvm/images
-kvm_param=$test_tmp/emulate_nisv_ldst
+kvm_caps=$test_tmp/kvm-caps
 marker=$test_tmp/marker
 apple_sep_conf=$test_tmp/apple/sep-identity.conf
 apple_template=$test_tmp/apple/apple-helpers.template.json
@@ -213,10 +213,10 @@ printf 'apple,j314c\0apple,t6001\0apple,arm-platform\0' >"$test_tmp/compatible-j
 printf 'apple,j316c\0apple,t6001\0apple,arm-platform\0' >"$test_tmp/compatible-j316c"
 board=$test_tmp/compatible-j314c
 
-kvm_on() { printf 'Y\n' >"$kvm_param"; printf 'Y\n' >"${kvm_param%/*}/apple_pauth"; }
+kvm_on() { printf 'nisv_ldst 1\napple_pauth 1\n' >"$kvm_caps"; }
 
 reset_cli() {
-  rm -rf "$state" "$vm" "$home" "$kvm_param" "${kvm_param%/*}/apple_pauth" "$marker" "$test_tmp/apple" "$test_tmp/run"
+  rm -rf "$state" "$vm" "$home" "$kvm_caps" "$marker" "$test_tmp/apple" "$test_tmp/run"
   mkdir -p "$state" "$vm" "$home" "$test_tmp/run"
   : >"$calls"
 }
@@ -232,7 +232,7 @@ run_cli() {
     OMARCHY_MACOS_VM_APPLE_TEMPLATE="$apple_template" \
     OMVM_APPLE_QEMU="$apple_qemu" \
     OMARCHY_MACOS_VM_APPLE_HELPER="$apple_helper" \
-    OMARCHY_MACOS_VM_KVM_PARAM="$kvm_param" OMARCHY_MACOS_VM_REQUIRED_GB="${TEST_REQUIRED_GB-0}" OMARCHY_MACOS_VM_NOTIFY_WAIT=0 \
+    OMARCHY_MACOS_VM_KVM_CAPS="$kvm_caps" OMARCHY_MACOS_VM_REQUIRED_GB="${TEST_REQUIRED_GB-0}" OMARCHY_MACOS_VM_NOTIFY_WAIT=0 \
     OMARCHY_MACOS_VM_NO_LAUNCH=1 OMARCHY_MACOS_VM_PROGRESS_POLL=0 \
     bash "$cli" "$@" >"$test_tmp/out" 2>&1
   status=$?
@@ -249,7 +249,7 @@ run_login_cli() {
     OMARCHY_MACOS_VM_APPLE_SEP_CONF="$apple_sep_conf" \
     OMARCHY_MACOS_VM_APPLE_TEMPLATE="$apple_template" \
     OMVM_APPLE_QEMU="$apple_qemu" \
-    OMARCHY_MACOS_VM_KVM_PARAM="$kvm_param" OMARCHY_MACOS_VM_NOTIFY_WAIT=0 \
+    OMARCHY_MACOS_VM_KVM_CAPS="$kvm_caps" OMARCHY_MACOS_VM_NOTIFY_WAIT=0 \
     bash "$login_bin" >"$test_tmp/login_out" 2>&1
   login_status=$?
   set -e
@@ -310,8 +310,8 @@ reset_cli
 touch "$state/done" "$state/vmxfer-ready"
 run_cli create --auto
 (( status == 1 )) && [[ $(pval stage) == failed && $(pval failed_stage) == kernel && $(sval kernel) == failed ]] &&
-  grep -Fq 'KVM support' "$test_tmp/out" && ! grep -qi 'linux-aurora-vmapple\|limine' "$test_tmp/out" ||
-  fail "missing emulate_nisv_ldst must fail closed with kernel diagnostic" "status=$status $(cat "$test_tmp/out"; cat "$progress")"
+  grep -Fq 'KVM capabilities' "$test_tmp/out" && ! grep -qi 'linux-aurora-vmapple\|limine' "$test_tmp/out" ||
+  fail "missing KVM capabilities must fail closed with kernel diagnostic" "status=$status $(cat "$test_tmp/out"; cat "$progress")"
 assert_not_ready "missing kvm support"
 run_cli progress
 (( status == 1 )) && grep -Fq 'Failed (kernel)' "$test_tmp/out" && ! grep -Fq 'macOS VM ready' "$test_tmp/out" ||

@@ -67,7 +67,7 @@ run_setup() {
   set +e
   env -u HOME -u NOTIFY_SOCKET OMARCHY_MACOS_VM_ROOT="$root" OMARCHY_ESP="$root/boot/efi" OMARCHY_MACOS_VM_SKIP_HW=1 \
     OMARCHY_MACOS_VM_USERS="$stub_bin/users" OMARCHY_MACOS_VM_CREDENTIALS="$stub_bin/credentials" \
-    OMARCHY_MACOS_VM_NETWORK_WAIT="${NETWORK_WAIT:-0}" OMARCHY_MACOS_VM_KVM_PARAM="$test_tmp/kvm-setup/emulate_nisv_ldst" \
+    OMARCHY_MACOS_VM_NETWORK_WAIT="${NETWORK_WAIT:-0}" \
     TEST_CALLS="$calls" TEST_INSTALLED="$test_tmp/installed" PATH="$stub_bin:$PATH" \
     "$@" bash "$setup" >"$test_tmp/out" 2>&1
   status=$?
@@ -108,11 +108,12 @@ grep -q '^getent ahosts mirror.example.invalid' "$calls" || fail "the setup chec
 grep -Fxq 'users kick' "$calls" || fail "the setup starts the per-user steps in running sessions" "$(cat "$calls")"
 grep -Fxq 'credentials ' "$calls" || fail "the setup hands the installer's macOS account to the owner" "$(cat "$calls")"
 grep -Fxq 'stage=done' "$root/var/lib/omarchy/macos-vm/status" || fail "the status says done"
-apply_line=$(grep -n '^omvm kvm-params apply' "$calls" | cut -d: -f1 | head -1)
+undo_line=$(grep -n '^omvm kvm-params undo' "$calls" | cut -d: -f1 | head -1)
 step_line=$(grep -n '^omvm macos-step' "$calls" | cut -d: -f1 | head -1)
-[[ -n $apply_line ]] && (( apply_line < step_line )) || fail "host setup puts the KVM switches on the kernel command line" "$(cat "$calls")"
-head -1 "$root/var/lib/omarchy/macos-vm/next-steps.txt" | grep -q '^Restart Omarchy once first: .*kvm.emulate_nisv_ldst=1 kvm.apple_pauth=1' ||
-  fail "with the switches not yet on, the first next step is a restart" "$(cat "$root/var/lib/omarchy/macos-vm/next-steps.txt")"
+[[ -n $undo_line ]] && (( undo_line < step_line )) && ! grep -q '^omvm kvm-params apply' "$calls" ||
+  fail "host setup drops an old install's KVM switches and adds none" "$(cat "$calls")"
+! grep -q '^Restart\|kvm\.' "$root/var/lib/omarchy/macos-vm/next-steps.txt" ||
+  fail "the next steps ask for no restart and no kernel switches" "$(cat "$root/var/lib/omarchy/macos-vm/next-steps.txt")"
 pass "a marker installs the 3 VM ESP packages without linux-aurora-vmapple or boot-default and stages the macOS step"
 
 : >"$calls"
@@ -120,25 +121,15 @@ run_setup
 (( status == 0 )) && ! grep -q pacman "$calls" || fail "a second run does nothing" "$(cat "$calls")"
 pass "a finished setup does not run again"
 
-new_root kvm-on
-: >"$root/etc/omarchy/macos-vm.enabled"
-add_archives "$root/boot/efi/omarchy/macos-vm/repo"
-mkdir -p "$test_tmp/kvm-setup"; printf 'Y\n' >"$test_tmp/kvm-setup/emulate_nisv_ldst"; printf 'Y\n' >"$test_tmp/kvm-setup/apple_pauth"
-run_setup
-(( status == 0 )) && ! grep -q '^Restart' "$root/var/lib/omarchy/macos-vm/next-steps.txt" ||
-  fail "with both switches already on no restart is asked for" "$(cat "$root/var/lib/omarchy/macos-vm/next-steps.txt")"
-rm -rf "$test_tmp/kvm-setup"
-pass "a kernel already running with both KVM switches needs no restart"
-
-new_root kvm-apply-fails
+new_root kvm-undo-fails
 : >"$root/etc/omarchy/macos-vm.enabled"
 add_archives "$root/boot/efi/omarchy/macos-vm/repo"
 stub omvm 'echo "omvm $* home=${HOME:-}" >>"$TEST_CALLS"; [[ $1 != kvm-params ]] || exit 1; echo "The one-time macOS step"'
 run_setup
-(( status == 1 )) && [[ ! -e $root/var/lib/omarchy/macos-vm/done ]] && grep -q 'kvm-params apply' "$root/var/lib/omarchy/macos-vm/last-error" ||
-  fail "a failed kvm-params apply fails host setup and leaves no done stamp" "status $status: $(cat "$test_tmp/out")"
 stub omvm 'echo "omvm $* home=${HOME:-}" >>"$TEST_CALLS"; echo "The one-time macOS step"'
-pass "a kernel command line that cannot be changed fails the setup"
+(( status == 0 )) && [[ -e $root/var/lib/omarchy/macos-vm/done ]] && grep -q 'warning: .*kvm-params undo' "$test_tmp/out" ||
+  fail "a failed kvm-params undo warns and the setup still finishes" "status $status: $(cat "$test_tmp/out")"
+pass "an old KVM drop-in that cannot be cleaned up does not block the setup"
 
 new_root fails
 : >"$root/etc/omarchy/macos-vm.enabled"
@@ -205,7 +196,7 @@ TEST_PACMAN_FAIL=1 run_setup "${notify_env[@]}" TEST_DONE="$root/var/lib/omarchy
 new_root notify-hard
 : >"$root/etc/omarchy/macos-vm.enabled"
 add_archives "$root/boot/efi/omarchy/macos-vm/repo"
-stub omvm 'echo "omvm $* home=${HOME:-}" >>"$TEST_CALLS"; [[ $1 != kvm-params ]] || exit 1; echo "The one-time macOS step"'
+stub omvm 'echo "omvm $* home=${HOME:-}" >>"$TEST_CALLS"; [[ $1 != macos-step ]] || exit 1; echo "The one-time macOS step"'
 : >"$notified"
 run_setup "${notify_env[@]}" TEST_DONE="$root/var/lib/omarchy/macos-vm/done"
 stub omvm 'echo "omvm $* home=${HOME:-}" >>"$TEST_CALLS"; echo "The one-time macOS step"'
@@ -433,29 +424,21 @@ mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
 temporary_left() { compgen -G "$1/.status.*" || compgen -G "$1/.stages.*" || compgen -G "$1/.next-steps.*"; } >/dev/null
 state=$test_tmp/root-public/var/lib/omarchy/macos-vm
 saved_umask=$(umask)
-for kvm_state in off on; do
-  new_root public
-  rm -rf "$state"
-  printf '{"version":1,"requested_by":"installer"}\n' >"$root/etc/omarchy/macos-vm.enabled"
-  chmod 0600 "$root/etc/omarchy/macos-vm.enabled"
-  add_archives "$root/boot/efi/omarchy/macos-vm/repo"
-  if [[ $kvm_state == "on" ]]; then
-    mkdir -p "$test_tmp/kvm-setup"; printf 'Y\n' >"$test_tmp/kvm-setup/emulate_nisv_ldst"; printf 'Y\n' >"$test_tmp/kvm-setup/apple_pauth"
-  fi
-  umask 077
-  run_setup
-  umask "$saved_umask"
-  rm -rf "$test_tmp/kvm-setup"
-  (( status == 0 )) || fail "the setup succeeds under umask 077 (kvm $kvm_state)" "$(cat "$test_tmp/out")"
-  for file in status stages next-steps.txt; do
-    [[ $(mode "$state/$file") == 644 ]] || fail "$file is 0644 under umask 077 (kvm $kvm_state)" "$(ls -l "$state")"
-  done
-  [[ $kvm_state == "on" ]] || head -1 "$state/next-steps.txt" | grep -q '^Restart Omarchy once first' ||
-    fail "note_restart rewrote next-steps.txt" "$(cat "$state/next-steps.txt")"
-  [[ $(mode "$state/done") == 600 && $(mode "$root/etc/omarchy/macos-vm.enabled") == 600 ]] ||
-    fail "the done stamp and the marker are not made readable (kvm $kvm_state)" "$(ls -l "$state" "$root/etc/omarchy")"
-  ! temporary_left "$state" || fail "no temporary state file is left (kvm $kvm_state)" "$(ls -la "$state")"
+new_root public
+rm -rf "$state"
+printf '{"version":1,"requested_by":"installer"}\n' >"$root/etc/omarchy/macos-vm.enabled"
+chmod 0600 "$root/etc/omarchy/macos-vm.enabled"
+add_archives "$root/boot/efi/omarchy/macos-vm/repo"
+umask 077
+run_setup
+umask "$saved_umask"
+(( status == 0 )) || fail "the setup succeeds under umask 077" "$(cat "$test_tmp/out")"
+for file in status stages next-steps.txt; do
+  [[ $(mode "$state/$file") == 644 ]] || fail "$file is 0644 under umask 077" "$(ls -l "$state")"
 done
+[[ $(mode "$state/done") == 600 && $(mode "$root/etc/omarchy/macos-vm.enabled") == 600 ]] ||
+  fail "the done stamp and the marker are not made readable" "$(ls -l "$state" "$root/etc/omarchy")"
+! temporary_left "$state" || fail "no temporary state file is left" "$(ls -la "$state")"
 new_root public-failed
 printf '{"version":1,"requested_by":"installer"}\n' >"$root/etc/omarchy/macos-vm.enabled"
 add_archives "$root/boot/efi/omarchy/macos-vm/repo"
@@ -512,25 +495,14 @@ stub omvm 'echo "omvm $* home=${HOME:-}" >>"$TEST_CALLS"; echo "The one-time mac
 cmp -s "$test_tmp/next-steps.before" "$state/next-steps.txt" && [[ $(mode "$state/next-steps.txt") == 600 ]] ||
   fail "a failing omvm macos-step leaves next-steps.txt byte-identical with its mode" "$(ls -l "$state"; cat "$state/next-steps.txt")"
 ! temporary_left "$state" || fail "no temporary next-steps file is left after a failing omvm macos-step" "$(ls -la "$state")"
-real_cat=$(command -v cat)
-printf '#!/bin/bash\nfor a; do [[ ${a##*/} == next-steps.txt ]] && exit 1; done\nexec %q "$@"\n' "$real_cat" >"$stub_bin/cat"
-chmod +x "$stub_bin/cat"
-run_setup
-rm -f "$stub_bin/cat"
-(( status == 1 )) && [[ ! -e $state/done ]] && grep -Fxq "cannot write $state/next-steps.txt" "$state/last-error" ||
-  fail "a failed read of next-steps.txt in note_restart fails the setup" "status $status: $(cat "$test_tmp/out")"
-head -1 "$state/next-steps.txt" | grep -Fxq 'The one-time macOS step' && ! grep -q '^Restart' "$state/next-steps.txt" &&
-  [[ $(mode "$state/next-steps.txt") == 644 ]] ||
-  fail "a failed read in note_restart does not replace next-steps.txt" "$(ls -l "$state"; cat "$state/next-steps.txt")"
-! temporary_left "$state" || fail "no temporary next-steps file is left after a failed read" "$(ls -la "$state")"
 chmod 0600 "$state/next-steps.txt"
 run_setup
 (( status == 0 )) && [[ $(mode "$state/next-steps.txt") == 644 ]] &&
-  head -1 "$state/next-steps.txt" | grep -q '^Restart Omarchy once first' &&
+  head -1 "$state/next-steps.txt" | grep -Fxq 'The one-time macOS step' &&
   [[ $(grep -c '^The one-time macOS step$' "$state/next-steps.txt") == 1 ]] && ! grep -q 'Earlier steps' "$state/next-steps.txt" ||
   fail "an earlier 0600 next-steps.txt is replaced by a 0644 one on success" "status $status: $(ls -l "$state"; cat "$state/next-steps.txt")"
 ! temporary_left "$state" || fail "no temporary next-steps file is left after success" "$(ls -la "$state")"
-pass "a failing omvm macos-step or read keeps next-steps.txt byte-identical with no temporary file; success makes an earlier 0600 file 0644"
+pass "a failing omvm macos-step keeps next-steps.txt byte-identical with no temporary file; success makes an earlier 0600 file 0644"
 
 new_root installer-vm
 : >"$root/etc/omarchy/macos-vm.enabled"
@@ -538,9 +510,7 @@ add_archives "$root/boot/efi/omarchy/macos-vm/repo"
 mkdir -p "$test_tmp/esp-xfer"
 : >"$test_tmp/esp-xfer/vmxfer.sha256"; : >"$test_tmp/esp-xfer/tahoe-26.4-25E246-restore.tar.gz"
 stub lsblk 'printf "/dev/nvme0n1p3 VMXFER\n"'
-mkdir -p "$test_tmp/kvm-setup"; printf 'Y\n' >"$test_tmp/kvm-setup/emulate_nisv_ldst"; printf 'Y\n' >"$test_tmp/kvm-setup/apple_pauth"
 OMARCHY_MACOS_VM_VMXFER_DIR=$test_tmp/esp-xfer run_setup
-rm -rf "$test_tmp/kvm-setup"
 stub lsblk 'exit 0'
 next=$root/var/lib/omarchy/macos-vm/next-steps.txt
 (( status == 0 )) && grep -q 'restored macOS VM is on VMXFER' "$next" &&
@@ -719,7 +689,7 @@ pass "omarchy-macos-vm-vmxfer marks VMXFER ready only when the macOS step's VM i
 login=$package/bin/omarchy-macos-vm-login
 lstate=$test_tmp/lstate
 limages=$test_tmp/limages
-kvm=$test_tmp/kvm-param
+kvm=$test_tmp/kvm-caps
 stub omvm 'echo "omvm $*" >>"$TEST_CALLS"; [[ $1 != mode || -n ${TEST_VM:-} ]]'
 stub omarchy-notification-send 'echo "notify $*" >>"$TEST_CALLS"'
 stub omarchy-launch-floating-terminal-with-presentation 'echo "terminal $*" >>"$TEST_CALLS"'
@@ -734,13 +704,13 @@ run_login() {
     OMARCHY_MACOS_VM_APPLE_TEMPLATE="$test_tmp/no-apple-template" \
     OMARCHY_APPLE_COMPATIBLE="$test_tmp/no-compatible" \
     OMVM_APPLE_QEMU="$test_tmp/no-apple-qemu" \
-    OMVM_IMAGES="$limages" OMARCHY_MACOS_VM_KVM_PARAM="$kvm" \
+    OMVM_IMAGES="$limages" OMARCHY_MACOS_VM_KVM_CAPS="$kvm" \
     OMARCHY_MACOS_VM_NOTIFY_WAIT=0 "$@" bash "$login" >"$test_tmp/out" 2>&1
   status=$?
   set -e
 }
-kvm_on() { printf 'Y\n' >"$kvm"; printf 'Y\n' >"${kvm%/*}/apple_pauth"; }
-rm -rf "$lstate" "$limages" "$kvm" "${kvm%/*}/apple_pauth" "$user_home/.local/state/omarchy-macos-vm/vm-created"
+kvm_on() { printf 'nisv_ldst 1\napple_pauth 1\n' >"$kvm"; }
+rm -rf "$lstate" "$limages" "$kvm" "$user_home/.local/state/omarchy-macos-vm/vm-created"
 mkdir -p "$lstate"
 run_login
 (( status == 0 )) && ! grep -q '^\(notify\|terminal\)' "$calls" || fail "before the macOS step login does nothing" "$(cat "$calls")"
@@ -750,7 +720,7 @@ grep -q "^systemd-run --user --unit=omarchy-macos-vm-creating .*SuccessExitStatu
   grep -q "^notify Creating the macOS VM .*--exec omarchy-launch-floating-terminal-with-presentation 'omarchy-macos-vm progress'" "$calls" &&
   ! grep -qi 'restart\|limine\|linux-aurora-vmapple' "$calls" &&
   ! grep -q 'progress-view' "$calls" ||
-  fail "with the VM on VMXFER and emulate_nisv_ldst present login runs create --auto immediately with no reboot prompt" "$(cat "$calls")"
+  fail "with the VM on VMXFER and the KVM capabilities login runs create --auto immediately with no reboot prompt" "$(cat "$calls")"
 run_login WAYLAND_DISPLAY=wayland-1 HYPRLAND_INSTANCE_SIGNATURE=sig-test-1
 grep -q '^systemd-run --user --unit=omarchy-macos-vm-creating .*--setenv=WAYLAND_DISPLAY=wayland-1 --setenv=HYPRLAND_INSTANCE_SIGNATURE=sig-test-1 .*SuccessExitStatus=2 3 ' "$calls" &&
   grep -q '^systemd-run --user --unit=omarchy-macos-vm-progress-view .*omarchy-launch-floating-terminal-with-presentation omarchy-macos-vm progress' "$calls" ||
@@ -761,19 +731,15 @@ rm -f "$kvm"
 run_login
 (( status == 0 )) && grep -q '^notify .*KVM support missing' "$calls" &&
   ! grep -qi 'linux-aurora-vmapple\|limine' "$calls" && ! grep -q '^systemd-run' "$calls" ||
-  fail "on an unpatched kernel without emulate_nisv_ldst login notifies about missing KVM support without side-kernel/Limine wording" "$(cat "$calls")"
+  fail "on a kernel without the KVM capabilities login notifies about missing KVM support without side-kernel/Limine wording" "$(cat "$calls")"
 mkdir -p "$limages/b-restore"; touch "$limages/b-restore/.ingested"
 run_login
 (( status == 0 )) && grep -q '^notify .*KVM support missing' "$calls" &&
   ! grep -qi 'linux-aurora-vmapple\|limine' "$calls" && ! grep -q '^systemd-run' "$calls" ||
   fail "ingested on an unpatched kernel login notifies about missing KVM support" "$(cat "$calls")"
-printf 'Y\n' >"$kvm"; printf 'N\n' >"${kvm%/*}/apple_pauth"
-run_login
-(( status == 0 )) && grep -q '^notify .*restart to finish.*kvm.apple_pauth=1' "$calls" && ! grep -q '^systemd-run' "$calls" ||
-  fail "with kvm.apple_pauth off login asks for a restart and does not start create" "$(cat "$calls")"
 kvm_on
 run_login
-grep -q '^systemd-run .*create --auto' "$calls" || fail "with emulate_nisv_ldst present login finishes the VM" "$(cat "$calls")"
+grep -q '^systemd-run .*create --auto' "$calls" || fail "with the KVM capabilities login finishes the VM" "$(cat "$calls")"
 run_login TEST_VM=1
 (( status == 1 )) && [[ ! -e $user_home/.local/state/omarchy-macos-vm/vm-created ]] ||
   fail "an existing VM without readiness evidence must not get a completion marker" "$(cat "$calls")"
@@ -793,7 +759,7 @@ grep -Fxq 'PathChanged=/var/lib/omarchy/macos-vm/vmxfer-ready' "$path_unit" && g
   grep -Fxq 'Unit=omarchy-macos-vm-create.service' "$path_unit" && ! grep -q '^PathExists' "$path_unit" ||
   fail "during a session the login step runs when the system side becomes ready"
 grep -q 'global enable .*omarchy-macos-vm-create.path' "$setup" || fail "the path unit is enabled for every user"
-pass "omarchy-macos-vm-login finishes the VM immediately when emulate_nisv_ldst is present and diagnoses missing KVM support cleanly"
+pass "omarchy-macos-vm-login finishes the VM immediately when the KVM capabilities are there and diagnoses missing KVM support cleanly"
 
 users_helper=$package/bin/omarchy-macos-vm-users
 stub loginctl 'printf "1000 alice no active\n42 daemon no active\n"'

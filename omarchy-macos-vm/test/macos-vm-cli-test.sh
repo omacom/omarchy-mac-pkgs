@@ -27,7 +27,7 @@ state=$test_tmp/state
 vm=$test_tmp/vm
 home=$test_tmp/home
 images=$home/.local/share/omvm/images
-kvm_param=$test_tmp/emulate_nisv_ldst
+kvm_caps=$test_tmp/kvm-caps
 progress=$home/.local/state/omarchy-macos-vm/progress
 marker=$test_tmp/macos-vm.enabled
 
@@ -42,6 +42,7 @@ case $1 in
           mkdir -p "$OMVM_IMAGES/b-restore" && touch "$OMVM_IMAGES/b-restore/.ingested" ;;
   setup) echo "==> creating guest account x"; [[ -z ${TEST_SETUP_FAIL:-} ]] || exit 1; mkdir -p "$OMVM_IMAGES/b-v0" ;;
   virt) touch "$TEST_VMDIR/exists" ;;
+  kvm-params) [[ $2 != status || -z ${TEST_KVM_OFF:-} ]] ;;
 esac'
 
 run_cmd() {
@@ -55,28 +56,29 @@ run_cmd() {
     OMARCHY_MACOS_VM_APPLE_TEMPLATE="$test_tmp/no-apple-template" \
     OMVM_APPLE_QEMU="$test_tmp/no-apple-qemu" \
     OMARCHY_MACOS_VM_APPLE_HELPER="$test_tmp/no-apple-helper" \
-    OMARCHY_MACOS_VM_KVM_PARAM="$kvm_param" OMARCHY_MACOS_VM_REQUIRED_GB=0 OMARCHY_MACOS_VM_NOTIFY_WAIT=0 \
+    OMARCHY_MACOS_VM_KVM_CAPS="$kvm_caps" OMARCHY_MACOS_VM_REQUIRED_GB=0 OMARCHY_MACOS_VM_NOTIFY_WAIT=0 \
     OMARCHY_MACOS_VM_NO_LAUNCH="${TEST_NO_LAUNCH-1}" OMARCHY_MACOS_VM_PROGRESS_POLL=0 \
     bash "$command" "$@" >"$test_tmp/out" 2>&1
   status=$?
   set -e
 }
-reset() { rm -rf "$state" "$vm" "$home" "$kvm_param" "${kvm_param%/*}/apple_pauth" "$marker" "$test_tmp/run"; mkdir -p "$state" "$vm" "$test_tmp/run"; }
-kvm_on() { printf 'Y\n' >"$kvm_param"; printf 'Y\n' >"${kvm_param%/*}/apple_pauth"; }
+reset() { rm -rf "$state" "$vm" "$home" "$kvm_caps" "$marker" "$test_tmp/run"; mkdir -p "$state" "$vm" "$test_tmp/run"; }
+kvm_on() { printf 'nisv_ldst 1\napple_pauth 1\n' >"$kvm_caps"; }
 value() { sed -n "s/^$1=//p" "$progress"; }
 
 reset
 touch "$state/done" "$state/vmxfer-ready"
 run_cmd create --auto
-(( status == 1 )) || fail "create without emulate_nisv_ldst fails cleanly (exit 1)" "$(cat "$test_tmp/out")"
+(( status == 1 )) || fail "create without the KVM capabilities fails cleanly (exit 1)" "$(cat "$test_tmp/out")"
 [[ $(value stage) == failed && $(value failed_stage) == kernel ]] || fail "the progress records kernel failure" "$(cat "$progress")"
 grep -Fq '== unpacking bundle' "$home/.local/state/omarchy-macos-vm/create.log" || fail "omvm's output goes to the create log"
-grep -Fq 'KVM support' "$test_tmp/out" && ! grep -qi 'linux-aurora-vmapple\|limine' "$test_tmp/out" ||
-  fail "missing emulate_nisv_ldst prints a clear KVM diagnostic without side-kernel wording" "$(cat "$test_tmp/out")"
+grep -Fq 'KVM capabilities' "$test_tmp/out" && grep -Fq 'update linux-aurora' "$test_tmp/out" &&
+  ! grep -qi 'linux-aurora-vmapple\|limine\|kvm\.' "$test_tmp/out" ||
+  fail "missing KVM capabilities print a clear diagnostic that asks for a newer linux-aurora, not kernel switches" "$(cat "$test_tmp/out")"
 run_cmd progress
 (( status == 1 )) && grep -Fq 'Failed (kernel)' "$test_tmp/out" && ! grep -Fq 'Restart needed' "$test_tmp/out" ||
   fail "the progress view shows Failed (kernel)" "$(cat "$test_tmp/out")"
-pass "without emulate_nisv_ldst create fails cleanly with a KVM diagnostic"
+pass "without the KVM capabilities create fails cleanly with a KVM diagnostic"
 
 reset
 touch "$state/done" "$state/vmxfer-ready"; kvm_on
@@ -93,7 +95,7 @@ run_cmd progress
   grep -Fq 'macOS VM ready: open it from Super + Space' "$test_tmp/out" &&
   grep -Fq '"macOS VM"' "$test_tmp/out" && grep -Fq 'Ctrl+Alt+M' "$test_tmp/out" &&
   grep -Fq 'Ctrl+Alt+Super' "$test_tmp/out" || fail "the progress view shows the 3 unified stages and ends at Ready" "$(cat "$test_tmp/out")"
-pass "with emulate_nisv_ldst present create runs Importing -> Setting up -> Ready with no reboot needed"
+pass "with the KVM capabilities create runs Importing -> Setting up -> Ready with no reboot needed"
 
 creds=$home/.config/omarchy/macos-vm-credentials
 me=$(id -un); [[ $me =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || me=macos
@@ -108,17 +110,11 @@ pass "create --auto defaults to this user's name and the password macos, 0600, a
 
 reset
 touch "$state/done" "$state/vmxfer-ready"
-printf 'N\n' >"$kvm_param"; printf 'N\n' >"${kvm_param%/*}/apple_pauth"
-run_cmd create --auto
-(( status == 2 )) && [[ $(value stage) == restart-needed ]] && ! grep -q '^omvm setup' "$log" &&
-  grep -Fq 'kvm.apple_pauth=1' "$test_tmp/out" && grep -q '^notify .*restart to finish' "$log" ||
-  fail "with the KVM switches off create asks for a restart instead of starting the guest" "$(cat "$test_tmp/out"; cat "$log")"
-run_cmd progress
-grep -Fq 'Restart needed' "$test_tmp/out" || fail "the progress view says a restart is needed" "$(cat "$test_tmp/out")"
-printf 'Y\n' >"$kvm_param"
-run_cmd create --auto
-(( status == 2 )) && ! grep -q '^omvm setup' "$log" || fail "emulate_nisv_ldst alone is not enough; apple_pauth must be on too" "$(cat "$test_tmp/out")"
-pass "with kvm.emulate_nisv_ldst or kvm.apple_pauth off create waits for a restart"
+kvm_caps="" TEST_KVM_OFF=1 run_cmd create --auto
+(( status == 1 )) && [[ $(value failed_stage) == kernel ]] && grep -q '^omvm kvm-params status' "$log" &&
+  ! grep -q '^omvm setup' "$log" ||
+  fail "create asks omvm kvm-params status and stops before the guest when it fails" "$(cat "$test_tmp/out"; cat "$log")"
+pass "without an override create checks the KVM capabilities through omvm kvm-params status"
 
 reset
 touch "$state/done"; kvm_on
@@ -187,7 +183,7 @@ grep -Fxq 'pkg-remove omvm qemu-vmapple mesa-honeykrisp-vmapple' "$log" &&
 undo_line=$(grep -n '^omvm kvm-params undo' "$log" | cut -d: -f1 | head -1)
 remove_line=$(grep -n '^pkg-remove' "$log" | cut -d: -f1 | head -1)
 [[ -n $undo_line ]] && (( undo_line < remove_line )) ||
-  fail "remove takes the KVM switches off the kernel command line while omvm is still installed" "$(cat "$log")"
+  fail "remove drops an old install's KVM switches while omvm is still installed" "$(cat "$log")"
 pass "remove removes the VM stack and cleans up state without boot-default"
 
 reset

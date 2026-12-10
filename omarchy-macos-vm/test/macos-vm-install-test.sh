@@ -43,6 +43,7 @@ copy_package() {
 }
 
 copy_package names
+mkdir -p "$copy/files/usr/lib/omarchy-macos-vm"
 printf 'spaced\n' >"$copy/files/usr/lib/omarchy-macos-vm/with space.conf"
 printf 'newline\n' >"$copy/files/usr/lib/omarchy-macos-vm/with"$'\n'"newline.conf"
 "$copy/install" "$test_tmp/stage-names"
