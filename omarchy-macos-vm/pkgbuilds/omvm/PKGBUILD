@@ -1,33 +1,24 @@
-# omvm for omarchy-mac-pkgs macos-vm-beta: packaging/aur/PKGBUILD
-# (omvm branch macos-vm-beta), built from omvm 6f50e16,
-# which finds qemu-vmapple and mesa-honeykrisp-vmapple. Named omvm; provides omvm-git.
 pkgname=omvm
 _commit=6f50e165c37a26d9efed4ac4f88ca85c210eacda
-# 0.1.0.r<commits up to _commit>.<its 7-character hash>, counted once on a full
-# clone: a shallow mirror or core.abbrev must not change the version.
 pkgver=0.1.0.r205.6f50e16
 pkgrel=1
-# omvm's history was squashed at 673329f (r197), below the r207/r208 builds
-# already installed; only a higher epoch lets pacman upgrade past them.
 epoch=1
 pkgdesc="Run macOS guest VMs under KVM on Omarchy (Apple Silicon M1/M2); ships no Apple software"
-# The guests run under KVM on the host's own Apple Silicon CPU, so aarch64 only
-# (and only M1/M2 SoCs: omvm checks the device tree at run time).
 arch=('aarch64')
 url="https://github.com/sapoepsilon/omvm"
 license=('GPL-2.0-or-later')
 depends=(
-  'bash' 'coreutils' 'util-linux' 'iproute2' 'acl' 'systemd' 'polkit'  # setsid/lsblk, ss, setfacl, systemd-run, pkexec
-  'sudo'                       # setup steps, and privileged actions from libvirt hooks/units (sudo -n)
+  'bash' 'coreutils' 'util-linux' 'iproute2' 'acl' 'systemd' 'polkit'
+  'sudo'
   'git' 'openssh' 'python' 'jq' 'gum'
-  'libvirt'                    # qemu:///session domains (omvm virt), virsh
-  'qemu-img' 'gdb' 'socat' 'zstd' 'exfatprogs'   # upstream's image scripts; ingest mounts VMXFER (exFAT)
-  'libusb'                     # usb-apple-mode.py (iPhone USB mode switch)
-  'vulkan-icd-loader' 'vulkan-driver'   # the paravirtual GPU renders through the host's Vulkan (Asahi) driver
-  'tigervnc'                   # vncviewer for remote-mode VMs (omvm show)
-  'wl-clipboard'               # clipboard sharing
-  'hyprland'                   # hyprctl: screen size, focusing the VM window
-  'qemu-vmapple' 'mesa-honeykrisp-vmapple'   # omarchy-mac-pkgs macos-vm: the packaged QEMU and Honeykrisp
+  'libvirt'
+  'qemu-img' 'gdb' 'socat' 'zstd' 'exfatprogs'
+  'libusb'
+  'vulkan-icd-loader' 'vulkan-driver'
+  'tigervnc'
+  'wl-clipboard'
+  'hyprland'
+  'qemu-vmapple' 'mesa-honeykrisp-vmapple'
 )
 optdepends=(
   'virt-manager: start, stop and view the VMs in a GUI'
@@ -47,13 +38,9 @@ provides=('omvm-git')
 conflicts=('omvm-git')
 backup=('etc/libvirt/hooks/qemu.d/50-omvm')
 install=omvm.install
-# omvm 6f50e16 (macos-vm-beta).
-# OMVM_GIT may point makepkg at another clone holding the same commit.
 source=("$pkgname::${OMVM_GIT:-git+$url.git}#commit=$_commit")
 sha256sums=('SKIP')
 
-# pkgver names _commit, so the checkout must be exactly that commit, and on a
-# full clone its history must hold as many commits as pkgver says.
 prepare() {
   cd "$pkgname"
   local head count
@@ -74,8 +61,6 @@ prepare() {
 package() {
   cd "$pkgname"
 
-  # Commands. bin/omvm finds its share/ directory beside its real path, and the
-  # privileged re-exec (omvm __priv) only ever elevates /usr/lib/omvm/bin/omvm.
   install -Dm755 -t "$pkgdir/usr/lib/omvm/bin" bin/omvm bin/omvm-gui bin/omac
   install -d "$pkgdir/usr/bin"
   local cmd
@@ -83,31 +68,20 @@ package() {
     ln -s "/usr/lib/omvm/bin/$cmd" "$pkgdir/usr/bin/$cmd"
   done
 
-  # Everything bin/* reads from share/: the guest-side scripts and Swift
-  # sources, the libvirt XML generators, clipboard/USB/VNC helpers, the Hyprland
-  # bindings, launcher entry, streaming host, the opt-in Apple helpers and their
-  # units, and the omac/ios-hello tools. Modes as in git. share/bench and
-  # share/latency are development measurements, not shipped.
   cp -r --no-preserve=ownership share "$pkgdir/usr/lib/omvm/share"
   rm -rf "$pkgdir/usr/lib/omvm/share/bench" "$pkgdir/usr/lib/omvm/share/latency"
   find "$pkgdir/usr/lib/omvm/share" -type d -exec chmod 755 {} +
   find "$pkgdir/usr/lib/omvm/share" -type f ! -perm -u+x -exec chmod 644 {} +
   find "$pkgdir/usr/lib/omvm/share" -type f -perm -u+x -exec chmod 755 {} +
 
-  # libvirt: forwards QEMU events to the user's own hook. A qemu.d script, so
-  # any /etc/libvirt/hooks/qemu the host has stays as it is.
   install -Dm755 packaging/libvirt/50-omvm "$pkgdir/etc/libvirt/hooks/qemu.d/50-omvm"
 
-  # Static udev rules (omvm never writes /etc/udev at run time), the power
-  # change helper they run, its user unit, and the omvm group.
   install -Dm644 -t "$pkgdir/usr/lib/udev/rules.d" \
     packaging/udev/70-omvm-apple-usb.rules packaging/udev/90-omvm-power-ac.rules
   install -Dm755 packaging/omvm-power-changed "$pkgdir/usr/lib/omvm/omvm-power-changed"
   install -Dm644 packaging/systemd/omvm-power.service "$pkgdir/usr/lib/systemd/user/omvm-power.service"
   install -Dm644 packaging/sysusers-omvm.conf "$pkgdir/usr/lib/sysusers.d/omvm.conf"
   install -Dm644 packaging/tmpfiles/omvm-udmabuf.conf "$pkgdir/usr/lib/tmpfiles.d/omvm-udmabuf.conf"
-  # After kernel or omvm updates: refresh the installed Apple helpers and re-pin
-  # the UID1 module (install-apple-helpers.py --refresh); a no-op without them.
   install -Dm644 packaging/pacman/omvm-apple-helpers.hook "$pkgdir/usr/share/libalpm/hooks/omvm-apple-helpers.hook"
 
   install -Dm644 -t "$pkgdir/usr/share/doc/omvm" README.md AGENTS.md LICENSING.md

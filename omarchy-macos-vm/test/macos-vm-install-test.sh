@@ -1,7 +1,4 @@
 #!/bin/bash
-# What ./install stages and with which modes, and that it fails when it
-# cannot list the package's files instead of staging part of them.
-
 set -euo pipefail
 
 package=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -33,14 +30,12 @@ done
 expect_mode "$stage/usr/lib/NetworkManager/dispatcher.d/90-omarchy-macos-vm" 755
 pass "install stages the units and preset 0644 and the dispatcher hook 0755"
 
-# vmxfer runs omarchy-macos-vm-users only when it is executable, whatever its mode in git.
 expect_mode "$stage/usr/lib/omarchy-macos-vm/omarchy-macos-vm-users" 755
 for helper in "$package"/bin/*; do
   expect_mode "$stage/usr/lib/omarchy-macos-vm/${helper##*/}" 755
 done
 pass "install stages every helper, omarchy-macos-vm-users included, 0755"
 
-# A copy of the package, so fixtures and a stub find never touch the real tree.
 copy_package() {
   copy=$test_tmp/package-$1
   mkdir -p "$copy"
@@ -55,7 +50,6 @@ expect_mode "$test_tmp/stage-names/usr/lib/omarchy-macos-vm/with space.conf" 644
 expect_mode "$test_tmp/stage-names/usr/lib/omarchy-macos-vm/with"$'\n'"newline.conf" 644
 pass "install stages files whose names hold a space or a newline"
 
-# Runs the copied install with a stub find first in PATH; sets status and output.
 run_with_find() {
   local name=$1 body=$2
   mkdir -p "$test_tmp/stub-$name"

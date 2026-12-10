@@ -326,7 +326,6 @@ expect_handoff "consuming install.conf"
 grep -Fxq deferred "$case_dir/deferred.log" || fail "deferred steps run after consume"
 echo 'ok - install.conf is consumed onto the root and deleted from the ESP'
 
-# ── macos_vm=1 requests the macOS VM stack ─────────────────────────────────
 new_case macos-vm
 bake_macos_vm_hook
 write_esp 'format=1' 'encrypt=0' 'lane=rc' 'macos_vm=1'
@@ -355,10 +354,6 @@ grep -Fq 'does not carry omarchy-macos-vm' "$root/var/log/omarchy-mac-first-boot
   fail "an unbaked macos_vm=1 request is logged"
 echo 'ok - macos_vm=1 writes /etc/omarchy/macos-vm.enabled only in an image with the hook; its absence or another value writes nothing'
 
-# ── the image's KVM switches stay only when the VM was asked for ──────────
-# An image with omarchy-macos-vm is built with omvm's Limine drop-in (the
-# package's scriptlet copies its template); first boot takes it back off before
-# the deferred setup rebuilds the UKI unless macos_vm=1.
 kvm_text=$'# omvm: macOS-guest KVM switches, off by default in the patched kernel.\n# Written by `omvm kvm-params apply`; `omvm kvm-params undo` takes them out.\nKERNEL_CMDLINE[default]+="kvm.emulate_nisv_ldst=1 kvm.apple_pauth=1"'
 bake_kvm_dropin() {
   mkdir -p "$root/usr/lib/omarchy-macos-vm" "$root/etc/limine-entry-tool.d"
@@ -408,7 +403,6 @@ expect_handoff "macos_vm=0 with no template to compare against"
 [[ -f $root/etc/limine-entry-tool.d/omvm-kvm.conf ]] || fail "without the template the drop-in is not touched"
 echo 'ok - first boot keeps the image KVM drop-in for macos_vm=1 and removes only its own byte-identical copy otherwise, before the UKI rebuild'
 
-# ── the installer's macOS account rides along in the marker, root-only ─────
 creds=macos-vm-credentials
 new_case macos-vm-credentials
 bake_macos_vm_hook

@@ -184,9 +184,6 @@ else
   printf '%s\n' "$firmware_listing" >"$live/boot/initramfs-linux-aurora.img"
 fi
 SH
-# A runtime that reads the factory root's fstab with omarchy-boot-partitions
-# asks lsblk which partition type the x86 fixture's ESP is; no disk is listed,
-# and any other question fails.
 cat >"$stub_bin/lsblk" <<SH
 #!/bin/bash
 echo "lsblk \$*" >>"$calls"
@@ -205,8 +202,6 @@ for command in omarchy-lifecycle-dispatch omarchy-hw-platform; do
 done
 # The reset prints its text through the runtime's omarchy-i18n and catalogs.
 ln -s "$ROOT/bin/omarchy-i18n" "$stub_bin/omarchy-i18n"
-# The reset tells the factory root's ESP with the runtime's own
-# omarchy-boot-partitions, where the runtime has one, on the lsblk stub.
 ln -s "$ROOT/bin/omarchy-boot-partitions" "$stub_bin/omarchy-boot-partitions"
 mkdir -p "$omarchy/default"
 ln -s "$ROOT/default/i18n" "$omarchy/default/i18n"

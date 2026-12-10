@@ -1,53 +1,13 @@
-# AArch64 Apple Silicon (Aurora Silicon) — unified linux-aurora for macos-vm-beta.
-# Based on Omarchy's linux-aurora (omacom/omarchy-pkgs pkgbuilds/linux-aurora at
-# _pkgs_commit, omacom/linux-aurora commit 33bfbb0db, _aurorarel 15) plus the KVM
-# and SEP/AES commits macOS guests need. In omacom/linux-aurora:
-#   23143ae8d KVM: arm64: Emulate MMIO load/store-immediate aborts without a syndrome
-#   e04f7e02f KVM: arm64: Handle Apple PAuth virtualization state under VHE
-#   5aa7c89d7 KVM: arm64: Defer NISV MMIO writeback and respect KVM_CAP_ARM_NISV_TO_USER
-#   c47b828a8 KVM: arm64: selftests: Fix mmio_nisv_wb ucall args and base registers
-#   2ec5ef44f KVM: arm64: Emulate decodable NISV load/store aborts under KVM_CAP_ARM_NISV_TO_USER
-#   bce4ac37a soc: apple: sep: add refkey attestation ACL and export ioctls
-#   b21c457e2 arm64: dts: apple: j314c: add T6000 AES DT node, IRQ, and snapshot binding
-# On top of b21c457e2, from the review of that series (sapoepsilon/linux-aurora
-# branch pr/macos-vm-beta, head 392bb3fa8, until its omacom PR lands):
-#   4cda446c3 KVM: arm64: Make NISV load/store emulation opt-in (kvm.emulate_nisv_ldst, default N)
-#   ed6d399b4 KVM: arm64: Make Apple PAuth virtualization opt-in (kvm.apple_pauth, default N)
-#   a5906cb15, e6d080686, 42dd3a534: NISV reset, PC translation and lookup fixes
-#   3b1d0ff3d and the other soc: apple: sep fixes: the system-key requests on J314c
-#     only, failing closed elsewhere; ref-key load, persist and suspend handling
-#   efddb8d16, 9594ab647, b3cd7bd2c: apple-sio-aes-snapshot fixes (built disabled here)
-#   KUnit tests (APPLE_SEP_KUNIT_TEST, APPLE_SIO_AES_SNAPSHOT_KUNIT_TEST) and KVM
-#     selftests, neither built: the config leaves CONFIG_KUNIT unset.
-# The host needs kvm.emulate_nisv_ldst=1 kvm.apple_pauth=1 on the kernel command
-# line for a macOS guest; omvm kvm-params apply writes them (omarchy-macos-vm).
-# Also builds omvm-uid1-provider.ko from sapoepsilon/omvm (installed outside
-# /usr/lib/modules/ at /usr/lib/omvm-apple-services/omvm-uid1-provider.ko so
-# depmod never autoloads it) with CONFIG_APPLE_SIO_AES_SNAPSHOT disabled.
-# Replaces stock linux-aurora + linux-aurora-headers directly (version
-# 7.2.11.aurora15-7 > stock 7.2.11.aurora14-1; kernelrelease 7.2.11-15-7-ARCH),
-# so no side kernel or extra Limine boot switching is needed.
-
 _auroraver=7.2.11
 _aurorarel=15
 pkgrel=7
 
-# 392bb3fa8 (opt-in KVM switches and the reviewed SEP/AES fixes on b21c457e2).
-# It is on sapoepsilon/linux-aurora (branch pr/macos-vm-beta) and reaches
-# omacom/linux-aurora only when that PR merges, so the source defaults to the
-# fork. LINUX_AURORA_GIT points makepkg at another clone or mirror that holds the
-# commit (omacom's, once merged); makepkg refuses a $SRCDEST clone whose origin
-# is a different URL, so use a fresh SRCDEST when switching.
 _commit=392bb3fa8b60034b1eaaec9d476feaa1de70730c
-# sapoepsilon/omvm (macos-vm-beta): uid1-provider out-of-tree module source.
 _omvm_commit=6f50e165c37a26d9efed4ac4f88ca85c210eacda
-# tools/aurora-bindgen/sources.json's archive; build.py checks the same sha256.
 _bindgen_version=0.73.2
 _pkgs_commit=73931c9b8c728c13cf9348296f1e8bac4dcdcaa9
 _pkgs=https://raw.githubusercontent.com/omacom/omarchy-pkgs/$_pkgs_commit/pkgbuilds/linux-aurora
 
-# Any m1n1 1.6.1 loads these device trees. The Neo's own Stage 2 comes from the
-# image, so the floor stays where M1 and M2 users' m1n1-aurora already meets it.
 _m1n1_version=1.6.1
 
 pkgbase=linux-aurora
@@ -60,8 +20,6 @@ groups=('omarchy-platform-apple-silicon')
 url="https://github.com/omacom/linux-aurora"
 license=('GPL2')
 
-# Any LLVM from 18 on (ALARM no longer ships LLVM 18; 7.2.11-15-5 was qualified
-# with 22.1.8). prepare() checks the version; AURORA_LLVM picks another toolchain.
 makedepends=(
   base-devel bc dtc kmod libelf pahole cpio perl rustup 'clang>=18' 'llvm>=18' 'lld>=18'
   tar xz xmlto python git patch
@@ -83,14 +41,11 @@ sha256sums=('aca7420a18139474da62a81c77fc6e5c3f25001f872b6e11e18605cd892aa4c3'
             '98f76a885d81711013aad47e2ee13f000923191e43321738ec8f381690bf5160'
             '5fc3277dd334e4bbbd7bdb8cad5d4fb87a667b2e95a2bae350a8d5424c280629')
 
-# Kbuild takes ARCH literally and knows arm64, not aarch64.
 export ARCH=arm64
 export KBUILD_BUILD_HOST=archlinux
 export KBUILD_BUILD_USER=$pkgbase
 export KBUILD_BUILD_TIMESTAMP="$(date -Ru${SOURCE_DATE_EPOCH:+d @$SOURCE_DATE_EPOCH})"
 
-# Kbuild assigns BINDGEN itself, so an environment-only value is ignored.
-# Supply the wrapper and its real tool in every makepkg phase, not just prepare.
 _make() {
   AURORA_BINDGEN_REAL="$srcdir/private-bindgen/rust-bindgen-$_bindgen_version/target/release/bindgen" \
     RUSTFMT="$(rustup which --toolchain 1.99.0 rustfmt)" \
@@ -107,7 +62,6 @@ _check_kernelrelease() {
 }
 
 prepare() {
-  # Downloaded, not checked out: the recipe's executable bit does not come along.
   chmod +x bindgen-kernel.py
   cd $_srcname
 
@@ -126,8 +80,6 @@ prepare() {
   echo "Pinning the Rust toolchain..."
   cp ../rust-toolchain.toml .
 
-  # LLVM=1 (default): clang, ld.lld and llvm-* from PATH. Kbuild also takes a
-  # prefix (/usr/lib/llvm22/bin/) or a suffix (-22) for a side-installed one.
   export LLVM="${AURORA_LLVM:-1}"
   local clang_command=clang clang_major
   if [[ $LLVM == */ ]]; then
@@ -139,7 +91,6 @@ prepare() {
   [[ $clang_major =~ ^[0-9]+$ ]] && ((clang_major >= 18)) || {
     echo "linux-aurora needs clang 18 or newer (LLVM=$LLVM: ${clang_major:-no version})" >&2; return 1;
   }
-  # Bindgen's checked output and the compatibility adapter need formatted Rust.
   rustup toolchain install 1.99.0 --profile minimal --component rustfmt
   RUSTUP_TOOLCHAIN=1.99.0 RUSTFMT="$(rustup which --toolchain 1.99.0 rustfmt)" \
     python3 tools/aurora-bindgen/build.py --output-dir "$srcdir/private-bindgen" \
@@ -147,12 +98,6 @@ prepare() {
   export AURORA_BINDGEN_REAL="$srcdir/private-bindgen/rust-bindgen-$_bindgen_version/target/release/bindgen"
   export RUSTUP_TOOLCHAIN=1.85.0
   rustup toolchain install 1.85.0 --profile minimal --component rust-src
-  # Keep shared kexec support: apple_piodma_lock_transition() in
-  # pcie-apple-piodma-diag.c acquires the kernel kexec blocker before Neo radio
-  # admission retains DMA/firmware ownership. Both kexec
-  # load APIs and execution reject while that blocker is held.
-  # Keep config's -ARCH suffix: omarchy-mac-boot and update-m1n1 discover
-  # device trees under /lib/modules/*-ARCH.
   source ../configure.sh
   configure_kernel "$PWD/.." "$PWD/build/base" || return
   scripts/config --file "$PWD/build/base/.config" --disable APPLE_SIO_AES_SNAPSHOT
@@ -161,7 +106,6 @@ prepare() {
     echo 'CONFIG_APPLE_SIO_AES_SNAPSHOT must be disabled so 39b060000.crypto stays unbound for omvm-uid1-provider.ko' >&2
     return 1
   }
-  # The kernel's KUnit suites (SEP, AES snapshot) are for kernel developers.
   ! grep -q '^CONFIG_KUNIT=' "$PWD/build/base/.config" || {
     echo 'CONFIG_KUNIT must stay unset in the packaged kernel' >&2
     return 1
@@ -196,8 +140,6 @@ _package_kernel() {
   optdepends=('crda: to set the correct wireless channels of your country'
               'linux-firmware: firmware images needed for some devices'
               'python: extract-mesa-calibration, for Touch ID')
-  # No generic linux provide: on a shared aarch64 repository it would compete
-  # with linux-aarch64 for any dependency on linux.
   provides=(WIREGUARD-MODULE linux-asahi=${pkgver})
   conflicts=(linux-asahi)
 
@@ -205,11 +147,8 @@ _package_kernel() {
   local modulesdir="$pkgdir/usr/lib/modules/$kernver"
 
   echo "Installing boot image..."
-  # systemd expects to find the kernel here to allow hibernation
-  # https://github.com/systemd/systemd/commit/edda44605f06a41fb86b7ab8128dcf99161d2344
   install -Dm644 "$O"/arch/arm64/boot/Image "$modulesdir/vmlinuz"
 
-  # Used by mkinitcpio to name the kernel
   echo "$1" | install -Dm644 /dev/stdin "$modulesdir/pkgbase"
 
   echo "Installing modules..."
@@ -218,14 +157,10 @@ _package_kernel() {
   echo "Installing device trees..."
   install -Dt "$modulesdir/dtbs" "$O"/arch/arm64/boot/dts/apple/*.dtb
 
-  # Touch ID needs this Mac's Mesa calibration, which the SEP driver loads as
-  # firmware. The extractor ships with the kernel it was written for, at a path
-  # of its own, so the platform package can run it without carrying a copy.
   echo "Installing the Mesa calibration extractor..."
   install -Dm755 tools/aurora-sep/extract-mesa-calibration.py \
     "$pkgdir/usr/lib/linux-aurora/extract-mesa-calibration"
 
-  # remove build and source links
   rm -f "$modulesdir"/{source,build}
 }
 
@@ -233,7 +168,6 @@ _package() {
   cd $_srcname
   export O="$PWD/build/base"
   _package_kernel "$pkgbase"
-  # Installed outside /usr/lib/modules/ so depmod never autoloads it and sleep stays intact.
   echo "Installing omvm-uid1-provider..."
   install -Dm644 "$srcdir/omvm/contrib/apple-services/patches/standalone-fairplay/uid1-provider/omvm-uid1-provider.ko" \
     "$pkgdir/usr/lib/omvm-apple-services/omvm-uid1-provider.ko"
@@ -257,10 +191,6 @@ _package-headers() {
   install -Dt "$builddir/kernel" -m644 kernel/Makefile
   cp -t "$builddir" -a scripts $O/scripts
 
-  # required when STACK_VALIDATION is enabled
-  #install -Dt "$builddir/tools/objtool" tools/objtool/objtool
-
-  # required when DEBUG_INFO_BTF_MODULES is enabled
   if grep -qx 'CONFIG_DEBUG_INFO_BTF=y' "$O/.config"; then
     [[ -x $O/tools/bpf/resolve_btfids/resolve_btfids ]] || {
       echo 'BTF is enabled but resolve_btfids was not built' >&2; return 1;
@@ -278,15 +208,12 @@ _package-headers() {
   install -Dt "$builddir/drivers/md" -m644 drivers/md/*.h
   install -Dt "$builddir/net/mac80211" -m644 net/mac80211/*.h
 
-  # https://bugs.archlinux.org/task/13146
   install -Dt "$builddir/drivers/media/i2c" -m644 drivers/media/i2c/msp3400-driver.h
 
-  # https://bugs.archlinux.org/task/20402
   install -Dt "$builddir/drivers/media/usb/dvb-usb" -m644 drivers/media/usb/dvb-usb/*.h
   install -Dt "$builddir/drivers/media/dvb-frontends" -m644 drivers/media/dvb-frontends/*.h
   install -Dt "$builddir/drivers/media/tuners" -m644 drivers/media/tuners/*.h
 
-  # https://bugs.archlinux.org/task/71392
   install -Dt "$builddir/drivers/iio/common/hid-sensors" -m644 drivers/iio/common/hid-sensors/*.h
 
   echo "Installing KConfig files..."
@@ -319,13 +246,13 @@ _package-headers() {
   local file
   while read -rd '' file; do
     case "$(file --no-sandbox -bi "$file")" in
-      application/x-sharedlib\;*)      # Libraries (.so)
+      application/x-sharedlib\;*)
         strip -v $STRIP_SHARED "$file" ;;
-      application/x-archive\;*)        # Libraries (.a)
+      application/x-archive\;*)
         strip -v $STRIP_STATIC "$file" ;;
-      application/x-executable\;*)     # Binaries
+      application/x-executable\;*)
         strip -v $STRIP_BINARIES "$file" ;;
-      application/x-pie-executable\;*) # Relocatable binaries
+      application/x-pie-executable\;*)
         strip -v $STRIP_SHARED "$file" ;;
     esac
   done < <(find "$builddir" -type f -perm -u+x ! -name vmlinux -print0)

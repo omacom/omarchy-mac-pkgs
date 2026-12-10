@@ -1,37 +1,12 @@
 #!/bin/bash
 
-# omarchy:summary=Install, launch, stop, inspect, or remove the macOS VM (Apple Silicon M1/M2)
-# omarchy:args=<install|remove|launch|stop|status|create|progress> [options]
-
-# Shipped by the omarchy-macos-vm package (omarchy-mac-pkgs macos-vm) as
-# /usr/bin/omarchy-macos-vm, so images built on stock Omarchy have it; the copy
-# in omarchy-mac's macos-vm branch is where it started.
-#
-# The counterpart of omarchy-windows-vm for Apple Silicon. The macOS VM stack is
-# omvm (github.com/sapoepsilon/omvm): the unified linux-aurora kernel with KVM
-# for macOS guests, the vmapple QEMU, a patched Honeykrisp and the omvm tool,
-# from omarchy-mac-pkgs's omarchy-macos-vm. The guest itself needs one boot
-# into macOS (the developer installer's "Set up a macOS VM" tick does it before
-# the first boot; otherwise omvm's run-on-macos.sh, the one-time macOS step):
-# Apple's Virtualization framework restores it onto the VMXFER partition.
-# Everything after that is automated: create (ingest -> setup -> virt) runs
-# from install when the restored VM is already on VMXFER, and otherwise at
-# each Omarchy login until it exists (omarchy-macos-vm-create.service, in the
-# omarchy-macos-vm package, runs `create --auto` in the background) with no
-# extra reboot required on unified linux-aurora.
-
 set -uo pipefail
 
 marker=${OMARCHY_MACOS_VM_MARKER:-/etc/omarchy/macos-vm.enabled}
 state_dir=${OMARCHY_MACOS_VM_STATE:-/var/lib/omarchy/macos-vm}
 user_state=${XDG_STATE_HOME:-$HOME/.local/state}/omarchy-macos-vm
 config_file=${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/macos-vm.conf
-# The macOS account's name and password, for the owner (0600, like
-# omarchy-windows-vm's ~/.config/windows/credentials): the install wizard, the
-# installer (handed over by omarchy-macos-vm-credentials) or the defaults below.
 credentials_file=${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/macos-vm-credentials
-# Like the Windows VM's "admin": what a blank password field means. The username
-# defaults to this Omarchy user's name.
 DEFAULT_PASSWORD=macos
 omvm_cfg=${XDG_CONFIG_HOME:-$HOME/.config}/omvm/gui.env
 omvm_data=${OMVM_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/omvm}
@@ -39,28 +14,20 @@ omvm_images=${OMVM_IMAGES:-$omvm_data/images}
 stack=(omvm qemu-vmapple mesa-honeykrisp-vmapple)
 desktop_file=${XDG_DATA_HOME:-$HOME/.local/share}/applications/macos-vm.desktop
 vm_name=${OMVM_VM:-macos}
-# Unified linux-aurora exposes this KVM parameter; omvm setup needs it active.
 kvm_vmapple_param=${OMARCHY_MACOS_VM_KVM_PARAM:-/sys/module/kvm/parameters/emulate_nisv_ldst}
 user_setup_helper=${OMARCHY_MACOS_VM_USER_SETUP:-}
-# The macOS restore makes a fixed 160 GB guest disk (sparse). The images, the
-# Xcode disk image and the setup layers need about this much free space.
 if [[ ${OMARCHY_MACOS_VM_REQUIRED_GB:-} =~ ^[0-9]{1,6}$ ]]; then
   REQUIRED_SPACE_GB=$((10#$OMARCHY_MACOS_VM_REQUIRED_GB))
 else
   REQUIRED_SPACE_GB=80
 fi
 VIRSH=(virsh -q -c qemu:///session)
-# What create is doing (stage, percent, detail) and its output, for the progress view.
 progress_file=$user_state/progress
 stages_file=$user_state/stages
 create_log=$user_state/create.log
 creating_unit=omarchy-macos-vm-creating
-# create's exit while nothing is on VMXFER or imported yet (2 is "restart needed").
 create_waiting_status=3
 progress_pid=${XDG_RUNTIME_DIR:-/tmp}/omarchy-macos-vm-progress.pid
-# Apple Account / iMessage in the guest (omvm docs/apple-services.md): the
-# owner's SEP identity and helper builds come from another install on this Mac
-# (`apple-services import`); with them here, create enrolls the new VM.
 apple_helper=${OMARCHY_MACOS_VM_APPLE_HELPER:-/usr/lib/omarchy-macos-vm/omarchy-macos-vm-apple-services}
 apple_provider=${XDG_CONFIG_HOME:-$HOME/.config}/omvm/apple-services/identity-provider.json
 apple_qemu=${OMVM_APPLE_QEMU:-/usr/lib/omvm-apple-services/qemu-system-aarch64}
@@ -106,24 +73,16 @@ Examples:
 USAGE
 }
 
-# --- helpers -----------------------------------------------------------------
-
-# M1 and M2 only: later Macs lock the PAuth registers a macOS guest needs.
 supported_mac() {
   if command -v omarchy-hw-apple >/dev/null; then omarchy-hw-apple || return 1; fi
   grep -Eaq 'apple,(t8103|t6000|t6001|t6002|t8112|t6020|t6021|t6022)' "${OMARCHY_APPLE_COMPATIBLE:-/proc/device-tree/compatible}"
 }
 
-# Apple services (SEP, FairPlay, AES) are verified on the J314c only; the basic
-# VM runs on every supported M1/M2.
 apple_board_ok() {
   tr '\0' '\n' 2>/dev/null <"${OMARCHY_APPLE_COMPATIBLE:-/proc/device-tree/compatible}" | grep -Fxq 'apple,j314c'
 }
 apple_board_refusal="Apple services (SEP, FairPlay, AES) are supported only on the J314c (MacBookPro18,4, 14-inch M1 Max); this Mac is not one. The basic macOS VM works without them."
 
-# At login the notification daemon (Omarchy's shell) can start after us: wait
-# for it up to OMARCHY_MACOS_VM_NOTIFY_WAIT seconds, then fall back to
-# notify-send (which drops --exec) and the journal.
 notify_daemon_up() { busctl --user status org.freedesktop.Notifications >/dev/null 2>&1; }
 notify() {
   local i wait
@@ -136,8 +95,6 @@ notify() {
   echo "notification: ${args[*]}" >&2
 }
 
-# VALUE as a plain decimal (08 -> 8); fails on anything else, so nothing
-# external reaches arithmetic or omvm unchecked.
 decimal() {
   [[ $1 =~ ^[0-9]{1,6}$ ]] || return 1
   echo $((10#$1))
@@ -146,19 +103,14 @@ decimal() {
 valid_ram() { [[ $1 =~ ^[0-9]{1,3}G$ ]] && ((10#${1%G} >= 4)); }
 valid_cores() { [[ $1 =~ ^[0-9]{1,2}$ ]] && ((10#$1 >= 1)); }
 valid_account() { [[ $1 =~ ^[a-z_][a-z0-9_-]{0,30}$ ]]; }
-# omvm types the password inside single quotes on the guest's console: no '.
 valid_password() { [[ $1 =~ ^[[:print:]]{1,64}$ && $1 != *"'"* ]]; }
 
-# KEY [DEFAULT]: a setting from the macOS VM config (RAM_GIB, CPUS).
 setting() {
   local value
   value=$(sed -n "s/^$1=//p" "$config_file" 2>/dev/null | tail -1)
   printf '%s\n' "${value:-${2:-}}"
 }
 
-# The size this host can spare when nothing was chosen: half its RAM (4-16G)
-# and all but two of its cores (2-8).
-# This host's RAM in whole GiB and its core count; each fails when unreadable.
 host_ram_gib() {
   decimal "$(awk 'NR==1 {printf "%d", $2/1024/1024}' "${OMARCHY_MACOS_VM_MEMINFO:-/proc/meminfo}" 2>/dev/null)"
 }
@@ -187,8 +139,6 @@ host_default_cpus() {
   echo "$cpus"
 }
 
-# The saved VM size, or this host's default when the saved value is not a size
-# the install would offer here (RAM 4G up to below the host's, 1 core up to its count).
 saved_ram() {
   local ram total
   total=$(host_ram_gib) || total=0
@@ -218,7 +168,6 @@ save_settings() {
     } >"$config_file"
 }
 
-# omvm reads OMVM_GUEST_USER from its gui.env; set it, keeping every other line.
 save_guest_user() {
   local tmp
   mkdir -p "${omvm_cfg%/*}" && touch "$omvm_cfg" || return 1
@@ -228,12 +177,9 @@ save_guest_user() {
 
 guest_user() { sed -n 's/^OMVM_GUEST_USER=//p' "$omvm_cfg" 2>/dev/null | tail -1; }
 
-# omvm setup creates the guest account (image -v0) with the password in this
-# file (generating one when it is missing) and logs it in automatically.
 omvm_password_file=$omvm_data/guest-password
 account_created() { compgen -G "$omvm_images/*-v0" >/dev/null; }
 
-# USER PASSWORD: keep them for the owner, 0600 (a temp file, then one rename).
 write_credentials() {
   local dir=${credentials_file%/*} tmp
   mkdir -p "$dir" || return 1
@@ -245,8 +191,6 @@ write_credentials() {
   fi
 }
 
-# KEY: USERNAME or PASSWORD from the credentials file; the first = splits, so a
-# password may contain =.
 read_credential() {
   local key value
   [[ -f $credentials_file ]] || return 1
@@ -256,8 +200,6 @@ read_credential() {
   return 1
 }
 
-# Hand the stored account to omvm before omvm setup creates it: the name in
-# gui.env, the password in omvm's guest-password (0600).
 apply_credentials() {
   local user password
   user=$(read_credential USERNAME) && password=$(read_credential PASSWORD) || return 1
@@ -266,8 +208,6 @@ apply_credentials() {
     chmod 0600 "$omvm_password_file"
 }
 
-# The account to show (status, the Ready screen): the stored one, else what an
-# older setup left (gui.env and omvm's generated guest-password).
 shown_username() { read_credential USERNAME || guest_user; }
 shown_password() { read_credential PASSWORD || head -1 "$omvm_password_file" 2>/dev/null; }
 credential_lines() {
@@ -275,15 +215,10 @@ credential_lines() {
   printf 'Password:  %s\n' "$(shown_password)"
 }
 
-# The installer chose the account, but omarchy-macos-vm-credentials (root) has
-# not handed it over yet: wait for it rather than make the account with defaults.
 credentials_pending() { [[ -e $state_dir/credentials-pending && ! -s $credentials_file ]]; }
 bundle_ingested() { compgen -G "$omvm_images/*-restore/.ingested" >/dev/null; }
-# The omarchy-macos-vm-vmxfer.service (root, at boot or on demand) looks on
-# VMXFER for the macOS step's output and leaves this stamp when it is there.
 vmxfer_ready() { [[ -e $state_dir/vmxfer-ready ]]; }
 has_kvm_vmapple() { [[ -e $kvm_vmapple_param ]]; }
-# Both opt-in switches on in the running kernel (omvm kvm-params apply, then a restart).
 kvm_switches_on() {
   local file value
   for file in "$kvm_vmapple_param" "${kvm_vmapple_param%/*}/apple_pauth"; do
@@ -292,13 +227,8 @@ kvm_switches_on() {
   done
 }
 kvm_switches_hint="Restart Omarchy so the kernel runs with kvm.emulate_nisv_ldst=1 kvm.apple_pauth=1 (omvm kvm-params status; if they are not on the command line: omvm kvm-params apply, then restart)"
-# omarchy-macos-vm-vmxfer.service keeps VMXFER mounted read-only here, so
-# omvm ingest needs no sudo password.
 vmxfer_mount() { sed -n 's/^mount=//p' "$state_dir/vmxfer-ready" 2>/dev/null | tail -1; }
 
-# --- progress & readiness ----------------------------------------------------
-
-# STAGE PERCENT DETAIL [FAILED_STAGE]: what create is doing now.
 set_progress() {
   local stage=$1 percent=$2 detail=$3 failed_stage=${4:-} tier
   tier=$(active_tier)
@@ -315,7 +245,6 @@ set_progress() {
 }
 progress_value() { sed -n "s/^$1=//p" "$progress_file" 2>/dev/null | tail -1; }
 
-# Explicit per-stage outcome tracking (ok, failed, skipped, waiting, not-requested).
 set_stage_outcome() {
   local stage=$1 outcome=$2 tmp
   mkdir -p "$user_state" || return 1
@@ -331,7 +260,6 @@ set_stage_outcome() {
 stage_outcome() { sed -n "s/^$1=//p" "$stages_file" 2>/dev/null | tail -1; }
 reset_stages() { mkdir -p "$user_state" && : >"$stages_file"; }
 
-# The system setup's stage (omarchy-macos-vm-setup writes it): waiting-for-internet, installing, ...
 system_stage() { sed -n 's/^stage=//p' "$state_dir/status" 2>/dev/null | tail -1; }
 system_failed_stage() { sed -n 's/^failed_stage=//p' "$state_dir/status" 2>/dev/null | tail -1; }
 creating() { systemctl --user is-active --quiet "$creating_unit.service" 2>/dev/null; }
@@ -350,7 +278,6 @@ stage_name() {
   esac
 }
 
-# The setup still running, as "STAGE PERCENT" (percent may be empty); nothing when idle.
 in_progress() {
   local stage
   if [[ ! -e $state_dir/done ]]; then
@@ -365,15 +292,12 @@ in_progress() {
   echo "${stage:-importing} $(progress_value percent)"
 }
 
-# "Importing, 10%" for a notification.
 progress_summary() {
   local stage percent
   read -r stage percent <<<"$1"
   printf '%s%s' "$(stage_name "$stage")" "${percent:+, $percent%}"
 }
 
-# Run COMMAND..., copying its output to the create log and moving the progress
-# on at the lines omvm prints at each step.
 tracked() {
   local line
   "$@" 2>&1 | while IFS= read -r line; do
@@ -394,7 +318,6 @@ tracked() {
   return "${PIPESTATUS[0]}"
 }
 
-# Open the progress view in a floating terminal, unless one is open already.
 open_progress() {
   local pid
   pid=$(cat "$progress_pid" 2>/dev/null)
@@ -411,7 +334,6 @@ progress_bar() {
   printf '[%s%s] %3s%%' "$(printf '%*s' "$filled" '' | tr ' ' '#')" "$(printf '%*s' $((width - filled)) '' | tr ' ' '.')" "$percent"
 }
 
-# The view: every stage with where it is, the current step and the last lines of output.
 show_progress() {
   local stage percent detail failed_stage tier problems mark name current_index=0 i
   local -a stages=(importing setting-up ready)
@@ -437,7 +359,6 @@ show_progress() {
       failed_stage=$(progress_value failed_stage)
       [[ -n $(progress_value tier) ]] && tier=$(progress_value tier)
       if [[ $stage == failed ]] && ! creating; then
-        # Fail-closed: never report ready when a setup stage failed, even if vm_exists is true.
         :
       elif [[ $stage == ready ]]; then
         problems=$(readiness_problems)
@@ -448,7 +369,6 @@ show_progress() {
       elif [[ -z $stage ]] && ! creating && vm_ready; then
         stage=ready percent=100 detail="The macOS VM is ready"
       elif [[ -z $stage ]] || { creating && [[ $stage == restart-needed || $stage == waiting-for-macos-step || $stage == failed ]]; }; then
-        # A new run has started and not written its first step yet.
         stage=importing percent=0 detail="Starting" failed_stage=""
       fi
     fi
@@ -525,7 +445,6 @@ show_progress() {
   done
 }
 
-# The VM exists once omvm virt defined it in libvirt; omvm mode names its display.
 vm_exists() { command -v omvm >/dev/null && omvm mode "$vm_name" >/dev/null 2>&1; }
 vm_state() { "${VIRSH[@]}" domstate "$vm_name" 2>/dev/null | head -1; }
 
@@ -535,7 +454,6 @@ available_storage_gb() {
   decimal "$(df -P -- "$path" 2>/dev/null | awk 'NR==2 {print int($4/1024/1024)}')"
 }
 
-# The launcher entry, like windows-vm.desktop: "macOS" in Super + Space.
 verify_desktop_entry() {
   [[ -f $desktop_file && -s $desktop_file ]] &&
     grep -Fqx '[Desktop Entry]' "$desktop_file" &&
@@ -609,8 +527,6 @@ apple_services_requested() {
     apple-services) return 0 ;;
     basic) return 1 ;;
   esac
-  # Imported identity or VM enrollment is a partial legacy Apple-services setup.
-  # An installed helper executable or template alone does not request that tier.
   [[ -e $apple_sep_conf || -e $apple_provider || -e $omvm_images/vms/$vm_name/apple_services ]]
 }
 
@@ -645,7 +561,6 @@ apple_services_enabled() {
     grep -q "relay-socket=/run/omvm-fairplay-managed-$vm_name/"
 }
 
-# Report every unsatisfied readiness requirement (empty output means fully ready).
 readiness_problems() {
   local -a problems=()
   local pstage fstage detail missing bad_stages stage
@@ -696,8 +611,6 @@ setup_failed() {
   return 1
 }
 
-# The window omvm show brings up: reims-vgpu's own window in local mode, a VNC
-# viewer in remote mode.
 vm_window() {
   local class=vncviewer
   [[ $(omvm mode "$vm_name" 2>/dev/null) == local ]] && class='^reims-vgpu$'
@@ -710,8 +623,6 @@ fullscreen_focused() {
     hyprctl dispatch fullscreenstate 2 2 >/dev/null 2>&1 || true
 }
 
-# START SLEPT SPENT: seconds gone since the clock read START, never less than SLEPT;
-# SPENT (every probe allowance and sleep) when the clock cannot be read.
 boot_elapsed() {
   local now
   now=$(date +%s 2>/dev/null)
@@ -722,9 +633,6 @@ boot_elapsed() {
   fi
 }
 
-# The guest is up once omvm can log in over SSH (the account omvm setup made).
-# Every probe and sleep fits in what is left of OMARCHY_MACOS_VM_BOOT_TIMEOUT,
-# and a sleep always leaves at least a second for the probe after it.
 wait_until_up() {
   local deadline start remaining allowance pause slept=0 spent=0
   deadline=$(decimal "${OMARCHY_MACOS_VM_BOOT_TIMEOUT:-}") || deadline=0
@@ -746,7 +654,6 @@ wait_until_up() {
   done
 }
 
-# What is left before the VM exists, as one line for a notification.
 pending_step() {
   local detail
   if [[ ! -e $state_dir/done ]]; then
@@ -786,8 +693,6 @@ print_pending() {
     pending_step
   fi
 }
-
-# --- commands ----------------------------------------------------------------
 
 install_stack() {
   if [[ ! -e $marker ]]; then
@@ -885,8 +790,6 @@ install_macos() {
     selected_cores=$default_cores
   fi
 
-  # The guest disk is the 160 GB (sparse) disk of the macOS restore; there is no
-  # size to choose, but the images need room on this disk.
   if ! vm_exists; then
     available=$(available_storage_gb) || available=0
     if ((available < REQUIRED_SPACE_GB)); then
@@ -974,7 +877,6 @@ install_macos() {
     return 0
   fi
 
-  # Look on VMXFER for the macOS step's output now rather than at the next boot.
   if ! sudo systemctl start omarchy-macos-vm-vmxfer.service 2>/dev/null; then
     echo "⚠️  Could not probe VMXFER via omarchy-macos-vm-vmxfer.service." >&2
   fi
@@ -987,7 +889,6 @@ install_macos() {
     return
   fi
   if vm_exists; then
-    # A defined but unfinished VM: create records that it waits for the macOS step.
     echo ""
     echo "The macOS VM $vm_name is defined, but no restored macOS VM is on VMXFER or imported yet."
     local create_status=0
@@ -1010,14 +911,8 @@ install_macos() {
   echo "Shortcuts: Ctrl+Alt+M switches macOS <-> Omarchy; Ctrl+Alt+Super releases input"
 }
 
-# --auto, at login with nobody at a terminal: the guest account is the one the
-# installer or the wizard stored, else this user's name with the password
-# "macos"; the VM gets half the RAM (4-16G) and all but two cores (2-8), unless
-# omarchy-macos-vm install already chose them.
 auto_defaults() {
   local user
-  # The account: the stored one (the installer's or the wizard's), else this
-  # user's name and the default password, as the Windows VM does.
   if ! account_created; then
     if [[ ! -s $credentials_file ]]; then
       user=$(guest_user)
@@ -1033,7 +928,6 @@ auto_defaults() {
   save_settings "$(host_default_ram)" "$(host_default_cpus)"
 }
 
-# STAGE PERCENT MESSAGE [NOTIFY_BODY] [STAGE_OUTCOME]: fail closed and record diagnostics.
 fail_create() {
   local failed_stage=$1 percent=$2 message=$3 notify_body=${4:-$3} outcome=${5:-failed}
   rm -f "$user_state/vm-created"
@@ -1044,7 +938,6 @@ fail_create() {
   return 1
 }
 
-# Verify every required stage for TIER succeeded before marking the VM ready.
 verify_create_readiness() {
   local tier=$1 stage
   local -a required=(stack credentials ingest kernel setup virt launcher)
@@ -1071,9 +964,6 @@ verify_create_readiness() {
   return 0
 }
 
-# ingest -> setup [--xcode] -> virt [-> apple-services] -> launcher, each step
-# skipped only when already verified. Runs from install, from each login until
-# the VM is ready (--auto), or by hand.
 create_macos() {
   local auto=0 arg tier missing reason ready_detail tmp_created
   for arg in "$@"; do
@@ -1099,7 +989,6 @@ create_macos() {
     echo "❌ Cannot create user state directory $user_state." >&2
     return 1
   }
-  # Fail-closed: never retain a stale completion marker across an incomplete run.
   rm -f "$user_state/vm-created"
   reset_stages || {
     echo "❌ Cannot initialize stage tracking in $stages_file." >&2
@@ -1115,7 +1004,6 @@ create_macos() {
   fi
   set_stage_outcome stack ok
 
-  # Nothing to import yet is a wait for the owner's macOS step, not a failure.
   if ! bundle_ingested && ! vmxfer_ready; then
     local waiting_detail="No restored macOS VM is on VMXFER or imported yet"
     vm_exists && waiting_detail="The macOS VM $vm_name is defined, but no restored macOS VM is on VMXFER or imported yet"
@@ -1144,7 +1032,6 @@ create_macos() {
       return 1
     }
   fi
-  # omvm setup would ask for the account on a terminal its output no longer reaches.
   if ! account_created && [[ ! -s $credentials_file ]]; then
     local account="" password=""
     if [[ -t 0 ]]; then
@@ -1323,7 +1210,6 @@ create_macos() {
   [[ $tier == apple-services ]] && echo "Apple services: enabled"
   credential_lines
   notify "macOS VM ready — open it from Super+Space" "Opening it now; later, choose macOS in Super + Space"
-  # Unattended: open it the way the "macOS" launcher entry does, once.
   if ((auto)) && [[ -z ${OMARCHY_MACOS_VM_NO_LAUNCH:-} ]]; then
     local -a launch_env=()
     [[ -n ${WAYLAND_DISPLAY:-} ]] && launch_env+=(--setenv="WAYLAND_DISPLAY=$WAYLAND_DISPLAY")
@@ -1334,9 +1220,6 @@ create_macos() {
   fi
 }
 
-# The VM's FairPlay identifier is its IOPlatformUUID, read from the running
-# guest; enrollment needs every guest stopped, then the VM is redefined with
-# the identity device, the SEP socket and its FairPlay helper.
 apple_services_enable() {
   local missing
   missing=$(apple_services_missing_prereqs)
@@ -1426,7 +1309,6 @@ remove_macos() {
     echo "Guest images kept in $omvm_images."
   fi
 
-  # Take the KVM switches back off the kernel command line while omvm is still here.
   if command -v omvm >/dev/null; then
     omvm kvm-params undo || echo "⚠ Could not take kvm.emulate_nisv_ldst=1 kvm.apple_pauth=1 off the kernel command line; remove /etc/limine-entry-tool.d/omvm-kvm.conf and run limine-update." >&2
   fi
@@ -1456,7 +1338,6 @@ launch_macos() {
     local steps open=() running
     running=$(in_progress)
     if [[ -n $running ]]; then
-      # Clicked while the VM is being made: say where it is and show the progress.
       echo "The macOS VM is still being set up ($(progress_summary "$running"))." >&2
       notify "macOS VM" "Still setting up ($(progress_summary "$running"))…" \
         --exec "omarchy-launch-floating-terminal-with-presentation 'omarchy-macos-vm progress'"
@@ -1467,7 +1348,6 @@ launch_macos() {
     if [[ -e $state_dir/done ]] && { bundle_ingested || vmxfer_ready; } && has_kvm_vmapple && kvm_switches_on; then
       open=(--exec "omarchy-launch-floating-terminal-with-presentation 'omarchy-macos-vm create'")
     elif [[ -s $state_dir/next-steps.txt ]]; then
-      # The numbered steps fit a notification; a click shows the whole file.
       open=(--exec "omarchy-launch-floating-terminal-with-presentation 'cat $state_dir/next-steps.txt'")
     fi
     printf 'The macOS VM %s does not exist yet.\n' "$vm_name" >&2
@@ -1492,7 +1372,6 @@ launch_macos() {
     exit 1
   fi
 
-  # A defined VM whose create waits for the macOS step: name the step, as create does.
   if [[ $(stage_outcome ingest) == waiting ]] && ! bundle_ingested && ! vmxfer_ready && ! creating; then
     local open=()
     print_pending >&2

@@ -1,7 +1,4 @@
 #!/bin/bash
-# Unit tests for omarchy-macos-vm-apple-services against staged roots and
-# stubbed system tools (modinfo, systemctl, update-m1n1, ldd, pacman).
-
 set -euo pipefail
 
 package=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -54,7 +51,6 @@ class AppleServicesTests(unittest.TestCase):
         self.host = self.td / 'host'
         self.host.mkdir()
 
-        # Populate old-root helper binaries, cache, SEP state, and identity certs.
         self.diag_rel = '/var/lib/omvm/uid1-v3/omvm-uid1-diagnostic'
         self.seeds_rel = '/var/lib/omvm/uid1-v3/seeds.bin'
         self.backend_rel = '/var/lib/omvm/fairplay-v23/omvm-fairplay-linux'
@@ -104,7 +100,6 @@ class AppleServicesTests(unittest.TestCase):
         mpath = Path(str(self.src) + '/etc/omvm/apple-helpers.json')
         mpath.write_text(json.dumps(old_manifest))
 
-        # Source user identity cert chain and legacy QEMU XML fallback.
         user_id_dir = self.src_home / 'alice/.config/omvm/apple-services/identity-issued'
         user_id_dir.mkdir(parents=True)
         for name in ('chain.pem', 'pub.pem', 'root.pem'):
@@ -115,7 +110,6 @@ class AppleServicesTests(unittest.TestCase):
             'trust_root': 'identity-issued/root.pem',
         }))
 
-        # old-root apple-sep.ko and legacy QEMU for fallback tests.
         old_sep_ko = Path(str(self.src) + '/usr/lib/modules/7.2.11-15-4-ARCH/kernel/drivers/soc/apple/apple-sep.ko')
         old_sep_ko.parent.mkdir(parents=True, exist_ok=True)
         old_sep_ko.write_bytes(b'old-sep-ko')
@@ -129,7 +123,6 @@ class AppleServicesTests(unittest.TestCase):
             '<hostdev/><cmdline>identity=on apple-fairplay-pci</cmdline></devices></domain>'
         )
 
-        # Packaged omvm share files in host root.
         share_dir = self.host / 'usr/lib/omvm/share'
         share_dir.mkdir(parents=True)
         (share_dir / 'sep-identity-provider.py').write_text('#!/usr/bin/env python3\n')
@@ -137,7 +130,6 @@ class AppleServicesTests(unittest.TestCase):
         (self.host / 'usr/lib/qemu-vmapple/qemu-bundle/usr/local/share/qemu').mkdir(parents=True)
         (self.host / 'home/alice').mkdir(parents=True)
 
-        # Packaged .ko and identity QEMU in host root.
         self.pkg_ko = self.host / 'usr/lib/omvm-apple-services/omvm-uid1-provider.ko'
         self.pkg_ko.parent.mkdir(parents=True, exist_ok=True)
         self.pkg_ko.write_bytes(b'packaged-uid1-ko')
@@ -146,7 +138,6 @@ class AppleServicesTests(unittest.TestCase):
         write_stub(self.pkg_qemu, 'echo "apple-fairplay-pci"')
         (self.pkg_qemu.parent / 'qemu-bundle').symlink_to(self.host / 'usr/lib/qemu-vmapple/qemu-bundle')
 
-        # Live DT with native AES.
         self.dt_dir = self.td / 'dt'
         (self.dt_dir / 'soc/crypto@39b060000').mkdir(parents=True)
         (self.dt_dir / 'compatible').write_bytes(b'apple,j314c\0apple,t6001\0apple,arm-platform\0')
@@ -155,7 +146,6 @@ class AppleServicesTests(unittest.TestCase):
         (self.board_dir / 'of_node').mkdir(parents=True)
         (self.board_dir / 'of_node/status').write_bytes(b'okay\0')
 
-        # Default stubs.
         write_stub(self.stub_bin / 'systemctl', 'echo "systemctl $*" >>"$TEST_CALLS"')
         write_stub(self.stub_bin / 'depmod', 'echo "depmod $*" >>"$TEST_CALLS"')
         write_stub(self.stub_bin / 'ldd', 'echo "ldd $*" >>"$TEST_CALLS"')
@@ -206,7 +196,6 @@ fi
         return buf.getvalue()
 
     def test_unified_import_and_status(self):
-        # Leave a stale aes-snapshot override in /etc/default/update-m1n1 with a clean backup.
         um1 = self.host / 'etc/default/update-m1n1'
         um1.parent.mkdir(parents=True, exist_ok=True)
         um1.write_text('DTBS="/var/lib/omvm/aes-snapshot/*.dtb"\n')
@@ -228,7 +217,6 @@ fi
         self.assertEqual(prov['boot'], {'mode': 'native-dt'})
         self.assertNotIn('update_m1n1', prov)
 
-        # Helper binaries/assets copied; old-root .ko and apple-sep.ko were NOT copied.
         self.assertEqual(Path(str(self.host) + self.diag_rel).read_bytes(), b'diag-bin')
         self.assertEqual(Path(str(self.host) + self.seeds_rel).read_bytes(), b's' * 32)
         self.assertEqual(Path(str(self.host) + self.backend_rel).read_bytes(), b'backend-bin')
@@ -236,7 +224,6 @@ fi
         self.assertFalse(Path(str(self.host) + self.old_ko_rel).exists())
         self.assertFalse((self.host / 'usr/lib/modules/7.2.11-15-4-ARCH/updates/apple-sep.ko').exists())
 
-        # Stale aes-snapshot override restored cleanly; update-m1n1, depmod, ldd, pacman never ran.
         self.assertEqual(um1.read_text(), 'export LC_ALL=C\n')
         calls_text = self.calls.read_text()
         self.assertNotIn('update-m1n1', calls_text)
@@ -244,13 +231,11 @@ fi
         self.assertNotIn('ldd', calls_text)
         self.assertNotIn('pacman', calls_text)
 
-        # SEP modprobe config + service enabled.
         modprobe = (self.host / 'etc/modprobe.d/omvm-apple-sep.conf').read_text()
         self.assertIn('os_uuid_hi=', modprobe)
         self.assertIn('os_uuid_lo=', modprobe)
         self.assertIn('systemctl enable omvm-sep-identity.service', calls_text)
 
-        # Stage live runtime markers and verify `status` reports native-dt ready without crashing.
         (self.host / 'run/omvm-identity').mkdir(parents=True)
         (self.host / 'run/omvm-identity/sep.sock').write_text('')
         (self.host / 'dev').mkdir(parents=True)
@@ -265,7 +250,6 @@ fi
         self.assertIn('AES boot image / DT:    yes (native DT)', status_out)
         self.assertIn('apple-services ready:   yes', status_out)
 
-        # Status must not crash when provider.boot is omitted or lacks path/sha256.
         tpl_path = self.host / 'etc/omvm/apple-helpers.template.json'
         tpl['provider']['boot'] = {}
         tpl_path.write_text(json.dumps(tpl))
@@ -289,7 +273,6 @@ fi
         ])
         self.assertFalse(um1.exists())
 
-        # Clean stock /etc/default/update-m1n1 is untouched.
         um1.write_text('export LC_ALL=C\n')
         os.utime(um1, (1000000, 1000000))
         self.run_as_alice([
@@ -333,7 +316,6 @@ fi
         self.assertIn('ldd ', calls_text)
 
     def test_other_boards_are_refused_before_anything_changes(self):
-        # A 16-inch M1 Max (J316c) shares the SoC but not the verified AES/SEP setup.
         (self.dt_dir / 'compatible').write_bytes(b'apple,j316c\0apple,t6001\0apple,arm-platform\0')
         before = sorted(str(p) for p in self.host.rglob('*'))
         for argv in (['import', str(self.src), '--user', 'alice',
@@ -363,7 +345,6 @@ fi
     def test_kernel_update_shows_a_stale_pin_and_enable_points_to_repin(self):
         self.import_unified()
         self.assertIn('UID1 module pin:        yes', self.run_as_alice(['status']))
-        # linux-aurora replaced the packaged module.
         self.pkg_ko.write_bytes(b'packaged-uid1-ko-rebuilt')
         out = self.run_as_alice(['status'])
         self.assertIn('UID1 module pin:        no (the packaged UID1 module changed since it was pinned '

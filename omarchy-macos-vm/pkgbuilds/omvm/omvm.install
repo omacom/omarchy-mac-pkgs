@@ -1,5 +1,3 @@
-# omvm: what to do after installing or upgrading the package.
-
 _omvm_notes() {
   cat <<'NOTES'
 ==> omvm: libvirt picks up the new hook (/etc/libvirt/hooks/qemu.d/50-omvm)

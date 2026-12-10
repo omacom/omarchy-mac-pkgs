@@ -1,15 +1,3 @@
-# qemu-vmapple: QEMU with the vmapple machine on KVM (Asahi) and the
-# reims-vgpu paravirtual GPU (Metal to Vulkan on Honeykrisp), as omvm's
-# docs/graphics.md builds it: steelbrain/qemu-reims-vgpu plus omvm's
-# patches/graphics/qemu 0001-0007 and patches/usb 0001, linked to
-# steelbrain/reims-vgpu + metal2vulkan with omvm's patches. Everything lives
-# under /usr/lib/qemu-vmapple, in the
-# build-tree layout omvm expects (qemu-system-aarch64 beside qemu-bundle/), so
-# it never conflicts with Arch's qemu. Also builds the identity/FairPlay
-# apple-services QEMU binary under /usr/lib/omvm-apple-services/ from the same
-# reims-dist artifacts, symlinking qemu-bundle to /usr/lib/qemu-vmapple/qemu-bundle.
-# GPL-2.0-or-later; ships no Apple files.
-
 pkgname=qemu-vmapple
 pkgver=11.1.50.r1b41f5f5
 pkgrel=5
@@ -19,21 +7,13 @@ url="https://github.com/sapoepsilon/omvm"
 license=('GPL-2.0-or-later' 'LGPL-3.0-or-later')
 depends=(glib2 pixman gtk3 vulkan-icd-loader libslirp dtc zlib libepoxy wayland libxkbcommon
          gnutls nettle libpipewire sdl3)
-# libxss: reims-vgpu's static SDL3 configure fails without its header and soname. SDL only
-# dlopens libXss.so.1 for screensaver suspend, which reims never asks for, so no depends entry.
-# python-setuptools, python-wheel: configure's offline mkvenv takes them from the system
-# (pythondeps.toml tooling) to install qemu's python/ package; pip comes from ensurepip.
 makedepends=(git rustup ninja meson cmake python python-distlib python-setuptools python-wheel
              vulkan-headers clang lld pkgconf libxss)
 options=('!strip' '!lto')
 _qemu_commit=1b41f5f5db4d1067d023973b9bd74c7b341e0d28
 _reims_commit=1fe0acb68b287db36f1e6c7b9f45383940b8a76f
 _m2v_commit=219f01365dc4c8eb346816c405b5b17403793764
-# The omvm commit whose patches/ and contrib/apple-services/ this build applies (bump with omvm).
 _omvm_commit=6f50e165c37a26d9efed4ac4f88ca85c210eacda
-# pacman sees a new _omvm_commit only through the version: each pin gets a new
-# pkgrel, recorded here as "pkgver-pkgrel omvm-commit", newest last
-# (test/macos-vm-pkgbuild-test.sh checks the last entry against the recipe).
 _omvm_pins=(
   '11.1.50.r1b41f5f5-1 c633dde5966f6e05cb0056ab12e67786c4ab7127'
   '11.1.50.r1b41f5f5-2 61d4167aba5b51d92c87403f85ab8dfa48833f26'
@@ -41,7 +21,6 @@ _omvm_pins=(
   '11.1.50.r1b41f5f5-4 b5e270519292d762c2dc214a77336a75f1ad013f'
   '11.1.50.r1b41f5f5-5 6f50e165c37a26d9efed4ac4f88ca85c210eacda'
 )
-# The meson wraps configure resolves, at their revisions in qemu's subprojects/*.wrap.
 _keycodemapdb_commit=f5772a62ec52591ff6870b7e8ef32482371f22c6
 _softfloat_commit=b64af41c3276f97f0e181920400ee056b9c88037
 _testfloat_commit=e7af9751d9f9fd3b47911f51a5cfd08af256a9ab
@@ -59,21 +38,15 @@ _apple_services_prefix=/usr/lib/omvm-apple-services
 prepare() {
   local patches=$srcdir/omvm-patches/patches
   local apple_services=$srcdir/omvm-patches/contrib/apple-services
-  # Each patch commit takes its patch's date and a fixed committer, so the
-  # patched heads hash the same on every build.
   local -x GIT_COMMITTER_NAME=makepkg GIT_COMMITTER_EMAIL=makepkg@localhost
   git -C reims -c user.name=makepkg -c user.email=makepkg@localhost am -q --committer-date-is-author-date "$patches"/graphics/reims-vgpu/*.patch
   git -C metal2vulkan -c user.name=makepkg -c user.email=makepkg@localhost am -q --committer-date-is-author-date "$patches"/graphics/metal2vulkan/*.patch
   git -C qemu -c user.name=makepkg -c user.email=makepkg@localhost am -q --committer-date-is-author-date "$patches"/graphics/qemu/*.patch "$patches"/usb/*.patch
-  # The pinned wraps go where meson looks first, with the patch_directory overlay meson
-  # would have copied. configure's --disable-download (meson --wrap-mode=nodownload,
-  # no PyPI) then fails on any wrap not placed here.
   local wrap
   for wrap in keycodemapdb berkeley-softfloat-3 berkeley-testfloat-3; do
     cp -a "$wrap" "qemu/subprojects/$wrap"
     [[ ! -d qemu/subprojects/packagefiles/$wrap ]] || cp -a "qemu/subprojects/packagefiles/$wrap/." "qemu/subprojects/$wrap/"
   done
-  # Separate source copy for the apple-services QEMU on top of the exact basic-tier base.
   rm -rf qemu-apple-services
   cp -a qemu qemu-apple-services
   local p
@@ -92,31 +65,20 @@ prepare() {
   install -Dm644 "$identity/vmapple.c" qemu-apple-services/hw/vmapple/vmapple.c
   install -Dm644 "$identity/apple-fairplay.c" qemu-apple-services/hw/vmapple/apple-fairplay.c
   git -C qemu-apple-services apply "$apple_services/patches/standalone-fairplay/qemu-ofr2-completion.patch"
-  # reims-vgpu pins its own toolchain (rust-toolchain.toml); fetch it and the crates now.
   (cd reims && rustup show active-toolchain >/dev/null && cargo fetch --locked)
 }
 
 build() {
-  # One codegen unit per crate: rustc's crate-local ThinLTO names promoted locals after a hash of
-  # each unit's bitcode, which LLVM does not emit the same on every run (phi operand order).
   local -x CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
-  # reims-vgpu's inline ldsetal/ldapr need LSE and RCpc. apple-m1, the M1/M2 floor,
-  # has both (native on the M1 Max builder). Appended to makepkg.conf's RUSTFLAGS,
-  # which would override a target-specific variable.
   (cd reims && RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=apple-m1" cargo xtask dist --out "$srcdir/reims-dist")
-  # Optional features meson would pick up from whatever the build host has
-  # installed (vte3, virglrenderer, libcacard, usbredir, sndio) are off: omvm uses none,
-  # and a binary linked to them does not start on a host without them.
   mkdir -p qemu/build qemu-apple-services/build
   (
     cd qemu/build
-    # A fixed --with-pkgversion keeps `git describe` of the patched head out of --version.
     PKG_CONFIG_PATH="$srcdir/reims-dist/lib/pkgconfig" ../configure \
       --target-list=aarch64-softmmu --enable-kvm --enable-pvg --enable-gnutls --enable-vnc \
       --disable-vte --disable-virglrenderer --disable-smartcard --disable-usb-redir --disable-sndio \
       --disable-docs --disable-werror --disable-download --with-pkgversion="$pkgname $pkgver-$pkgrel" \
       --extra-ldflags="-Wl,-rpath,$_prefix/lib"
-    # No target: qemu-system-aarch64 alone skips pc-bios/keymaps, and QEMU then refuses to start.
     ninja
   )
   (
@@ -132,14 +94,10 @@ build() {
 
 package() {
   install -Dm755 qemu/build/qemu-system-aarch64 "$pkgdir$_prefix/qemu-system-aarch64"
-  # meson's qemu-bundle is a tree of absolute symlinks into the build directory;
-  # copy the files they point to, or the package breaks once $srcdir is gone.
   cp -rL qemu/build/qemu-bundle "$pkgdir$_prefix/qemu-bundle"
-  # The bundle's own binaries duplicate the one above; omvm passes -L to its data.
   rm -rf "$pkgdir$_prefix/qemu-bundle/usr/local/bin"
   install -Dm755 reims-dist/lib/libreims_vgpu.so "$pkgdir$_prefix/lib/libreims_vgpu.so"
   install -Dm644 -t "$pkgdir$_prefix/share/reims-vgpu" reims-dist/share/reims-vgpu/*
-  # The option ROM next to QEMU's firmware too, where -L finds romfiles.
   install -Dm644 -t "$pkgdir$_prefix/qemu-bundle/usr/local/share/qemu" reims-dist/share/reims-vgpu/*.rom
   if find "$pkgdir$_prefix" -type l | grep -q .; then
     error "symlinks left in $_prefix"; return 1

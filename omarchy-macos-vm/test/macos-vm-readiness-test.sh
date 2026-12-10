@@ -1,10 +1,4 @@
 #!/bin/bash
-# Fail-closed readiness tests for omarchy-macos-vm:
-# Every failed or skipped stage must exit non-zero, never write done/vm-created
-# or mark progress ready, and record actionable diagnostics. Basic-tier and
-# Apple-services-tier full runs report ready only after every required stage
-# succeeds and passes verification.
-
 set -euo pipefail
 
 package=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -17,8 +11,6 @@ login_bin=$package/bin/omarchy-macos-vm-login
 test_tmp=$(mktemp -d)
 trap 'rm -rf "$test_tmp"' EXIT
 
-# The host's session, Apple opt-in, omvm settings and stub knobs never reach a case;
-# cases that need one pass it explicitly, and the board defaults to none.
 unset XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_RUNTIME_DIR WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE
 unset $(compgen -v | grep -E '^(OMARCHY_|OMVM_|TEST_)' || true)
 export OMARCHY_APPLE_COMPATIBLE=$test_tmp/no-compatible
@@ -33,8 +25,6 @@ fail() {
 }
 pass() { printf 'ok - %s\n' "$1"; }
 stub() { printf '#!/bin/bash\n%s\n' "$2" >"$stub_bin/$1"; chmod +x "$stub_bin/$1"; }
-
-# --- Part 1: system setup, user-setup, and vmxfer fail-closed checks ---------
 
 stub pacman 'echo "pacman $*" >>"$TEST_CALLS"
 case $1 in
@@ -119,7 +109,6 @@ stub sudo '"$@"'
 stub omarchy-notification-send 'printf "notify %s\n" "$*" >>"$TEST_CALLS"'
 stub gum 'shift; while [[ $1 == --* ]]; do shift 2; done; printf "%s\n" "$@"'
 
-# 1a. Stack install silent skip (pacman exits 0 without installing packages)
 root=$test_tmp/root-skip-pkg
 mkdir -p "$root/etc/omarchy" "$root/var/lib/pacman" "$root/boot/efi"
 printf '[options]\n' >"$root/etc/pacman.conf"
@@ -138,7 +127,6 @@ set -e
   fail "skipped pacman install fails closed without writing done" "status=$status $(cat "$test_tmp/out")"
 pass "stack install silent skip exits non-zero, records stack=failed and leaves no done stamp"
 
-# 1b. Failed omvm macos-step fails closed
 root=$test_tmp/root-fail-step
 mkdir -p "$root/etc/omarchy" "$root/var/lib/pacman" "$root/boot/efi"
 printf '[options]\n' >"$root/etc/pacman.conf"
@@ -157,7 +145,6 @@ set -e
   fail "failed omvm macos-step fails closed" "status=$status $(cat "$test_tmp/out")"
 pass "failed omvm macos-step exits 1, records macos_step=failed and leaves no done stamp"
 
-# Required host setup operations must finish before any completion stamp is written.
 for host_failure in sysusers tmpfiles user-service vmxfer-service; do
   root=$test_tmp/root-fail-$host_failure
   mkdir -p "$root/etc/omarchy" "$root/var/lib/pacman" "$root/boot/efi"
@@ -178,7 +165,6 @@ for host_failure in sysusers tmpfiles user-service vmxfer-service; do
   pass "$host_failure failure leaves host=failed and no completion stamp"
 done
 
-# 1c. Per-user setup launcher failure fails closed
 uhome=$test_tmp/uhome-launcher-fail
 mkdir -p "$uhome/.local/share/applications/macos-vm.desktop"
 set +e
@@ -191,7 +177,6 @@ set -e
   fail "user-setup launcher failure must not write done" "status=$status $(cat "$test_tmp/out")"
 pass "omarchy-macos-vm-user-setup fails closed when launcher creation fails"
 
-# 1e. VMXFER mount failure clears stale vmxfer-ready and exits non-zero
 root=$test_tmp/root-vmxfer-fail
 mkdir -p "$root/var/lib/omarchy/macos-vm"
 touch "$root/var/lib/omarchy/macos-vm/vmxfer-ready"
@@ -206,8 +191,6 @@ set -e
   grep -Fq 'cannot mount /dev/nvme0n1p3' "$root/var/lib/omarchy/macos-vm/vmxfer-error" ||
   fail "vmxfer mount failure must clear stale stamp and exit non-zero" "status=$status $(cat "$test_tmp/out")"
 pass "omarchy-macos-vm-vmxfer mount failure clears stale stamp, records error and exits 1"
-
-# --- Part 2: CLI create / progress / status / launch / login fail-closed -----
 
 state=$test_tmp/state
 vm=$test_tmp/vm
@@ -224,12 +207,10 @@ progress=$user_state/progress
 stages=$user_state/stages
 vm_created=$user_state/vm-created
 desktop_file=$home/.local/share/applications/macos-vm.desktop
-# Apple services are verified on the J314c only; the other board shares its SoC.
 printf 'apple,j314c\0apple,t6001\0apple,arm-platform\0' >"$test_tmp/compatible-j314c"
 printf 'apple,j316c\0apple,t6001\0apple,arm-platform\0' >"$test_tmp/compatible-j316c"
 board=$test_tmp/compatible-j314c
 
-# Both opt-in KVM switches on, as after omvm kvm-params apply and a restart.
 kvm_on() { printf 'Y\n' >"$kvm_param"; printf 'Y\n' >"${kvm_param%/*}/apple_pauth"; }
 
 reset_cli() {
@@ -292,7 +273,6 @@ install_apple_prereqs() {
   chmod +x "$apple_helper"
 }
 
-# 2a. Stack not installed -> create fails closed
 reset_cli
 printf 'stage=failed\nfailed_stage=stack\n' >"$state/status"
 printf 'pacman -U failed\n' >"$state/last-error"
@@ -308,7 +288,6 @@ run_cli status
 (( status == 1 )) && grep -Fq 'pacman -U failed' "$test_tmp/out" || fail "status must report stack failure" "$(cat "$test_tmp/out")"
 pass "stack install failure stops create, progress, and status with diagnostics"
 
-# 2b. VMXFER ingest failure & silent skip
 reset_cli
 touch "$state/done" "$state/vmxfer-ready"; kvm_on
 TEST_INGEST_FAIL=1 run_cli create --auto
@@ -325,7 +304,6 @@ TEST_INGEST_SKIP=1 run_cli create --auto
 assert_not_ready "ingest skip"
 pass "vmxfer ingest failure and silent skip both fail closed with ingest diagnostics"
 
-# 2c. Unpatched kernel (emulate_nisv_ldst missing) fails closed
 reset_cli
 touch "$state/done" "$state/vmxfer-ready"
 run_cli create --auto
@@ -345,7 +323,6 @@ run_login_cli
   fail "login on unpatched kernel must diagnose missing KVM support without launching create" "status=$login_status $(cat "$calls")"
 pass "unpatched kernel exits 1, records kernel=failed, diagnoses missing KVM support and never reports ready"
 
-# 2d. omvm setup failure & silent skip
 reset_cli
 touch "$state/done" "$state/vmxfer-ready"; kvm_on
 TEST_SETUP_FAIL=1 run_cli create --auto
@@ -362,7 +339,6 @@ TEST_SETUP_SKIP=1 run_cli create --auto
 assert_not_ready "setup skip"
 pass "omvm setup failure and silent skip both fail closed with setup diagnostics"
 
-# 2e. omvm virt failure & silent skip
 reset_cli
 touch "$state/done" "$state/vmxfer-ready"; kvm_on
 TEST_VIRT_FAIL=1 run_cli create --auto
@@ -379,7 +355,6 @@ TEST_VIRT_SKIP=1 run_cli create --auto
 assert_not_ready "virt skip"
 pass "omvm virt failure and silent skip both fail closed with virt diagnostics"
 
-# 2f. Launcher creation failure (even though vm_exists is now true!)
 reset_cli
 touch "$state/done" "$state/vmxfer-ready"; kvm_on
 mkdir -p "$desktop_file"
@@ -399,14 +374,12 @@ run_cli launch
 run_login_cli
 (( login_status == 1 )) && [[ ! -e $vm_created ]] ||
   fail "login helper must NOT write vm-created when launcher failed" "status=$login_status $(cat "$test_tmp/login_out")"
-# Fix launcher collision and retry -> succeeds cleanly
 rmdir "$desktop_file"
 run_cli create --auto
 (( status == 0 )) && [[ -s $vm_created && $(pval stage) == ready && $(sval launcher) == ok ]] ||
   fail "retrying create after fixing launcher must finish ready" "status=$status $(cat "$test_tmp/out"; cat "$progress")"
 pass "launcher creation failure fails closed across create/progress/status/launch/login and recovers on retry"
 
-# 2g. Requested Apple services skipped due to missing prerequisites (flag, marker, and partial files)
 reset_cli
 touch "$state/done" "$state/vmxfer-ready"; kvm_on
 run_cli create --auto --apple-services
@@ -426,7 +399,6 @@ run_login_cli
 (( login_status == 1 )) && [[ ! -e $vm_created ]] ||
   fail "login helper must NOT write vm-created when apple-services was skipped" "status=$login_status"
 
-# Partial host apple-services files (only sep-identity.conf present) must also fail closed, never silently skip
 reset_cli
 touch "$state/done" "$state/vmxfer-ready"; kvm_on
 mkdir -p "$test_tmp/apple"
@@ -436,7 +408,6 @@ run_cli create --auto
   fail "partial apple-services prereqs must fail closed instead of silently skipping" "status=$status $(cat "$test_tmp/out"; cat "$progress")"
 assert_not_ready "partial apple-services prereqs"
 
-# Marker-requested apple-services with missing prereqs must also fail closed
 reset_cli
 touch "$state/done" "$state/vmxfer-ready"; kvm_on
 printf '{"version":1,"requested_by":"installer","apple_services":true}\n' >"$marker"
@@ -446,7 +417,6 @@ run_cli create --auto
 assert_not_ready "marker apple-services missing prereqs"
 pass "requested/partial Apple services with missing prerequisites fails closed across all views"
 
-# 2h. Requested Apple services enablement fails (helper error) & silent skip (virt omits apple_services)
 reset_cli
 touch "$state/done" "$state/vmxfer-ready"; kvm_on
 install_apple_prereqs
@@ -466,7 +436,6 @@ TEST_APPLE_VIRT_SKIP=1 run_cli create --auto --apple-services
   fail "apple-services silent skip (no relay XML / marker) must fail closed" "status=$status $(cat "$test_tmp/out"; cat "$progress")"
 assert_not_ready "apple-services silent skip"
 
-# Retry with working Apple services -> completes cleanly with Apple services tier ready
 run_cli create --auto --apple-services
 (( status == 0 )) && [[ -s $vm_created && $(pval stage) == ready && $(pval percent) == 100 &&
   $(pval tier) == apple-services && $(sval apple_services) == ok && $(sval launcher) == ok ]] ||
@@ -480,7 +449,6 @@ run_cli status
   fail "status must show Apple services enabled" "$(cat "$test_tmp/out")"
 pass "Apple services failure/skip fails closed, and clean Apple services run reports ready only after verification"
 
-# 2i. Stale stage=ready must still fail closed if a required artifact disappears
 rm -f "$desktop_file"
 run_cli progress
 (( status == 1 )) && grep -Fq 'VM is not ready' "$test_tmp/out" && ! grep -Fq 'macOS VM ready' "$test_tmp/out" ||
@@ -490,7 +458,6 @@ run_cli status
   fail "status must fail closed when launcher is missing" "$(cat "$test_tmp/out")"
 pass "progress and status fail closed even if progress file has stale stage=ready"
 
-# 2j. Clean full basic-tier setup run (no Apple services requested/present)
 reset_cli
 touch "$state/done" "$state/vmxfer-ready"; kvm_on
 run_cli create --auto
@@ -512,7 +479,6 @@ run_cli status
   fail "clean basic-tier status must succeed without claiming Apple services" "$(cat "$test_tmp/out")"
 pass "clean full basic-tier run writes ready only after all required basic stages succeed"
 
-# Existing domains and stale ready markers do not replace required stage evidence.
 rm -f "$stages" "$vm_created"
 run_login_cli
 (( login_status == 1 )) && [[ ! -e $vm_created ]] ||
@@ -535,7 +501,6 @@ run_cli launch
   fail "launch must not start a VM with a pending required stage"
 pass "missing and pending stage evidence is rejected across login, status, progress and launch"
 
-# Optional tools do not opt a basic VM into Apple services.
 reset_cli
 touch "$state/done" "$state/vmxfer-ready"; kvm_on
 mkdir -p "$test_tmp/apple"
@@ -549,7 +514,6 @@ run_login_cli
 (( login_status == 0 )) || fail "login must accept verified basic VM with inert optional tools"
 pass "inert optional Apple helper binaries and templates keep the basic tier"
 
-# Explicit basic selection takes precedence over a partially imported legacy tier.
 printf '{"tier":"basic"}\n' >"$marker"
 printf 'partial legacy configuration\n' >"$apple_sep_conf"
 rm -f "$vm_created"
@@ -564,7 +528,6 @@ run_cli create --auto
   fail "partially imported legacy identity must still fail closed without explicit basic selection" "$(cat "$test_tmp/out")"
 pass "explicit basic tier wins while partial legacy Apple setup still fails closed"
 
-# 2k. Apple services on another board: refused when asked for, basic VM otherwise.
 board=$test_tmp/compatible-j316c
 reset_cli
 touch "$state/done" "$state/vmxfer-ready"; kvm_on
@@ -591,7 +554,6 @@ run_cli status
 board=$test_tmp/compatible-j314c
 pass "Apple services are refused on other boards, and a request there still finishes the basic VM"
 
-# 2l. With no saved settings the VM is sized from this host, never a fixed 16G and 8 cores.
 reset_cli
 touch "$state/done" "$state/vmxfer-ready"; kvm_on
 printf 'MemTotal:        8388608 kB\n' >"$test_tmp/meminfo-8g"
@@ -601,8 +563,6 @@ OMARCHY_MACOS_VM_MEMINFO="$test_tmp/meminfo-8g" run_cli create
   fail "an 8G, 8-core host without saved settings gets a 4G, 6-core VM" "status=$status $(cat "$test_tmp/out"; cat "$calls")"
 pass "unsaved VM size follows the host (half the RAM, all but two cores)"
 
-# 2m. Nothing on VMXFER or imported: create, by hand or at login, waits for the
-# macOS step (exit 3) and records no failure, with or without a defined VM.
 for mode in --auto manual; do
   for defined in no yes; do
     label="create ($mode, VM defined: $defined) with nothing on VMXFER"
@@ -633,9 +593,6 @@ for mode in --auto manual; do
 done
 pass "with nothing on VMXFER, create by hand and --auto wait for the macOS step (exit 3) without recording a failure"
 
-# 2m-launch. The launcher on a defined VM waiting for the macOS step names the
-# step (exit 0) instead of a failed setup; failures, a running create and VMXFER
-# being ready keep the incomplete-setup refusal.
 reset_cli
 touch "$state/done" "$vm/exists"; kvm_on
 printf '1. Do the macOS step\n' >"$state/next-steps.txt"
@@ -661,8 +618,6 @@ run_cli launch
   ! grep -q '^omvm start' "$calls" || fail "launch after a failed ingest still reports the failure" "status=$status $(cat "$test_tmp/out" "$calls")"
 pass "launch of a defined VM waiting for the macOS step names the step; failures and a running create are unchanged"
 
-# 2n. The login step: a defined VM waiting for the macOS step is not a failed
-# setup, create runs once VMXFER is ready, and exit 3 is a success for systemd.
 stub omarchy-macos-vm 'exit 0'
 reset_cli
 touch "$state/done" "$vm/exists"; kvm_on
@@ -688,8 +643,6 @@ run_login_cli
 rm -f "$stub_bin/omarchy-macos-vm"
 pass "login waits quietly for the macOS step, finishes the VM once VMXFER is ready and still reports failures"
 
-# 2o. A saved RAM or core count is used only when it is a whole number the
-# install would offer on this host (32G, 10 cores); anything else gets the default.
 printf 'MemTotal:        33554432 kB\n' >"$test_tmp/meminfo-32g"
 stub nproc 'echo 10'
 while IFS='|' read -r saved_ram saved_cpus want_ram want_cpus; do
@@ -715,7 +668,6 @@ CASES
 stub nproc 'echo 8'
 pass "saved RAM and cores outside what the install offers fall back to the host default"
 
-# 2p. OMARCHY_MACOS_VM_REQUIRED_GB: a plain decimal, else the 80 GB default.
 stub df 'printf "Filesystem 1024-blocks Used Available Capacity Mounted on\nfixture 0 0 %s 0%% /\n" $((50 * 1048576))'
 while IFS='|' read -r required want; do
   reset_cli
@@ -742,8 +694,6 @@ CASES
 rm -f "$stub_bin/df"
 pass "the required free space is a plain decimal, else 80 GB"
 
-# 2q. The boot wait stays within OMARCHY_MACOS_VM_BOOT_TIMEOUT (a positive
-# decimal, else 180 s) on a fake clock, where every probe takes its full allowance.
 real_date=$(command -v date)
 clock=$test_tmp/clock
 stub timeout 'echo "probe $1" >>"$TEST_CALLS"; echo $(( $(<"$TEST_CLOCK") + $1 )) >"$TEST_CLOCK"; shift; "$@"'

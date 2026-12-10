@@ -1,14 +1,3 @@
-# mesa-honeykrisp-vmapple: a private Honeykrisp (Asahi Vulkan) driver for
-# reims-vgpu, never the desktop's: Mesa 26.2.6 plus aquarat's two 16-bit
-# varying fixes and omvm's VK_EXT_fragment_shader_interlock patch, shipped as
-# honeykrisp-vmapple.patch, and aquarat's patch 0003
-# (apple-macos-arm64-vm-guest 716f082081): a dma-buf import that cannot be
-# bound fails with VK_ERROR_INVALID_EXTERNAL_HANDLE instead of aborting QEMU.
-# Two ICDs under /usr/lib/mesa-honeykrisp-vmapple:
-# headless/ (-Dplatforms=, what remote-mode VMs use) and wayland/ (local
-# mode's window). Nothing goes into /usr/share/vulkan/icd.d, so only processes
-# given VK_DRIVER_FILES (omvm's VMs) load it. MIT, as Mesa.
-
 pkgname=mesa-honeykrisp-vmapple
 pkgver=26.2.6
 pkgrel=3
@@ -20,7 +9,6 @@ depends=(libdrm libelf llvm-libs zstd expat wayland libxshmfence spirv-tools)
 makedepends=(git meson ninja python-mako python-yaml python-packaging glslang clang llvm
              wayland-protocols libclc spirv-llvm-translator)
 options=('!lto')
-# Tag mesa-26.2.6 (tag object 66b63490), pinned to the commit it names.
 _mesa_commit=8e87a503ebd91408c88596d1b9eeb5f4c0b2088d
 source=("mesa::git+https://gitlab.freedesktop.org/mesa/mesa.git#commit=$_mesa_commit"
         honeykrisp-vmapple.patch
@@ -35,7 +23,6 @@ prepare() {
   git -C mesa apply --index ../0003-asahi-fail-dma-buf-imports-instead-of-aborting.patch
 }
 
-# Every dependency comes from the system; a wrap fallback fails instead of downloading.
 _setup() {
   meson setup "build-$1" mesa --prefix="$_prefix/$1" --buildtype=release -Db_ndebug=true \
     --wrap-mode=nodownload \

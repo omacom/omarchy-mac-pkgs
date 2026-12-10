@@ -1,5 +1,3 @@
-# At each graphical login until the macOS VM exists: after the one-time macOS
-# step, open a terminal that finishes the VM (omarchy-macos-vm create).
 [Unit]
 Description=Omarchy: finish the macOS VM after the macOS step
 ConditionPathExists=/var/lib/omarchy/macos-vm/done

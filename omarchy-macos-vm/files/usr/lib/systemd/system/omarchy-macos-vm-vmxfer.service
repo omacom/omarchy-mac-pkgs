@@ -1,8 +1,3 @@
-# At boot, once the stack is installed: check whether the macOS side (the
-# installer's macOS VM step, or the one-time macOS step) left the restored VM
-# on VMXFER (/var/lib/omarchy/macos-vm/vmxfer-ready). If so it keeps VMXFER
-# mounted read-only for omvm ingest. omarchy-macos-vm-setup and
-# omarchy-macos-vm install start it too.
 [Unit]
 Description=Omarchy: look for the macOS step's VM on VMXFER
 ConditionPathExists=/etc/omarchy/macos-vm.enabled

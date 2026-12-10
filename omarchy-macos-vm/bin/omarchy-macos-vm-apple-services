@@ -49,11 +49,9 @@ import xml.etree.ElementTree as ET
 
 SEP_STATE = ['aurora-sep-keybag.bin', 'aurora-sep-refkey.bin', 'aurora-sep-refkey-v2.bin',
              'aurora-sep-host-state.bin', 'aurora-sep-xart-owned.bin']
-# Shared libraries the lab QEMU links that the packaged stack does not pull in.
 QEMU_LIBS = {'libvte-2.91': 'vte3', 'libvirglrenderer': 'virglrenderer',
              'libcacard': 'libcacard', 'libusbredirparser': 'usbredir'}
 STAMP = datetime.date.today().strftime('%Y%m%d')
-# The one board whose SEP, FairPlay and AES (39b060000.crypto) setup is verified.
 SUPPORTED_BOARD = 'apple,j314c'
 reboot_reasons = []
 
@@ -274,8 +272,6 @@ def clear_stale_update_m1n1():
         conf.unlink()
 
 
-# --- the other install's preboot UUID (apple_sep's xART OS UUID) -------------
-
 def apfs_volumes(device):
     """(uuid, name, role) of each APFS volume superblock on DEVICE."""
     found = set()
@@ -313,8 +309,6 @@ def detect_os_uuid():
     say(f'  SEP identity belongs to "{candidates[0][1]}"')
     return candidates[0][0]
 
-
-# --- `import old-root`: the other Omarchy install on this disk, read-only ---
 
 class OldRoot:
     base = Path('/run/omarchy-macos-vm/import-src')
@@ -373,8 +367,6 @@ class OldRoot:
             subprocess.run(['cryptsetup', 'close', self.mapper])
 
 
-# --- import -------------------------------------------------------------------
-
 def import_sep(src, uid, os_uuid):
     say('SEP signer (enclave keybag and machine ref-key):')
     present = [n for n in SEP_STATE if under(src, '/var/lib/' + n).is_file()]
@@ -392,7 +384,6 @@ def import_sep(src, uid, os_uuid):
     if not sep_conf.exists() or sep_conf.read_text() != conf:
         write_private(sep_conf, conf.encode())
     os.chmod(sep_conf.parent, 0o755)
-    # Unified linux-aurora builds refkey_attest_acl directly into apple_sep.
     release = platform.release()
     try:
         ours_parms = run(['modinfo', '-F', 'parm', 'apple_sep'])
@@ -615,8 +606,6 @@ def cmd_import(a):
         go(a.src, homes)
 
 
-# --- enable / status ---------------------------------------------------------
-
 def module_pin_problem(provider):
     """Why PROVIDER's UID1 module pin does not match the packaged module and the
     running kernel, or None. Only a pin of the packaged module is judged here: a
@@ -659,8 +648,6 @@ def cmd_enable(a):
     require(template.is_file(), 'import the Apple services first: omarchy-macos-vm apple-services import')
     identifier = uuid.UUID(a.uuid).bytes
     cfg = json.loads(template.read_text())
-    # A kernel update replaced the packaged module: the pins this copies would
-    # fail closed in every helper. (A restart into a re-pinned kernel is fine.)
     stale = module_pin_problem(cfg.get('provider'))
     require(stale is None or stale.startswith('pinned to kernel'),
             f'{stale}; run omarchy-macos-vm apple-services repin first')

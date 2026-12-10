@@ -1,7 +1,4 @@
 #!/bin/bash
-# omarchy-macos-vm-setup against a staged root with stubbed pacman, systemctl,
-# omvm and boot tools; the script under test is the real one.
-
 set -euo pipefail
 
 package=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -35,14 +32,10 @@ case $1 in
 esac'
 stub systemctl 'echo "systemctl $*" >>"$TEST_CALLS"; [[ $* != *is-active* || -n ${TEST_ACTIVE:-} ]]'
 stub systemd-run 'echo "systemd-run $*" >>"$TEST_CALLS"'
-# No VMXFER unless a test says so: the host running the tests may have one.
 stub lsblk 'exit 0'
 stub systemd-tmpfiles 'echo "systemd-tmpfiles $*" >>"$TEST_CALLS"'
 stub systemd-sysusers 'echo "systemd-sysusers $*" >>"$TEST_CALLS"'
 stub omvm 'echo "omvm $* home=${HOME:-}" >>"$TEST_CALLS"; echo "The one-time macOS step"'
-# Online unless a test says otherwise: the mirrors resolve and answer.
-# TEST_ACTIVE_REPOS joins core in the configuration, TEST_SIGLEVEL is every
-# repository's effective SigLevel, and a call whose arguments hold TEST_CONF_FAIL fails.
 stub pacman-conf 'if [[ -n ${TEST_CONF_FAIL:-} && $* == *"$TEST_CONF_FAIL"* ]]; then exit 1
 elif [[ $1 == --config && $3 == --repo-list ]]; then
   while read -r file; do sed -n "s/^\[\(.*\)\]$/\1/p" "$file"; done < <(sed -n "s/^Include = //p" "$2")
@@ -70,7 +63,6 @@ add_archives() {
   : >"$1/linux-aurora-headers-1.0-1-aarch64.pkg.tar.zst"
   : >"$1/omvm-debug-1.0-1-aarch64.pkg.tar.zst"
 }
-# Arguments are NAME=value assignments; NOTIFY_SOCKET is set only when a test says so.
 run_setup() {
   set +e
   env -u HOME -u NOTIFY_SOCKET OMARCHY_MACOS_VM_ROOT="$root" OMARCHY_ESP="$root/boot/efi" OMARCHY_MACOS_VM_SKIP_HW=1 \
@@ -157,7 +149,6 @@ TEST_PACMAN_FAIL=1 run_setup
   fail "a failed install leaves no done stamp, only the error"
 pass "a failed install is retried"
 
-# No internet at first boot (Wi-Fi not joined yet): wait, tell the owner, exit 75 to be restarted.
 new_root offline
 : >"$root/etc/omarchy/macos-vm.enabled"
 TEST_OFFLINE=1 run_setup
@@ -182,7 +173,6 @@ unit=$package/files/usr/lib/systemd/system/omarchy-macos-vm-setup.service
 grep -Fxq 'Restart=no' "$unit" && grep -Fxq 'RestartForceExitStatus=75' "$unit" && grep -Fxq 'StartLimitIntervalSec=0' "$unit" &&
   ! grep -Eq '^(Restart=on-failure|RestartPreventExitStatus=)' "$unit" ||
   fail "the unit restarts only after exit 75, not after a hard failure, timeout or signal"
-# systemd refuses RestartForceExitStatus= on Type=oneshot; the start must still block until setup succeeded.
 grep -Fxq 'Type=notify' "$unit" && grep -Fxq 'NotifyAccess=main' "$unit" &&
   [[ $(grep '^ExecStart=' "$unit") == 'ExecStart=/usr/lib/omarchy-macos-vm/omarchy-macos-vm-setup' ]] &&
   ! { grep -Fxq 'Type=oneshot' "$unit" && grep -q '^RestartForceExitStatus=' "$unit"; } ||
@@ -193,7 +183,6 @@ bash -n "$hook" && grep -q 'systemctl start --no-block omarchy-macos-vm-setup.se
   fail "the dispatcher hook is installed executable"
 pass "without internet the setup waits, tells the owner, and is restarted (and started by NetworkManager) until it is online"
 
-# Under the unit the setup's own PID sends READY once, after the done stamp, and only on success.
 notified=$test_tmp/notified
 stub systemd-notify 'printf "%s done=%s\n" "$*" "$([[ -e $TEST_DONE ]] && echo yes || echo no)" >>"$TEST_NOTIFIED"'
 notify_env=(NOTIFY_SOCKET=/run/test-notify TEST_NOTIFIED="$notified")
@@ -226,7 +215,6 @@ run_setup TEST_NOTIFIED="$notified"
 [[ ! -s $notified ]] || fail "without NOTIFY_SOCKET the setup never calls systemd-notify"
 rm -f "$stub_bin/systemd-notify"
 if command -v systemd-analyze >/dev/null; then
-  # A minimal sysinit.target lets the verifier load the unit's default dependencies.
   printf '[Unit]\nDescription=Test sysinit target\nDefaultDependencies=no\n' >"$test_tmp/stage/usr/lib/systemd/system/sysinit.target"
   systemd-analyze verify --root="$test_tmp/stage" --man=no omarchy-macos-vm-setup.service >"$test_tmp/verify" 2>&1 ||
     fail "systemd-analyze verify accepts the staged setup unit" "$(cat "$test_tmp/verify")"
@@ -274,8 +262,6 @@ run_setup
   fail "a malformed repo URL is rejected before pacman runs" "status $status: $(cat "$test_tmp/out"; cat "$calls")"
 pass "a marker's repo with a space in its URL fails the setup without configuring or installing anything"
 
-# A permissive [options] does not leak in: TrustedOnly is spelled out, and a
-# second run leaves the file as it is.
 new_root repo-global-trustall
 printf '[options]\nSigLevel = Optional TrustAll\n' >"$root/etc/pacman.conf"
 printf '{"version":1,"requested_by":"installer","repo":"https://example.invalid/aarch64"}\n' >"$root/etc/omarchy/macos-vm.enabled"
@@ -289,8 +275,6 @@ run_setup
 ! grep -q 'now requires signatures' "$test_tmp/out" || fail "a current repository file is not rewritten" "$(cat "$test_tmp/out")"
 pass "the repository's TrustedOnly overrides a TrustAll in [options], and a current file is not rewritten"
 
-# An earlier setup wrote Optional TrustAll: the next online install, or any later
-# run with the stack installed, rewrites that file and nothing else.
 for scenario in online installed other-url; do
   new_root "stale-$scenario"
   printf '{"version":1,"requested_by":"installer","repo":"https://example.invalid/aarch64"}\n' >"$root/etc/omarchy/macos-vm.enabled"
@@ -316,7 +300,6 @@ for scenario in online installed other-url; do
 done
 pass "an Optional TrustAll file an earlier setup wrote is rewritten to the trusted policy on the next run"
 
-# The ESP archives path syncs too: a stale generated file is repaired first.
 new_root stale-esp
 printf '{"version":1,"requested_by":"installer"}\n' >"$root/etc/omarchy/macos-vm.enabled"
 add_archives "$root/boot/efi/omarchy/macos-vm/repo"
@@ -328,8 +311,6 @@ run_setup
   fail "the local archives still install, after the stale file is repaired" "$(cat "$test_tmp/out"; cat "$calls")"
 pass "the local archive path still installs, and repairs a stale generated repository file first"
 
-# A file this setup did not write is the owner's: a marker's repo is never
-# written over it, whether pacman uses it or not.
 owner_files=(
   $'[omarchy-macos-vm]\nSigLevel = Optional TrustAll\nServer = https://example.invalid/aarch64\nServer = https://mirror.example.invalid/aarch64'
   $'[omarchy-macos-vm]\nSigLevel = Never\nServer = https://example.invalid/aarch64'
@@ -353,8 +334,6 @@ for index in "${!owner_files[@]}"; do
 done
 pass "a marker's repo is never written over an owner's repository file, without asking pacman-conf"
 
-# Installing from local archives or the configured repositories, an owner's file
-# is fine when pacman does not use it or takes only trusted signatures through it.
 insecure_error=" was not written by this setup and pacman may use it without trusted package signatures; check its SigLevel, then remove it or move it aside"
 owner_cases=(
   'inactive|0||PackageOptional PackageTrustAll DatabaseOptional DatabaseTrustAll|'
@@ -450,8 +429,6 @@ case $1 in
 esac'
 pass "unavailable optional package does not fail the VM stack and still installs python-gobject, gtk4, libadwaita, usbutils"
 
-# status, stages and next-steps.txt are for the owner's session: 0644 under any
-# umask, while last-error, the done stamp and the marker keep theirs.
 mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
 temporary_left() { compgen -G "$1/.status.*" || compgen -G "$1/.stages.*" || compgen -G "$1/.next-steps.*"; } >/dev/null
 state=$test_tmp/root-public/var/lib/omarchy/macos-vm
@@ -491,7 +468,6 @@ state=$root/var/lib/omarchy/macos-vm
   fail "after a failure last-error stays 0600 while status and stages are 0644" "status $status: $(ls -l "$state")"
 pass "status, stages and next-steps.txt are 0644 under umask 077; last-error, the done stamp and the marker are not loosened"
 
-# A chmod that fails leaves the previous public files as they were, and no temporary file.
 real_chmod=$(command -v chmod)
 printf '#!/bin/bash\nfor a; do [[ ${a##*/} == $TEST_CHMOD_FAIL ]] && exit 1; done\nexec %q "$@"\n' "$real_chmod" >"$stub_bin/chmod"
 "$real_chmod" +x "$stub_bin/chmod"
@@ -520,8 +496,6 @@ cmp -s "$test_tmp/next-steps.before" "$state/next-steps.txt" && [[ $(mode "$stat
 rm -f "$stub_bin/chmod"
 pass "a failed chmod leaves status, stages and next-steps.txt as they were, with no temporary file"
 
-# A failing omvm macos-step, or a failed read of next-steps.txt in note_restart,
-# leaves the file as it was; an earlier 0600 file ends 0644 on success.
 new_root next-steps
 printf '{"version":1,"requested_by":"installer"}\n' >"$root/etc/omarchy/macos-vm.enabled"
 add_archives "$root/boot/efi/omarchy/macos-vm/repo"
@@ -558,7 +532,6 @@ run_setup
 ! temporary_left "$state" || fail "no temporary next-steps file is left after success" "$(ls -la "$state")"
 pass "a failing omvm macos-step or read keeps next-steps.txt byte-identical with no temporary file; success makes an earlier 0600 file 0644"
 
-# The installer already put the restored VM on VMXFER: next steps require no restart.
 new_root installer-vm
 : >"$root/etc/omarchy/macos-vm.enabled"
 add_archives "$root/boot/efi/omarchy/macos-vm/repo"
@@ -612,7 +585,6 @@ for i = 1, 5 do
 end
 LUA
 
-# Missing bindings.lua & absent omvm-gui: succeeds cleanly without creating bindings.lua or reloading Hyprland.
 env -u XDG_STATE_HOME -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u HYPRLAND_INSTANCE_SIGNATURE \
   HOME="$user_home" XDG_RUNTIME_DIR="$test_tmp/no-hypr-run" OMARCHY_MACOS_VM_HYPR_BINDINGS="$hypr_fixture" \
   TEST_CALLS="$calls" PATH="$stub_bin:$no_gui_path" \
@@ -626,7 +598,6 @@ grep -q '^omvm prepare' "$calls" && [[ -s $user_home/.local/state/omarchy-macos-
 ! grep -q '^hyprctl reload' "$calls" || fail "hyprctl reload must not run when nothing changed" "$(cat "$calls")"
 pass "the user step adds the macOS launcher entry, prepares omvm, and skips absent bindings.lua / omvm-gui"
 
-# Existing bindings.lua (even without trailing newline) + omvm-gui + live Hyprland: wires shortcuts, runs GUI install after prepare, reloads Hyprland, and is idempotent.
 gui_home=$test_tmp/home-gui
 mkdir -p "$gui_home/.config/hypr" "$gui_home/.config/omvm"
 printf 'o.bind("SUPER + X", "Custom", "true")' >"$gui_home/.config/hypr/bindings.lua"
@@ -663,7 +634,6 @@ cmp -s "$test_tmp/bindings.after1" "$bindings" &&
   (( $(grep -Fc 'CTRL + ALT + M' "$bindings") == 1 )) ||
   fail "re-running user step is strictly idempotent for bindings.lua" "$(cat "$bindings")"
 
-# Lowercase/manual CTRL + ALT + M marker prevents duplicate append; socket detection triggers hyprctl reload; failing omvm-gui is non-fatal.
 manual_home=$test_tmp/home-manual
 mkdir -p "$manual_home/.config/hypr" "$test_tmp/hypr-run/hypr/sig-sock"
 printf 'hl.bind("ctrl + alt + m", function() end)\n' >"$manual_home/.config/hypr/bindings.lua"
@@ -712,7 +682,6 @@ grep -Fq 'default-wins' "$def_home/.config/hypr/bindings.lua" ||
 rm -f "$stub_bin/omvm-gui" "$stub_bin/hyprctl"
 pass "omarchy-macos-vm-user-setup wires hypr-macos-vm.lua idempotently, installs omvm-gui non-fatally, and reloads Hyprland when live"
 
-# omarchy-macos-vm-vmxfer: tracks VMXFER without side-kernel boot-default logic.
 vmxfer=$package/bin/omarchy-macos-vm-vmxfer
 xfer=$test_tmp/xfer
 mkdir -p "$xfer"
@@ -747,7 +716,6 @@ grep -Fq 'ConditionPathExists=/var/lib/omarchy/macos-vm/done' "$package/files/us
   fail "the VMXFER check runs at boot once the stack is installed"
 pass "omarchy-macos-vm-vmxfer marks VMXFER ready only when the macOS step's VM is on it"
 
-# omarchy-macos-vm-login: at login, finish the VM in a terminal once KVM support is present.
 login=$package/bin/omarchy-macos-vm-login
 lstate=$test_tmp/lstate
 limages=$test_tmp/limages
@@ -755,8 +723,6 @@ kvm=$test_tmp/kvm-param
 stub omvm 'echo "omvm $*" >>"$TEST_CALLS"; [[ $1 != mode || -n ${TEST_VM:-} ]]'
 stub omarchy-notification-send 'echo "notify $*" >>"$TEST_CALLS"'
 stub omarchy-launch-floating-terminal-with-presentation 'echo "terminal $*" >>"$TEST_CALLS"'
-# Arguments are NAME=value assignments for the login's environment, which
-# otherwise carries none of the host session's graphical or Apple settings.
 run_login() {
   : >"$calls"
   set +e
@@ -829,7 +795,6 @@ grep -Fxq 'PathChanged=/var/lib/omarchy/macos-vm/vmxfer-ready' "$path_unit" && g
 grep -q 'global enable .*omarchy-macos-vm-create.path' "$setup" || fail "the path unit is enabled for every user"
 pass "omarchy-macos-vm-login finishes the VM immediately when emulate_nisv_ldst is present and diagnoses missing KVM support cleanly"
 
-# omarchy-macos-vm-users: root reaches the sessions running now.
 users_helper=$package/bin/omarchy-macos-vm-users
 stub loginctl 'printf "1000 alice no active\n42 daemon no active\n"'
 stub id 'echo alice'

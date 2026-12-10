@@ -1,10 +1,4 @@
 #!/bin/bash
-# omarchy-macos-vm-user-setup --ui against a temporary home: the Hyprland
-# bindings gain the macOS VM shortcuts once, keep the owner's lines and mode, and
-# stay untouched when the new file cannot be written in full or take the old mode.
-# A bindings.lua symlink (a dotfile manager's) keeps its links; the regular file
-# it ends at takes the change, and a link to anything else is skipped.
-
 set -euo pipefail
 
 package=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -22,7 +16,6 @@ pass() { printf 'ok - %s\n' "$1"; }
 owner_bindings=$'-- owner: my own shortcuts\nbind("SUPER + T", "exec", "kitty")\n'
 source_bindings=$'bind("CTRL + ALT + M", "exec", "omarchy-macos-vm launch")\n'
 
-# A home with a 0640 bindings.lua, the shortcuts fixture and stubs for every external command.
 new_home() {
   home=$test_tmp/home-$1
   bindings=$home/.config/hypr/bindings.lua
@@ -38,7 +31,6 @@ new_home() {
   done
 }
 
-# A cat that writes the first line of FILE and fails, and runs the real cat otherwise.
 stub_failing_cat() {
   local file=$1 real_cat
   real_cat=$(type -P cat)
@@ -47,7 +39,6 @@ stub_failing_cat() {
   chmod 755 "$stubs/cat"
 }
 
-# A chmod that fails to copy a mode with --reference, and runs the real chmod otherwise.
 stub_failing_chmod_reference() {
   local real_chmod
   real_chmod=$(type -P chmod)
@@ -89,7 +80,6 @@ run_helper
 [[ $(checksum "$bindings") == "$before" ]] || fail "a second run leaves bindings.lua as it was" "$(cat "$bindings")"
 pass "a second run changes nothing"
 
-# The source ends in a newline, so only a checked copy can notice the failed cat.
 for failing in source owner; do
   new_home "fail-$failing"
   if [[ $failing == "source" ]]; then
@@ -111,7 +101,6 @@ done
 new_home private-mode
 chmod 0600 "$bindings"
 stub_failing_chmod_reference
-# A failing omvm-gui --install leaves only a bindings change to reload Hyprland.
 printf '#!/bin/bash\nexit 1\n' >"$stubs/omvm-gui"
 before=$(checksum "$bindings")
 run_helper
@@ -124,8 +113,6 @@ grep -q 'warning: could not update' "$test_tmp/out" || fail "the helper warns th
 ! grep -q '^hyprctl reload' "$stubs/calls" 2>/dev/null || fail "Hyprland does not reload when nothing changed" "$(cat "$stubs/calls")"
 pass "a mode that cannot be copied leaves the private bindings.lua untouched"
 
-# A dotfile manager's relative link into another directory: OWNER_FILE moves to
-# dotfiles/hypr/bindings.lua and bindings.lua points at it, through a second link with CHAIN.
 link_home() {
   local chain=${2:-}
   new_home "$1"
@@ -141,7 +128,6 @@ link_home() {
   link_before=$(readlink -- "$bindings")
 }
 
-# Names, modes, sizes and times under dotfiles/, and the dotfile's checksum when it is a file.
 dotfiles_state() {
   find "$home/dotfiles" -exec stat -c '%n %a %s %Y' {} + | sort
   if [[ -f $dotfile ]]; then
@@ -168,7 +154,6 @@ for chain in "" chain; do
   grep -q '^hyprctl reload' "$stubs/calls" || fail "Hyprland reloads after a change through a $name" "$(cat "$stubs/calls")"
   before=$(checksum "$dotfile")
   : >"$stubs/calls"
-  # A failing omvm-gui --install leaves only a bindings change to reload Hyprland.
   printf '#!/bin/bash\nexit 1\n' >"$stubs/omvm-gui"
   run_helper
   (( status == 0 )) || fail "a second --ui through a $name succeeds" "$(cat "$test_tmp/out")"

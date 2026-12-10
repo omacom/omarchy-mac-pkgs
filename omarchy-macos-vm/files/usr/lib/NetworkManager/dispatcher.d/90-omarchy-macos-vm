@@ -1,6 +1,4 @@
 #!/bin/bash
-# When this Mac comes online, start the macOS VM setup that is waiting for it
-# (omarchy-macos-vm-setup.service) instead of waiting out its restart delay.
 case "${2:-}" in
 up | connectivity-change) ;;
 *) exit 0 ;;

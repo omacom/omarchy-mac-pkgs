@@ -1,5 +1,4 @@
 #!/bin/bash
-# Stage the macOS VM first-boot hook into DESTDIR; enables nothing.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 destination=${1:?Usage: ./install DESTDIR}

@@ -19,10 +19,6 @@ error_file=$state_dir/last-error
 log_file=$root/var/log/omarchy-mac-first-boot.log
 provisioning_dir=$root/var/lib/omarchy/provisioning
 esp_conf=$root/boot/efi/omarchy/install.conf
-# The installer's macOS VM account (macos_vm_user=, macos_vm_password=). Kept
-# out of install.conf on purpose: that file is read by the initramfs and kept
-# world-readable on the root, and FAT has no per-file permissions, so the
-# password sits in its own file that first boot deletes once it is consumed.
 esp_vm_credentials=$root/boot/efi/omarchy/macos-vm-credentials
 keyring_dir=$root/etc/pacman.d/gnupg
 keyring_record=$state_dir/keyring
@@ -30,8 +26,6 @@ keyring_import_dir=$root/usr/share/pacman/keyrings
 image_target=$root/var/lib/omarchy/image/target
 macos_vm_marker=$root/etc/omarchy/macos-vm.enabled
 macos_vm_hook=$root/usr/lib/systemd/system/omarchy-macos-vm-setup.service
-# An image with omarchy-macos-vm is built with omvm's KVM drop-in (copied from
-# the template), so a ticked box boots with kvm.apple_pauth=1 from the start.
 macos_vm_kvm_dropin=$root/etc/limine-entry-tool.d/omvm-kvm.conf
 macos_vm_kvm_template=$root/usr/lib/omarchy-macos-vm/omvm-kvm.conf
 
@@ -139,9 +133,6 @@ parse_install_conf() {
   request_macos_vm "$macos_vm"
 }
 
-# The installer's macOS VM tick (macos_vm=1) becomes the marker that
-# omarchy-macos-vm-setup.service starts on, only in an image that carries that
-# service. Any other value requests nothing, and never stops first boot.
 request_macos_vm() {
   case $1 in
     1)
@@ -163,15 +154,11 @@ request_macos_vm() {
       drop_macos_vm_kvm_switches
       ;;
   esac
-  # Consumed (or not wanted): the plaintext password does not stay on the ESP.
   if [[ -e $esp_vm_credentials || -L $esp_vm_credentials ]]; then
     rm -f "$esp_vm_credentials" || log "could not delete $esp_vm_credentials"
   fi
 }
 
-# No macOS VM requested: drop the image's own KVM drop-in (byte for byte the
-# template, nothing else) before the deferred setup rebuilds the UKI.
-# Never stops first boot.
 drop_macos_vm_kvm_switches() {
   [[ ! -e $macos_vm_marker && -f $macos_vm_kvm_dropin && ! -L $macos_vm_kvm_dropin ]] || return 0
   [[ -f $macos_vm_kvm_template ]] && cmp -s "$macos_vm_kvm_template" "$macos_vm_kvm_dropin" || return 0
@@ -182,10 +169,6 @@ drop_macos_vm_kvm_switches() {
   fi
 }
 
-# The ESP credentials file as JSON members for the marker (',"guest_user":...,
-# "guest_password":...'), or nothing. A missing, odd or invalid file requests the
-# VM without them (omarchy-macos-vm then uses its defaults) and never stops first
-# boot. Values are printable ASCII, so JSON needs only \ and " escaped.
 macos_vm_credentials() {
   local line key value user="" password=""
   [[ -f $esp_vm_credentials && ! -L $esp_vm_credentials ]] || return 0

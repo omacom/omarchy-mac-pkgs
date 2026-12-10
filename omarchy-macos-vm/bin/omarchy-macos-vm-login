@@ -1,15 +1,5 @@
 #!/bin/bash
 
-# omarchy-macos-vm-create.service: at each graphical login until the macOS VM
-# exists. Once the restored VM is on VMXFER (or omvm ingest already imported
-# it), run `omarchy-macos-vm create --auto` in the background, as a transient
-# user unit: on unified linux-aurora it imports, sets up, and defines the VM in
-# one pass with no extra reboot, telling the owner in notifications. Its log:
-# journalctl --user -u omarchy-macos-vm-creating.
-# Like the Windows VM install, the progress shows in a floating terminal
-# (omarchy-macos-vm progress). omarchy-macos-vm-create.path also runs this
-# during a session, when the system side becomes ready after the login.
-
 set -uo pipefail
 
 state_dir=${OMARCHY_MACOS_VM_STATE:-/var/lib/omarchy/macos-vm}
@@ -52,8 +42,6 @@ except Exception:
     pass' "$marker" 2>/dev/null
 }
 
-# Apple services are verified on the J314c only; elsewhere a request finishes
-# the basic VM (omarchy-macos-vm create says why).
 apple_board_ok() { tr '\0' '\n' 2>/dev/null <"$apple_compatible" | grep -Fxq 'apple,j314c'; }
 
 apple_services_requested() {
@@ -62,8 +50,6 @@ apple_services_requested() {
     apple-services) return 0 ;;
     basic) return 1 ;;
   esac
-  # Imported identity or VM enrollment is a partial legacy Apple-services setup.
-  # An installed helper executable or template alone does not request that tier.
   [[ -e $apple_sep_conf || -e $apple_provider || -e $images/vms/$vm_name/apple_services ]]
 }
 
@@ -82,8 +68,6 @@ setup_incomplete_or_failed() {
   return 1
 }
 
-# The notification daemon (Omarchy's shell) can come up after this unit: wait
-# for it (OMARCHY_MACOS_VM_NOTIFY_WAIT seconds), and log what was sent.
 notify() {
   local i wait=${OMARCHY_MACOS_VM_NOTIFY_WAIT:-90}
   for ((i = 0; i < wait; i += 2)); do
@@ -106,8 +90,6 @@ kvm_switches_on() {
   done
 }
 
-# A VM defined before the macOS step was done waits for it (create recorded
-# ingest=waiting): that is not a failure, and create runs once VMXFER is ready.
 waiting_for_macos_step() { [[ $(sed -n 's/^ingest=//p' "$stages_file" 2>/dev/null | tail -1) == waiting ]]; }
 
 if omvm mode "$vm_name" >/dev/null 2>&1 && ! waiting_for_macos_step; then
@@ -148,18 +130,12 @@ if systemctl --user is-active --quiet "$unit.service"; then
   exit 0
 fi
 systemctl --user reset-failed "$unit.service" 2>/dev/null || true
-# Pass the graphical session's Wayland/Hyprland environment when present so
-# `omvm virt` inside the transient unit defines the VM in local window mode.
 run_env=()
 [[ -n ${WAYLAND_DISPLAY:-} ]] && run_env+=(--setenv="WAYLAND_DISPLAY=$WAYLAND_DISPLAY")
 [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] && run_env+=(--setenv="HYPRLAND_INSTANCE_SIGNATURE=$HYPRLAND_INSTANCE_SIGNATURE")
-# create exits 2 when it needs a restart (KVM switches, installer account) and
-# 3 when nothing is on VMXFER or imported yet; neither is a failure.
 systemd-run --user --unit="$unit" --collect --quiet --description="Omarchy: create the macOS VM" \
   "${run_env[@]}" --property="SuccessExitStatus=2 3" "$(command -v omarchy-macos-vm)" create --auto || exit 1
 notify "Creating the macOS VM" "Finishing it in the background (10-40 minutes); click to see the progress." --exec "$progress_cmd"
-# The progress view, as the Windows VM install shows its own in a terminal.
-# Its own unit: this one ends in seconds, and would take the terminal with it.
 if [[ -n ${WAYLAND_DISPLAY:-} && -z ${OMARCHY_MACOS_VM_NO_TERMINAL:-} ]]; then
   systemd-run --user --unit=omarchy-macos-vm-progress-view --collect --quiet \
     omarchy-launch-floating-terminal-with-presentation "omarchy-macos-vm progress" ||

@@ -1,5 +1,3 @@
-# Once per user, after omarchy-macos-vm-setup.service: omvm's SSH key, guest
-# harness checkout and settings (omvm prepare).
 [Unit]
 Description=Omarchy: prepare omvm for this user
 ConditionPathExists=/var/lib/omarchy/macos-vm/done

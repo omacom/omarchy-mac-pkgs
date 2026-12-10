@@ -1,16 +1,5 @@
 #!/bin/bash
 
-# omarchy-macos-vm-vmxfer.service: at boot (and when omarchy-macos-vm install
-# asks), look on the VMXFER partition for the restored VM the macOS side left
-# there (vmxfer.sha256 and the restore bundle: the developer installer's
-# "Set up a macOS VM" step, or omvm's run-on-macos.sh) and keep
-# /var/lib/omarchy/macos-vm/vmxfer-ready in step with it.
-#
-# When the VM is there, VMXFER stays mounted read-only at
-# /run/omarchy-macos-vm/vmxfer (the stamp's mount=), so the user's
-# `omvm ingest` at login needs no sudo password. Nothing is verified or copied
-# here (omvm ingest does that, as the user).
-
 set -uo pipefail
 
 root=${OMARCHY_MACOS_VM_ROOT:-}
@@ -22,8 +11,6 @@ credentials_helper=${OMARCHY_MACOS_VM_CREDENTIALS:-/usr/lib/omarchy-macos-vm/oma
 
 say() { printf 'omarchy-macos-vm-vmxfer: %s\n' "$*"; }
 
-# Every boot until it is done: the installer's macOS account to the owner
-# (the owner may not have existed when omarchy-macos-vm-setup ran).
 if [[ -x $credentials_helper ]]; then
   "$credentials_helper" || say "could not hand over the macOS VM account yet"
 fi
@@ -41,7 +28,6 @@ if [[ -n ${OMARCHY_MACOS_VM_VMXFER_DIR:-} ]]; then
 else
   dir=$(findmnt -rno TARGET "$device" | head -1)
   if [[ -z $dir ]]; then
-    # Read-only; files readable by every user (omvm ingest runs as the owner).
     mkdir -p "$mnt" && mount -t exfat -o ro,nosuid,nodev,noexec,fmask=0133,dmask=0022 "$device" "$mnt" || {
       rm -f "$stamp"
       mkdir -p "$state_dir" 2>/dev/null && printf 'cannot mount %s read-only\n' "$device" >"$state_dir/vmxfer-error" || true
@@ -64,7 +50,6 @@ if [[ -f $dir/vmxfer.sha256 ]] && compgen -G "$dir/*-restore.tar.gz" >/dev/null;
   fi
   rm -f "$state_dir/vmxfer-error"
   say "the restored macOS VM is on $device ($dir): it is finished at the next login"
-  # Whoever is logged in starts the import now (omarchy-macos-vm-create.service).
   [[ -x $users_helper ]] && "$users_helper" kick
   exit 0
 fi

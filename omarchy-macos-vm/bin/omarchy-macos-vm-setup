@@ -1,27 +1,7 @@
 #!/bin/bash
 
-# omarchy-macos-vm-setup.service: once /etc/omarchy/macos-vm.enabled exists,
-# install the macOS VM stack (qemu-vmapple, mesa-honeykrisp-vmapple, omvm), set
-# up the host side omvm needs, and stage the one-time macOS step. The unified
-# linux-aurora carries the KVM vmapple support, but it is opt-in: omvm
-# kvm-params apply puts kvm.emulate_nisv_ldst=1 kvm.apple_pauth=1 on the kernel
-# command line, and until the kernel runs with both the owner is asked to
-# restart once.
-# It never downloads Apple software. Idempotent: every step checks before it
-# acts, and a failure leaves the done stamp unwritten. Without internet it
-# waits, then exits 75 so the unit restarts (and NetworkManager starts it when
-# a link comes up).
-#
-# The marker is JSON, {"version":1,"requested_by":"installer"}, written by
-# omarchy-mac-first-boot from install.conf's macos_vm=1. Optional keys:
-# "repo" (a directory of packages, or an https:// pacman repository) and
-# "user" (the owner the per-user step is for). From the installer it may also
-# carry "guest_user" and "guest_password" (the macOS account; the marker is then
-# 0600), which omarchy-macos-vm-credentials hands to the owner.
-
 set -uo pipefail
 
-# omvm runs under set -u and reads $HOME; a system unit has none.
 export HOME=${HOME:-/root}
 root=${OMARCHY_MACOS_VM_ROOT:-}
 marker=$root/etc/omarchy/macos-vm.enabled
@@ -33,18 +13,13 @@ packages=(qemu-vmapple mesa-honeykrisp-vmapple omvm)
 optional_packages=(virt-manager python-gobject gtk4 libadwaita usbutils)
 users_helper=${OMARCHY_MACOS_VM_USERS:-/usr/lib/omarchy-macos-vm/omarchy-macos-vm-users}
 credentials_helper=${OMARCHY_MACOS_VM_CREDENTIALS:-/usr/lib/omarchy-macos-vm/omarchy-macos-vm-credentials}
-# How long one run waits for internet before it exits 75 and the unit restarts.
 network_wait=${OMARCHY_MACOS_VM_NETWORK_WAIT:-900}
-# The two opt-in KVM switches the macOS guest needs, read back from the running kernel.
 kvm_vmapple_param=${OMARCHY_MACOS_VM_KVM_PARAM:-/sys/module/kvm/parameters/emulate_nisv_ldst}
 
 current_stage=init
 stages_file=$state_dir/stages
 
 say() { printf 'omarchy-macos-vm-setup: %s\n' "$*"; }
-# Record explicit per-stage outcomes in $state_dir/stages (atomic update).
-# status, stages and next-steps.txt are read by the owner's session: 0644, set
-# before the rename since mktemp makes 0600.
 set_stage_outcome() {
   local stage=$1 outcome=$2 tmp
   mkdir -p "$state_dir" || return 1
@@ -56,7 +31,6 @@ set_stage_outcome() {
 }
 stage_outcome() { sed -n "s/^$1=//p" "$stages_file" 2>/dev/null | tail -1; }
 
-# fail MESSAGE [STATUS]: 75 is "try again" (the unit restarts); 1 needs the owner.
 fail() {
   local msg=$1 code=${2:-1}
   say "$msg" >&2
@@ -66,7 +40,6 @@ fail() {
   exit "$code"
 }
 
-# What the setup is doing, for omarchy-macos-vm launch and status (world-readable).
 set_status() {
   local stage=$1 failed_stage=${2:-} tmp
   mkdir -p "$state_dir" || return 1
@@ -88,8 +61,6 @@ kvm_switches_on() {
   done
 }
 
-# The hosts pacman downloads from: the first server of each repository, and the
-# marker's repository.
 package_hosts() {
   local repo
   {
@@ -98,7 +69,6 @@ package_hosts() {
   } | sed -n 's|^https\{0,1\}://\([^/:]*\).*|\1|p' | sort -u
 }
 
-# Whether every package host resolves and answers HTTPS (any HTTP status will do).
 online() {
   local host code
   local -a hosts
@@ -111,7 +81,6 @@ online() {
   done
 }
 
-# Wait for the package hosts with backoff, telling the logged-in users once.
 wait_for_network() {
   local waited=0 delay=5 told=0
   until online; do
@@ -131,8 +100,6 @@ wait_for_network() {
   return 0
 }
 
-# A key of the marker's JSON, or nothing. A marker that is not JSON (an empty
-# file a person touched) still requests the stack, with no options.
 marker_value() {
   python3 -I -c 'import json, sys
 try:
@@ -159,14 +126,12 @@ all_installed() {
   done
 }
 
-# The newest archive of each package in a directory of packages.
 archives_in() {
   local dir=$1 package file newest
   for package in "${packages[@]}"; do
     newest=""
     for file in "$dir/$package"-[0-9]*.pkg.tar.*; do
       [[ -f $file && $file != *.sig ]] || continue
-      # Only this package's own archives: *-headers or similar is not one.
       [[ $(basename "$file") =~ ^$package-[^-]+-[^-]+-[^-]+\.pkg\.tar\.[a-z0-9]+$ ]] || continue
       newest=$file
     done
@@ -177,13 +142,9 @@ archives_in() {
 
 repository_conf=$root/etc/pacman.d/omarchy-macos-vm.conf
 repository_header='# Written by omarchy-macos-vm-setup from the marker'"'"'s repo; it is rewritten, not edited.'
-# Packages must carry a signature from a key the host keyring already trusts.
-# TrustedOnly is spelled out so a TrustAll in [options] is not inherited.
 repository_siglevel='SigLevel = Required DatabaseOptional TrustedOnly'
 repository_url_pattern='^https://[A-Za-z0-9._~:/%@+-]+$'
 
-# The Server of a repository file this setup wrote, in its current or its
-# earlier Optional TrustAll form; fails for anything else, such as an owner's edit.
 generated_repository_url() {
   local -a lines
   [[ -f $repository_conf && ! -L $repository_conf ]] || return 1
@@ -209,9 +170,6 @@ write_repository_conf() {
     chmod 0644 "$tmp" && mv -f "$tmp" "$repository_conf" || { rm -f "$tmp"; fail "cannot write $repository_conf"; }
 }
 
-# Whether pacman can use a repository file this setup did not write only with
-# trusted package signatures: each repository it defines is either not in
-# pacman's configuration or, there, Required and TrustedOnly for packages.
 repository_conf_trusted() {
   local probe defined effective repo level line required trusted
   probe=$(mktemp) || return 1
@@ -221,7 +179,6 @@ repository_conf_trusted() {
     return 1
   fi
   rm -f "$probe"
-  # A file that defines no repository is not one pacman's output can vouch for.
   [[ -n $defined ]] || return 1
   effective=$(pacman-conf --repo-list) || return 1
   while IFS= read -r repo; do
@@ -241,9 +198,6 @@ repository_conf_trusted() {
   done <<<"$defined"
 }
 
-# A file this setup wrote gets the signed policy. One it did not write is left
-# as it is: replacing it stops the setup, and so does a sync pacman could make
-# with it, unless pacman only takes trusted signatures through it.
 check_repository_conf() {
   local mode=${1:-sync} url
   [[ -e $repository_conf || -L $repository_conf ]] || return 0
@@ -262,7 +216,6 @@ check_repository_conf() {
 add_repository() {
   local url=$1
   [[ $url =~ $repository_url_pattern ]] || fail "the marker's repo $url is not an https:// URL"
-  # The owner's own private repository, signed by a key they trusted on this Mac (omarchy-macos-vm/BUILD.md).
   check_repository_conf replace
   write_repository_conf "$url"
   grep -Fqx "Include = /etc/pacman.d/omarchy-macos-vm.conf" "$root/etc/pacman.conf" ||
@@ -297,7 +250,6 @@ install_stack() {
     check_repository_conf
   fi
   if (( ${#archives[@]} )); then
-    # The archives' dependencies come from the sync repos; an image's databases are stale.
     pacman -Sy --noconfirm || say "could not refresh the package databases; trying with the old ones"
     say "installing ${archives[*]##*/}"
     pacman -U --needed --noconfirm "${archives[@]}" || fail "pacman -U failed" 75
@@ -323,9 +275,6 @@ install_stack() {
   set_stage_outcome stack ok
 }
 
-# omvm's package ships its libvirt hook (qemu.d/50-omvm), udev rules, sysusers
-# and the udmabuf tmpfiles.d; apply those now rather than at the next boot, and
-# enable the per-user step.
 host_setup() {
   current_stage=host
   set_stage_outcome host pending
@@ -337,14 +286,11 @@ host_setup() {
   systemctl enable omarchy-macos-vm-vmxfer.service >/dev/null 2>&1 ||
     fail "cannot enable omarchy-macos-vm-vmxfer.service"
   systemctl disable omarchy-macos-vm-oneshot-restore.service >/dev/null 2>&1 || true
-  # Idempotent: the Limine drop-in gains both switches once; they take effect at the next boot.
   omvm kvm-params apply ||
     fail "cannot add kvm.emulate_nisv_ldst=1 kvm.apple_pauth=1 to the kernel command line (omvm kvm-params apply)"
   set_stage_outcome host ok
 }
 
-# Whether VMXFER already holds the restored VM (the developer installer's
-# "Set up a macOS VM" step put it there before this first boot).
 vm_on_vmxfer() {
   local device dir found=1 here=0
   device=$(lsblk -rno PATH,LABEL 2>/dev/null | awk '$2=="VMXFER"{print $1; exit}')
@@ -360,16 +306,12 @@ vm_on_vmxfer() {
   return $found
 }
 
-# Move a finished next-steps temp file into place, 0644 for the owner's session;
-# on any failure the temp goes and an earlier next-steps.txt stays as it was.
 publish_next_steps() {
   local tmp=$1
   [[ -s $tmp ]] || { rm -f "$tmp"; fail "$next_steps is empty"; }
   chmod 0644 "$tmp" && mv -f "$tmp" "$next_steps" || { rm -f "$tmp"; fail "cannot write $next_steps"; }
 }
 
-# What is next for the owner. With the VM already on VMXFER, no extra restart
-# is needed; otherwise the one-time macOS step, staged on the ESP.
 stage_macos_step() {
   local tmp error
   current_stage=macos_step
@@ -403,7 +345,6 @@ stage_macos_step() {
   set_stage_outcome macos_step ok
 }
 
-# Until the running kernel has both KVM switches on, the owner's first step is a restart.
 note_restart() {
   local tmp
   kvm_switches_on && return 0
@@ -451,21 +392,16 @@ main() {
   rm -f "$state_dir/last-error"
   set_status "done"
   systemctl disable omarchy-macos-vm-setup.service >/dev/null 2>&1 || true
-  # The installer's macOS account to the owner, before create --auto needs it.
   if [[ -x $credentials_helper ]]; then
     "$credentials_helper" || say "could not hand over the macOS VM account yet; the next boot retries"
   fi
-  # Look on VMXFER now, not at the next boot: it mounts it for ingest so the
-  # first login can start the import.
   systemctl start --no-block omarchy-macos-vm-vmxfer.service >/dev/null 2>&1 || true
-  # A user already logged in gets the per-user steps now, not at the next login.
   users kick || true
   say "the macOS VM stack is installed"
 }
 
 main "$@"
 setup_status=$?
-# Under the unit (Type=notify) start completes only now: this PID sends READY.
 if (( setup_status == 0 )) && [[ -n ${NOTIFY_SOCKET:-} ]]; then
   exec systemd-notify --ready
 else

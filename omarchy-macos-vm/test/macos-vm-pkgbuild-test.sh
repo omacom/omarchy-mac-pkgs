@@ -1,8 +1,4 @@
 #!/bin/bash
-# Recipe checks for the macOS VM stack: the kernel builds with any LLVM from 18
-# on, omvm's version moves forward past its squashed history, and every
-# qemu-vmapple omvm pin comes with a new version.
-
 set -euo pipefail
 
 package=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -25,7 +21,6 @@ for recipe in "$recipes"/*/PKGBUILD; do
   fi
 done
 
-# linux-aurora: no pinned LLVM 18 package or prefix, and LLVM=1 by default.
 kernel=$recipes/linux-aurora/PKGBUILD
 if grep -Eq 'clang18|llvm18|lld18|clang version 18' "$kernel"; then
   fail "linux-aurora names no LLVM 18 package or path" "$(grep -En 'clang18|llvm18|lld18|clang version 18' "$kernel")"
@@ -44,7 +39,6 @@ else
   fail "linux-aurora builds with LLVM=1 unless AURORA_LLVM says otherwise" "$(grep -n 'LLVM=' "$kernel")"
 fi
 
-# The compiler gate from prepare(), run against stub compilers.
 gate=$(sed -n '/^  export LLVM="\${AURORA_LLVM:-1}"$/,/clang 18 or newer/{p}' "$kernel")
 [[ -n $gate ]] || fail "linux-aurora prepare() has the compiler gate"
 mkdir -p "$test_tmp/bin" "$test_tmp/prefix"
@@ -80,7 +74,6 @@ stub_clang "$test_tmp/bin/clang-22" 22.1.8
 check_gate accept "-22" "a suffix picks that clang"
 check_gate refuse "-99" "a missing clang is refused"
 
-# omvm: epoch 1 (the squashed history counts fewer commits), and the hook.
 omvm=$recipes/omvm/PKGBUILD
 epoch=$(bash -c 'source "$1" >/dev/null 2>&1; echo "${epoch:-0}"' _ "$omvm")
 if [[ $epoch == 1 ]]; then
@@ -94,7 +87,6 @@ else
   fail "omvm installs its Apple helpers pacman hook"
 fi
 
-# qemu-vmapple: the last _omvm_pins entry is this recipe, and no version repeats.
 qemu=$recipes/qemu-vmapple/PKGBUILD
 pins=$(bash -c 'source "$1" >/dev/null 2>&1; printf "%s\n" "${_omvm_pins[@]}"; echo "now $pkgver-$pkgrel $_omvm_commit"' _ "$qemu")
 last=$(grep -v '^now ' <<<"$pins" | tail -1)

@@ -1,6 +1,3 @@
-# Installs the macOS VM stack when the installer asked for it: install.conf's
-# macos_vm=1 becomes /etc/omarchy/macos-vm.enabled at first boot. It waits for
-# internet, restarts only after a transient failure (exit 75), then disables itself.
 [Unit]
 Description=Omarchy: install the macOS VM stack (omvm) requested at install
 ConditionPathExists=/etc/omarchy/macos-vm.enabled
@@ -10,15 +7,11 @@ After=network-online.target omarchy-mac-first-boot.service
 StartLimitIntervalSec=0
 
 [Service]
-# The setup's main PID sends READY (systemd-notify) only after it succeeded,
-# so a blocking systemctl start succeeds only once the stack is installed.
 Type=notify
 NotifyAccess=main
 Environment=HOME=/root
 Environment=PATH=/usr/share/omarchy/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
 ExecStart=/usr/lib/omarchy-macos-vm/omarchy-macos-vm-setup
-# No internet, a mirror's 404 or a held pacman lock exit 75: try again, backing off.
-# Any other failure (exit 1, a timeout, a signal) waits for the next boot.
 Restart=no
 RestartForceExitStatus=75
 RestartSec=30s

@@ -1,11 +1,5 @@
 #!/bin/bash
 
-# omarchy-macos-vm-user.service: once per user, after the system step is done,
-# add the "macOS" launcher entry, prepare omvm for this user (SSH key, pinned
-# guest harness checkout, ~/.config/omvm/gui.env), wire Hyprland macOS VM
-# shortcuts (hypr-macos-vm.lua), and install the "macOS VM" GUI launcher
-# (omvm-gui --install). Pass --ui to apply only the Hyprland/GUI integration.
-
 set -uo pipefail
 
 state=${XDG_STATE_HOME:-$HOME/.local/state}/omarchy-macos-vm
@@ -17,7 +11,6 @@ looknfeel_file=$xdg_config/hypr/looknfeel.lua
 hypr_changed=0
 gui_installed=0
 
-# The same entry omarchy-macos-vm install writes; omvm show where the runtime lacks it.
 verify_desktop_entry() {
   [[ -f $desktop_file && -s $desktop_file ]] &&
     grep -Fqx '[Desktop Entry]' "$desktop_file" &&
@@ -66,10 +59,6 @@ resolve_hypr_bindings_src() {
   return 1
 }
 
-# Prints the file to replace for bindings.lua: bindings.lua itself, or, when it is a
-# symlink (or a chain of them), the regular file the link ends at, provided this user
-# owns it and may replace it in its directory; the links stay as a dotfile manager
-# made them. Fails for a link to anything else.
 resolve_hypr_bindings_target() {
   local target dir
   if [[ ! -L $bindings_file ]]; then
@@ -83,8 +72,6 @@ resolve_hypr_bindings_target() {
   printf '%s\n' "$target"
 }
 
-# Prints the owner's bindings in TARGET, the marker and SRC; fails if any read or
-# write fails, so a short copy never replaces bindings.lua.
 compose_hypr_bindings() {
   local src=$1 target=$2 newlines
   if [[ -s $target ]]; then

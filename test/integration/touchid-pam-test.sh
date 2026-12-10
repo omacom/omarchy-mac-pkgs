@@ -19,9 +19,6 @@ touch "$tmp/pam_aurora_touchid.so"
 printf '#%%PAM-1.0\nauth\t\tinclude\t\tsystem-auth\naccount\t\tinclude\t\tsystem-auth\nsession\t\tinclude\t\tsystem-auth\n' >"$tmp/pam.d/sudo"
 cp "$tmp/pam.d/sudo" "$tmp/alone/sudo"
 
-# The scripts the runtime's menu runs to set up and to remove the fingerprint
-# (one script with --disable since omacom/omarchy 875e92f9c, separate setup and
-# remove scripts before it), each as its command line.
 menu_action() {
   sed -n "s/^[[:space:]]*\"$1\":.*\"action\":\"\\([^\"]*\\)\".*/\\1/p" "$ROOT/default/omarchy/omarchy-menu.jsonc" |
     sed -e 's/^omarchy-launch-floating-terminal-with-presentation //' -e "s/^'\\(.*\\)'\$/\\1/"
@@ -41,8 +38,6 @@ sync() {
     "$tmp/pkg/usr/lib/omarchy-mac/touchid-pam"
 }
 # The runtime's own PAM edits, pointed at a fixture directory $1: the script
-# fingerprint setup runs once a print is enrolled, and the PAM function of the
-# script the menu removes the fingerprint with.
 runtime_setup() {
   local script
   script=$(sed "s|/etc/pam.d/|$1/|g" "$ROOT/bin/omarchy-apply-fingerprint-pam")

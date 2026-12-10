@@ -1,9 +1,3 @@
-# omarchy-macos-vm: the first-boot hook (omarchy-macos-vm-setup.service and the
-# per-user omarchy-macos-vm-user.service) and the omarchy-macos-vm command the
-# login step and the "macOS" launcher entry run. Small and free of the PAC patch,
-# so it can sit in any image; it does nothing until
-# /etc/omarchy/macos-vm.enabled exists, then installs the heavy packages.
-
 pkgname=omarchy-macos-vm
 pkgver=0.1.0
 pkgrel=16
@@ -13,15 +7,9 @@ url="https://github.com/omacom/omarchy-mac-pkgs/tree/main/omarchy-macos-vm"
 license=('MIT')
 depends=(bash python systemd pacman jq gum)
 makedepends=(git)
-# The identity-enabled QEMU that apple-services import brings over in legacy fallback links these.
 optdepends=('vte3: legacy apple-services QEMU' 'virglrenderer: legacy apple-services QEMU'
             'libcacard: legacy apple-services QEMU' 'usbredir: legacy apple-services QEMU')
-# omarchy-mac-pkgs ac6e955f holds every file this package installs. A commit cannot
-# name itself, so the pin trails this recipe by one commit; OMARCHY_MAC_PKGS_GIT may
-# point makepkg at another clone, which must hold the same commit.
 _commit=ac6e955f9eff57e93ad56876ff4adb2556de4abc
-# Puts the KVM drop-in into an image being built. Its template
-# (files/usr/lib/omarchy-macos-vm/omvm-kvm.conf) comes from _commit.
 install=omarchy-macos-vm.install
 source=("omarchy-mac-pkgs::${OMARCHY_MAC_PKGS_GIT:-git+https://github.com/omacom/omarchy-mac-pkgs.git}#commit=$_commit")
 sha256sums=('SKIP')

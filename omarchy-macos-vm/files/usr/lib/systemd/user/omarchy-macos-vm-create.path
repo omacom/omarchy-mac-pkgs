@@ -1,6 +1,3 @@
-# During a session: when the system side finishes (the done stamp) or finds the
-# macOS step's VM on VMXFER (vmxfer-ready), run omarchy-macos-vm-create.service
-# now instead of at the next login.
 [Unit]
 Description=Omarchy: watch for the macOS VM to become ready to create
 ConditionPathExists=!%h/.local/state/omarchy-macos-vm/vm-created

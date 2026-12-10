@@ -1,9 +1,4 @@
 #!/bin/bash
-# The KVM switches' Limine drop-in an image is built with: the template the
-# package installs, the recipe's install scriptlet that copies it into an image
-# being built, and (with OMVM_SHARE pointing at omvm's share/) that omvm's own
-# kvm-params editor treats it as its file.
-
 set -euo pipefail
 
 package=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -20,11 +15,8 @@ fail() {
 }
 pass() { printf 'ok - %s\n' "$1"; }
 
-# Byte for byte what `omvm kvm-params apply` writes into a missing drop-in
-# (share/kvm-cmdline.py's HEADER and line, then printf '%s\n').
 expected=$'# omvm: macOS-guest KVM switches, off by default in the patched kernel.\n# Written by `omvm kvm-params apply`; `omvm kvm-params undo` takes them out.\nKERNEL_CMDLINE[default]+="kvm.emulate_nisv_ldst=1 kvm.apple_pauth=1"\n'
 [[ $(cat "$template"; printf x) == "${expected}x" ]] || fail "the template is omvm's drop-in, byte for byte" "$(cat "$template")"
-# The image builder reads only the plain double-quoted form, with no quote or backslash inside.
 grep -Ev '^#' "$template" | grep -Eqx 'KERNEL_CMDLINE\[default\]\+="[^"\\'"'"']*"' ||
   fail "the template's one setting is a plain KERNEL_CMDLINE[default]+= line"
 pass "the template is omvm's KVM drop-in with kvm.emulate_nisv_ldst=1 kvm.apple_pauth=1"
@@ -41,8 +33,6 @@ bash -n "$scriptlet" || fail "the scriptlet parses"
 ! grep -Eq '^(pre|post)_(upgrade|remove)\(\)' "$scriptlet" || fail "only a first install writes the drop-in"
 pass "the recipe runs omarchy-macos-vm.install, which acts on first install only"
 
-# The scriptlet with its absolute paths moved under a test root, as pacman --root
-# runs it chrooted into the image.
 run_scriptlet() {
   local root=$1
   sed -e "s#^_omvm_kvm_template=/#_omvm_kvm_template=$root/#" \
@@ -87,7 +77,6 @@ run_scriptlet "$root"
 [[ ! -e $(dropin) ]] || fail "without the template (a pin from before it) the scriptlet does nothing"
 pass "the scriptlet never overwrites a drop-in and needs the template"
 
-# omvm's own editor: apply finds the drop-in already right, undo leaves nothing.
 if [[ -n ${OMVM_SHARE:-} ]]; then
   editor=$OMVM_SHARE/kvm-cmdline.py
   [[ -f $editor ]] || fail "OMVM_SHARE has kvm-cmdline.py"

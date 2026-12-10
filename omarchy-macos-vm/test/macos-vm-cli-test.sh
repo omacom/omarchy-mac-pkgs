@@ -1,7 +1,4 @@
 #!/bin/bash
-# omarchy-macos-vm's progress: create records its stage, the launcher shows it
-# while the VM is being made, and the progress view ends at each wait or result.
-
 set -euo pipefail
 
 package=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -9,8 +6,6 @@ command=$package/cli/omarchy-macos-vm
 test_tmp=$(mktemp -d)
 trap 'rm -rf "$test_tmp"' EXIT
 
-# The host's session, Apple opt-in, omvm settings and stub knobs never reach a case;
-# cases that need one pass it explicitly, and the board defaults to none.
 unset XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_RUNTIME_DIR WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE
 unset $(compgen -v | grep -E '^(OMARCHY_|OMVM_|TEST_)' || true)
 export OMARCHY_APPLE_COMPATIBLE=$test_tmp/no-compatible
@@ -65,11 +60,9 @@ run_cmd() {
   set -e
 }
 reset() { rm -rf "$state" "$vm" "$home" "$kvm_param" "${kvm_param%/*}/apple_pauth" "$marker" "$test_tmp/run"; mkdir -p "$state" "$vm" "$test_tmp/run"; }
-# Both opt-in KVM switches on, as after omvm kvm-params apply and a restart.
 kvm_on() { printf 'Y\n' >"$kvm_param"; printf 'Y\n' >"${kvm_param%/*}/apple_pauth"; }
 value() { sed -n "s/^$1=//p" "$progress"; }
 
-# create on an unpatched kernel (missing emulate_nisv_ldst): fails cleanly at kernel (exit 1, no reboot/Limine switch prompt).
 reset
 touch "$state/done" "$state/vmxfer-ready"
 run_cmd create --auto
@@ -83,7 +76,6 @@ run_cmd progress
   fail "the progress view shows Failed (kernel)" "$(cat "$test_tmp/out")"
 pass "without emulate_nisv_ldst create fails cleanly with a KVM diagnostic"
 
-# On unified linux-aurora (emulate_nisv_ldst present): Importing -> Setting up -> Ready in one pass, no reboot needed.
 reset
 touch "$state/done" "$state/vmxfer-ready"; kvm_on
 WAYLAND_DISPLAY=wayland-1 HYPRLAND_INSTANCE_SIGNATURE=sig-create-1 TEST_NO_LAUNCH="" run_cmd create --auto
@@ -101,8 +93,6 @@ run_cmd progress
   grep -Fq 'Ctrl+Alt+Super' "$test_tmp/out" || fail "the progress view shows the 3 unified stages and ends at Ready" "$(cat "$test_tmp/out")"
 pass "with emulate_nisv_ldst present create runs Importing -> Setting up -> Ready with no reboot needed"
 
-# The account: create --auto without one stored uses this user's name and "macos",
-# keeps them 0600 for the owner, hands them to omvm, and shows them when Ready.
 creds=$home/.config/omarchy/macos-vm-credentials
 me=$(id -un); [[ $me =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || me=macos
 [[ $(<"$creds") == $'USERNAME='"$me"$'\nPASSWORD=macos' ]] || fail "create --auto stores the default account" "$(cat "$creds")"
@@ -114,7 +104,6 @@ grep -Fq "  Username:  $me" "$test_tmp/out" && grep -Fq '  Password:  macos' "$t
   fail "the Ready screen shows the username and password" "$(cat "$test_tmp/out")"
 pass "create --auto defaults to this user's name and the password macos, 0600, and Ready shows them"
 
-# Kernel with the patches but the opt-in switches off (before the restart that follows kvm-params apply).
 reset
 touch "$state/done" "$state/vmxfer-ready"
 printf 'N\n' >"$kvm_param"; printf 'N\n' >"${kvm_param%/*}/apple_pauth"
@@ -129,7 +118,6 @@ run_cmd create --auto
 (( status == 2 )) && ! grep -q '^omvm setup' "$log" || fail "emulate_nisv_ldst alone is not enough; apple_pauth must be on too" "$(cat "$test_tmp/out")"
 pass "with kvm.emulate_nisv_ldst or kvm.apple_pauth off create waits for a restart"
 
-# The installer's account (handed over by omarchy-macos-vm-credentials) wins.
 reset
 touch "$state/done"; kvm_on
 mkdir -p "$images/b-restore" "${creds%/*}"; touch "$images/b-restore/.ingested"
@@ -146,7 +134,6 @@ grep -Fxq 'Username:  jdoe' "$test_tmp/out" && grep -Fxq 'Password:  pa ss=word'
 rm -f "$stub_bin/gum" "$vm/state"
 pass "a stored account goes to omvm as is, and status shows it"
 
-# Handed over at the next boot: create waits instead of making the account with defaults.
 reset
 touch "$state/done" "$state/credentials-pending"; kvm_on
 mkdir -p "$images/b-restore"; touch "$images/b-restore/.ingested"
@@ -164,7 +151,6 @@ run_cmd progress
 (( status == 1 )) && grep -Fq 'Retry: omarchy-macos-vm create' "$test_tmp/out" || fail "the progress view ends at a failure" "$(cat "$test_tmp/out")"
 pass "a failed step ends the progress view with how to retry"
 
-# The launcher while the VM is being made: where it is, and the progress view.
 reset
 touch "$state/done" "$state/vmxfer-ready"
 mkdir -p "${progress%/*}"; printf 'stage=importing\npercent=10\ndetail=Unpacking\n' >"$progress"
@@ -183,7 +169,6 @@ run_cmd launch
 (( status == 1 )) && grep -q '^notify .*not set up yet' "$log" || fail "launch with nothing running still says what is next" "$(cat "$log")"
 pass "the macOS launcher, clicked while the VM is being made, shows the stage and the progress view"
 
-# remove removes the 3 VM stack packages and cleans up state without boot-default.
 reset
 touch "$marker" "$state/done" "$state/vmxfer-ready" "$state/oneshot-armed" "$state/oneshot-tries"
 stub gum 'exit 0'
@@ -213,7 +198,6 @@ mv "$test_tmp/omvm.stub" "$stub_bin/omvm"
   grep -Fq 'omvm-kvm.conf' "$test_tmp/out" || fail "a failed kvm-params undo warns and remove goes on" "$(cat "$test_tmp/out"; cat "$log")"
 pass "a failed kvm-params undo is a warning that names the drop-in, not a stopped removal"
 
-# install wires hypr-macos-vm.lua and omvm-gui --install (and reloads Hyprland) idempotently.
 reset
 touch "$marker" "$state/done"
 printf '1. Log in\n' >"$state/next-steps.txt"
@@ -249,7 +233,6 @@ OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible" OMARCHY_MACOS_VM_HYPR_BINDINGS="
   fail "re-running install is idempotent for bindings.lua" "$(cat "$home/.config/hypr/bindings.lua")"
 pass "install wires hypr-macos-vm.lua, runs omvm-gui --install, and reloads Hyprland idempotently"
 
-# install --apple-services refuses on any board but the J314c, before asking anything.
 cp "$home/.config/hypr/bindings.lua" "$test_tmp/install-bindings.before-apple"
 : >"$log"
 OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible" OMARCHY_MACOS_VM_HYPR_BINDINGS="$hypr_fixture" \
@@ -260,8 +243,6 @@ OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible" OMARCHY_MACOS_VM_HYPR_BINDINGS="
   fail "install --apple-services on another board refuses before changing anything" "status=$status $(cat "$test_tmp/out"; cat "$log")"
 pass "install --apple-services fails closed with a clear message on boards other than the J314c"
 
-# install with the VM already defined but nothing on VMXFER says so and waits for
-# the macOS step; with the VM on VMXFER it creates it, and a failure stays a failure.
 reset
 touch "$marker" "$state/done" "$vm/exists"
 printf '1. Log in\n' >"$state/next-steps.txt"
