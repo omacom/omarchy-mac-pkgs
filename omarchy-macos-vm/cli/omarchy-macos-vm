@@ -1492,6 +1492,17 @@ launch_macos() {
     exit 1
   fi
 
+  # A defined VM whose create waits for the macOS step: name the step, as create does.
+  if [[ $(stage_outcome ingest) == waiting ]] && ! bundle_ingested && ! vmxfer_ready && ! creating; then
+    local open=()
+    print_pending >&2
+    echo "$(progress_value detail)" >&2
+    [[ -s $state_dir/next-steps.txt ]] &&
+      open=(--exec "omarchy-launch-floating-terminal-with-presentation 'cat $state_dir/next-steps.txt'")
+    notify "macOS VM: one step in macOS" "$(pending_step)" "${open[@]}"
+    exit 0
+  fi
+
   if ! vm_ready; then
     echo "macOS VM setup is incomplete: $(readiness_problems)" >&2
     notify -u critical "macOS VM setup incomplete" "Run omarchy-macos-vm create to verify and finish setup."

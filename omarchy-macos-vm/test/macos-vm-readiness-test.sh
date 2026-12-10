@@ -633,6 +633,34 @@ for mode in --auto manual; do
 done
 pass "with nothing on VMXFER, create by hand and --auto wait for the macOS step (exit 3) without recording a failure"
 
+# 2m-launch. The launcher on a defined VM waiting for the macOS step names the
+# step (exit 0) instead of a failed setup; failures, a running create and VMXFER
+# being ready keep the incomplete-setup refusal.
+reset_cli
+touch "$state/done" "$vm/exists"; kvm_on
+printf '1. Do the macOS step\n' >"$state/next-steps.txt"
+run_cli create
+(( status == 3 )) || fail "a defined VM waits for the macOS step before launch" "status=$status $(cat "$test_tmp/out")"
+run_cli launch
+(( status == 0 )) && grep -Fq 'The macOS VM macos is defined, but no restored macOS VM is on VMXFER or imported yet' "$test_tmp/out" &&
+  grep -Fq '1. Do the macOS step' "$test_tmp/out" && grep -q '^notify macOS VM: one step in macOS' "$calls" &&
+  ! grep -q '^notify -u critical' "$calls" && ! grep -q '^omvm \(start\|show\)' "$calls" && ! grep -Fq 'incomplete' "$test_tmp/out" ||
+  fail "launch of a defined VM waiting for the macOS step names the step" "status=$status $(cat "$test_tmp/out" "$calls")"
+TEST_CREATING=1 run_cli launch
+(( status == 1 )) && grep -Fq 'setup is incomplete' "$test_tmp/out" && ! grep -q '^omvm start' "$calls" ||
+  fail "launch while create runs keeps the incomplete refusal" "status=$status $(cat "$test_tmp/out")"
+touch "$state/vmxfer-ready"
+run_cli launch
+(( status == 1 )) && grep -Fq 'setup is incomplete' "$test_tmp/out" && ! grep -q '^omvm start' "$calls" ||
+  fail "launch with VMXFER ready keeps the incomplete refusal" "status=$status $(cat "$test_tmp/out")"
+TEST_INGEST_FAIL=1 run_cli create
+(( status == 1 )) && [[ $(sval ingest) == failed ]] || fail "ingest failure on a defined VM" "status=$status $(cat "$test_tmp/out")"
+rm -f "$state/vmxfer-ready"
+run_cli launch
+(( status == 1 )) && grep -Fq 'failed at ingest' "$test_tmp/out" && grep -q '^notify -u critical macOS VM setup incomplete' "$calls" &&
+  ! grep -q '^omvm start' "$calls" || fail "launch after a failed ingest still reports the failure" "status=$status $(cat "$test_tmp/out" "$calls")"
+pass "launch of a defined VM waiting for the macOS step names the step; failures and a running create are unchanged"
+
 # 2n. The login step: a defined VM waiting for the macOS step is not a failed
 # setup, create runs once VMXFER is ready, and exit 3 is a success for systemd.
 stub omarchy-macos-vm 'exit 0'
