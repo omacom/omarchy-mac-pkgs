@@ -8,9 +8,10 @@
     omarchy-macos-vm-apple-services enable VM --uuid IOPlatformUUID
     omarchy-macos-vm-apple-services repin
 
-Only the J314c (MacBookPro18,4, 14-inch M1 Max) is supported: its SEP, FairPlay
-and AES resources are the only ones verified. On any other board `import` and
-`enable` refuse before changing anything; the basic macOS VM needs none of this.
+Which Macs get Apple Services comes from omvm's apple-services-support.json,
+keyed by the first entry of the device tree's compatible list. On a Mac it marks
+unsupported, nothing is changed and only an explicit `enable` fails; the basic
+macOS VM needs none of this.
 omvm's Linux SEP signer, UID1 provider and FairPlay helpers (omvm
 docs/apple-services.md, apple-helpers.md) need per-owner material that cannot
 ship in a package: the enclave keybag and machine ref-key this Mac's SEP made
@@ -52,7 +53,7 @@ SEP_STATE = ['aurora-sep-keybag.bin', 'aurora-sep-refkey.bin', 'aurora-sep-refke
 QEMU_LIBS = {'libvte-2.91': 'vte3', 'libvirglrenderer': 'virglrenderer',
              'libcacard': 'libcacard', 'libusbredirparser': 'usbredir'}
 STAMP = datetime.date.today().strftime('%Y%m%d')
-SUPPORTED_BOARD = 'apple,j314c'
+UNSUPPORTED = "Apple Services aren't available on this Mac yet; the macOS VM runs on the basic tier."
 reboot_reasons = []
 
 
@@ -89,6 +90,10 @@ def device_tree_dir():
     return env_path('OMVM_DEVICE_TREE', '/proc/device-tree')
 
 
+def support_table():
+    return env_path('OMVM_APPLE_SERVICES_SUPPORT', '/usr/share/omvm/apple-services-support.json')
+
+
 def update_m1n1_conf():
     return env_path('OMVM_UPDATE_M1N1_DEFAULT', '/etc/default/update-m1n1')
 
@@ -111,17 +116,21 @@ def board_compatible():
     return [c.decode('ascii', errors='replace') for c in raw.split(b'\0') if c]
 
 
-def supported_board():
-    return SUPPORTED_BOARD in board_compatible()
-
-
-def require_supported_board():
+def board_tier():
     compatible = board_compatible()
-    require(SUPPORTED_BOARD in compatible,
-            'Apple services (SEP, FairPlay, AES) are supported only on the J314c '
-            '(MacBookPro18,4, 14-inch M1 Max); this Mac is '
-            + (compatible[0] if compatible else 'an unknown board')
-            + '. Nothing was changed; the basic macOS VM works without them.')
+    if not compatible:
+        return 'unsupported'
+    try:
+        table = json.loads(support_table().read_text())
+    except (OSError, ValueError):
+        return 'unsupported'
+    if not isinstance(table, dict) or table.get('schema') != 1:
+        return 'unsupported'
+    models = table.get('models')
+    tier = models.get(compatible[0]) if isinstance(models, dict) else None
+    if not isinstance(tier, str):
+        tier = table.get('default')
+    return tier if isinstance(tier, str) and tier else 'unsupported'
 
 
 def say(message):
@@ -690,7 +699,7 @@ def cmd_enable(a):
         say(f'{a.vm}: already enrolled; its checkpoint is kept')
 
 
-def cmd_status(_a):
+def cmd_status(a):
     ok = lambda b: 'yes' if b else 'no'
     template = sys_path('/etc/omvm/apple-helpers.template.json')
     manifest = sys_path('/etc/omvm/apple-helpers.json')
@@ -699,9 +708,8 @@ def cmd_status(_a):
     sep_running = sys_path('/run/omvm-identity/sep.sock').exists()
     has_qemu = apple_qemu_path().is_file()
     has_uid1 = sys_path('/dev/omvm-uid1-provider').exists()
-    board_ok = supported_board()
     boot_ok = False
-    say(f'J314c board:            {ok(board_ok)}')
+    say(f'Apple Services tier:    {a.tier}')
     say(f'imported prerequisites: {ok(has_template)}')
     say(f'SEP identity:           {ok(has_sep)}')
     say(f'SEP signer running:     {ok(sep_running)}')
@@ -732,7 +740,7 @@ def cmd_status(_a):
     if manifest.is_file():
         enrolled = sorted(json.loads(manifest.read_text()).get('vms', {}))
         say('enrolled VMs:           ' + ' '.join(enrolled))
-    ready = (board_ok and has_template and has_sep and sep_running and has_qemu and boot_ok and pin_ok
+    ready = (has_template and has_sep and sep_running and has_qemu and boot_ok and pin_ok
              and has_uid1 and bool(enrolled))
     say(f'apple-services ready:   {ok(ready)}')
 
@@ -753,8 +761,11 @@ def main():
     sub.add_parser('repin')
     a = p.parse_args()
     require(os.geteuid() == 0, 'run as root (omarchy-macos-vm apple-services does)')
-    if a.cmd in ('import', 'enable', 'repin'):
-        require_supported_board()
+    a.tier = board_tier()
+    if a.tier == 'unsupported':
+        require(a.cmd != 'enable', UNSUPPORTED)
+        say(UNSUPPORTED)
+        return
     {'import': cmd_import, 'enable': cmd_enable, 'status': cmd_status, 'repin': cmd_repin}[a.cmd](a)
 
 

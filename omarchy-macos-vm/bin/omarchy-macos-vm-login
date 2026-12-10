@@ -42,7 +42,15 @@ except Exception:
     pass' "$marker" 2>/dev/null
 }
 
-apple_board_ok() { tr '\0' '\n' 2>/dev/null <"$apple_compatible" | grep -Fxq 'apple,j314c'; }
+apple_services_tier() {
+  local model=
+  { IFS= read -r -d '' model <"$apple_compatible"; } 2>/dev/null || true
+  model=${model%%$'\n'*}
+  [[ -n $model ]] || { echo unsupported; return; }
+  jq -r --arg model "$model" 'if .schema == 1 then ((.models[$model] // .default // "unsupported") | strings) else "unsupported" end' \
+    "${OMVM_APPLE_SERVICES_SUPPORT:-/usr/share/omvm/apple-services-support.json}" 2>/dev/null | grep -m1 . || echo unsupported
+}
+apple_board_ok() { [[ $(apple_services_tier) != unsupported ]]; }
 
 apple_services_requested() {
   apple_board_ok || return 1

@@ -78,10 +78,16 @@ supported_mac() {
   grep -Eaq 'apple,(t8103|t6000|t6001|t6002|t8112|t6020|t6021|t6022)' "${OMARCHY_APPLE_COMPATIBLE:-/proc/device-tree/compatible}"
 }
 
-apple_board_ok() {
-  tr '\0' '\n' 2>/dev/null <"${OMARCHY_APPLE_COMPATIBLE:-/proc/device-tree/compatible}" | grep -Fxq 'apple,j314c'
+apple_services_tier() {
+  local model=
+  { IFS= read -r -d '' model <"${OMARCHY_APPLE_COMPATIBLE:-/proc/device-tree/compatible}"; } 2>/dev/null || true
+  model=${model%%$'\n'*}
+  [[ -n $model ]] || { echo unsupported; return; }
+  jq -r --arg model "$model" 'if .schema == 1 then ((.models[$model] // .default // "unsupported") | strings) else "unsupported" end' \
+    "${OMVM_APPLE_SERVICES_SUPPORT:-/usr/share/omvm/apple-services-support.json}" 2>/dev/null | grep -m1 . || echo unsupported
 }
-apple_board_refusal="Apple services (SEP, FairPlay, AES) are supported only on the J314c (MacBookPro18,4, 14-inch M1 Max); this Mac is not one. The basic macOS VM works without them."
+apple_board_ok() { [[ $(apple_services_tier) != unsupported ]]; }
+apple_board_refusal="Apple Services aren't available on this Mac yet; the macOS VM runs on the basic tier."
 
 notify_daemon_up() { busctl --user status org.freedesktop.Notifications >/dev/null 2>&1; }
 notify() {
@@ -1262,9 +1268,13 @@ apple_services_enable() {
 apple_services() {
   local cmd=${1:-status}
   shift || true
-  if [[ $cmd == import || $cmd == enable || $cmd == repin ]] && ! apple_board_ok; then
-    echo "❌ $apple_board_refusal" >&2
-    return 1
+  if [[ $cmd == import || $cmd == enable || $cmd == repin || $cmd == status ]] && ! apple_board_ok; then
+    if [[ $cmd == enable ]]; then
+      echo "❌ $apple_board_refusal" >&2
+      return 1
+    fi
+    echo "$apple_board_refusal"
+    return 0
   fi
   case $cmd in
   import)

@@ -9,6 +9,8 @@ trap 'rm -rf "$test_tmp"' EXIT
 unset XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_RUNTIME_DIR WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE
 unset $(compgen -v | grep -E '^(OMARCHY_|OMVM_|TEST_)' || true)
 export OMARCHY_APPLE_COMPATIBLE=$test_tmp/no-compatible
+export OMVM_APPLE_SERVICES_SUPPORT=$test_tmp/apple-services-support.json
+printf '{"schema": 1, "default": "unsupported", "models": {"apple,j314c": "experimental"}}\n' >"$OMVM_APPLE_SERVICES_SUPPORT"
 stub_bin=$test_tmp/bin
 log=$test_tmp/calls
 mkdir -p "$stub_bin"
@@ -237,11 +239,31 @@ cp "$home/.config/hypr/bindings.lua" "$test_tmp/install-bindings.before-apple"
 : >"$log"
 OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible" OMARCHY_MACOS_VM_HYPR_BINDINGS="$hypr_fixture" \
   run_cmd install --apple-services
-(( status == 1 )) && grep -Fq 'supported only on the J314c (MacBookPro18,4, 14-inch M1 Max)' "$test_tmp/out" &&
+(( status == 1 )) && grep -Fq "Apple Services aren't available on this Mac yet; the macOS VM runs on the basic tier." "$test_tmp/out" &&
   grep -Fq 'without --apple-services' "$test_tmp/out" && [[ ! -s $log ]] &&
   cmp -s "$test_tmp/install-bindings.before-apple" "$home/.config/hypr/bindings.lua" ||
   fail "install --apple-services on another board refuses before changing anything" "status=$status $(cat "$test_tmp/out"; cat "$log")"
-pass "install --apple-services fails closed with a clear message on boards other than the J314c"
+pass "install --apple-services fails closed with a clear message on a Mac the support table does not list"
+
+stub sudo 'echo "sudo $*" >>"$TEST_LOG"'
+for cmd in status repin import; do
+  OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible" run_cmd apple-services "$cmd" old-root
+  (( status == 0 )) && grep -Fxq "Apple Services aren't available on this Mac yet; the macOS VM runs on the basic tier." "$test_tmp/out" &&
+    [[ ! -s $log ]] || fail "apple-services $cmd on an unsupported Mac explains and exits 0" "status=$status $(cat "$test_tmp/out"; cat "$log")"
+done
+OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible" run_cmd apple-services enable
+(( status == 1 )) && grep -Fq "Apple Services aren't available on this Mac yet" "$test_tmp/out" && [[ ! -s $log ]] ||
+  fail "apple-services enable on an unsupported Mac fails" "status=$status $(cat "$test_tmp/out"; cat "$log")"
+printf 'apple,j314c\0apple,t6001\0apple,arm-platform\0' >"$test_tmp/compatible-j314c"
+OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible-j314c" run_cmd apple-services status
+(( status == 0 )) && grep -Fxq "sudo $test_tmp/no-apple-helper status" "$log" ||
+  fail "apple-services status on a Mac the table lists runs the helper" "status=$status $(cat "$test_tmp/out"; cat "$log")"
+OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible-j314c" OMVM_APPLE_SERVICES_SUPPORT="$test_tmp/no-support-table" \
+  run_cmd apple-services status
+(( status == 0 )) && grep -Fq "aren't available on this Mac yet" "$test_tmp/out" && [[ ! -s $log ]] ||
+  fail "a missing support table means unsupported" "status=$status $(cat "$test_tmp/out"; cat "$log")"
+rm -f "$stub_bin/sudo"
+pass "apple-services follows the support table: unsupported Macs explain and only enable fails"
 
 reset
 touch "$marker" "$state/done" "$vm/exists"

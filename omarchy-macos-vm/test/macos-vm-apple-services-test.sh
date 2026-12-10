@@ -138,6 +138,11 @@ class AppleServicesTests(unittest.TestCase):
         write_stub(self.pkg_qemu, 'echo "apple-fairplay-pci"')
         (self.pkg_qemu.parent / 'qemu-bundle').symlink_to(self.host / 'usr/lib/qemu-vmapple/qemu-bundle')
 
+        self.support = self.host / 'usr/share/omvm/apple-services-support.json'
+        self.support.parent.mkdir(parents=True)
+        self.support.write_text(json.dumps(
+            {'schema': 1, 'default': 'unsupported', 'models': {'apple,j314c': 'experimental'}}))
+
         self.dt_dir = self.td / 'dt'
         (self.dt_dir / 'soc/crypto@39b060000').mkdir(parents=True)
         (self.dt_dir / 'compatible').write_bytes(b'apple,j314c\0apple,t6001\0apple,arm-platform\0')
@@ -245,7 +250,7 @@ fi
         }))
 
         status_out = self.run_as_alice(['status'])
-        self.assertIn('J314c board:            yes', status_out)
+        self.assertIn('Apple Services tier:    experimental', status_out)
         self.assertIn('imported prerequisites: yes', status_out)
         self.assertIn('AES boot image / DT:    yes (native DT)', status_out)
         self.assertIn('apple-services ready:   yes', status_out)
@@ -315,20 +320,45 @@ fi
         self.assertIn('depmod 7.2.11-15-4-ARCH', calls_text)
         self.assertIn('ldd ', calls_text)
 
-    def test_other_boards_are_refused_before_anything_changes(self):
+    def test_unsupported_macs_change_nothing_and_only_enable_fails(self):
         (self.dt_dir / 'compatible').write_bytes(b'apple,j316c\0apple,t6001\0apple,arm-platform\0')
         before = sorted(str(p) for p in self.host.rglob('*'))
         for argv in (['import', str(self.src), '--user', 'alice',
                       '--os-uuid', '11111111-2222-3333-4444-555555555555'],
-                     ['enable', 'macos', '--uuid', '11111111-2222-3333-4444-555555555555']):
+                     ['repin'], ['status']):
             with self.subTest(cmd=argv[0]):
-                with self.assertRaisesRegex(MOD.Failure, r'only on the J314c .*this Mac is apple,j316c'):
-                    self.run_as_alice(argv)
+                self.assertEqual(self.run_as_alice(argv).strip(), MOD.UNSUPPORTED)
+        with self.assertRaisesRegex(MOD.Failure, "Apple Services aren't available on this Mac yet"):
+            self.run_as_alice(['enable', 'macos', '--uuid', '11111111-2222-3333-4444-555555555555'])
         self.assertEqual(sorted(str(p) for p in self.host.rglob('*')), before)
         self.assertEqual(self.calls.read_text(), '')
-        status_out = self.run_as_alice(['status'])
-        self.assertIn('J314c board:            no', status_out)
-        self.assertIn('apple-services ready:   no', status_out)
+
+    def test_support_table_decides_the_tier(self):
+        self.assertEqual(self.with_env(MOD.board_tier), 'experimental')
+        override = self.td / 'support.json'
+        override.write_text(json.dumps({'schema': 1, 'default': 'unsupported',
+                                        'models': {'apple,j316c': 'experimental'}}))
+        (self.dt_dir / 'compatible').write_bytes(b'apple,j316c\0apple,t6001\0')
+        self.assertEqual(self.with_env(MOD.board_tier), 'unsupported')
+        self.assertEqual(self.with_env(MOD.board_tier, OMVM_APPLE_SERVICES_SUPPORT=str(override)), 'experimental')
+        for table in ({'schema': 2, 'models': {'apple,j316c': 'experimental'}},
+                      {'schema': 1, 'models': {'apple,j316c': 7}},
+                      ['apple,j316c'], 'not json'):
+            with self.subTest(table=table):
+                override.write_text(table if isinstance(table, str) else json.dumps(table))
+                self.assertEqual(self.with_env(MOD.board_tier, OMVM_APPLE_SERVICES_SUPPORT=str(override)),
+                                 'unsupported')
+        override.write_text(json.dumps({'schema': 1, 'default': 'experimental', 'models': {}}))
+        self.assertEqual(self.with_env(MOD.board_tier, OMVM_APPLE_SERVICES_SUPPORT=str(override)), 'experimental')
+        self.support.unlink()
+        (self.dt_dir / 'compatible').write_bytes(b'apple,j314c\0apple,t6001\0')
+        self.assertEqual(self.with_env(MOD.board_tier), 'unsupported')
+
+    def with_env(self, fn, **extra):
+        env = {'OMARCHY_MACOS_VM_ROOT': str(self.host), 'OMVM_DEVICE_TREE': str(self.dt_dir),
+               'OMVM_APPLE_SERVICES_SUPPORT': '', **extra}
+        with mock.patch.dict(os.environ, env, clear=False):
+            return fn()
 
     def import_unified(self):
         self.run_as_alice(['import', str(self.src), '--user', 'alice',
@@ -367,16 +397,13 @@ fi
         with self.assertRaisesRegex(MOD.Failure, 'was not re-pinned'):
             self.run_as_alice(['repin'])
 
-    def test_repin_is_refused_on_other_boards_and_before_import(self):
+    def test_repin_is_refused_before_import(self):
         with self.assertRaisesRegex(MOD.Failure, 'import the Apple services first'):
-            self.run_as_alice(['repin'])
-        (self.dt_dir / 'compatible').write_bytes(b'apple,j316c\0apple,t6001\0')
-        with self.assertRaisesRegex(MOD.Failure, 'only on the J314c'):
             self.run_as_alice(['repin'])
 
     def test_missing_device_tree_compatible_is_refused(self):
         (self.dt_dir / 'compatible').unlink()
-        with self.assertRaisesRegex(MOD.Failure, 'this Mac is an unknown board'):
+        with self.assertRaisesRegex(MOD.Failure, "Apple Services aren't available on this Mac yet"):
             self.run_as_alice(['enable', 'macos', '--uuid', '11111111-2222-3333-4444-555555555555'])
 
 

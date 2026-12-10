@@ -14,6 +14,8 @@ trap 'rm -rf "$test_tmp"' EXIT
 unset XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_RUNTIME_DIR WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE
 unset $(compgen -v | grep -E '^(OMARCHY_|OMVM_|TEST_)' || true)
 export OMARCHY_APPLE_COMPATIBLE=$test_tmp/no-compatible
+export OMVM_APPLE_SERVICES_SUPPORT=$test_tmp/apple-services-support.json
+printf '{"schema": 1, "default": "unsupported", "models": {"apple,j314c": "experimental"}}\n' >"$OMVM_APPLE_SERVICES_SUPPORT"
 stub_bin=$test_tmp/bin
 calls=$test_tmp/calls
 mkdir -p "$stub_bin"
@@ -533,18 +535,19 @@ reset_cli
 touch "$state/done" "$state/vmxfer-ready"; kvm_on
 install_apple_prereqs
 run_cli create --auto --apple-services
-(( status == 1 )) && grep -Fq 'supported only on the J314c (MacBookPro18,4' "$test_tmp/out" &&
+(( status == 1 )) && grep -Fq "Apple Services aren't available on this Mac yet; the macOS VM runs on the basic tier." "$test_tmp/out" &&
   [[ ! -e $progress && ! -e $vm_created ]] && ! grep -q 'apple-helper\|^omvm ' "$calls" ||
   fail "create --apple-services on another board must refuse before changing anything" "status=$status $(cat "$test_tmp/out"; cat "$calls")"
 for cmd in import enable; do
   run_cli apple-services "$cmd" old-root
-  (( status == 1 )) && grep -Fq 'supported only on the J314c' "$test_tmp/out" && ! grep -q 'apple-helper' "$calls" ||
-    fail "apple-services $cmd on another board must refuse without running the helper" "status=$status $(cat "$test_tmp/out"; cat "$calls")"
+  expected=0; [[ $cmd == enable ]] && expected=1
+  (( status == expected )) && grep -Fq "Apple Services aren't available on this Mac yet" "$test_tmp/out" && ! grep -q 'apple-helper' "$calls" ||
+    fail "apple-services $cmd on another board must not run the helper (exit $expected)" "status=$status $(cat "$test_tmp/out"; cat "$calls")"
 done
 printf '{"version":1,"requested_by":"installer","apple_services":true}\n' >"$marker"
 run_cli create --auto
 (( status == 0 )) && [[ -s $vm_created && $(pval stage) == ready && $(pval tier) == basic && $(sval apple_services) == unsupported-board ]] &&
-  grep -Fq 'supported only on the J314c' "$test_tmp/out" && ! grep -q 'apple-helper\|experimental-apple-services' "$calls" ||
+  grep -Fq "Apple Services aren't available on this Mac yet" "$test_tmp/out" && ! grep -q 'apple-helper\|experimental-apple-services' "$calls" ||
   fail "a marker request on another board must finish the basic VM without Apple services" "status=$status $(cat "$test_tmp/out"; cat "$progress"; cat "$stages")"
 run_login_cli
 (( login_status == 0 )) || fail "login must accept the basic VM on another board" "$(cat "$test_tmp/login_out")"
@@ -552,7 +555,7 @@ run_cli status
 (( status == 0 )) && ! grep -Fq 'Apple services: enabled' "$test_tmp/out" ||
   fail "status on another board must report the basic VM without Apple services" "$(cat "$test_tmp/out")"
 board=$test_tmp/compatible-j314c
-pass "Apple services are refused on other boards, and a request there still finishes the basic VM"
+pass "Apple services are unavailable on Macs the support table does not list, and a request there still finishes the basic VM"
 
 reset_cli
 touch "$state/done" "$state/vmxfer-ready"; kvm_on
