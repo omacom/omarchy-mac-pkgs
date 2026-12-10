@@ -44,13 +44,19 @@ kvm_vmapple_param=${OMARCHY_MACOS_VM_KVM_PARAM:-/sys/module/kvm/parameters/emula
 user_setup_helper=${OMARCHY_MACOS_VM_USER_SETUP:-}
 # The macOS restore makes a fixed 160 GB guest disk (sparse). The images, the
 # Xcode disk image and the setup layers need about this much free space.
-REQUIRED_SPACE_GB=${OMARCHY_MACOS_VM_REQUIRED_GB:-80}
+if [[ ${OMARCHY_MACOS_VM_REQUIRED_GB:-} =~ ^[0-9]{1,6}$ ]]; then
+  REQUIRED_SPACE_GB=$((10#$OMARCHY_MACOS_VM_REQUIRED_GB))
+else
+  REQUIRED_SPACE_GB=80
+fi
 VIRSH=(virsh -q -c qemu:///session)
 # What create is doing (stage, percent, detail) and its output, for the progress view.
 progress_file=$user_state/progress
 stages_file=$user_state/stages
 create_log=$user_state/create.log
 creating_unit=omarchy-macos-vm-creating
+# create's exit while nothing is on VMXFER or imported yet (2 is "restart needed").
+create_waiting_status=3
 progress_pid=${XDG_RUNTIME_DIR:-/tmp}/omarchy-macos-vm-progress.pid
 # Apple Account / iMessage in the guest (omvm docs/apple-services.md): the
 # owner's SEP identity and helper builds come from another install on this Mac
@@ -120,13 +126,21 @@ apple_board_refusal="Apple services (SEP, FairPlay, AES) are supported only on t
 # notify-send (which drops --exec) and the journal.
 notify_daemon_up() { busctl --user status org.freedesktop.Notifications >/dev/null 2>&1; }
 notify() {
-  local i wait=${OMARCHY_MACOS_VM_NOTIFY_WAIT:-90}
+  local i wait
+  wait=$(decimal "${OMARCHY_MACOS_VM_NOTIFY_WAIT:-90}") || wait=90
   for ((i = 0; i < wait; i += 2)); do notify_daemon_up && break; sleep 2; done
   omarchy-notification-send "$@" 2>/dev/null && return 0
   local args=() a
   for a in "$@"; do [[ $a == --exec ]] && break; args+=("$a"); done
   notify-send "${args[@]}" 2>/dev/null || true
   echo "notification: ${args[*]}" >&2
+}
+
+# VALUE as a plain decimal (08 -> 8); fails on anything else, so nothing
+# external reaches arithmetic or omvm unchecked.
+decimal() {
+  [[ $1 =~ ^[0-9]{1,6}$ ]] || return 1
+  echo $((10#$1))
 }
 
 valid_ram() { [[ $1 =~ ^[0-9]{1,3}G$ ]] && ((10#${1%G} >= 4)); }
@@ -144,19 +158,54 @@ setting() {
 
 # The size this host can spare when nothing was chosen: half its RAM (4-16G)
 # and all but two of its cores (2-8).
+# This host's RAM in whole GiB and its core count; each fails when unreadable.
+host_ram_gib() {
+  decimal "$(awk 'NR==1 {printf "%d", $2/1024/1024}' "${OMARCHY_MACOS_VM_MEMINFO:-/proc/meminfo}" 2>/dev/null)"
+}
+host_cores() { decimal "$(nproc 2>/dev/null)"; }
+
 host_default_ram() {
   local ram
-  ram=$(awk 'NR==1 {printf "%d", $2/1024/1024/2}' "${OMARCHY_MACOS_VM_MEMINFO:-/proc/meminfo}")
+  if ram=$(host_ram_gib); then
+    ram=$((ram / 2))
+  else
+    ram=4
+  fi
   ((ram > 16)) && ram=16
   ((ram < 4)) && ram=4
   echo "$ram"
 }
 host_default_cpus() {
   local cpus
-  cpus=$(($(nproc) - 2))
+  if cpus=$(host_cores); then
+    cpus=$((cpus - 2))
+  else
+    cpus=2
+  fi
   ((cpus > 8)) && cpus=8
   ((cpus < 2)) && cpus=2
   echo "$cpus"
+}
+
+# The saved VM size, or this host's default when the saved value is not a size
+# the install would offer here (RAM 4G up to below the host's, 1 core up to its count).
+saved_ram() {
+  local ram total
+  total=$(host_ram_gib) || total=0
+  if ram=$(decimal "$(setting RAM_GIB)") && valid_ram "${ram}G" && ((ram < total)); then
+    echo "$ram"
+  else
+    host_default_ram
+  fi
+}
+saved_cpus() {
+  local cpus total
+  total=$(host_cores) || total=$(host_default_cpus)
+  if cpus=$(decimal "$(setting CPUS)") && valid_cores "$cpus" && ((cpus <= total)); then
+    echo "$cpus"
+  else
+    host_default_cpus
+  fi
 }
 
 save_settings() {
@@ -293,6 +342,7 @@ stage_name() {
   installing | retrying | host-setup | staging-macos-step) echo "Installing the macOS VM stack" ;;
   importing) echo "Importing" ;;
   restart-needed) echo "Restart needed" ;;
+  waiting-for-macos-step) echo "Waiting for the macOS step" ;;
   setting-up) echo "Setting up" ;;
   ready) echo "Ready" ;;
   failed) echo "Failed" ;;
@@ -355,8 +405,8 @@ open_progress() {
 }
 
 progress_bar() {
-  local percent=${1:-0} width=30 filled
-  [[ $percent =~ ^[0-9]{1,3}$ ]] && ((percent <= 100)) || percent=0
+  local percent width=30 filled
+  percent=$(decimal "${1:-0}") && ((percent <= 100)) || percent=0
   filled=$((percent * width / 100))
   printf '[%s%s] %3s%%' "$(printf '%*s' "$filled" '' | tr ' ' '#')" "$(printf '%*s' $((width - filled)) '' | tr ' ' '.')" "$percent"
 }
@@ -397,7 +447,7 @@ show_progress() {
         fi
       elif [[ -z $stage ]] && ! creating && vm_ready; then
         stage=ready percent=100 detail="The macOS VM is ready"
-      elif [[ -z $stage ]] || { creating && [[ $stage == restart-needed || $stage == failed ]]; }; then
+      elif [[ -z $stage ]] || { creating && [[ $stage == restart-needed || $stage == waiting-for-macos-step || $stage == failed ]]; }; then
         # A new run has started and not written its first step yet.
         stage=importing percent=0 detail="Starting" failed_stage=""
       fi
@@ -450,6 +500,10 @@ show_progress() {
       printf '\n  Restart needed. %s\n' "${detail:-Restart to continue.}"
       return 0
       ;;
+    waiting-for-macos-step)
+      printf '\n  Next: %s\n' "$(pending_step | head -1)"
+      return 0
+      ;;
     failed)
       if [[ -e $state_dir/done ]]; then
         if [[ $failed_stage == apple_services || $failed_stage == apple-services ]]; then
@@ -478,7 +532,7 @@ vm_state() { "${VIRSH[@]}" domstate "$vm_name" 2>/dev/null | head -1; }
 available_storage_gb() {
   local path=$omvm_data
   while [[ ! -d $path ]]; do path=$(dirname -- "$path"); done
-  df -P -- "$path" | awk 'NR==2 {print int($4/1024/1024)}'
+  decimal "$(df -P -- "$path" 2>/dev/null | awk 'NR==2 {print int($4/1024/1024)}')"
 }
 
 # The launcher entry, like windows-vm.desktop: "macOS" in Super + Space.
@@ -656,15 +710,40 @@ fullscreen_focused() {
     hyprctl dispatch fullscreenstate 2 2 >/dev/null 2>&1 || true
 }
 
+# START SLEPT SPENT: seconds gone since the clock read START, never less than SLEPT;
+# SPENT (every probe allowance and sleep) when the clock cannot be read.
+boot_elapsed() {
+  local now
+  now=$(date +%s 2>/dev/null)
+  if [[ $1 =~ ^[0-9]+$ && $now =~ ^[0-9]+$ ]]; then
+    echo $((now - $1 > $2 ? now - $1 : $2))
+  else
+    echo "$3"
+  fi
+}
+
 # The guest is up once omvm can log in over SSH (the account omvm setup made).
+# Every probe and sleep fits in what is left of OMARCHY_MACOS_VM_BOOT_TIMEOUT,
+# and a sleep always leaves at least a second for the probe after it.
 wait_until_up() {
-  local i timeout=${OMARCHY_MACOS_VM_BOOT_TIMEOUT:-180}
-  for ((i = 0; i < timeout; i += 3)); do
-    timeout 8 omvm ssh "$vm_name" true </dev/null >/dev/null 2>&1 && return 0
+  local deadline start remaining allowance pause slept=0 spent=0
+  deadline=$(decimal "${OMARCHY_MACOS_VM_BOOT_TIMEOUT:-}") || deadline=0
+  ((deadline > 0)) || deadline=180
+  start=$(date +%s 2>/dev/null)
+  while true; do
+    remaining=$((deadline - $(boot_elapsed "$start" "$slept" "$spent")))
+    ((remaining > 0)) || return 1
+    allowance=$((remaining < 8 ? remaining : 8))
+    timeout "$allowance" omvm ssh "$vm_name" true </dev/null >/dev/null 2>&1 && return 0
+    spent=$((spent + allowance))
     [[ $(vm_state) == running ]] || return 1
-    sleep 3
+    remaining=$((deadline - $(boot_elapsed "$start" "$slept" "$spent")))
+    ((remaining > 1)) || return 1
+    pause=$((remaining - 1 < 3 ? remaining - 1 : 3))
+    sleep "$pause"
+    slept=$((slept + pause))
+    spent=$((spent + pause))
   done
-  return 1
 }
 
 # What is left before the VM exists, as one line for a notification.
@@ -768,8 +847,8 @@ install_macos() {
   local total_ram total_ram_gb total_cores ram_options="" size selected_ram selected_cores
   local default_ram default_cores account password password_display available
   total_ram=$(free -h | awk 'NR==2 {print $2}')
-  total_ram_gb=$(awk 'NR==1 {printf "%d", $2/1024/1024}' /proc/meminfo)
-  total_cores=$(nproc)
+  total_ram_gb=$(host_ram_gib) || total_ram_gb=0
+  total_cores=$(host_cores) || total_cores=$(host_default_cpus)
 
   echo ""
   echo "System Resources Detected:"
@@ -784,7 +863,7 @@ install_macos() {
     echo "❌ Not enough memory for a macOS VM (it needs 4G and some left for Omarchy)." >&2
     exit 1
   }
-  default_ram="$(setting RAM_GIB "$(host_default_ram)")G"
+  default_ram="$(saved_ram)G"
   grep -qw -- "$default_ram" <<<"$ram_options" || default_ram=$(tr ' ' '\n' <<<"$ram_options" | tail -1)
   selected_ram=$(tr ' ' '\n' <<<"${ram_options# }" | gum choose --selected="$default_ram" --header="How much RAM would you like to allocate to macOS VM?")
   if [[ -z $selected_ram ]]; then
@@ -792,14 +871,16 @@ install_macos() {
     exit 1
   fi
 
-  default_cores=$(setting CPUS "$(host_default_cpus)")
+  default_cores=$(saved_cpus)
   ((default_cores > total_cores)) && default_cores=$total_cores
   selected_cores=$(gum input --placeholder="Number of CPU cores (1-$total_cores)" --value="$default_cores" --header="How many CPU cores would you like to allocate to macOS VM?" --char-limit=2)
   if [[ -z $selected_cores ]]; then
     echo "Installation cancelled by user"
     exit 1
   fi
-  if ! valid_cores "$selected_cores" || ((selected_cores > total_cores)); then
+  if valid_cores "$selected_cores" && ((10#$selected_cores <= total_cores)); then
+    selected_cores=$((10#$selected_cores))
+  else
     echo "Invalid input. Using default: $default_cores cores"
     selected_cores=$default_cores
   fi
@@ -897,13 +978,27 @@ install_macos() {
   if ! sudo systemctl start omarchy-macos-vm-vmxfer.service 2>/dev/null; then
     echo "⚠️  Could not probe VMXFER via omarchy-macos-vm-vmxfer.service." >&2
   fi
-  if bundle_ingested || vmxfer_ready || vm_exists; then
+  local -a create_args=()
+  ((request_apple_services)) && create_args+=(--apple-services)
+  if bundle_ingested || vmxfer_ready; then
     echo ""
     echo "The restored macOS VM is on VMXFER: creating it now."
-    local -a create_args=()
-    ((request_apple_services)) && create_args+=(--apple-services)
     create_macos "${create_args[@]}"
     return
+  fi
+  if vm_exists; then
+    # A defined but unfinished VM: create records that it waits for the macOS step.
+    echo ""
+    echo "The macOS VM $vm_name is defined, but no restored macOS VM is on VMXFER or imported yet."
+    local create_status=0
+    create_macos "${create_args[@]}" || create_status=$?
+    if ((create_status == create_waiting_status)); then
+      echo ""
+      echo "Once the macOS step is done, run: omarchy-macos-vm create"
+      return 0
+    else
+      return "$create_status"
+    fi
   fi
 
   echo ""
@@ -1020,11 +1115,20 @@ create_macos() {
   fi
   set_stage_outcome stack ok
 
+  # Nothing to import yet is a wait for the owner's macOS step, not a failure.
   if ! bundle_ingested && ! vmxfer_ready; then
+    local waiting_detail="No restored macOS VM is on VMXFER or imported yet"
+    vm_exists && waiting_detail="The macOS VM $vm_name is defined, but no restored macOS VM is on VMXFER or imported yet"
+    waiting_detail+=": do the one-time macOS step, then run omarchy-macos-vm create."
+    set_stage_outcome ingest waiting || true
+    set_progress waiting-for-macos-step 0 "$waiting_detail" || true
     print_pending >&2
-    fail_create ingest 0 \
-      "No restored macOS VM found on VMXFER; complete the one-time macOS step before running omarchy-macos-vm create"
-    return 1
+    echo "$waiting_detail" >&2
+    local -a open=()
+    [[ -s $state_dir/next-steps.txt ]] &&
+      open=(--exec "omarchy-launch-floating-terminal-with-presentation 'cat $state_dir/next-steps.txt'")
+    notify "macOS VM: one step in macOS" "$(pending_step)" "${open[@]}"
+    return "$create_waiting_status"
   fi
 
   if credentials_pending && ! account_created; then
@@ -1137,7 +1241,7 @@ create_macos() {
 
   if ! vm_exists; then
     set_progress setting-up 85 "Defining the VM"
-    CPUS=$(setting CPUS "$(host_default_cpus)") RAM_GIB=$(setting RAM_GIB "$(host_default_ram)") tracked omvm virt "$vm_name" || {
+    CPUS=$(saved_cpus) RAM_GIB=$(saved_ram) tracked omvm virt "$vm_name" || {
       fail_create virt "$(progress_value percent)" \
         "omvm virt failed; run omarchy-macos-vm create to retry"
       return 1
@@ -1508,7 +1612,12 @@ status_macos() {
   if [[ -n $problems ]]; then
     echo "macOS VM setup is incomplete (not ready)."
     echo "Issues: $problems"
-    echo "Finish setup: omarchy-macos-vm create"
+    if ! bundle_ingested && ! vmxfer_ready; then
+      echo "Next: $(pending_step | head -1)"
+      echo "Then: omarchy-macos-vm create"
+    else
+      echo "Finish setup: omarchy-macos-vm create"
+    fi
     exit 1
   fi
 
@@ -1526,7 +1635,7 @@ status_macos() {
       "" \
       "Display:   $display" \
       "SSH:       omvm ssh $vm_name" \
-      "Settings:  $(setting RAM_GIB "$(host_default_ram)")G RAM, $(setting CPUS "$(host_default_cpus)") cores" \
+      "Settings:  $(saved_ram)G RAM, $(saved_cpus) cores" \
       "$(credential_lines | head -1)" \
       "$(credential_lines | tail -1)" \
       "" \

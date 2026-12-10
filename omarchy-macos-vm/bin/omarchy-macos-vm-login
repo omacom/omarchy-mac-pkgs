@@ -106,7 +106,11 @@ kvm_switches_on() {
   done
 }
 
-if omvm mode "$vm_name" >/dev/null 2>&1; then
+# A VM defined before the macOS step was done waits for it (create recorded
+# ingest=waiting): that is not a failure, and create runs once VMXFER is ready.
+waiting_for_macos_step() { [[ $(sed -n 's/^ingest=//p' "$stages_file" 2>/dev/null | tail -1) == waiting ]]; }
+
+if omvm mode "$vm_name" >/dev/null 2>&1 && ! waiting_for_macos_step; then
   if setup_incomplete_or_failed; then
     detail=$(progress_value detail)
     notify -u critical "macOS VM setup incomplete" \
@@ -149,9 +153,10 @@ systemctl --user reset-failed "$unit.service" 2>/dev/null || true
 run_env=()
 [[ -n ${WAYLAND_DISPLAY:-} ]] && run_env+=(--setenv="WAYLAND_DISPLAY=$WAYLAND_DISPLAY")
 [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] && run_env+=(--setenv="HYPRLAND_INSTANCE_SIGNATURE=$HYPRLAND_INSTANCE_SIGNATURE")
-# create exits 2 when installer credentials handover is still pending at the next boot.
+# create exits 2 when it needs a restart (KVM switches, installer account) and
+# 3 when nothing is on VMXFER or imported yet; neither is a failure.
 systemd-run --user --unit="$unit" --collect --quiet --description="Omarchy: create the macOS VM" \
-  "${run_env[@]}" --property=SuccessExitStatus=2 "$(command -v omarchy-macos-vm)" create --auto || exit 1
+  "${run_env[@]}" --property="SuccessExitStatus=2 3" "$(command -v omarchy-macos-vm)" create --auto || exit 1
 notify "Creating the macOS VM" "Finishing it in the background (10-40 minutes); click to see the progress." --exec "$progress_cmd"
 # The progress view, as the Windows VM install shows its own in a terminal.
 # Its own unit: this one ends in seconds, and would take the terminal with it.

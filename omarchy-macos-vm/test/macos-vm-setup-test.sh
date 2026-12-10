@@ -780,13 +780,13 @@ run_login
 (( status == 0 )) && ! grep -q '^\(notify\|terminal\)' "$calls" || fail "before the macOS step login does nothing" "$(cat "$calls")"
 touch "$lstate/vmxfer-ready"; kvm_on
 run_login
-grep -q "^systemd-run --user --unit=omarchy-macos-vm-creating .*SuccessExitStatus=2 $stub_bin/omarchy-macos-vm create --auto" "$calls" &&
+grep -q "^systemd-run --user --unit=omarchy-macos-vm-creating .*SuccessExitStatus=2 3 $stub_bin/omarchy-macos-vm create --auto" "$calls" &&
   grep -q "^notify Creating the macOS VM .*--exec omarchy-launch-floating-terminal-with-presentation 'omarchy-macos-vm progress'" "$calls" &&
   ! grep -qi 'restart\|limine\|linux-aurora-vmapple' "$calls" &&
   ! grep -q 'progress-view' "$calls" ||
   fail "with the VM on VMXFER and emulate_nisv_ldst present login runs create --auto immediately with no reboot prompt" "$(cat "$calls")"
 run_login WAYLAND_DISPLAY=wayland-1 HYPRLAND_INSTANCE_SIGNATURE=sig-test-1
-grep -q '^systemd-run --user --unit=omarchy-macos-vm-creating .*--setenv=WAYLAND_DISPLAY=wayland-1 --setenv=HYPRLAND_INSTANCE_SIGNATURE=sig-test-1 .*SuccessExitStatus=2' "$calls" &&
+grep -q '^systemd-run --user --unit=omarchy-macos-vm-creating .*--setenv=WAYLAND_DISPLAY=wayland-1 --setenv=HYPRLAND_INSTANCE_SIGNATURE=sig-test-1 .*SuccessExitStatus=2 3 ' "$calls" &&
   grep -q '^systemd-run --user --unit=omarchy-macos-vm-progress-view .*omarchy-launch-floating-terminal-with-presentation omarchy-macos-vm progress' "$calls" ||
   fail "in a graphical session login forwards Wayland/Hyprland env and opens the progress view in a floating terminal" "$(cat "$calls")"
 run_login TEST_ACTIVE=1

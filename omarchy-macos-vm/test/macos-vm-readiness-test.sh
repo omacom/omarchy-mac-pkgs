@@ -249,7 +249,7 @@ run_cli() {
     OMARCHY_MACOS_VM_APPLE_TEMPLATE="$apple_template" \
     OMVM_APPLE_QEMU="$apple_qemu" \
     OMARCHY_MACOS_VM_APPLE_HELPER="$apple_helper" \
-    OMARCHY_MACOS_VM_KVM_PARAM="$kvm_param" OMARCHY_MACOS_VM_REQUIRED_GB=0 OMARCHY_MACOS_VM_NOTIFY_WAIT=0 \
+    OMARCHY_MACOS_VM_KVM_PARAM="$kvm_param" OMARCHY_MACOS_VM_REQUIRED_GB="${TEST_REQUIRED_GB-0}" OMARCHY_MACOS_VM_NOTIFY_WAIT=0 \
     OMARCHY_MACOS_VM_NO_LAUNCH=1 OMARCHY_MACOS_VM_PROGRESS_POLL=0 \
     bash "$cli" "$@" >"$test_tmp/out" 2>&1
   status=$?
@@ -600,3 +600,164 @@ OMARCHY_MACOS_VM_MEMINFO="$test_tmp/meminfo-8g" run_cli create
 (( status == 0 )) && grep -Fxq 'virt-size RAM_GIB=4 CPUS=6' "$calls" ||
   fail "an 8G, 8-core host without saved settings gets a 4G, 6-core VM" "status=$status $(cat "$test_tmp/out"; cat "$calls")"
 pass "unsaved VM size follows the host (half the RAM, all but two cores)"
+
+# 2m. Nothing on VMXFER or imported: create, by hand or at login, waits for the
+# macOS step (exit 3) and records no failure, with or without a defined VM.
+for mode in --auto manual; do
+  for defined in no yes; do
+    label="create ($mode, VM defined: $defined) with nothing on VMXFER"
+    reset_cli
+    touch "$state/done"; kvm_on
+    printf '1. Do the macOS step\n' >"$state/next-steps.txt"
+    [[ $defined == no ]] || touch "$vm/exists"
+    if [[ $mode == manual ]]; then run_cli create; else run_cli create --auto; fi
+    (( status == 3 )) && [[ $(pval stage) == waiting-for-macos-step && $(sval stack) == ok && $(sval ingest) == waiting ]] &&
+      ! grep -Eq '=(failed|skipped)$' "$stages" && ! grep -q '^omvm \(ingest\|setup\|virt\)' "$calls" &&
+      grep -q '^notify macOS VM: one step in macOS' "$calls" && ! grep -q '^notify .*failed' "$calls" ||
+      fail "$label waits for the macOS step" "status=$status $(cat "$test_tmp/out"; cat "$progress" "$stages" "$calls")"
+    assert_not_ready "$label"
+    if [[ $defined == yes ]]; then
+      [[ -e $vm/exists ]] && grep -Fq "The macOS VM macos is defined, but no restored macOS VM" "$test_tmp/out" ||
+        fail "$label keeps the VM and says it is defined" "$(cat "$test_tmp/out")"
+    else
+      ! grep -Fq 'is defined' "$test_tmp/out" || fail "$label does not claim a defined VM" "$(cat "$test_tmp/out")"
+    fi
+    run_cli progress
+    (( status == 0 )) && grep -Fq 'Waiting for the macOS step' "$test_tmp/out" && grep -q 'Next: ' "$test_tmp/out" ||
+      fail "$label: the progress view ends at the wait" "status=$status $(cat "$test_tmp/out")"
+    run_cli status
+    (( status == 1 )) && grep -q '^Next: ' "$test_tmp/out" && ! grep -Fq 'failed' "$test_tmp/out" &&
+      { [[ $defined == no ]] || grep -Fxq 'Then: omarchy-macos-vm create' "$test_tmp/out"; } ||
+      fail "$label: status names the macOS step" "status=$status $(cat "$test_tmp/out")"
+  done
+done
+pass "with nothing on VMXFER, create by hand and --auto wait for the macOS step (exit 3) without recording a failure"
+
+# 2n. The login step: a defined VM waiting for the macOS step is not a failed
+# setup, create runs once VMXFER is ready, and exit 3 is a success for systemd.
+stub omarchy-macos-vm 'exit 0'
+reset_cli
+touch "$state/done" "$vm/exists"; kvm_on
+run_cli create --auto
+(( status == 3 )) || fail "a defined VM waits for the macOS step" "status=$status $(cat "$test_tmp/out")"
+run_login_cli
+(( login_status == 0 )) && ! grep -q '^notify' "$calls" && ! grep -q '^systemd-run' "$calls" ||
+  fail "login leaves a defined VM that waits for the macOS step alone" "status=$login_status $(cat "$test_tmp/login_out" "$calls")"
+touch "$state/vmxfer-ready"
+run_login_cli
+(( login_status == 0 )) && grep -q '^systemd-run --user --unit=omarchy-macos-vm-creating .*--property=SuccessExitStatus=2 3 .*omarchy-macos-vm create --auto' "$calls" ||
+  fail "login finishes a defined VM once VMXFER is ready" "status=$login_status $(cat "$test_tmp/login_out" "$calls")"
+rm -f "$vm/exists"
+run_login_cli
+(( login_status == 0 )) && grep -q '^systemd-run .*--property=SuccessExitStatus=2 3 .*create --auto' "$calls" ||
+  fail "login treats exit 2 and 3 of create as success" "status=$login_status $(cat "$calls")"
+reset_cli
+touch "$state/done" "$state/vmxfer-ready" "$vm/exists"; kvm_on
+mkdir -p "$user_state"; printf 'stack=ok\ningest=failed\n' >"$stages"
+run_login_cli
+(( login_status == 1 )) && grep -q '^notify .*macOS VM setup incomplete' "$calls" && ! grep -q '^systemd-run' "$calls" ||
+  fail "login still reports a failed setup of a defined VM" "status=$login_status $(cat "$calls")"
+rm -f "$stub_bin/omarchy-macos-vm"
+pass "login waits quietly for the macOS step, finishes the VM once VMXFER is ready and still reports failures"
+
+# 2o. A saved RAM or core count is used only when it is a whole number the
+# install would offer on this host (32G, 10 cores); anything else gets the default.
+printf 'MemTotal:        33554432 kB\n' >"$test_tmp/meminfo-32g"
+stub nproc 'echo 10'
+while IFS='|' read -r saved_ram saved_cpus want_ram want_cpus; do
+  reset_cli
+  touch "$state/done" "$state/vmxfer-ready"; kvm_on
+  mkdir -p "$home/.config/omarchy"
+  printf 'RAM_GIB=%s\nCPUS=%s\n' "$saved_ram" "$saved_cpus" >"$home/.config/omarchy/macos-vm.conf"
+  OMARCHY_MACOS_VM_MEMINFO="$test_tmp/meminfo-32g" run_cli create
+  (( status == 0 )) && grep -Fxq "virt-size RAM_GIB=$want_ram CPUS=$want_cpus" "$calls" ||
+    fail "saved RAM '$saved_ram' and cores '$saved_cpus' define a ${want_ram}G, $want_cpus-core VM" "status=$status $(cat "$test_tmp/out"; grep virt-size "$calls")"
+done <<'CASES'
+08|04|8|4
+31|10|31|10
+4|1|4|1
+||16|8
+abc|x1|16|8
+2|0|16|8
+32|11|16|8
+1234567|999|16|8
+12.5|-3|16|8
+8G|+4|16|8
+CASES
+stub nproc 'echo 8'
+pass "saved RAM and cores outside what the install offers fall back to the host default"
+
+# 2p. OMARCHY_MACOS_VM_REQUIRED_GB: a plain decimal, else the 80 GB default.
+stub df 'printf "Filesystem 1024-blocks Used Available Capacity Mounted on\nfixture 0 0 %s 0%% /\n" $((50 * 1048576))'
+while IFS='|' read -r required want; do
+  reset_cli
+  touch "$state/done" "$state/vmxfer-ready"; kvm_on
+  TEST_REQUIRED_GB=$required run_cli create
+  if [[ $want == ok ]]; then
+    (( status == 0 )) && [[ $(pval stage) == ready ]] ||
+      fail "with 50 GB free, required '$required' lets create go on" "status=$status $(cat "$test_tmp/out")"
+  else
+    (( status == 1 )) && [[ $(pval failed_stage) == ingest ]] && grep -Fq "50GB free; the macOS VM needs ${want}GB" "$test_tmp/out" &&
+      ! grep -q '^omvm ingest' "$calls" ||
+      fail "with 50 GB free, required '$required' needs ${want} GB" "status=$status $(cat "$test_tmp/out")"
+  fi
+done <<'CASES'
+040|ok
+50|ok
+0|ok
+51|51
+|80
+abc|80
+-5|80
+1234567|80
+CASES
+rm -f "$stub_bin/df"
+pass "the required free space is a plain decimal, else 80 GB"
+
+# 2q. The boot wait stays within OMARCHY_MACOS_VM_BOOT_TIMEOUT (a positive
+# decimal, else 180 s) on a fake clock, where every probe takes its full allowance.
+real_date=$(command -v date)
+clock=$test_tmp/clock
+stub timeout 'echo "probe $1" >>"$TEST_CALLS"; echo $(( $(<"$TEST_CLOCK") + $1 )) >"$TEST_CLOCK"; shift; "$@"'
+stub sleep 'echo "sleep $1" >>"$TEST_CALLS"; echo $(( $(<"$TEST_CLOCK") + $1 )) >"$TEST_CLOCK"'
+stub date 'if [[ $1 == +%s ]]; then [[ -z ${TEST_CLOCK_BROKEN:-} ]] && cat "$TEST_CLOCK"; else exec "$TEST_REAL_DATE" "$@"; fi'
+reset_cli
+touch "$state/done" "$state/vmxfer-ready"; kvm_on
+echo 1000 >"$clock"
+TEST_CLOCK=$clock TEST_REAL_DATE=$real_date run_cli create
+(( status == 0 )) || fail "a ready VM for the boot wait" "$(cat "$test_tmp/out")"
+sum_calls() { awk -v kind="$1" '$1 == kind {total += $2} END {print total + 0}' "$calls"; }
+while IFS='|' read -r boot_timeout deadline broken; do
+  label="boot timeout '$boot_timeout'${broken:+ with no clock}"
+  echo 1000 >"$clock"
+  TEST_CLOCK=$clock TEST_REAL_DATE=$real_date TEST_CLOCK_BROKEN=$broken TEST_SSH_FAIL=1 \
+    OMARCHY_MACOS_VM_BOOT_TIMEOUT=$boot_timeout run_cli launch --keep-alive
+  elapsed=$(( $(<"$clock") - 1000 ))
+  (( status == 0 )) && grep -Fq 'has not answered over SSH yet' "$test_tmp/out" &&
+    (( elapsed <= deadline && elapsed >= deadline - 1 )) &&
+    ! awk '($1 == "probe" && ($2 < 1 || $2 > 8)) || ($1 == "sleep" && ($2 < 1 || $2 > 3)) {bad = 1} END {exit !bad}' "$calls" ||
+    fail "$label waits ${deadline} s at most" "status=$status elapsed=$elapsed $(cat "$test_tmp/out"; grep '^\(probe\|sleep\)' "$calls")"
+  (( $(sum_calls probe) + $(sum_calls sleep) == elapsed )) || fail "$label: the clock moves only with probes and sleeps"
+done <<'CASES'
+|180|
+abc|180|
+0|180|
+-5|180|
+2.5|180|
+1234567|180|
+010|10|
+7|7|
+1|1|
+010|10|1
+|180|1
+CASES
+echo 1000 >"$clock"
+TEST_CLOCK=$clock TEST_REAL_DATE=$real_date run_cli launch --keep-alive
+(( status == 0 )) && [[ $(grep -c '^probe' "$calls") == 1 ]] && ! grep -q '^sleep' "$calls" &&
+  ! grep -Fq 'has not answered' "$test_tmp/out" || fail "a guest that answers ends the wait at once" "$(cat "$test_tmp/out" "$calls")"
+echo 1000 >"$clock"
+TEST_CLOCK=$clock TEST_REAL_DATE=$real_date TEST_SSH_FAIL=1 TEST_VM_STATE="shut off" run_cli launch --keep-alive
+(( status == 1 )) && grep -Fq 'stopped while booting' "$test_tmp/out" && [[ $(grep -c '^probe' "$calls") == 1 ]] &&
+  ! grep -q '^sleep' "$calls" || fail "a guest that stops ends the wait with an error" "status=$status $(cat "$test_tmp/out" "$calls")"
+rm -f "$stub_bin/timeout" "$stub_bin/sleep" "$stub_bin/date"
+pass "the boot wait stays within its timeout, which falls back to 180 s unless it is a positive decimal"

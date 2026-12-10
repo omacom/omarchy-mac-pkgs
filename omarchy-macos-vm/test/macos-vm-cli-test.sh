@@ -259,3 +259,22 @@ OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible" OMARCHY_MACOS_VM_HYPR_BINDINGS="
   cmp -s "$test_tmp/install-bindings.before-apple" "$home/.config/hypr/bindings.lua" ||
   fail "install --apple-services on another board refuses before changing anything" "status=$status $(cat "$test_tmp/out"; cat "$log")"
 pass "install --apple-services fails closed with a clear message on boards other than the J314c"
+
+# install with the VM already defined but nothing on VMXFER says so and waits for
+# the macOS step; with the VM on VMXFER it creates it, and a failure stays a failure.
+reset
+touch "$marker" "$state/done" "$vm/exists"
+printf '1. Log in\n' >"$state/next-steps.txt"
+mkdir -p "$home/.config/hypr"; printf '%s\n' '-- existing user binding' >"$home/.config/hypr/bindings.lua"
+OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible" OMARCHY_MACOS_VM_HYPR_BINDINGS="$hypr_fixture" run_cmd install
+(( status == 0 )) && grep -Fq 'The macOS VM macos is defined, but no restored macOS VM is on VMXFER or imported yet.' "$test_tmp/out" &&
+  grep -Fxq 'Once the macOS step is done, run: omarchy-macos-vm create' "$test_tmp/out" &&
+  ! grep -Fq 'on VMXFER: creating it now' "$test_tmp/out" && ! grep -q '^omvm \(ingest\|setup\|virt\)' "$log" &&
+  [[ -e $vm/exists && $(value stage) == waiting-for-macos-step ]] ||
+  fail "install with a defined VM and nothing on VMXFER waits for the macOS step" "status=$status $(cat "$test_tmp/out"; cat "$log")"
+touch "$state/vmxfer-ready"
+OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible" OMARCHY_MACOS_VM_HYPR_BINDINGS="$hypr_fixture" run_cmd install
+(( status == 1 )) && grep -Fq 'The restored macOS VM is on VMXFER: creating it now.' "$test_tmp/out" &&
+  [[ $(value stage) == failed && $(value failed_stage) == kernel ]] ||
+  fail "install with the VM on VMXFER creates it and keeps a failure" "status=$status $(cat "$test_tmp/out")"
+pass "install names a defined VM that waits for the macOS step, and still creates or fails as before once it is on VMXFER"
