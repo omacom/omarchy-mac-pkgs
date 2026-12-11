@@ -34,10 +34,11 @@ for desktop in ('mini', 'studio'):
 assert hides('alsa_output.platform-sound.RawSpeakers', []) and hides('alsa_input.platform-sound.RawMics', [])
 # The typed mapping's own capture of the mono DSP microphone is no app recording.
 assert hides('input.omarchy_asahi_mic', [])
-sgv2_boards = 'j274 j293 j313 j316 j413 j616 j616c j700 j704 j714s j716 j815 k114'.split()
+sgv2_boards = 'j274 j293 j313 j316 j413 j616 j616c j700 j704 j713 j714s j716 j815 k114'.split()
 for board in sgv2_boards:
     for internal in (
         f'sgv2.voicing.{board}.out',
+        f'sgv2.spatial.{board}.out',
         f'sgv2.protect.{board}.out',
         f'sgv2.mic.{board}.in',
         f'sgv2.mic.raw.{board}',
@@ -46,7 +47,13 @@ for board in sgv2_boards:
         f'sgv2.hold.{board}',
     ):
         assert hides(internal, []), internal
-    sgv2_present = ['omarchy_asahi_mic', f'sgv2.mic.{board}.in', f'sgv2.voicing.{board}.out', f'sgv2.protect.{board}.out']
+    sgv2_present = [
+        'omarchy_asahi_mic',
+        f'sgv2.mic.{board}.in',
+        f'sgv2.voicing.{board}.out',
+        f'sgv2.spatial.{board}.out',
+        f'sgv2.protect.{board}.out',
+    ]
     for user_facing in (f'sgv2.voicing.{board}', f'sgv2.spatial.{board}', f'sgv2.mic.{board}'):
         assert not hides(user_facing, []), 'user-facing sgv2 node stays visible: ' + user_facing
         assert not hides(user_facing, sgv2_present), 'user-facing sgv2 node stays visible with peers: ' + user_facing
@@ -54,9 +61,9 @@ present = ['omarchy_asahi_mic', 'effect_output.j416-mic']
 for name in ('omarchy_asahi_mic', 'alsa_output.platform-sound.HiFi__Headphones__sink', 'alsa_input.platform-sound.HiFi__Headset__source',
              'effect_output.eq6', 'effect_output.j416-convolver-eq', 'my-audio_effect.j416-mic', 'effect_output.j416-mic.monitor',
              'alsa_output.platform-sound.RawSpeakers.monitor', 'input.omarchy_asahi_mic.monitor',
-             'sgv2.voicing.j704.out.monitor', 'sgv2.protect.j704.out.monitor', 'sgv2.mic.j704.in.monitor',
+             'sgv2.voicing.j704.out.monitor', 'sgv2.spatial.j713.out.monitor', 'sgv2.protect.j704.out.monitor', 'sgv2.mic.j704.in.monitor',
              'sgv2.mic.raw.j704.monitor', 'sgv2.speaker.j704.monitor', 'my-sgv2.mic.j704.in',
-             'sgv2.mic.in', 'sgv2.mic.raw', 'sgv2.voicing.j704.extra.out',
+             'sgv2.mic.in', 'sgv2.mic.raw', 'sgv2.voicing.j704.extra.out', 'sgv2.spatial.j713.extra.out',
              'Firefox', 'Chromium', 'obs'):
     assert not hides(name, present), name
 PY
