@@ -26,6 +26,18 @@ esp_prefix() {
   printf '%s' "${1:+$1/}"
 }
 
+# Flush Boot and, when separate, the ESP with syncfs(2) so a write-back error
+# is reported; bare sync exits 0 without surfacing write-back failures.
+flush_live_boot_files() {
+  local esp=${1:-}
+  esp=${esp%/}
+  if [[ -n $esp ]]; then
+    sync -f "$LIVE_BOOT" "$LIVE_BOOT/$esp"
+  else
+    sync -f "$LIVE_BOOT"
+  fi
+}
+
 # The clone the reset activates, never the running root.
 require_factory_root() {
   [[ ${1:-} == /* && -d $1/usr/lib/modules && ! $1 -ef / && ! $1 -ef "$MAC_BOOT_ROOT/" ]] ||
@@ -241,7 +253,7 @@ unbind_factory_root() {
 # live Boot partition and ESP, so they match its modules and command line. m1n1
 # and U-Boot stay: a reset replaces neither firmware nor device trees.
 rebuild_factory_boot() {
-  local next=$1 dir update=""
+  local next=$1 esp=$2 dir update=""
   trap unbind_factory_root EXIT
   for dir in proc sys dev run boot; do
     mkdir -p "$next/$dir" || return 1
@@ -271,12 +283,13 @@ rebuild_factory_boot() {
     log_step "update-grub failed in the factory root"
     return 1
   fi
-  # The vfat ESP keeps the rebuilt menu in the page cache: flush it before the
-  # reset adds any credential, or a power loss leaves the template menu.
-  sync || {
+  # Flush Boot, the ESP and the factory root before verification reads the
+  # page cache or the reset adds a credential, so write-back errors stop
+  # before reboot.
+  if ! flush_live_boot_files "$esp" || ! sync -f "$next"; then
     log_step "could not flush the rebuilt boot files"
     return 1
-  }
+  fi
   unbind_factory_root
 }
 
@@ -393,8 +406,8 @@ restore_live_boot_files() {
     failed=1
   fi
   # The saved copies are the only ones: keep them until Boot and the ESP report
-  # the restore written. A bare sync reports no write-back error; syncfs does.
-  sync -f "$LIVE_BOOT" "$LIVE_BOOT/${esp%/}" || failed=1
+  # the restore written.
+  flush_live_boot_files "$esp" || failed=1
   (( failed == 0 )) || return 1
   log_step "Restored the previous boot files"
   rm -rf -- "$backup"
@@ -498,7 +511,7 @@ reset_prepare() {
   if limine_mac; then
     reset_limine_menu "$next" "$(esp_prefix "$esp")" || refuse "Could not start the Limine menu over."
   fi
-  rebuild_factory_boot "$next" || refuse "Could not rebuild the boot files from the factory system."
+  rebuild_factory_boot "$next" "$(esp_prefix "$esp")" || refuse "Could not rebuild the boot files from the factory system."
   # Before the caller adds the temporary key: a power loss after activation
   # must never leave phase=finished behind.
   if [[ -n $uuid ]]; then
