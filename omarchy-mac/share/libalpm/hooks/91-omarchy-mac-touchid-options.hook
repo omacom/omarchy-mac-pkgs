@@ -1,0 +1,14 @@
+# Sync package-managed /etc/modprobe.d/omarchy-mac-touchid.conf with the
+# installed kernel's apple_sep parameters. Owner edits and symlinks stay.
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Target = usr/lib/omarchy-mac/touchid-options
+Target = usr/lib/modules/*/kernel/drivers/soc/apple/apple*sep.ko*
+
+[Action]
+Description = Syncing Touch ID modprobe options...
+When = PostTransaction
+# Skipped in a chroot or an unbooted root; never fails the transaction.
+Exec = /usr/bin/sh -c 'systemd-detect-virt --quiet --chroot || ! systemd-notify --booted || /usr/lib/omarchy-mac/touchid-options --sync || true'

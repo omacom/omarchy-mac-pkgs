@@ -1,0 +1,3 @@
+# Show the notch strip by default on Apple Silicon panels whose appledrm
+# exposes runtime connector notch policy (/sys/class/drm/card*-eDP-*/notch).
+ACTION=="add", SUBSYSTEM=="drm", KERNEL=="card[0-9]*-eDP-[0-9]*", RUN+="/usr/lib/omarchy-mac/notch-policy-apply %k"
