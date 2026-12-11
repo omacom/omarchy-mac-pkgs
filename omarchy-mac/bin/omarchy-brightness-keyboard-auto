@@ -1,0 +1,376 @@
+#!/bin/bash
+
+# omarchy:summary=Drive keyboard backlight from the ambient light sensor
+# omarchy:args=[--once|--available|--map-lux N]
+# omarchy:examples=omarchy brightness keyboard auto --once | omarchy brightness keyboard auto --map-lux 12
+
+# Inverse of display auto-brightness: lit in the dark, off in bright light.
+# Hand writes pause auto until ambient light shifts enough; lock blanks and
+# restored levels are not treated as hand choices.
+
+set -euo pipefail
+
+# Off Apple Silicon there is nothing to drive (and --available says so).
+if ! omarchy-hw-apple-silicon 2>/dev/null; then
+  [[ " $* " == *" --available "* ]] && exit 1
+  exit 0
+fi
+
+POLL_SECONDS=5
+DARK_LUX=8
+BRIGHT_LUX=180
+DEADBAND_PERCENT=4
+OVERRIDE_LUX_DELTA=20
+OVERRIDE_LUX_RATIO=40
+# 2/255 is 1% and invisible, so that band counts as off.
+EFFECTIVELY_OFF_PERCENT=2
+# Touch this file to turn the automatic keyboard light off (the unit will not start, a running loop stops).
+OFF_TOGGLE="$HOME/.local/state/omarchy/toggles/keyboard-light-auto-off"
+# The dark end of the lux line is the last level set by hand; until there is one, the dark point of
+# macOS's own automatic keyboard light (a quarter of the range).
+DARK_DEFAULT_PERCENT=25
+# Holds that dark-end percent and the last level this loop wrote, so a level found lit at start can be
+# told apart from one the loop left there itself.
+STATE_FILE="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/keyboard-light-auto"
+
+once=0
+available_only=0
+map_lux=""
+
+while (($#)); do
+  case "$1" in
+    --once)
+      once=1
+      shift
+      ;;
+    --available)
+      available_only=1
+      shift
+      ;;
+    --map-lux)
+      if [[ -z ${2:-} ]]; then
+        echo "Usage: omarchy-brightness-keyboard-auto --map-lux N" >&2
+        exit 1
+      fi
+      map_lux=$2
+      shift 2
+      ;;
+    -h|--help)
+      echo "Usage: omarchy-brightness-keyboard-auto [--once|--available|--map-lux N]"
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      echo "Usage: omarchy-brightness-keyboard-auto [--once|--available|--map-lux N]" >&2
+      exit 1
+      ;;
+  esac
+done
+
+# Sets pct, the keyboard level in percent for a lux reading (no subshell).
+lux_to_percent() {
+  local lux=$1
+  (( lux < 0 )) && lux=0
+
+  if (( lux <= DARK_LUX )); then
+    pct=$dark_percent
+  elif (( lux >= BRIGHT_LUX )); then
+    pct=0
+  else
+    pct=$(( (dark_percent * (BRIGHT_LUX - lux)) / (BRIGHT_LUX - DARK_LUX) ))
+  fi
+}
+
+dark_percent=$DARK_DEFAULT_PERCENT
+auto_level=""
+
+# Sets dark_percent and auto_level from the state file; a missing or unreadable file keeps the defaults.
+load_state() {
+  local saved_dark="" saved_auto=""
+  [[ -r $STATE_FILE ]] || return 0
+  read -r saved_dark saved_auto <"$STATE_FILE" 2>/dev/null || [[ -n $saved_dark ]] || return 0
+  [[ $saved_dark =~ ^(100|[1-9][0-9]?)$ ]] && dark_percent=$saved_dark
+  [[ $saved_auto =~ ^(0|[1-9][0-9]*)$ ]] && auto_level=$saved_auto
+  return 0
+}
+
+save_state() {
+  local dir=${STATE_FILE%/*} tmp
+  [[ -d $dir ]] || mkdir -p "$dir" 2>/dev/null || return 0
+  tmp=$(mktemp "$dir/.keyboard-light-auto.XXXXXX" 2>/dev/null) || return 0
+  if printf '%s %s\n' "$dark_percent" "$auto_level" >"$tmp" 2>/dev/null; then
+    mv -f "$tmp" "$STATE_FILE" 2>/dev/null || rm -f "$tmp"
+  else
+    rm -f "$tmp"
+  fi
+}
+
+load_state
+
+if [[ -n $map_lux ]]; then
+  [[ $map_lux =~ ^[0-9]+$ ]] || {
+    echo "lux must be a non-negative integer" >&2
+    exit 1
+  }
+  lux_to_percent "$(( 10#$map_lux ))"
+  echo "$pct"
+  exit 0
+fi
+
+find_als() {
+  local d name
+  local iio_devices_dir=${OMARCHY_IIO_DEVICES_DIR:-/sys/bus/iio/devices}
+
+  # Prefer a device that names itself as ALS: Apple AOP exposes the lid-angle
+  # sensor (aop-sensors-las) next to illuminance (aop-sensors-als), so walking
+  # device numbers alone could pick the wrong channel first.
+  for d in "$iio_devices_dir"/iio:device*; do
+    [[ -r $d/name ]] || continue
+    name=$(<"$d/name")
+    [[ $name == *als* ]] || continue
+    if [[ -r $d/in_illuminance_input ]]; then
+      printf '%s\n' "$d/in_illuminance_input"
+      return 0
+    fi
+    if [[ -r $d/in_illuminance_raw ]]; then
+      printf '%s\n' "$d/in_illuminance_raw"
+      return 0
+    fi
+  done
+
+  for d in "$iio_devices_dir"/iio:device*; do
+    if [[ -r $d/in_illuminance_input ]]; then
+      printf '%s\n' "$d/in_illuminance_input"
+      return 0
+    fi
+    if [[ -r $d/in_illuminance_raw ]]; then
+      printf '%s\n' "$d/in_illuminance_raw"
+      return 0
+    fi
+  done
+  return 1
+}
+
+find_kbd() {
+  local candidate
+  local leds_dir=${OMARCHY_LEDS_DIR:-/sys/class/leds}
+
+  for candidate in "$leds_dir"/*kbd_backlight*; do
+    if [[ -e $candidate/brightness && -r $candidate/max_brightness ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+als_path=$(find_als || true)
+kbd_path=$(find_kbd || true)
+
+if [[ $available_only == 1 ]]; then
+  if [[ -n $als_path && -n $kbd_path ]]; then
+    exit 0
+  else
+    exit 1
+  fi
+fi
+
+if [[ -z $als_path || -z $kbd_path ]]; then
+  exit 0
+fi
+
+device=${kbd_path##*/}
+max=$(<"$kbd_path/max_brightness")
+[[ $max =~ ^[1-9][0-9]*$ ]] || exit 0
+
+last_set=""
+paused=0
+pause_lux=0
+pending_restore=""
+
+# omarchy-hyprland-session-locked exits 0 locked, 1 unlocked, 2 when it cannot tell. Only a clear 1
+# counts as unlocked: a 2 or a helper that hangs counts as locked, so the lock's blank is never relit.
+session_locked() {
+  local rc=0
+  timeout 2 omarchy-hyprland-session-locked >/dev/null 2>&1 || rc=$?
+  (( rc != 1 ))
+}
+
+lid_closed() {
+  omarchy-hw-laptop-closed >/dev/null 2>&1
+}
+
+# Sets lux from the sensor (no subshell).
+read_lux() {
+  local raw=""
+  read -r raw <"$als_path" 2>/dev/null || [[ -n $raw ]] || return 1
+  [[ $raw =~ ^[0-9]*(\.[0-9]+)?$ && $raw =~ [0-9] ]] || return 1
+  raw=${raw%%.*}
+  lux=$(( 10#${raw:-0} ))
+}
+
+# Sets level from the LED (no subshell).
+read_level() {
+  local raw=""
+  read -r raw <"$kbd_path/brightness" 2>/dev/null || [[ -n $raw ]] || return 1
+  [[ $raw =~ ^[0-9]+$ ]] || return 1
+  level=$(( 10#$raw ))
+}
+
+apply_percent() {
+  local percent=$1 current=$2
+  local target delta lock_fd wrote=0
+  (( percent < 0 )) && percent=0
+  (( percent > 100 )) && percent=100
+  target=$(( max * percent / 100 ))
+  delta=$(( current - target ))
+  (( delta < 0 )) && delta=$(( -delta ))
+  if (( current == target || (target != 0 && delta * 100 < max * DEADBAND_PERCENT) )); then
+    last_set=$current
+    return 0
+  fi
+
+  # A change is due: only now ask about the lock and the lid.
+  if session_locked || lid_closed; then
+    return 0
+  fi
+
+  # The lock stock omarchy-brightness-keyboard takes for off and restore, so a blank and this write
+  # never interleave. Recheck lock and lid under the lock in case blanking finished while waiting.
+  exec {lock_fd}>"${XDG_RUNTIME_DIR:-/tmp}/omarchy-brightness-keyboard-$device.lock" || return 0
+  if flock "$lock_fd"; then
+    if ! session_locked && ! lid_closed; then
+      if brightnessctl -d "$device" set "$target" >/dev/null 2>&1; then
+        wrote=1
+      fi
+    fi
+  fi
+  exec {lock_fd}>&-
+  (( wrote )) || return 0
+  if read_level; then
+    last_set=$level
+  else
+    last_set=$target
+  fi
+  auto_level=$last_set
+  save_state
+}
+
+# A lit level set by hand becomes the dark end of the line; off by hand is a pause, not a new dark end.
+remember_hand_level() {
+  local level=$1
+  (( level * 100 > max * EFFECTIVELY_OFF_PERCENT )) || return 0
+  dark_percent=$(( (level * 100 + max / 2) / max ))
+  (( dark_percent > 100 )) && dark_percent=100
+  (( dark_percent < 1 )) && dark_percent=1
+  save_state
+}
+
+# Keep a level already lit at start until room light shifts; only learn it as
+# the dark end once a state file exists, so first boot's udev 128 keeps 25 %.
+adopt_start_level() {
+  read_level || return 0
+  (( level * 100 > max * EFFECTIVELY_OFF_PERCENT )) || return 0
+  [[ $level != "$auto_level" ]] || return 0
+  read_lux || lux=0
+  last_set=$level
+  paused=1
+  pause_lux=$lux
+  if [[ -r $STATE_FILE ]]; then
+    remember_hand_level "$level"
+  fi
+}
+
+# Off from the lock's blank rather than stepped to off by hand.
+left_off() {
+  local current=$1 blank_present=$2
+  (( current * 100 <= max * EFFECTIVELY_OFF_PERCENT )) || return 1
+  (( blank_present ))
+}
+
+# Steady state reads sysfs with no helpers; lock, lid and brightnessctl run only
+# when the level changed or a write is due.
+tick() {
+  local current delta threshold blank_present=0 saved_blank=""
+  local blank_file="${XDG_RUNTIME_DIR:-/tmp}/omarchy-brightness-keyboard-$device"
+  read_lux || return 0
+  # Read the lock blank stash before the LED so a mid-tick restore cannot leave
+  # a stale 0 with no stash.
+  if [[ -s $blank_file ]]; then
+    blank_present=1
+    read -r saved_blank <"$blank_file" 2>/dev/null || true
+    [[ $saved_blank =~ ^[0-9]+$ ]] && pending_restore=$(( 10#$saved_blank ))
+  fi
+  read_level || return 0
+  current=$level
+
+  if [[ -n $last_set && $current != "$last_set" ]]; then
+    # Under the lock or with the lid shut the change is the blank, not a choice to learn.
+    if session_locked || lid_closed; then
+      return 0
+    fi
+    last_set=$current
+    if [[ -n $pending_restore && $current == "$pending_restore" ]]; then
+      if [[ $blank_present == 0 || ! -s $blank_file ]]; then
+        pending_restore=""
+      fi
+      paused=0
+    elif left_off "$current" "$blank_present"; then
+      if [[ $blank_present == 0 ]]; then
+        pending_restore=""
+      fi
+      paused=0
+    else
+      if [[ $blank_present == 0 ]]; then
+        pending_restore=""
+      fi
+      paused=1
+      pause_lux=$lux
+      remember_hand_level "$current"
+      return 0
+    fi
+  elif [[ -n $pending_restore && $blank_present == 0 ]]; then
+    pending_restore=""
+  fi
+
+  if (( paused )); then
+    delta=$(( lux - pause_lux ))
+    (( delta < 0 )) && delta=$(( -delta ))
+    threshold=$OVERRIDE_LUX_DELTA
+    if (( pause_lux * OVERRIDE_LUX_RATIO / 100 > threshold )); then
+      threshold=$(( pause_lux * OVERRIDE_LUX_RATIO / 100 ))
+    fi
+    if (( delta < threshold )); then
+      return 0
+    fi
+    paused=0
+  fi
+
+  lux_to_percent "$lux"
+  apply_percent "$pct" "$current"
+}
+
+[[ -e $OFF_TOGGLE ]] && exit 0
+
+mkdir -p "${STATE_FILE%/*}" 2>/dev/null || true
+adopt_start_level
+tick
+
+if (( once )); then
+  exit 0
+fi
+
+while true; do
+  sleep "$POLL_SECONDS"
+  [[ -e $OFF_TOGGLE ]] && exit 0
+  # Look for the sensor and the LED again only when one has gone (resume, a driver reload).
+  if [[ ! -r $als_path || ! -e $kbd_path/brightness ]]; then
+    als_path=$(find_als || true)
+    kbd_path=$(find_kbd || true)
+    [[ -n $als_path && -n $kbd_path ]] || continue
+    device=${kbd_path##*/}
+    max=$(<"$kbd_path/max_brightness")
+    [[ $max =~ ^[1-9][0-9]*$ ]] || { kbd_path=""; continue; }
+  fi
+  tick
+done
