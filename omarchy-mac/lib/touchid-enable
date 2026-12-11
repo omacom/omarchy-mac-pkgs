@@ -128,12 +128,15 @@ done
 chip=""
 if tr '\0' '\n' <"$tree/compatible" | grep -Fxq apple,t8140; then
   chip=00008140
+elif tr '\0' '\n' <"$tree/compatible" | grep -Fxq apple,t8132 &&
+  tr '\0' '\n' <"$tree/compatible" | grep -Fxq apple,j715; then
+  chip=00008132
 elif tr '\0' '\n' <"$tree/compatible" | grep -Fxq apple,j616s; then
   chip=00006040
 elif tr '\0' '\n' <"$tree/compatible" | grep -Fxq apple,j616c; then
   chip=00006041
 fi
-if [[ $chip == 00006040 || $chip == 00006041 ]] && ! installed "$calibration"; then
+if [[ $chip == 00008132 || $chip == 00006040 || $chip == 00006041 ]] && ! installed "$calibration"; then
   # Rebuilt from the factory records asahi-installer leaves on the ESP and
   # checked against this Mac's iBoot System Container, like the root key.
   echo "Reading this Mac's Touch ID calibration..."
