@@ -50,20 +50,55 @@ FIRST_BOOT_STATE=(
   boot/efi/omarchy/install.conf
 )
 
-# @factory keeps none of it, nor owner setup's markers, so neither a later
-# reset nor a restore of @factory brings them back. It is unsealed only when
-# there is something to remove, and always sealed again.
-scrub_factory_baseline() {
-  local baseline=$1 rel status=0
+# @factory keeps no first-boot or owner-setup markers, so neither a later reset
+# nor a restore of @factory brings them back. Pre-fix @factory snapshots also
+# lack the Touch Bar kmscon tmpfiles rule and seat drop-in; seed the packaged
+# seat template into @factory once so a second reset performed before updating
+# still keeps DSI-1 disabled. @factory is unsealed only when there are markers
+# to remove or a pre-fix baseline to seed, and is always sealed again (or
+# recorded for reset-rollback to re-seal if sealing fails).
+refresh_factory_baseline() {
+  local baseline=$1 rel status=0 seed_kmscon=0
+  local src=$MAC_BOOT_ROOT/usr/share/omarchy-mac/kmscon/seat0.seat.conf
   local -a found=()
   for rel in "${FIRST_BOOT_STATE[@]}" var/lib/omarchy/provisioning/pending var/lib/omarchy/provisioning/wipe-pending; do
     [[ ! -e $baseline/$rel && ! -L $baseline/$rel ]] || found+=("$baseline/$rel")
   done
-  (( ${#found[@]} )) || return 0
+  if [[ ! ( -f $baseline/usr/lib/tmpfiles.d/omarchy-mac-kmscon.conf &&
+      ! -L $baseline/usr/lib/tmpfiles.d/omarchy-mac-kmscon.conf &&
+      -f $baseline/usr/share/omarchy-mac/kmscon/seat0.seat.conf &&
+      ! -L $baseline/usr/share/omarchy-mac/kmscon/seat0.seat.conf ) ]]; then
+    [[ ! -L $baseline/etc && ! -L $baseline/etc/kmscon ]] || return 1
+    if [[ ! -e $baseline/etc/kmscon/seat0.seat.conf &&
+      ! -L $baseline/etc/kmscon/seat0.seat.conf ]]; then
+      seed_kmscon=1
+    fi
+  fi
+  (( ${#found[@]} || seed_kmscon )) || return 0
+  if (( seed_kmscon )) && [[ ! -f $src || -L $src ]]; then
+    return 1
+  fi
   btrfs property set -ts "$baseline" ro false || return 1
-  rm -f -- "${found[@]}" || status=1
-  btrfs property set -ts "$baseline" ro true || status=1
+  if (( ${#found[@]} )); then
+    rm -f -- "${found[@]}" || status=1
+  fi
+  if (( seed_kmscon )); then
+    stage_reset_kmscon_seat_conf "$baseline" || status=1
+  fi
+  if ! btrfs property set -ts "$baseline" ro true; then
+    [[ ! -d $RESET_DIR ]] || printf '%s\n' "$baseline" >"$RESET_DIR/baseline-unsealed"
+    status=1
+  fi
   return "$status"
+}
+
+reseal_factory_baseline() {
+  local marker=$RESET_DIR/baseline-unsealed baseline
+  [[ -f $marker ]] || return 0
+  baseline=$(<"$marker")
+  [[ -n $baseline && -d $baseline && ! -L $baseline ]] || return 1
+  btrfs property set -ts "$baseline" ro true || return 1
+  rm -f -- "$marker"
 }
 
 # The factory root boots into this Mac's first boot again, without the
@@ -75,6 +110,27 @@ arm_factory_first_boot() {
     rm -f -- "${next:?}/$rel" || return 1
   done
   install -d -m 0755 "$dir" && install -m 0644 /dev/null "$dir/pending"
+}
+
+# Pre-fix @factory snapshots lack the Touch Bar kmscon seat drop-in that keeps
+# DSI-1 from collapsing first-boot owner setup to ~4 columns. Atomically copy
+# the packaged template (never the previous owner's edited /etc file) into a
+# target root when absent so reset boots stay unowned and free of admin drift.
+stage_reset_kmscon_seat_conf() {
+  local target=$1 src=$MAC_BOOT_ROOT/usr/share/omarchy-mac/kmscon/seat0.seat.conf tmp=""
+  [[ ! -L $target/etc && ! -L $target/etc/kmscon ]] || return 1
+  [[ ! -e $target/etc/kmscon/seat0.seat.conf && ! -L $target/etc/kmscon/seat0.seat.conf ]] || return 0
+  [[ -f $src && ! -L $src ]] || return 1
+  if [[ -e $target/etc/kmscon ]]; then
+    [[ -d $target/etc/kmscon ]] || return 1
+  else
+    install -d -m 0755 "$target/etc/kmscon" || return 1
+  fi
+  tmp=$(mktemp "$target/etc/kmscon/.seat0.seat.conf.XXXXXX") || return 1
+  if ! install -m 0644 "$src" "$tmp" || ! mv -f "$tmp" "$target/etc/kmscon/seat0.seat.conf"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
 }
 
 # Firmware, m1n1 and its device trees are on the ESP, outside the snapshot, and
@@ -490,8 +546,15 @@ reset_prepare() {
     refuse "Could not record the reset in /run/omarchy-mac-boot/reset."
   backup_live_boot_files "$(esp_prefix "$esp")" ||
     refuse "Could not save the current boot files. Nothing was changed."
-  scrub_factory_baseline "$baseline" || refuse "Could not remove the first-boot markers from the @factory snapshot."
+  if [[ ! -L $next/etc && ! -L $next/etc/kmscon &&
+    ! -e $next/etc/kmscon/seat0.seat.conf && ! -L $next/etc/kmscon/seat0.seat.conf ]]; then
+    [[ -f $MAC_BOOT_ROOT/usr/share/omarchy-mac/kmscon/seat0.seat.conf &&
+      ! -L $MAC_BOOT_ROOT/usr/share/omarchy-mac/kmscon/seat0.seat.conf ]] ||
+      refuse "Could not stage the factory system's kmscon seat configuration."
+  fi
+  refresh_factory_baseline "$baseline" || refuse "Could not update the @factory snapshot."
   arm_factory_first_boot "$next" || refuse "Could not arm the factory system's first boot."
+  stage_reset_kmscon_seat_conf "$next" || refuse "Could not stage the factory system's kmscon seat configuration."
   if [[ -n $uuid ]]; then
     stage_reset_unlock "$next" "$uuid" || refuse "Could not stage the factory system's disk unlock."
   fi
@@ -563,6 +626,7 @@ reset_rollback() {
   [[ -d $RESET_DIR ]] || return 0
   restore_live_boot_files || failed=1
   restore_encrypt_state || failed=1
+  reseal_factory_baseline || failed=1
   (( failed == 0 )) ||
     refuse "Could not fully restore the previous boot files; their copies stay in /run/omarchy-mac-boot/reset until the next boot."
   rm -rf -- "$RESET_DIR"
