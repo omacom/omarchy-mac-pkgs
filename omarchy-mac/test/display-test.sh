@@ -55,7 +55,20 @@ pass 'greeter waits for the display controller and starts when its card appears'
 rm -rf "$node" "$card"
 m5_node="$work/proc/device-tree/display-subsystem"
 m5_card="$work/dev/dri/by-path/platform-display-subsystem-card"
+compat="$work/proc/device-tree/compatible"
 mkdir -p "$m5_node"
+
+printf 'apple,j714s\0apple,t6050\0apple,arm-platform\0' >"$compat"
+printf 'disabled\0' >"$m5_node/status"
+timeout 2 "$wait" || fail 'disabled root-level display-subsystem on M5 starts the greeter at once'
+
+printf 'apple,j616c\0apple,t6041\0apple,arm-platform\0' >"$compat"
+printf 'okay\0' >"$m5_node/status"
+timeout 2 "$wait" || fail 'root-level display-subsystem on another SoC starts the greeter at once'
+pass 'root-level display-subsystem wait skips disabled M5 nodes and non-T6050 Macs'
+
+printf 'apple,j714s\0apple,t6050\0apple,arm-platform\0' >"$compat"
+printf 'okay\0' >"$m5_node/status"
 touch "$m5_card"
 timeout 2 "$wait" || fail 'a ready root-level display controller starts the greeter at once'
 
