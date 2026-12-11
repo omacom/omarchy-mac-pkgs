@@ -1,0 +1,19 @@
+# Drives the built-in panel's hardware white-point adaptation (panel_adaptation).
+# Runs as root because panel_adaptation is root-only; toggle via omarchy-mac-truetone off|on.
+[Unit]
+Description=Match the built-in display's white to the room light (True Tone)
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecCondition=/usr/bin/omarchy-hw-apple-silicon
+ExecStart=/usr/bin/omarchy-mac-truetone
+ExecStopPost=-/usr/bin/omarchy-mac-truetone reset
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/run
+
+[Install]
+WantedBy=multi-user.target
