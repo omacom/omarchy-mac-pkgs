@@ -605,7 +605,8 @@ omarchy_mac_encrypt_remove_recovery_backup() {
 }
 
 omarchy_mac_encrypt_reencrypt() {
-    local mode=${1:-encrypt} start now elapsed
+    local mode=${1:-encrypt} start now elapsed logical_sector
+    local -a sector_args=()
     omarchy_mac_encrypt_ensure_key
     omarchy_mac_encrypt_progress 0 "Encrypting your drive..."
     if [[ $mode == resume ]]; then
@@ -623,10 +624,14 @@ omarchy_mac_encrypt_reencrypt() {
         LUKS_UUID=$(cryptsetup luksUUID "$ROOT_DEV")
         return
     fi
+    # In-place encryption defaults to 512 bytes even on native 4K disks.
+    if logical_sector=$(lsblk -dnro LOG-SEC "$ROOT_DEV") && [[ $logical_sector == 4096 ]]; then
+        sector_args=(--sector-size 4096)
+    fi
     omarchy_mac_encrypt_say "encrypting in place (device-size=${DEVICE_SIZE} reduce=$REDUCE)"
     start=$(date +%s)
     omarchy_mac_encrypt_run "LUKS2 conversion" cryptsetup reencrypt --encrypt --type luks2 --batch-mode \
-        --reduce-device-size "$REDUCE" --device-size "$DEVICE_SIZE" \
+        --reduce-device-size "$REDUCE" --device-size "$DEVICE_SIZE" ${sector_args[@]+"${sector_args[@]}"} \
         --resilience checksum --key-file "$BOOT_KEY" --keyfile-size "$KEY_BYTES" \
         --progress-frequency 1 --progress-json "$ROOT_DEV" ||
         omarchy_mac_encrypt_fail "cryptsetup reencrypt --encrypt failed"
