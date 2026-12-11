@@ -1,0 +1,2 @@
+# Reclaim unused SSD blocks weekly on Apple Silicon NVMe storage.
+enable fstrim.timer
