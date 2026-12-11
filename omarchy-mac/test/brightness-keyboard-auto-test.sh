@@ -3,16 +3,48 @@
 set -euo pipefail
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/base-test.sh"
 
-auto="$ROOT/bin/omarchy-brightness-keyboard-auto"
-unit="$ROOT/vendor/systemd/user/omarchy-brightness-keyboard-auto.service"
-[[ -x $auto ]] || fail "omarchy-brightness-keyboard-auto is executable"
-grep -F 'Drive keyboard backlight from the ambient light sensor' "$auto" >/dev/null || fail "command metadata"
-[[ -f $unit ]] || fail "user unit"
-[[ -L $ROOT/vendor/systemd/user/graphical-session.target.wants/omarchy-brightness-keyboard-auto.service ]] || fail "unit enabled"
-grep -qxF 'ConditionPathExists=!%h/.local/state/omarchy/toggles/keyboard-light-auto-off' "$unit" || fail "unit has the off toggle"
-pass "the keyboard light loop ships with its user unit and an off toggle"
-
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+
+"$ROOT/install" "$t/stage"
+auto="$t/stage/usr/bin/omarchy-brightness-keyboard-auto"
+unit="$t/stage/usr/lib/systemd/user/omarchy-brightness-keyboard-auto.service"
+wants="$t/stage/usr/lib/systemd/user/graphical-session.target.wants/omarchy-brightness-keyboard-auto.service"
+
+[[ -x $auto ]] || fail "omarchy-brightness-keyboard-auto is installed executable"
+grep -F 'Drive keyboard backlight from the ambient light sensor' "$auto" >/dev/null || fail "command metadata"
+[[ -f $unit ]] || fail "user unit staged"
+[[ -L $wants && $(readlink "$wants") == "../omarchy-brightness-keyboard-auto.service" ]] || fail "vendor wants link enables the user unit"
+grep -qxF 'ConditionPathExists=!%h/.local/state/omarchy/toggles/keyboard-light-auto-off' "$unit" || fail "unit has the off toggle"
+
+if command -v systemd-analyze >/dev/null 2>&1; then
+  systemd-analyze --root="$t/stage" cat-config systemd/user/omarchy-brightness-keyboard-auto.service 2>/dev/null |
+    grep -qx 'ExecStart=/usr/bin/omarchy-brightness-keyboard-auto' ||
+    fail "systemd cat-config reads staged omarchy-brightness-keyboard-auto.service"
+
+  # systemd-analyze forbids --user with a non-root --root, so verify the staged
+  # unit and wants graph under --root in a self-contained staging tree.
+  verify_root="$t/verify-root"
+  stub_systemd_boot_targets "$verify_root"
+  mkdir -p "$verify_root/usr/lib/systemd/system/graphical-session.target.wants" "$verify_root/usr/bin"
+  cp "$unit" "$verify_root/usr/lib/systemd/system/omarchy-brightness-keyboard-auto.service"
+  ln -sfn ../omarchy-brightness-keyboard-auto.service \
+    "$verify_root/usr/lib/systemd/system/graphical-session.target.wants/omarchy-brightness-keyboard-auto.service"
+  printf '[Unit]\nDescription=Graphical Session\nDefaultDependencies=no\n' >"$verify_root/usr/lib/systemd/system/graphical-session.target"
+  printf '[Service]\nExecStart=/usr/bin/omarchy-hw-apple-silicon\n' >"$verify_root/usr/lib/systemd/system/probe.service"
+  cp "$auto" "$verify_root/usr/bin/omarchy-brightness-keyboard-auto"
+  printf '#!/bin/bash\nexit 0\n' >"$verify_root/usr/bin/omarchy-hw-apple-silicon"
+  chmod +x "$verify_root/usr/bin/omarchy-hw-apple-silicon" "$verify_root/usr/bin/omarchy-brightness-keyboard-auto"
+  if verify_out=$(systemd-analyze --root="$verify_root" verify --man=no /usr/lib/systemd/system/omarchy-brightness-keyboard-auto.service 2>&1) && [[ -z $verify_out ]]; then
+    pass "staging installs the keyboard light loop and systemd-analyze verified the staged unit"
+  elif probe_out=$(systemd-analyze --root="$verify_root" verify --man=no /usr/lib/systemd/system/probe.service 2>&1) && [[ -z $probe_out ]]; then
+    fail "systemd-analyze verifies staged omarchy-brightness-keyboard-auto.service" "$verify_out"
+  else
+    pass "staging installs the keyboard light loop and systemd cat-config reads the unit (systemd-analyze verify unsupported in this container)"
+  fi
+else
+  pass "staging installs the keyboard light loop and graphical-session user unit (systemd-analyze unavailable here)"
+fi
+
 mkdir -p "$t/bin" "$t/run" "$t/home"
 printf '#!/bin/bash\nexit 0\n' >"$t/bin/omarchy-hw-apple-silicon"; chmod +x "$t/bin/omarchy-hw-apple-silicon"
 export PATH="$t/bin:$PATH" XDG_RUNTIME_DIR="$t/run" HOME="$t/home" CALLS="$t/calls"
@@ -21,8 +53,8 @@ state="$t/home/.local/state/omarchy/keyboard-light-auto"
 : >"$CALLS"
 
 # With no level ever set by hand the dark end is 25 %, macOS's own dark point, not full.
-[[ $("$auto" --map-lux 0) == 25 && $("$auto" --map-lux 8) == 25 && $("$auto" --map-lux 94) == 12 && $("$auto" --map-lux 400) == 0 ]] ||
-  fail "lux line" "$("$auto" --map-lux 0) $("$auto" --map-lux 8) $("$auto" --map-lux 94) $("$auto" --map-lux 400)"
+[[ $("$auto" --map-lux 0) == 25 && $("$auto" --map-lux 08) == 25 && $("$auto" --map-lux 94) == 12 && $("$auto" --map-lux 400) == 0 ]] ||
+  fail "lux line" "$("$auto" --map-lux 0) $("$auto" --map-lux 08) $("$auto" --map-lux 94) $("$auto" --map-lux 400)"
 "$auto" --map-lux >/dev/null 2>&1 && fail "map-lux without a value should fail"
 mkdir -p "${state%/*}"; echo "60 0" >"$state"
 [[ $("$auto" --map-lux 0) == 60 && $("$auto" --map-lux 94) == 30 ]] || fail "the saved dark end moves the line" "$("$auto" --map-lux 0) $("$auto" --map-lux 94)"
@@ -44,9 +76,9 @@ OMARCHY_LEDS_DIR="$t/neo-leds" "$auto" --available && fail "--available on the N
 OMARCHY_LEDS_DIR="$t/neo-leds" "$auto" --once || fail "--once on the Neo exits cleanly"
 pass "--available answers for the sensor and the LED, and skips the Neo"
 
-# Stand-ins: brightnessctl (it notes whether the loop holds stock's blank lock while it writes),
-# stock omarchy-brightness-keyboard (off keeps the level in $XDG_RUNTIME_DIR until restore), the
-# lock helper (LOCKED=1 locked, 0 unlocked, 2 cannot tell, hang never answers) and the lid helper.
+# Stand-ins: brightnessctl (checks stock's blank lock and can simulate failure),
+# stock omarchy-brightness-keyboard (off keeps the level in $XDG_RUNTIME_DIR until restore),
+# and the lock and lid helpers.
 cat >"$t/bin/brightnessctl" <<'SH'
 #!/bin/bash
 [[ $1 == -d ]] && { d=$2; shift 2; }
@@ -54,6 +86,7 @@ led="$OMARCHY_LEDS_DIR/$d"
 echo "brightnessctl $*" >>"$CALLS"
 if [[ $1 == set ]]; then
   flock -n "$XDG_RUNTIME_DIR/omarchy-brightness-keyboard-$d.lock" true && echo "write without the lock" >>"$CALLS"
+  [[ ${BRIGHTNESSCTL_FAIL:-0} == 1 ]] && exit 1
   echo "$2" >"$led/brightness"
 fi
 case $1 in get) cat "$led/brightness" ;; max) cat "$led/max_brightness" ;; esac
@@ -76,7 +109,7 @@ printf '#!/bin/bash\necho lid-helper >>"$CALLS"\nexit 1\n' >"$t/bin/omarchy-hw-l
 chmod +x "$t/bin/"*
 export OMARCHY_LEDS_DIR="$t/leds"
 
-eval "$(grep -E '^(DARK_LUX|BRIGHT_LUX|DEADBAND_PERCENT|OVERRIDE_LUX_DELTA|OVERRIDE_LUX_RATIO|EFFECTIVELY_OFF_PERCENT|MANUAL_LEVEL_FILE|DARK_DEFAULT_PERCENT|STATE_FILE)=' "$auto")"
+eval "$(grep -E '^(DARK_LUX|BRIGHT_LUX|DEADBAND_PERCENT|OVERRIDE_LUX_DELTA|OVERRIDE_LUX_RATIO|EFFECTIVELY_OFF_PERCENT|DARK_DEFAULT_PERCENT|STATE_FILE)=' "$auto")"
 for fn in lux_to_percent load_state save_state read_lux read_level session_locked lid_closed apply_percent remember_hand_level adopt_start_level left_off tick; do
   eval "$(sed -n "/^$fn()/,/^}/p" "$auto")"
 done
@@ -89,11 +122,16 @@ lux() { echo "$1" >"$als_path"; }
 tick; (( $(led) == 63 )) || fail "a dark room lights the keys to 25 %" "got $(led)"
 ! grep -q 'write without the lock' "$CALLS" || fail "the write holds stock's blank lock"
 [[ $(<"$state") == "25 63" ]] || fail "the loop records the level it wrote" "$(<"$state")"
+leftovers=("${state%/*}"/.keyboard-light-auto.*)
+[[ ! -e ${leftovers[0]} ]] || fail "atomic save_state leaves no temp file" "${leftovers[*]}"
 pass "a dark room lights the keys to 25 %, written under stock's blank lock"
 
 : >"$CALLS"; tick; tick; tick
-[[ ! -s $CALLS ]] || fail "steady state starts no process" "$(tr '\n' ' ' <"$CALLS")"
-pass "steady state asks no helper and runs no brightnessctl"
+[[ ! -s $CALLS ]] || fail "steady state starts no helper" "$(tr '\n' ' ' <"$CALLS")"
+lux "08"; tick; (( $(led) == 63 )) || fail "leading-zero lux parses base 10" "got $(led)"
+lux ".5"; tick; (( $(led) == 63 )) || fail "leading-decimal lux parses as 0" "got $(led)"
+lux 0
+pass "steady state asks no helper and parses leading-zero or fractional lux"
 
 stock-keyboard off
 LOCKED=1 tick; (( $(led) == 0 )) || fail "locked: the keys stay blank" "got $(led)"
@@ -122,15 +160,29 @@ lux 0; tick; (( $(led) == 127 )) || fail "a dark room goes to the hand level, no
 [[ $("$auto" --map-lux 0) == 50 ]] || fail "a new loop reads the saved dark end" "$("$auto" --map-lux 0)"
 pass "the dark end follows the last level set by hand"
 
-# Start: a level lit before the loop starts is kept like one set by hand (it was replaced: 25 -> 255).
+# First boot: udev sets leds_pwm backlights to 128 with no state file yet. Keep
+# 128 until room light changes, without learning 50 % over the 25 % default.
 rm -f "$state"; dark_percent=$DARK_DEFAULT_PERCENT; auto_level=""; last_set=""; paused=0; pending_restore=""
+echo 128 >"$t/leds/kbd_backlight/brightness"; lux 0
+LOCKED=0 "$auto" --once; (( $(led) == 128 )) || fail "first-boot 128 is kept at start" "got $(led)"
+[[ ! -e $state ]] || fail "first-boot 128 with no state file does not save 50 %" "$(<"$state")"
+[[ $("$auto" --map-lux 0) == 25 ]] || fail "first-boot 128 leaves the 25 % default" "$("$auto" --map-lux 0)"
+load_state; adopt_start_level; tick; tick
+(( $(led) == 128 && paused == 1 && dark_percent == 25 )) || fail "first-boot 128 holds without replacing dark_percent" "$(led) $paused $dark_percent"
+lux 94; tick; (( $(led) == 30 )) || fail "room change after first-boot 128 uses 25 % default" "got $(led)"
+lux 0; tick; (( $(led) == 63 )) || fail "dark room after first-boot 128 goes to 25 %" "got $(led)"
+pass "first-boot 128 with no state file is held without replacing the 25 % default"
+
+# Start with an existing state file: a different lit level was set by hand, so
+# it is kept and updates the dark end.
+echo "25 63" >"$state"; dark_percent=$DARK_DEFAULT_PERCENT; auto_level=""; last_set=""; paused=0; pending_restore=""
 echo 25 >"$t/leds/kbd_backlight/brightness"; lux 0
-LOCKED=0 "$auto" --once; (( $(led) == 25 )) || fail "a level set before the start is kept" "got $(led)"
-[[ $(<"$state") == "10 " ]] || fail "the start level becomes the dark end" "$(<"$state")"
+LOCKED=0 "$auto" --once; (( $(led) == 25 )) || fail "a level set before restart is kept" "got $(led)"
+[[ $(<"$state") == "10 63" ]] || fail "a start level with existing state becomes the dark end" "$(<"$state")"
 load_state; adopt_start_level; tick; tick
 (( $(led) == 25 && paused == 1 && pause_lux == 0 )) || fail "the start level holds like a hand level" "$(led) $paused $pause_lux"
 lux 94; tick; (( $(led) == 12 )) || fail "a big change in the room resumes from the start level" "got $(led)"
-pass "a level lit when the loop starts is kept and becomes the dark end"
+pass "a level lit when the loop restarts with existing state is kept and becomes the dark end"
 
 # Start: the level this loop wrote last (restored at boot) is not a choice, and off is not either.
 echo "25 30" >"$state"; echo 30 >"$t/leds/kbd_backlight/brightness"; lux 0
@@ -190,6 +242,58 @@ stock-keyboard restore
 echo 128 >"$t/leds/kbd_backlight/brightness"
 tick; (( $(led) == 128 && paused == 1 && dark_percent == 50 )) || fail "hand adjustment after restore must be kept" "led=$(led) paused=$paused dark=$dark_percent"
 pass "a late stock restore is not learned as a manual choice, while a hand change after restore is kept"
+
+# Mid-tick restore: stock restore running between the stash check and the LED
+# read (or right after the LED read) must not pause as "off by hand" or learn
+# the restored level as the dark end.
+real_read_level() {
+  local raw=""
+  read -r raw <"$kbd_path/brightness" 2>/dev/null || [[ -n $raw ]] || return 1
+  [[ $raw =~ ^[0-9]+$ ]] || return 1
+  level=$(( 10#$raw ))
+}
+# Window A: restore runs between reading the blank stash and reading the LED.
+rm -f "$state"; dark_percent=$DARK_DEFAULT_PERCENT; auto_level=""; last_set=""; paused=0; pending_restore=""
+echo 0 >"$t/leds/kbd_backlight/brightness"; lux 0; tick; (( $(led) == 63 )) || fail "dark lit before mid-tick restore A" "got $(led)"
+stock-keyboard off
+lux 400; LOCKED=1 tick
+tick; (( $(led) == 0 )) || fail "unlocked bright tick keeps 0 before restore A" "got $(led)"
+read_level() {
+  stock-keyboard restore
+  real_read_level
+}
+tick
+(( $(led) == 0 && paused == 0 && dark_percent == 25 )) || fail "mid-tick restore between stash and LED read must not pause" "led=$(led) paused=$paused dark=$dark_percent"
+# Window B: restore runs immediately after reading the LED (the old LED-before-stash race).
+rm -f "$state"; dark_percent=$DARK_DEFAULT_PERCENT; auto_level=""; last_set=""; paused=0; pending_restore=""
+echo 0 >"$t/leds/kbd_backlight/brightness"; lux 0; tick; (( $(led) == 63 )) || fail "dark lit before mid-tick restore B" "got $(led)"
+stock-keyboard off
+lux 400
+restore_once=1
+read_level() {
+  real_read_level || return 1
+  if (( restore_once )); then
+    restore_once=0
+    stock-keyboard restore
+  fi
+}
+tick
+(( paused == 0 && dark_percent == 25 )) || fail "mid-tick restore right after LED read must not pause as off by hand" "led=$(led) paused=$paused dark=$dark_percent"
+eval "$(sed -n '/^read_level()/,/^}/p' "$auto")"
+tick
+(( $(led) == 0 && paused == 0 && dark_percent == 25 )) || fail "next tick after mid-tick restore turns keys off without learning dark end" "led=$(led) paused=$paused dark=$dark_percent"
+pass "a restore running mid-tick is never learned as off by hand or a new dark end"
+
+# A failed brightnessctl write must not record the unchanged level as the loop's own.
+rm -f "$state"; dark_percent=$DARK_DEFAULT_PERCENT; auto_level=""; last_set=""; paused=0; pending_restore=""
+echo 0 >"$t/leds/kbd_backlight/brightness"; lux 0
+BRIGHTNESSCTL_FAIL=1 tick
+(( $(led) == 0 )) || fail "failed brightnessctl leaves LED unchanged" "got $(led)"
+[[ ! -e $state && -z $auto_level && -z $last_set ]] || fail "failed write must not save state or auto_level" "state=$(cat "$state" 2>/dev/null || echo none) auto=$auto_level last=$last_set"
+tick
+(( $(led) == 63 )) || fail "next tick retries after a failed write" "got $(led)"
+[[ $(<"$state") == "25 63" ]] || fail "successful retry saves state" "$(<"$state")"
+pass "a failed brightnessctl write is not recorded as success"
 
 # Locking or closing the lid after the initial check and before acquiring the blank lock aborts the write.
 cat >"$t/bin/omarchy-hyprland-session-locked" <<'SH'
