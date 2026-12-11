@@ -56,10 +56,14 @@ fi
 # Delegate to mpv-default-sync so setup and the pacman hook share one list.
 "$root/usr/lib/omarchy-mac/mpv-default-sync" "${root:-/}"
 
-# Sync kernel-dependent modprobe defaults for appledrm and apple_sep.
-"$root/usr/lib/omarchy-mac/notch-modprobe-sync" "${root:-/}"
-if [[ -e $root/etc/omarchy-mac/touchid-on ]]; then
-  "$root/usr/lib/omarchy-mac/touchid-options" --sync "${root:-/}"
+# Sync kernel-dependent modprobe defaults for appledrm and apple_sep without
+# aborting Wi-Fi and speaker setup if a write fails or the Touch ID lock is busy.
+"$root/usr/lib/omarchy-mac/notch-modprobe-sync" "${root:-/}" ||
+  echo "Warning: Apple notch modprobe defaults could not be synced." >&2
+if [[ -e $root/etc/omarchy-mac/touchid-on ]] ||
+  [[ -f $root/etc/modprobe.d/omarchy-mac-touchid.conf && ! -L $root/etc/modprobe.d/omarchy-mac-touchid.conf ]]; then
+  "$root/usr/lib/omarchy-mac/touchid-options" --sync "${root:-/}" ||
+    echo "Warning: Touch ID modprobe options could not be synced." >&2
 fi
 
 unit=omarchy-wifi-resume-fix.service
@@ -97,7 +101,7 @@ if [[ -z $root && -d /run/systemd/system ]]; then
   NetworkManager --print-config
   modprobe --showconfig | grep -E '^options appledrm ' || true
   if ! systemd-detect-virt --quiet --chroot && systemd-notify --booted; then
-    "$root/usr/lib/omarchy-mac/notch-policy-apply" || true
+    "$root/usr/lib/omarchy-mac/notch-policy-apply" --if-unapplied || true
   fi
   # A start-limit-hit after bad IV-sense data leaves the speakers locked at -100 dB.
   if systemctl is-enabled --quiet "$safety" && ! systemctl is-active --quiet "$safety"; then

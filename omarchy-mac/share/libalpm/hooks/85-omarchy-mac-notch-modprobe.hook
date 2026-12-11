@@ -16,5 +16,5 @@ Target = omarchy-mac
 [Action]
 Description = Syncing Apple notch modprobe configuration...
 When = PostTransaction
-# Skipped in a chroot or an unbooted root; never fails the transaction.
-Exec = /usr/bin/sh -c 'systemd-detect-virt --quiet --chroot || ! systemd-notify --booted || /usr/lib/omarchy-mac/notch-modprobe-sync || true'
+# Runs in chroots too (only reads module files and writes under /etc); never fails.
+Exec = /usr/bin/sh -c '/usr/lib/omarchy-mac/notch-modprobe-sync || true'

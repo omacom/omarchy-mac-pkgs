@@ -13,8 +13,14 @@ stage="$work/root"
   fail 'notch-modprobe-sync is staged executable'
 [[ -f $stage/usr/share/libalpm/hooks/85-omarchy-mac-notch-modprobe.hook ]] ||
   fail 'the notch modprobe post-transaction hook is staged ahead of 90-mkinitcpio'
+! grep -Fq 'systemd-detect-virt' "$stage/usr/share/libalpm/hooks/85-omarchy-mac-notch-modprobe.hook" &&
+  grep -Fq '/usr/lib/omarchy-mac/notch-modprobe-sync || true' "$stage/usr/share/libalpm/hooks/85-omarchy-mac-notch-modprobe.hook" ||
+  fail 'the 85 notch modprobe hook runs in chroots too and never fails the transaction'
 [[ -f $stage/usr/share/libalpm/hooks/85-omarchy-mac-notch-modprobe-remove.hook ]] ||
   fail 'the notch modprobe remove hook is staged'
+! grep -Fq 'systemd-detect-virt' "$stage/usr/share/libalpm/hooks/85-omarchy-mac-notch-modprobe-remove.hook" &&
+  grep -Fq '/usr/lib/omarchy-mac/notch-modprobe-sync --remove || true' "$stage/usr/share/libalpm/hooks/85-omarchy-mac-notch-modprobe-remove.hook" ||
+  fail 'the 85 notch modprobe remove hook runs in chroots too and never fails the transaction'
 [[ -f $stage/usr/share/libalpm/hooks/91-omarchy-mac-notch-initramfs.hook ]] ||
   fail 'the notch initramfs rebuild hook is staged'
 pass 'notch sync helper and pre-mkinitcpio hooks are staged without static vendor asahi-notch.conf'
@@ -164,8 +170,10 @@ grep -Fxq 'options appledrm show_notch=1' "$conf" ||
   fail 'when no module tree is package-owned, all installed modules are still inspected'
 pass 'unowned kernel-modules-hook saved module trees are excluded when package-owned modules exist'
 
-# --rebuild-if-retired rebuilds the boot image only when no asahi-notch.conf
-# replaced the retired static vendor file.
+# --rebuild-if-retired refreshes Limine UKIs only when the static vendor file
+# was retired on a kernel without show_notch and no /etc/modprobe.d/asahi-notch.conf
+# exists (90-mkinitcpio-install.hook already handles /boot initramfs on Remove
+# of usr/lib/modprobe.d/).
 calls="$work/rebuild-calls"
 cat >"$work/bin/mkinitcpio" <<STUB
 #!/bin/bash
@@ -181,24 +189,48 @@ cat >"$work/bin/omarchy-mac-limine-active" <<'STUB'
 STUB
 chmod +x "$work/bin/mkinitcpio" "$work/bin/omarchy-mac-boot-update" "$work/bin/omarchy-mac-limine-active"
 
+# --rebuild-if-retired rejects a non-live ROOT argument so it can never touch
+# the host's boot images while inspecting an alternate root.
+: >"$calls"
+if PACMAN_OWNED="7.3.0-new" LIMINE=1 run_sync --rebuild-if-retired "$stage" 2>/dev/null; then
+  fail 'rebuild-if-retired rejects an explicit alternate ROOT'
+fi
+[[ ! -s $calls ]] || fail 'rejected rebuild-if-retired invokes no boot updater' "$(cat "$calls")"
+
+rebuild_bin="$sync_bin"
+if (( EUID == 0 )); then
+  rebuild_bin="$work/notch-modprobe-sync-rebuild"
+  sed -e "s|^root=\${1:-}$|root=$stage|" -e "s|^if \[\[ \$mode == \"rebuild\" && -n \$root && \$root != \"/\" \]\]; then$|if false; then|" "$sync_bin" >"$rebuild_bin"
+  chmod +x "$rebuild_bin"
+fi
+run_rebuild() {
+  OMARCHY_NOTCH_ROOT="$stage" PATH="$work/bin:$PATH" "$rebuild_bin" --rebuild-if-retired
+}
+
 # Still has managed/owner asahi-notch.conf: no rebuild needed.
 : >"$calls"
-run_sync --rebuild-if-retired "$stage"
+PACMAN_OWNED="7.3.0-new" LIMINE=1 run_rebuild
 [[ ! -s $calls ]] || fail 'rebuild-if-retired skips when asahi-notch.conf exists' "$(cat "$calls")"
 
-# Retired on a kernel without show_notch (no asahi-notch.conf): rebuilds via mkinitcpio or Limine.
+# Missing asahi-notch.conf on a kernel that STILL declares show_notch: no rebuild.
 rm -f "$conf"
 : >"$calls"
-APPLE=0 run_sync --rebuild-if-retired "$stage"
+PACMAN_OWNED="6.19.0-old" LIMINE=1 run_rebuild
+[[ ! -s $calls ]] || fail 'rebuild-if-retired skips when kernel still declares show_notch' "$(cat "$calls")"
+
+# Retired on a kernel without show_notch (no asahi-notch.conf): skips off Apple Silicon
+# and on GRUB Macs (90-mkinitcpio already fires on Remove of usr/lib/modprobe.d/),
+# and refreshes Limine UKIs via omarchy-mac-boot-update on Limine Macs.
+: >"$calls"
+APPLE=0 PACMAN_OWNED="7.3.0-new" LIMINE=1 run_rebuild
 [[ ! -s $calls ]] || fail 'rebuild-if-retired skips off Apple Silicon' "$(cat "$calls")"
 
 : >"$calls"
-LIMINE=0 run_sync --rebuild-if-retired "$stage"
-[[ $(<"$calls") == 'mkinitcpio -P' ]] ||
-  fail 'rebuild-if-retired runs mkinitcpio -P on GRUB Macs' "$(cat "$calls")"
+PACMAN_OWNED="7.3.0-new" LIMINE=0 run_rebuild
+[[ ! -s $calls ]] || fail 'rebuild-if-retired avoids redundant mkinitcpio -P on GRUB Macs' "$(cat "$calls")"
 
 : >"$calls"
-LIMINE=1 run_sync --rebuild-if-retired "$stage"
+PACMAN_OWNED="7.3.0-new" LIMINE=1 run_rebuild
 [[ $(<"$calls") == 'omarchy-mac-boot-update' ]] ||
-  fail 'rebuild-if-retired runs omarchy-mac-boot-update on Limine Macs' "$(cat "$calls")"
-pass 'retiring static vendor asahi-notch.conf on a newer kernel triggers a boot image rebuild'
+  fail 'rebuild-if-retired runs omarchy-mac-boot-update on Limine Macs without show_notch' "$(cat "$calls")"
+pass 'retiring static vendor asahi-notch.conf refreshes Limine UKIs only on kernels without show_notch'

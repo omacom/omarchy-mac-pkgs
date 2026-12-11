@@ -19,13 +19,16 @@ grep -Fxq 'ACTION=="add", SUBSYSTEM=="drm", KERNEL=="card[0-9]*-eDP-[0-9]*", RUN
 if command -v udevadm >/dev/null && udevadm verify --help >/dev/null 2>&1; then
   udevadm verify --resolve-names=never "$rule" >/dev/null || fail 'notch udev rule verifies'
 fi
-grep -Fxq 'Target = omarchy-mac' "$hook" || fail 'pacman hook targets omarchy-mac'
-grep -Fq 'systemd-detect-virt --quiet --chroot || ! systemd-notify --booted || /usr/lib/omarchy-mac/notch-policy-apply || true' "$hook" ||
-  fail 'pacman hook skips chroot/unbooted root and never fails transaction'
+grep -Fxq 'Operation = Install' "$hook" &&
+  grep -Fxq 'Operation = Upgrade' "$hook" &&
+  grep -Fxq 'Target = omarchy-mac' "$hook" ||
+  fail 'pacman hook targets omarchy-mac install and upgrade'
+grep -Fq 'systemd-detect-virt --quiet --chroot || ! systemd-notify --booted || /usr/lib/omarchy-mac/notch-policy-apply --if-unapplied || true' "$hook" ||
+  fail 'pacman hook skips chroot/unbooted root, passes --if-unapplied, and never fails transaction'
 pass 'stages notch-policy-apply, its udev rule, and its pacman hook'
 
 mkdir -p "$work/bin" "$work/etc/modprobe.d" "$work/etc/udev/rules.d" \
-  "$work/proc/device-tree/soc/dcp@1" \
+  "$work/proc/device-tree/soc/dcp@1" "$work/run" \
   "$work/sys/class/drm/card1-eDP-1" \
   "$work/sys/class/drm/card1-DP-1" \
   "$work/sys/class/drm/card1-eDP-1a"
@@ -41,12 +44,14 @@ if (( EUID == 0 )); then
   helper_run="$work/notch-policy-apply"
   sed -e "s|^etc_root=/etc$|etc_root=$work/etc|" \
     -e "s|^proc_root=/proc$|proc_root=$work/proc|" \
+    -e "s|^run_root=/run$|run_root=$work/run|" \
     -e "s|^sys_root=/sys$|sys_root=$work/sys|" "$helper" >"$helper_run"
   chmod +x "$helper_run"
 fi
 
 run_policy() {
-  OMARCHY_ETC_ROOT="$work/etc" OMARCHY_PROC_ROOT="$work/proc" OMARCHY_SYS_ROOT="$work/sys" \
+  OMARCHY_ETC_ROOT="$work/etc" OMARCHY_PROC_ROOT="$work/proc" \
+    OMARCHY_RUN_ROOT="$work/run" OMARCHY_SYS_ROOT="$work/sys" \
     OMARCHY_NOTCH_WAIT_ATTEMPTS="${WAIT_ATTEMPTS:-5}" OMARCHY_NOTCH_WAIT_STEP="${WAIT_STEP:-0.02}" \
     PATH="$work/bin:$PATH" "$helper_run" "$@"
 }
@@ -81,6 +86,25 @@ run_policy
 [[ $(<"$bad_edp") == "hidden" ]] || fail 'scan invocation ignores non-numeric eDP suffixes'
 pass 'pacman-hook scan applies shown to built-in eDP connectors only'
 
+# --if-unapplied applies once per boot and preserves subsequent runtime hidden toggles.
+rm -rf "$work/run/omarchy-mac"
+printf 'hidden\n' >"$edp"
+run_policy --if-unapplied
+[[ $(<"$edp") == "shown" && -e $work/run/omarchy-mac/notch-policy-applied ]] ||
+  fail '--if-unapplied applies shown on first run and records the boot stamp'
+printf 'hidden\n' >"$edp"
+run_policy --if-unapplied
+[[ $(<"$edp") == "hidden" ]] ||
+  fail '--if-unapplied preserves a runtime hidden toggle after policy was already applied'
+rm -rf "$work/run/omarchy-mac"
+printf 'shown\n' >"$edp"
+run_policy card1-eDP-1
+printf 'hidden\n' >"$edp"
+run_policy --if-unapplied
+[[ $(<"$edp") == "hidden" ]] ||
+  fail 'udev boot application records the boot stamp so later --if-unapplied preserves hidden'
+pass '--if-unapplied applies once per boot and preserves runtime hidden toggles'
+
 # Platform gate, invalid connector arguments, and argument count validation.
 printf 'hidden\n' >"$edp"
 PLATFORM=x86 run_policy card1-eDP-1
@@ -111,14 +135,34 @@ run_policy
 [[ $(<"$edp") == "hidden" ]] || fail '/dev/null modprobe mask opts out of shown policy'
 rm "$work/etc/modprobe.d/asahi-notch.conf"
 
+printf 'hidden\n' >"$edp"
+rel_null=$(python3 -c 'import os, sys; print(os.path.relpath("/dev/null", sys.argv[1]))' "$work/etc/modprobe.d")
+ln -s "$rel_null" "$work/etc/modprobe.d/asahi-notch.conf"
+run_policy card1-eDP-1
+[[ $(<"$edp") == "hidden" ]] || fail 'relative /dev/null modprobe mask opts out of shown policy'
+rm "$work/etc/modprobe.d/asahi-notch.conf"
+
 for content in \
   'options appledrm show_notch=0' \
   'options appledrm show_notch="0"' \
+  'options appledrm show_notch="0 "' \
   "options appledrm show_notch='0'" \
   'options appledrm show_notch=1 show_notch="0"' \
+  'options appledrm show_notch=1 show_notch="0 "' \
   'options appledrm show_notch=1 "show_notch=0"' \
+  'options appledrm show_notch=1 "show_notch=0 "' \
+  'options appledrm show_notch=1 show-notch=0' \
+  'options appledrm show_notch=1 show-notch="0 "' \
+  'options appledrm show_notch=1 show-notch=disabled' \
+  'options appledrm show_notch=1 show_notch=\0' \
+  'options appledrm show_notch=1 dyndbg="format foo#bar +p" show-notch=0' \
+  'options appledrm show_notch=1 # show_notch=0' \
+  "options appledrm show_notch=1 # owner's preference show_notch=0" \
+  'options appledrm show_notch=0 # trailing text' \
+  'options appledrm show-notch=off' \
   'options appledrm show_notch=N' \
   'options appledrm show_notch=false' \
+  'options appledrm show_notch="false "' \
   'options appledrm show_notch=off' \
   'options appledrm show_notch=1 show_notch=0' \
   $'options appledrm show_notch=1 \\\n  show_notch=0' \
@@ -134,8 +178,13 @@ done
 for content in \
   'options appledrm show_notch=1' \
   'options appledrm show_notch="1"' \
+  'options appledrm show_notch="1 "' \
+  'options appledrm show-notch=1' \
+  'options appledrm show-notch=enabled' \
   'options appledrm show_notch' \
+  'options appledrm show-notch' \
   'options appledrm show_notch=0 show_notch=1' \
+  'options appledrm show-notch=0 show-notch="1 "' \
   $'options appledrm show_notch=0 \\\n  show_notch=1' \
   $'# custom comment\noptions appledrm hdmi_audio=0 show_notch=Y'; do
   printf 'hidden\n' >"$edp"
@@ -195,7 +244,7 @@ touch "$setup_stage/usr/lib/systemd/system/speakersafetyd.service"
 policy_calls="$work/policy-calls"
 cat >"$setup_stage/usr/lib/omarchy-mac/notch-policy-apply" <<'STUB'
 #!/bin/bash
-printf 'called\n' >>"$POLICY_CALLS"
+printf '%s\n' "called $*" >>"$POLICY_CALLS"
 STUB
 chmod +x "$setup_stage/usr/lib/omarchy-mac/notch-policy-apply"
 # Stub unrelated setup helpers and binaries so the live guard test stays hermetic.
@@ -233,8 +282,8 @@ POLICY_CALLS="$policy_calls" IN_CHROOT=0 IS_BOOTED=0 PATH="$work/setup-bin:$PATH
 POLICY_CALLS="$policy_calls" IN_CHROOT=1 IS_BOOTED=1 PATH="$work/setup-bin:$PATH" "$work/setup-live-cmd" >/dev/null 2>&1
 [[ ! -s $policy_calls ]] || fail 'live setup skips notch-policy-apply on an unbooted root'
 
-# Booted non-chroot live root: invoked.
+# Booted non-chroot live root: invoked with --if-unapplied.
 : >"$policy_calls"
 POLICY_CALLS="$policy_calls" IN_CHROOT=1 IS_BOOTED=0 PATH="$work/setup-bin:$PATH" "$work/setup-live-cmd" >/dev/null 2>&1
-[[ $(<"$policy_calls") == "called" ]] || fail 'live setup runs notch-policy-apply on a booted non-chroot root'
+[[ $(<"$policy_calls") == "called --if-unapplied" ]] || fail 'live setup runs notch-policy-apply --if-unapplied on a booted non-chroot root' "$(cat "$policy_calls")"
 pass 'omarchy-mac-setup-system gates notch-policy-apply against chroot and unbooted roots'

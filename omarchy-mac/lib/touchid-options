@@ -151,7 +151,7 @@ elif [[ -z $root ]]; then
   fi
 fi
 
-if (( ! probed )) && [[ -d $module/parameters ]]; then
+if (( ! probed )) && (( running || ${#mods[@]} == 0 )) && [[ -d $module/parameters ]]; then
   probed=1
   [[ -e $module/parameters/xart_writes ]] && has_xart_writes=1
   [[ -e $module/parameters/provision_keybag ]] && has_provision_keybag=1
@@ -181,10 +181,6 @@ if [[ $mode == "--print" ]]; then
   exit 0
 fi
 
-if (( ! probed )); then
-  exit 0
-fi
-
 # Serialize unlocked sync/write callers under touchid.lock and check agreement
 # under the lock so a concurrent disable-fingerprint cannot be undone.
 if (( ! locked )); then
@@ -198,6 +194,16 @@ if (( ! locked )); then
 fi
 
 if [[ ! -e $agreed ]]; then
+  if is_managed; then
+    rm -f -- "$options" || {
+      echo "Touch ID's driver options could not be removed from $options" >&2
+      exit 1
+    }
+  fi
+  exit 0
+fi
+
+if (( ! probed )); then
   exit 0
 fi
 
@@ -224,6 +230,9 @@ if [[ -n $joined ]]; then
   fi
 else
   if is_managed; then
-    rm -f -- "$options"
+    rm -f -- "$options" || {
+      echo "Touch ID's driver options could not be removed from $options" >&2
+      exit 1
+    }
   fi
 fi

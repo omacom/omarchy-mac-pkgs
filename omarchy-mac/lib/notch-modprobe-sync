@@ -15,13 +15,20 @@ case ${1:-} in
     ;;
 esac
 if (( $# > 1 )); then
-  echo "Usage: notch-modprobe-sync [--remove|--rebuild-if-retired] [ROOT]" >&2
+  echo "Usage: notch-modprobe-sync [--remove] [ROOT] | notch-modprobe-sync --rebuild-if-retired" >&2
   exit 2
 fi
 root=${1:-}
+if [[ $mode == "rebuild" && -n $root && $root != "/" ]]; then
+  echo "notch-modprobe-sync: --rebuild-if-retired only runs on the live root" >&2
+  exit 2
+fi
 if [[ -n $root ]]; then
   [[ $root == /* ]] || { echo "Use an absolute root directory" >&2; exit 2; }
   root=${root%/}
+elif (( EUID != 0 )) && [[ -n ${OMARCHY_NOTCH_ROOT:-} ]]; then
+  [[ $OMARCHY_NOTCH_ROOT == /* ]] || { echo "Use an absolute root directory" >&2; exit 2; }
+  root=${OMARCHY_NOTCH_ROOT%/}
 fi
 
 omarchy-hw-apple-silicon || exit 0
@@ -42,64 +49,69 @@ if [[ $mode == "remove" ]]; then
   exit 0
 fi
 
-if [[ $mode == "rebuild" ]]; then
-  # Only rebuild when the static vendor file was retired and no replacement
-  # /etc/modprobe.d/asahi-notch.conf exists (newer kernels without show_notch).
-  if [[ -e $conf || -L $conf ]]; then
-    exit 0
-  fi
-  if command -v omarchy-mac-limine-active >/dev/null 2>&1 && omarchy-mac-limine-active; then
-    omarchy-mac-boot-update
-  elif command -v mkinitcpio >/dev/null 2>&1; then
-    mkinitcpio -P
-  fi
-  exit 0
-fi
-
 inspected=0
 supports_show_notch=0
-shopt -s nullglob
-modules=("$root"/usr/lib/modules/*/kernel/drivers/gpu/drm/apple/appledrm.ko*)
-shopt -u nullglob
+inspect_appledrm() {
+  local -a modules=() owned=()
+  local mod parms
+  shopt -s nullglob
+  modules=("$root"/usr/lib/modules/*/kernel/drivers/gpu/drm/apple/appledrm.ko*)
+  shopt -u nullglob
 
-# Exclude unowned kernel-modules-hook saved trees when package-owned modules exist.
-if (( ${#modules[@]} > 0 )) && [[ -d $root/var/lib/pacman/local ]] && command -v pacman >/dev/null 2>&1; then
-  owned=()
-  for mod in "${modules[@]}"; do
-    if [[ -n $root ]]; then
-      pacman --root "$root" -Qqo "$mod" >/dev/null 2>&1 && owned+=("$mod")
-    else
-      pacman -Qqo "$mod" >/dev/null 2>&1 && owned+=("$mod")
+  # Exclude unowned kernel-modules-hook saved trees when package-owned modules exist.
+  if (( ${#modules[@]} > 0 )) && [[ -d $root/var/lib/pacman/local ]] && command -v pacman >/dev/null 2>&1; then
+    for mod in "${modules[@]}"; do
+      if [[ -n $root ]]; then
+        pacman --root "$root" -Qqo "$mod" >/dev/null 2>&1 && owned+=("$mod")
+      else
+        pacman -Qqo "$mod" >/dev/null 2>&1 && owned+=("$mod")
+      fi
+    done
+    if (( ${#owned[@]} > 0 )); then
+      modules=("${owned[@]}")
     fi
-  done
-  if (( ${#owned[@]} > 0 )); then
-    modules=("${owned[@]}")
   fi
-fi
 
-if (( ${#modules[@]} > 0 )); then
-  for mod in "${modules[@]}"; do
-    if parms=$(modinfo -F parm "$mod" 2>/dev/null); then
+  if (( ${#modules[@]} > 0 )); then
+    for mod in "${modules[@]}"; do
+      if parms=$(modinfo -F parm "$mod" 2>/dev/null); then
+        inspected=1
+        if grep -Eq '^show_notch(:|$)' <<<"$parms"; then
+          supports_show_notch=1
+        fi
+      fi
+    done
+  elif [[ -z $root ]]; then
+    if parms=$(modinfo -F parm appledrm 2>/dev/null); then
       inspected=1
       if grep -Eq '^show_notch(:|$)' <<<"$parms"; then
         supports_show_notch=1
       fi
     fi
-  done
-elif [[ -z $root ]]; then
-  if parms=$(modinfo -F parm appledrm 2>/dev/null); then
+  fi
+
+  if (( ! inspected )) && [[ -d $root/sys/module/appledrm/parameters ]]; then
     inspected=1
-    if grep -Eq '^show_notch(:|$)' <<<"$parms"; then
+    if [[ -e $root/sys/module/appledrm/parameters/show_notch ]]; then
       supports_show_notch=1
     fi
   fi
-fi
+}
 
-if (( ! inspected )) && [[ -d $root/sys/module/appledrm/parameters ]]; then
-  inspected=1
-  if [[ -e $root/sys/module/appledrm/parameters/show_notch ]]; then
-    supports_show_notch=1
+inspect_appledrm
+
+if [[ $mode == "rebuild" ]]; then
+  # Only refresh Limine UKIs when the static vendor file was retired on a
+  # kernel without show_notch and no /etc/modprobe.d/asahi-notch.conf remains.
+  # 90-mkinitcpio-install.hook already rebuilds /boot initramfs on Remove of
+  # usr/lib/modprobe.d/, whereas limine-mkinitcpio-hook does not watch it.
+  if [[ -e $conf || -L $conf ]] || (( ! inspected || supports_show_notch )); then
+    exit 0
   fi
+  if command -v omarchy-mac-limine-active >/dev/null 2>&1 && omarchy-mac-limine-active; then
+    omarchy-mac-boot-update
+  fi
+  exit 0
 fi
 
 if (( ! inspected )); then

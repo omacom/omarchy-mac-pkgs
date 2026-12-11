@@ -3,8 +3,24 @@
 # Linux 7.3+ kernels whose appledrm exposes runtime connector notch control.
 set -euo pipefail
 
+if_unapplied=0
+while (( $# > 0 )); do
+  case $1 in
+    --if-unapplied)
+      if_unapplied=1
+      shift
+      ;;
+    --*)
+      echo "Usage: notch-policy-apply [--if-unapplied] [CONNECTOR]" >&2
+      exit 2
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
 if (( $# > 1 )); then
-  echo "Usage: notch-policy-apply [CONNECTOR]" >&2
+  echo "Usage: notch-policy-apply [--if-unapplied] [CONNECTOR]" >&2
   exit 2
 fi
 
@@ -19,15 +35,22 @@ fi
 
 etc_root=/etc
 proc_root=/proc
+run_root=/run
 sys_root=/sys
 wait_attempts=5
 wait_step=0.02
 if (( EUID != 0 )); then
   etc_root=${OMARCHY_ETC_ROOT:-/etc}
   proc_root=${OMARCHY_PROC_ROOT:-/proc}
+  run_root=${OMARCHY_RUN_ROOT:-/run}
   sys_root=${OMARCHY_SYS_ROOT:-/sys}
   wait_attempts=${OMARCHY_NOTCH_WAIT_ATTEMPTS:-5}
   wait_step=${OMARCHY_NOTCH_WAIT_STEP:-0.02}
+fi
+
+stamp="$run_root/omarchy-mac/notch-policy-applied"
+if (( if_unapplied )) && [[ -e $stamp ]]; then
+  exit 0
 fi
 
 # When run outside udev (pacman hook or setup), respect an /etc udev override.
@@ -39,66 +62,89 @@ fi
 # Preserve pre-7.3 administrator opt-outs in /etc/modprobe.d/asahi-notch.conf.
 modprobe_opted_out() {
   local conf="$etc_root/modprobe.d/asahi-notch.conf"
-  local raw_line trailing logical_line="" token value enabled=0
+  local logical_line="" token key value enabled=0
   local -a words
   if [[ ! -e $conf && ! -L $conf ]]; then
     return 1
   fi
-  if [[ -L $conf && $(readlink "$conf") == "/dev/null" ]]; then
+  if [[ $conf -ef /dev/null ]]; then
     return 0
   fi
   if [[ ! -r $conf ]]; then
     return 0
   fi
+  tokenize_modprobe_line() {
+    local line=$1
+    local len=${#line} i=0 ch quote="" current_token="" in_token=0
+    words=()
+    while (( i < len )); do
+      ch=${line:i:1}
+      if [[ -n $quote ]]; then
+        if [[ $ch == "$quote" ]]; then
+          quote=""
+        else
+          current_token+=$ch
+        fi
+      else
+        case "$ch" in
+          [[:space:]])
+            if (( in_token )); then
+              words+=("$current_token")
+              current_token=""
+              in_token=0
+            fi
+            ;;
+          \")
+            quote=$ch
+            in_token=1
+            ;;
+          *)
+            current_token+=$ch
+            in_token=1
+            ;;
+        esac
+      fi
+      (( i += 1 ))
+    done
+    if (( in_token )); then
+      words+=("$current_token")
+    fi
+  }
   process_modprobe_line() {
     local entry=$1
-    entry=${entry%%#*}
     entry=${entry#"${entry%%[![:space:]]*}"}
-    if [[ -z $entry ]]; then
+    if [[ -z $entry || $entry == \#* ]]; then
       return 0
     fi
-    read -r -a words <<<"$entry"
+    tokenize_modprobe_line "$entry"
     if (( ${#words[@]} >= 3 )) && [[ ${words[0]} == "options" && ${words[1]} == "appledrm" ]]; then
       for token in "${words[@]:2}"; do
-        if [[ ( $token == \"*\" || $token == \'*\' ) && ${#token} -ge 2 ]]; then
-          token=${token:1:${#token}-2}
-        fi
-        case "$token" in
-          show_notch)
-            enabled=1
-            ;;
-          show_notch=*)
-            value=${token#show_notch=}
-            if [[ ( $value == \"*\" || $value == \'*\' ) && ${#value} -ge 2 ]]; then
-              value=${value:1:${#value}-2}
-            fi
+        if [[ $token == *=* ]]; then
+          key=${token%%=*}
+          value=${token#*=}
+          if [[ ${key//-/_} == "show_notch" ]]; then
+            # Match Linux parameqn() ('-' == '_') and kstrtobool()
+            # (leading [eEyYtT1]/[oO][nN] true; [dDnNfF0]/[oO][fF] false).
             case "$value" in
-              1|[yY]|[yY][eE][sS]|[tT]|[tT][rR][uU][eE]|[oO][nN])
+              [eEyYtT1]* | [oO][nN]*)
                 enabled=1
                 ;;
-              0|[nN]|[nN][oO]|[fF]|[fF][aA][lL][sS][eE]|[oO][fF][fF])
+              [dDnNfF0]* | [oO][fF]*)
                 enabled=0
                 ;;
             esac
-            ;;
-        esac
+          fi
+        elif [[ ${token//-/_} == "show_notch" ]]; then
+          enabled=1
+        fi
       done
     fi
   }
-  # Match kmod freadline_wrapped: only an odd run of trailing backslashes continues.
-  while IFS= read -r raw_line || [[ -n $raw_line ]]; do
-    trailing=${raw_line##*[^\\]}
-    if (( ${#trailing} % 2 == 1 )); then
-      logical_line+="${raw_line%\\}"
-      continue
-    fi
-    logical_line+="$raw_line"
+  # Match kmod freadline_wrapped(): backslash-newline joins lines and \X -> X.
+  # shellcheck disable=SC2162
+  while IFS= read logical_line || [[ -n $logical_line ]]; do
     process_modprobe_line "$logical_line"
-    logical_line=""
   done <"$conf"
-  if [[ -n $logical_line ]]; then
-    process_modprobe_line "$logical_line"
-  fi
   if (( enabled == 1 )); then
     return 1
   else
@@ -121,6 +167,11 @@ panel_has_notch() {
   compgen -G "$proc_root/device-tree/soc/dcp*/apple,notch-height" >/dev/null
 }
 
+mark_applied() {
+  mkdir -p -m 0755 "${stamp%/*}" 2>/dev/null &&
+    : >"$stamp" 2>/dev/null || true
+}
+
 apply_notch_file() {
   local notch_file=$1
   local current=""
@@ -129,9 +180,12 @@ apply_notch_file() {
   fi
   IFS= read -r current <"$notch_file" || true
   if [[ $current == "shown" ]]; then
+    mark_applied
     return 0
   fi
-  if ! printf '%s\n' "shown" >"$notch_file" 2>/dev/null; then
+  if printf '%s\n' "shown" >"$notch_file" 2>/dev/null; then
+    mark_applied
+  else
     echo "notch-policy-apply: failed to write shown to $notch_file" >&2
   fi
   return 0

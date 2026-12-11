@@ -21,9 +21,13 @@ fi
 rebuilt=(/usr/lib/firmware/updates/apple/msrk-j700.bin /usr/lib/firmware/updates/apple/msrk-j616s.bin
   /usr/lib/firmware/updates/apple/mesacal-j616s.bin /usr/lib/firmware/updates/apple/msrk-j616c.bin
   /usr/lib/firmware/updates/apple/mesacal-j616c.bin)
+options=/etc/modprobe.d/omarchy-mac-touchid.conf
 records=(/etc/omarchy-mac/touchid-on)
+kept_owner_options=0
 if /usr/lib/omarchy-mac/touchid-options --is-managed; then
-  records+=(/etc/modprobe.d/omarchy-mac-touchid.conf)
+  records+=("$options")
+elif [[ -e $options ]] && [[ ! $options -ef /dev/null ]]; then
+  kept_owner_options=1
 fi
 present=()
 for file in "${records[@]}" "${rebuilt[@]}" "${rebuilt[@]/%/.new}"; do
@@ -40,6 +44,9 @@ if (( ${#present[@]} )); then
     exit 1
   fi
   echo "Touch ID stops loading at the next boot. The key store for Linux stays on this Mac."
+fi
+if (( kept_owner_options )); then
+  echo "Kept your edited $options; its apple_sep options remain in place."
 fi
 # Without the record this takes the re-arm out of sudo's and polkit's stacks.
 /usr/lib/omarchy-mac/touchid-pam || exit 1

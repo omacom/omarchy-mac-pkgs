@@ -19,6 +19,8 @@ cat >"$work/bin/systemctl" <<'STUB'
 printf '%s\n' "$*" >>"$CALLS"
 exit "${SYSTEMCTL_STATUS:-0}"
 STUB
+# Keep user-session fixtures hermetic from host Steam installations.
+printf '#!/bin/bash\nexit 1\n' >"$work/bin/pacman"
 chmod +x "$work/bin/"*
 export PATH="$work/bin:$PATH" CALLS="$work/calls"
 stage="$work/root"
@@ -117,9 +119,11 @@ python3 - "$user_setup" "$stage" "$work" <<'PY'
 import os, socket, subprocess, sys
 from pathlib import Path
 setup, stage, work = sys.argv[1:]
-# Redirect filesystem paths while exercising the default live-session branch.
+# Redirect filesystem paths while exercising the default live-session branch,
+# stubbing electron-desktop-entries so host Electron helpers are never called.
 script = Path(work)/'session-setup'
-script.write_text(Path(setup).read_text().replace('$root/usr/', stage+'/usr/').replace('$root/etc/', stage+'/etc/').replace('$root/run/', stage+'/run/'))
+text = Path(setup).read_text().replace('$root/usr/', stage+'/usr/').replace('$root/etc/', stage+'/etc/').replace('$root/run/', stage+'/run/')
+script.write_text(text.replace(f'"{stage}/usr/lib/omarchy-mac/electron-desktop-entries"', 'true'))
 script.chmod(0o755)
 setup = str(script)
 env = dict(os.environ, HOME=work+'/session', XDG_RUNTIME_DIR=work+'/runtime')
@@ -156,7 +160,7 @@ runtime = Path(work)/'run-user'
 runtime.mkdir()
 script = Path(work)/'resume-setup'
 text = Path(setup).read_text().replace('$root/usr/', stage+'/usr/').replace('$root/etc/', stage+'/etc/').replace('$root/run/', stage+'/run/')
-script.write_text(text.replace('/run/user/$UID', str(runtime)))
+script.write_text(text.replace('/run/user/$UID', str(runtime)).replace(f'"{stage}/usr/lib/omarchy-mac/electron-desktop-entries"', 'true'))
 script.chmod(0o755)
 env = {k: v for k, v in os.environ.items() if k != 'XDG_RUNTIME_DIR'}
 env['HOME'] = work+'/resume'
@@ -171,9 +175,16 @@ pass 'user setup skips the user bus when sudo cleared XDG_RUNTIME_DIR'
 
 # Live setup restarts a speakersafetyd left dead by a start-limit, and leaves a
 # running or disabled one alone.
-mkdir -p "$work/live" "$work/live-bin" "$stage/usr/lib/systemd/system"
-touch "$stage/usr/lib/systemd/system/speakersafetyd.service"
-sed -e "s|\$root/|$stage/|g" -e "s|\${root:-/}|$stage|g" -e "s|-d /run/systemd/system|-d $work/live|" "$setup" >"$work/live-setup"
+live_stage="$work/live-stage"
+"$ROOT/install" "$live_stage"
+mkdir -p "$work/live" "$work/live-bin" "$live_stage/usr/lib/systemd/system"
+touch "$live_stage/usr/lib/systemd/system/speakersafetyd.service"
+# Keep this speaker-recovery fixture hermetic on booted Apple Silicon hosts.
+for unrelated in mpv-default-sync notch-modprobe-sync notch-policy-apply wifi-iwd-profiles electron-launchers steam-launcher; do
+  printf '#!/bin/bash\nexit 0\n' >"$live_stage/usr/lib/omarchy-mac/$unrelated"
+  chmod +x "$live_stage/usr/lib/omarchy-mac/$unrelated"
+done
+sed -e "s|\$root/|$live_stage/|g" -e "s|\${root:-/}|$live_stage|g" -e "s|-d /run/systemd/system|-d $work/live|" "$live_stage/usr/bin/omarchy-mac-setup-system" >"$work/live-setup"
 chmod +x "$work/live-setup"
 cat >"$work/live-bin/systemctl" <<'STUB'
 #!/bin/bash
@@ -186,6 +197,7 @@ esac
 STUB
 printf '#!/bin/bash\n' >"$work/live-bin/NetworkManager"
 printf '#!/bin/bash\n' >"$work/live-bin/modprobe"
+printf '#!/bin/bash\nexit 1\n' >"$work/live-bin/systemd-notify"
 # This fixture exercises speaker recovery, without the host's optional Steam.
 printf '#!/bin/bash\nexit 1\n' >"$work/live-bin/pacman"
 chmod +x "$work/live-bin/"*
@@ -200,3 +212,34 @@ SAFETY_ENABLED=1 SAFETY_ACTIVE=3 live
 SAFETY_ACTIVE=3 SAFETY_START=1 live || fail 'a failed start does not fail setup'
 grep -Fq 'speakers stay muted' "$work/live-errors" || fail 'a failed start is reported'
 pass 'live setup recovers speakersafetyd from a start-limit'
+
+# Failing notch-modprobe-sync or touchid-options --sync warns without aborting
+# setup before Wi-Fi and speaker configuration, and setup cleans orphaned
+# package-managed Touch ID options when touchid-on is missing.
+warn_root="$work/warn-root"
+"$ROOT/install" "$warn_root"
+mkdir -p "$warn_root/usr/lib/systemd/system" "$warn_root/etc/modprobe.d"
+touch "$warn_root/usr/lib/systemd/system/speakersafetyd.service"
+printf '%s\n%s\n' \
+  "# The owner turned on Touch ID; omarchy-mac's disable-fingerprint removes this." \
+  "options apple_sep xart_writes=1 provision_keybag=1" >"$warn_root/etc/modprobe.d/omarchy-mac-touchid.conf"
+"$warn_root/usr/bin/omarchy-mac-setup-system" "$warn_root"
+[[ ! -e $warn_root/etc/modprobe.d/omarchy-mac-touchid.conf ]] ||
+  fail 'setup cleans up an orphaned managed Touch ID options file'
+
+fail_root="$work/fail-sync-root"
+"$ROOT/install" "$fail_root"
+mkdir -p "$fail_root/usr/lib/systemd/system" "$fail_root/etc/omarchy-mac"
+touch "$fail_root/usr/lib/systemd/system/speakersafetyd.service" "$fail_root/etc/omarchy-mac/touchid-on"
+printf '#!/bin/bash\nexit 1\n' >"$fail_root/usr/lib/omarchy-mac/notch-modprobe-sync"
+printf '#!/bin/bash\nexit 1\n' >"$fail_root/usr/lib/omarchy-mac/touchid-options"
+chmod +x "$fail_root/usr/lib/omarchy-mac/notch-modprobe-sync" "$fail_root/usr/lib/omarchy-mac/touchid-options"
+: >"$CALLS"
+"$fail_root/usr/bin/omarchy-mac-setup-system" "$fail_root" 2>"$work/sync-err" ||
+  fail 'sync helper failures do not abort setup' "$(cat "$work/sync-err")"
+grep -Fq 'Apple notch modprobe defaults could not be synced' "$work/sync-err" &&
+  grep -Fq 'Touch ID modprobe options could not be synced' "$work/sync-err" &&
+  grep -q 'enable omarchy-wifi-resume-fix.service' "$CALLS" &&
+  grep -q 'preset speakersafetyd.service' "$CALLS" ||
+  fail 'sync helper failures warn and continue to Wi-Fi and speaker steps' "$(cat "$work/sync-err"; cat "$CALLS")"
+pass 'modprobe sync failures warn without stopping setup and orphaned Touch ID options are cleaned'
