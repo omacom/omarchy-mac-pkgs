@@ -642,8 +642,15 @@ omarchy_mac_encrypt_reencrypt() {
 }
 
 omarchy_mac_encrypt_open() {
-    local backing
-    if [[ -e /dev/mapper/root ]]; then
+    local backing persist_discards=0
+    # Test seam so a host /dev/mapper/root cannot interfere with stub checks.
+    local mapper_root=${OMARCHY_MAC_ENCRYPT_MAPPER_ROOT:-/dev/mapper/root}
+    local -a extra_args=()
+    if [[ ${1:-} == --persist-discards ]]; then
+        persist_discards=1
+        extra_args=(--allow-discards --persistent)
+    fi
+    if [[ -e $mapper_root ]]; then
         backing=$(cryptsetup status root 2>/dev/null | awk '/^ *device:/ { print $2; exit }' || true)
         if [[ -n $backing && $(readlink -f "$backing") == $(readlink -f "$ROOT_DEV") ]]; then
             omarchy_mac_encrypt_say "reusing existing /dev/mapper/root"
@@ -652,9 +659,13 @@ omarchy_mac_encrypt_open() {
         omarchy_mac_encrypt_fail "/dev/mapper/root already exists; refusing to replace it"
     fi
     udevadm settle 2>/dev/null || true
-    cryptsetup open --batch-mode --key-file "$BOOT_KEY" --keyfile-size "$KEY_BYTES" \
+    cryptsetup open --batch-mode "${extra_args[@]+"${extra_args[@]}"}" --key-file "$BOOT_KEY" --keyfile-size "$KEY_BYTES" \
         "$ROOT_DEV" root || { omarchy_mac_encrypt_say "could not open LUKS root with the throwaway key"; return 1; }
     udevadm settle 2>/dev/null || true
+    if (( persist_discards )) &&
+        ! cryptsetup luksDump "$ROOT_DEV" 2>/dev/null | grep -Eq '^[[:space:]]*Flags:[[:space:]].*\ballow-discards\b'; then
+        omarchy_mac_encrypt_say "warning: allow-discards was not persisted in the LUKS2 header; enable later with: sudo cryptsetup refresh --allow-discards --persistent root"
+    fi
 }
 
 omarchy_mac_encrypt_resize_luks() {
@@ -1051,7 +1062,8 @@ omarchy_mac_encrypt_finish() {
     omarchy_mac_encrypt_write_state encrypted
     omarchy_mac_encrypt_remove_recovery_backup
     omarchy_mac_encrypt_progress 40 "Preparing your Mac for first boot..."
-    omarchy_mac_encrypt_open
+    # Persist allow-discards in the LUKS2 header once during conversion finish.
+    omarchy_mac_encrypt_open --persist-discards
     omarchy_mac_encrypt_resize_luks
     omarchy_mac_encrypt_mount_opened
     omarchy_mac_encrypt_resize_btrfs

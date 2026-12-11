@@ -448,6 +448,71 @@ if run_drop_growfs >/dev/null 2>&1; then fail "symlink fstab must be refused"; f
 rm -rf "$growfs_tmp"
 echo 'ok - omarchy_mac_encrypt_drop_growfs removes x-systemd.growfs from / only and preserves everything else'
 
+# ── persistent LUKS2 discards on finish open only ──────────────────────────
+open_tmp=$(mktemp -d)
+mkdir -p "$open_tmp/bin" "$open_tmp/boot/omarchy" "$open_tmp/systemd"
+cat >"$open_tmp/bin/cryptsetup" <<'STUB'
+#!/bin/bash
+printf '%s\n' "$*" >>"$OPEN_TMP/cryptsetup.log"
+if [[ ${1:-} == luksDump ]]; then
+  if [[ ${STUB_DROP_PERSIST:-0} == 1 ]]; then
+    printf 'Flags:       \t(no flags)\n'
+  else
+    printf 'Flags:       \tallow-discards\n'
+  fi
+fi
+STUB
+printf '#!/bin/bash\n' >"$open_tmp/bin/udevadm"
+chmod +x "$open_tmp/bin/cryptsetup" "$open_tmp/bin/udevadm"
+dd if=/dev/zero of="$open_tmp/boot/omarchy/luks-key" bs=64 count=1 status=none
+# 1. finish open persists allow-discards and stays quiet when luksDump confirms it.
+open_out=$(OPEN_TMP=$open_tmp OMARCHY_MAC_ENCRYPT_MAPPER_ROOT="$open_tmp/mapper-root" PATH="$open_tmp/bin:$PATH" bash -c '
+  set -euo pipefail
+  source "$1"
+  ROOT_DEV=/dev/fake-root
+  BOOT_KEY="$OPEN_TMP/boot/omarchy/luks-key"
+  KEY_BYTES=64
+  omarchy_mac_encrypt_open --persist-discards
+' bash "$SCRIPT" 2>&1) || fail "omarchy_mac_encrypt_open --persist-discards failed with stubbed cryptsetup"
+open_line=$(head -n 1 "$open_tmp/cryptsetup.log")
+[[ $open_line == *"open "* && $open_line == *" --allow-discards "* && $open_line == *" --persistent "* ]] ||
+  fail "finish open must pass --allow-discards --persistent: $open_line"
+grep -Fq 'luksDump /dev/fake-root' "$open_tmp/cryptsetup.log" ||
+  fail "finish open must verify persisted allow-discards via luksDump"
+[[ $open_out != *"warning: allow-discards"* ]] ||
+  fail "finish open must not warn when luksDump shows allow-discards: $open_out"
+# 2. A failed persist warns with the recovery command without failing the boot.
+: >"$open_tmp/cryptsetup.log"
+warn_out=$(OPEN_TMP=$open_tmp STUB_DROP_PERSIST=1 OMARCHY_MAC_ENCRYPT_MAPPER_ROOT="$open_tmp/mapper-root" PATH="$open_tmp/bin:$PATH" bash -c '
+  set -euo pipefail
+  source "$1"
+  ROOT_DEV=/dev/fake-root
+  BOOT_KEY="$OPEN_TMP/boot/omarchy/luks-key"
+  KEY_BYTES=64
+  omarchy_mac_encrypt_open --persist-discards
+' bash "$SCRIPT" 2>&1) || fail "failed discard persist must warn without failing boot"
+[[ $warn_out == *"warning: allow-discards was not persisted"* && $warn_out == *"cryptsetup refresh --allow-discards --persistent root"* ]] ||
+  fail "failed discard persist must log a visible warning with the refresh fix: $warn_out"
+# 3. open_continue with a throwaway key passes neither --allow-discards nor --persistent.
+: >"$open_tmp/cryptsetup.log"
+OPEN_TMP=$open_tmp OMARCHY_MAC_ENCRYPT_MAPPER_ROOT="$open_tmp/mapper-root" OMARCHY_MAC_ENCRYPT_SYSTEMD_RUN="$open_tmp/systemd" \
+  PATH="$open_tmp/bin:$PATH" bash -c '
+  set -euo pipefail
+  source "$1"
+  ROOT_DEV=/dev/fake-root
+  BOOT_MNT="$OPEN_TMP/boot"
+  STATE_PHASE=configured
+  KEY_BYTES=64
+  omarchy_mac_encrypt_open_continue
+' bash "$SCRIPT" >/dev/null || fail "omarchy_mac_encrypt_open_continue failed with stubbed cryptsetup"
+cont_line=$(cat "$open_tmp/cryptsetup.log")
+[[ $cont_line == *"open "* && $cont_line != *"--allow-discards"* && $cont_line != *"--persistent"* && $cont_line != *"luksDump"* ]] ||
+  fail "open_continue must not pass discard or persistent flags: $cont_line"
+grep -Fq 'omarchy_mac_encrypt_open --persist-discards' "$SCRIPT" ||
+  fail "omarchy_mac_encrypt_finish must opt into --persist-discards"
+rm -rf "$open_tmp"
+echo 'ok - finish open persists allow-discards (warns on failed persist) while open_continue stays flag-free'
+
 if [[ ${OMARCHY_DISPOSABLE_BOOT_TESTS:-0} != "1" && ${OMARCHY_MAC_ENCRYPT_TEST_INNER:-0} != "1" ]]; then
   echo 'ok - source checks passed; disposable initramfs/block tests not run (OMARCHY_DISPOSABLE_BOOT_TESTS=1 opts in)'
   exit 0
@@ -1182,10 +1247,20 @@ grep -Fq -- "--device-size $((fs_before - REDUCE_BYTES))" "$tmp/cryptsetup.log" 
   fail "conversion passed the measured extent minus 32 MiB to --device-size"
 fs_after=$(btrfs filesystem usage -b "$tmp/mnt-mapped" | awk '/Device size:/ { print $3; exit }')
 cryptsetup status root >/dev/null || fail "the LUKS mapping is active"
+cryptsetup status root | grep -Eq '^[[:space:]]*flags:.*discards' ||
+  fail "the opened LUKS mapping enables discards"
+cryptsetup luksDump "$ROOT_PART" | grep -Eq '^Flags:.*allow-discards' ||
+  fail "the LUKS2 header persists allow-discards"
 map_bytes=$(cryptsetup status root | awk '/^ *size:/ { print $2 * 512; exit }')
 (( fs_after > fs_before - REDUCE_BYTES + 1048576 && map_bytes - fs_after <= 1048576 )) ||
   fail "btrfs grew to fill the resized LUKS mapping (fs_after=$fs_after, map_bytes=$map_bytes)"
 umount "$tmp/mnt-mapped"
+# Reopen without any discard flags to prove the persisted LUKS2 header drives discards.
+cryptsetup close root
+cryptsetup open --batch-mode --key-file "$boot_mnt/omarchy/luks-key" --keyfile-size 64 "$ROOT_PART" root ||
+  fail "plain reopen without discard flags must succeed"
+cryptsetup status root | grep -Eq '^[[:space:]]*flags:.*discards' ||
+  fail "reopening without discard flags must keep discards active from the LUKS2 header"
 throughput=$(awk -v b=384 -v t="$elapsed" 'BEGIN { if (t < 1) t = 1; printf "%.1f", b / t }')
 hook_tp=$(sed -n 's/.*conversion finished in [0-9]*s (\([0-9]*\) MiB\/s).*/\1/p' "$case_dir/out" | tail -n 1)
 echo "ok - plain → LUKS conversion keeps data (sha256), grows btrfs to fill LUKS and drops x-systemd.growfs; ${elapsed}s, ${throughput} MiB/s wall, hook ${hook_tp:-?} MiB/s"
@@ -1198,7 +1273,17 @@ run_script || fail "phase=configured must open and continue via PARTUUID"
 grep -Fq 'encrypting in place' "$case_dir/out" && fail "phase=configured must not re-encrypt"
 grep -Fq 'regenerating GRUB' "$case_dir/out" && fail "phase=configured must not rewrite the boot configuration"
 [[ -e /dev/mapper/root ]] || fail "phase=configured leaves the mapping open"
-echo 'ok - phase=configured opens and continues without rewriting the boot configuration'
+cryptsetup status root | grep -Eq '^[[:space:]]*flags:.*discards' ||
+  fail "phase=configured preserves persisted discards on reopen"
+# An explicit opt-out cleared from the header must not be re-enabled by open_continue.
+cryptsetup refresh --batch-mode --persistent --key-file "$boot_mnt/omarchy/luks-key" --keyfile-size 64 root ||
+  fail "cryptsetup refresh --persistent must clear allow-discards"
+cryptsetup close root
+run_script || fail "phase=configured must open after discard opt-out"
+! cryptsetup luksDump "$ROOT_PART" | grep -Eq '^Flags:.*allow-discards' &&
+  ! cryptsetup status root | grep -Eq '^[[:space:]]*flags:.*discards' ||
+  fail "phase=configured must not re-persist allow-discards after opt-out"
+echo 'ok - phase=configured opens and continues without rewriting boot config or overriding discard opt-out'
 
 # phase=encrypted (interrupted before the boot configuration) finishes it once,
 # here on a GRUB Mac: GRUB, then mkinitcpio -P, and no Limine rebuild.

@@ -12,6 +12,8 @@ Choose encryption in the installer. The image is written unencrypted, with a tem
 
 The first boot encrypts unless the installer recorded that you said no. The installer leaves that choice on the EFI system partition, and if it is missing the first boot encrypts. A no is kept on the boot partition, so it holds through a factory reset. Only the first boot of a freshly written image converts, so a Mac that is already installed is never touched.
 
+As on x86, the first-boot conversion persists `allow-discards` in the LUKS2 header so the encrypted root passes TRIM discards through to the SSD, keeping write performance healthy at the trade-off of revealing which blocks on the drive are free. To turn discards off for the encrypted root, run `sudo cryptsetup refresh --persistent root` and reboot.
+
 ## First boot: your password
 
 Owner provisioning then asks for your name and password, as on x86. On an encrypted Mac it also makes your password the disk password and removes the temporary install key, so no key from the image can unlock your disk. As on x86, that one password unlocks the disk and logs in your account and root; there is no separate recovery key.
