@@ -4,15 +4,9 @@
 # omarchy:args=[on|off|status]
 # omarchy:examples=omarchy mac truetone status | omarchy mac truetone off | omarchy mac truetone on
 
-# The ambient light sensor's colour temperature moves the display's white point as macOS's True Tone
-# does: STRENGTH of the way from the panel's white toward the room's colour, as a full 3x3 colour
-# matrix sent to the panel's own white-point adaptation (the display driver's panel_adaptation).
-# The driver multiplies it with the compositor's colour matrix, so Omarchy's night light keeps its
-# own matrix and the two add up (adaptation x night light), as macOS adds up True Tone and Night
-# Shift. Each change runs macOS's ramp: one matrix per frame along its eased 1.9 s curve.
-# Runs as a system service only on a Mac with a table in /usr/share/omarchy-mac/truetone (named after
-# the device tree's first compatible), an ambient light sensor with a colour temperature channel and a
-# display driver with panel_adaptation.
+# Drives the built-in panel's hardware white-point adaptation (panel_adaptation)
+# from the ambient light sensor, composing with the compositor's night light.
+# Runs only when a board table, colour sensor and panel_adaptation all exist.
 
 set -u
 
@@ -27,6 +21,8 @@ off_file=${OMARCHY_MAC_TRUETONE_OFF:-/etc/omarchy-mac/truetone-off}
 white_file=${OMARCHY_MAC_TRUETONE_WHITE:-/run/omarchy-mac/truetone-white}
 once=${OMARCHY_MAC_TRUETONE_ONCE:-}
 frame_sleep=${OMARCHY_MAC_TRUETONE_FRAME_SLEEP:-}
+wait_seconds=${OMARCHY_MAC_TRUETONE_WAIT_SECONDS:-}
+wait_poll=${OMARCHY_MAC_TRUETONE_WAIT_POLL:-0.5}
 identity="4294967296 0 0 0 4294967296 0 0 0 4294967296"
 
 model() { tr '\0' '\n' <"$compatible_file" 2>/dev/null | head -n1; }
@@ -47,10 +43,86 @@ sensor() {
   return 1
 }
 
-adapt_file() {
-  local f
-  for f in $adapt_glob; do [[ -e $f ]] && { echo "$f"; return 0; }; done
+is_external_dcp() {
+  local dir=$1 compat uevent
+  if [[ -r $dir/of_node/compatible ]]; then
+    compat=$(tr '\0' '\n' <"$dir/of_node/compatible" 2>/dev/null || true)
+    [[ $compat == *dcpext* ]] && return 0
+  fi
+  if [[ -r $dir/uevent ]]; then
+    uevent=$(<"$dir/uevent")
+    [[ $uevent == *dcpext* ]] && return 0
+  fi
   return 1
+}
+
+# Bind to the internal eDP's DCP device, skipping external dcpext instances.
+adapt_file() {
+  local c dir f fallback=""
+  for c in $panel_glob; do
+    [[ -e $c ]] || continue
+    dir=${c%/*}
+    for f in "$dir/device/panel_adaptation" "$dir"/backlight/*/device/panel_adaptation; do
+      [[ -e $f ]] || continue
+      is_external_dcp "${f%/*}" && continue
+      echo "$f"
+      return 0
+    done
+  done
+  for f in $adapt_glob; do
+    [[ -e $f ]] || continue
+    dir=${f%/*}
+    is_external_dcp "$dir" && continue
+    if [[ -r $dir/of_node/compatible || -d $dir/backlight ]]; then
+      echo "$f"
+      return 0
+    fi
+    [[ -z $fallback ]] && fallback=$f
+  done
+  if [[ -n $fallback ]]; then
+    echo "$fallback"
+    return 0
+  fi
+  return 1
+}
+
+valid_xy() {
+  local x=${1:-} y=${2:-}
+  [[ $x =~ ^0\.[0-9]+$ && $y =~ ^0\.[0-9]+$ ]] || return 1
+  [[ $x =~ [1-9] && $y =~ [1-9] ]] || return 1
+  return 0
+}
+
+read_white() {
+  local x="" y=""
+  if [[ -r $white_file ]]; then
+    read -r x y _ <"$white_file" 2>/dev/null || { x=""; y=""; }
+  fi
+  if valid_xy "$x" "$y"; then
+    printf '%s %s\n' "$x" "$y"
+  else
+    printf '%s %s\n' "$REFERENCE_X" "$REFERENCE_Y"
+  fi
+}
+
+white_file_valid() {
+  local x="" y=""
+  [[ -r $white_file ]] || return 1
+  read -r x y _ <"$white_file" 2>/dev/null || return 1
+  valid_xy "$x" "$y"
+}
+
+restore_identity() {
+  local target=$1 cur=""
+  [[ -n $target && -e $target ]] || return 0
+  IFS= read -r cur <"$target" 2>/dev/null || cur=""
+  if [[ $cur != "$identity" ]]; then
+    printf '%s\n' "$identity" >"$target" 2>/dev/null || true
+  fi
+  if [[ -n ${REFERENCE_X:-} && -n ${REFERENCE_Y:-} ]]; then
+    mkdir -p "$(dirname "$white_file")" 2>/dev/null || true
+    printf '%s %s\n' "$REFERENCE_X" "$REFERENCE_Y" >"$white_file" 2>/dev/null || true
+  fi
 }
 
 # The white "x y" for a room at $1 K: STRENGTH of the way from the panel's white to the room's colour
@@ -113,12 +185,14 @@ ramp_lines() {
       for (i = 1; i <= nc; i++) { split(cp[i], kv, ":"); ct[i] = kv[1]; cv[i] = kv[2] }
       mat(x0, y0, a); mat(x1, y1, b)
       n = int(total / frame + 0.5); if (n < 1) n = 1
-      # macOS moves the matrix itself along the curve (MEASURED on its red gain per frame).
-      for (s = 1; s < n; s++) {
-        f = 1 - left(s * frame)
-        for (i = 1; i <= 9; i++) r[i] = a[i] + (b[i] - a[i]) * f
-        if (with_xy) printf "%.6f %.6f %s\n", x0 + (x1 - x0) * f, y0 + (y1 - y0) * f, fmt(r)
-        else print fmt(r)
+      # Skip intermediate frames when start and end white already match.
+      if ((x0 - x1)^2 + (y0 - y1)^2 >= 1e-10) {
+        for (s = 1; s < n; s++) {
+          f = 1 - left(s * frame)
+          for (i = 1; i <= 9; i++) r[i] = a[i] + (b[i] - a[i]) * f
+          if (with_xy) printf "%.6f %.6f %s\n", x0 + (x1 - x0) * f, y0 + (y1 - y0) * f, fmt(r)
+          else print fmt(r)
+        }
       }
       end_m = ((x1 - rx)^2 + (y1 - ry)^2 < 1e-10) ? id : fmt(b)
       if (with_xy) printf "%s %s %s\n", x1, y1, end_m
@@ -126,55 +200,138 @@ ramp_lines() {
     }'
 }
 
-white_now() { cat "$white_file" 2>/dev/null || echo "$REFERENCE_X $REFERENCE_Y"; }
-
-# The built-in panel is lit (its connector enabled). While it is off nothing is written: the driver may
-# have powered the display down, and the next lit poll moves to the white the room has then.
+# Built-in panel is lit when its eDP connector reads "enabled"; fail closed otherwise.
 panel_on() {
   local f val
   for f in $panel_glob; do
-    [[ -r $f ]] || return 0
-    IFS= read -r val <"$f" 2>/dev/null || return 0
-    [[ $val == enabled ]]
+    [[ -r $f ]] || continue
+    IFS= read -r val <"$f" 2>/dev/null || continue
+    [[ $val == "enabled" ]]
     return
   done
-  return 0
+  return 1
 }
 
 as_root() { if (( EUID == 0 )); then "$@"; else sudo "$@"; fi; }
 
 case ${1:-run} in
   status)
-    load_table >/dev/null 2>&1; REFERENCE_X=${REFERENCE_X:-0.3127}; REFERENCE_Y=${REFERENCE_Y:-0.3290}
-    echo "True Tone: $([[ -e $off_file ]] && echo off || echo on), white x y $(white_now)"; exit 0 ;;
-  off) as_root /usr/bin/install -D -m 0644 /dev/null "$off_file" && echo "True Tone: off (ramping to the panel's own white)"; exit 0 ;;
-  on) as_root /usr/bin/rm -f "$off_file" && echo "True Tone: on"; exit 0 ;;
-  # The matrices one move would send, one per frame (for checking the ramp): ramp x0 y0 x1 y1
-  ramp) load_table || exit 1; ramp_lines "$2" "$3" "$4" "$5"; exit 0 ;;
+    if ! load_table >/dev/null 2>&1; then
+      echo "True Tone: unsupported (no calibration table)"
+      exit 0
+    fi
+    if ! sensor >/dev/null 2>&1; then
+      echo "True Tone: unsupported (no ambient light colour sensor)"
+      exit 0
+    fi
+    if ! out=$(adapt_file); then
+      echo "True Tone: unsupported (kernel lacks panel_adaptation)"
+      exit 0
+    fi
+    IFS= read -r cur_adapt <"$out" 2>/dev/null || cur_adapt=""
+    if [[ -e $off_file ]]; then
+      echo "True Tone: off, white x y $(read_white)"
+    elif [[ -z ${OMARCHY_MAC_PANEL_ADAPTATION:-} || -n ${OMARCHY_MAC_TRUETONE_CHECK_SERVICE:-} ]] && command -v systemctl >/dev/null 2>&1; then
+      if systemctl is-active --quiet omarchy-mac-truetone.service 2>/dev/null; then
+        echo "True Tone: active, white x y $(read_white)"
+      else
+        echo "True Tone: enabled (service inactive), white x y $(read_white)"
+      fi
+    elif [[ $cur_adapt != "$identity" ]]; then
+      echo "True Tone: active, white x y $(read_white)"
+    else
+      echo "True Tone: enabled, white x y $(read_white)"
+    fi
+    exit 0 ;;
+  off)
+    if as_root /usr/bin/install -D -m 0644 /dev/null "$off_file"; then
+      echo "True Tone: off (ramping to the panel's own white)"
+      exit 0
+    else
+      exit 1
+    fi ;;
+  on)
+    if as_root /usr/bin/rm -f "$off_file"; then
+      echo "True Tone: on"
+      exit 0
+    else
+      exit 1
+    fi ;;
+  reset)
+    if load_table >/dev/null 2>&1 && out=$(adapt_file); then
+      restore_identity "$out"
+    fi
+    exit 0 ;;
+  # The matrices one move would send, one per frame: ramp x0 y0 x1 y1
+  ramp)
+    if (( $# != 5 )); then
+      echo "Usage: omarchy-mac-truetone ramp x0 y0 x1 y1" >&2
+      exit 2
+    fi
+    if ! valid_xy "$2" "$3" || ! valid_xy "$4" "$5"; then
+      echo "Invalid CIE xy coordinates" >&2
+      exit 2
+    fi
+    load_table || exit 1
+    ramp_lines "$2" "$3" "$4" "$5"
+    exit 0 ;;
   run) ;;
-  *) echo "Usage: omarchy-mac-truetone [on|off|status]" >&2; exit 2 ;;
+  *) echo "Usage: omarchy-mac-truetone [on|off|status|reset|ramp x0 y0 x1 y1]" >&2; exit 2 ;;
 esac
 
 load_table || exit 0
-dir=$(sensor) || exit 0
-out=$(adapt_file) || exit 0
-[[ -n $frame_sleep ]] || frame_sleep=$FRAME_SECONDS
-mkdir -p "$(dirname "$white_file")" 2>/dev/null
-
-# The white this loop starts from: the one it last set, or the panel's own if the driver holds none.
-read -r cx cy < <(white_now)
-if [[ $(<"$out") == "$identity" && ( $cx != "$REFERENCE_X" || $cy != "$REFERENCE_Y" ) ]]; then
-  cx=$REFERENCE_X; cy=$REFERENCE_Y
-  printf '%s %s\n' "$cx" "$cy" >"$white_file" 2>/dev/null
-fi
 
 # Hold an idle read-only pipe fd so read -t sleeps without forking /usr/bin/sleep.
 exec {nap_fd}<> <(:)
+trap 'exit 0' TERM INT
 
+if [[ -z $wait_seconds ]]; then
+  if [[ -n $once ]]; then
+    wait_seconds=0
+  else
+    wait_seconds=15
+  fi
+fi
+wait_deadline=$(( SECONDS + wait_seconds ))
+dir=""
+out=""
+while :; do
+  [[ -n $dir ]] || dir=$(sensor) || dir=""
+  [[ -n $out ]] || out=$(adapt_file) || out=""
+  [[ -n $dir && -n $out ]] && break
+  (( SECONDS >= wait_deadline )) && exit 0
+  read -r -t "$wait_poll" -u "$nap_fd" || :
+done
+
+on_stop() {
+  restore_identity "$out"
+  exit 0
+}
+trap on_stop TERM INT
+
+[[ -n $frame_sleep ]] || frame_sleep=$FRAME_SECONDS
+mkdir -p "$(dirname "$white_file")" 2>/dev/null
+
+# Start from the last valid white, or the panel's own if the driver holds identity.
 ramp_incomplete=0
+white_valid=0
+white_file_valid && white_valid=1
+read -r cx cy < <(read_white)
+IFS= read -r cur_adapt <"$out" 2>/dev/null || cur_adapt=""
+if [[ $cur_adapt == "$identity" && ( $cx != "$REFERENCE_X" || $cy != "$REFERENCE_Y" ) ]]; then
+  cx=$REFERENCE_X; cy=$REFERENCE_Y
+  printf '%s %s\n' "$cx" "$cy" >"$white_file" 2>/dev/null
+elif (( ! white_valid )); then
+  [[ $cur_adapt != "$identity" ]] && ramp_incomplete=1
+  if [[ -e $white_file ]]; then
+    printf '%s %s\n' "$cx" "$cy" >"$white_file" 2>/dev/null
+  fi
+fi
 
 move_to() { # x y [for_off]: run the ramp, updating cx/cy/white_file on every written frame
   local tx=$1 ty=$2 for_off=${3:-0} wx wy l _nap wrote=0
+  valid_xy "$cx" "$cy" || { cx=$REFERENCE_X; cy=$REFERENCE_Y; }
+  valid_xy "$tx" "$ty" || return 1
   while read -r wx wy l; do
     if ! panel_on; then
       (( wrote )) && ramp_incomplete=1
@@ -196,7 +353,7 @@ move_to() { # x y [for_off]: run the ramp, updating cx/cy/white_file on every wr
     cx=$wx; cy=$wy
     wrote=1
     printf '%s %s\n' "$cx" "$cy" >"$white_file" 2>/dev/null
-    [[ $frame_sleep == 0 ]] || read -r -t "$frame_sleep" -u "$nap_fd" _nap || :
+    [[ $frame_sleep == "0" ]] || read -r -t "$frame_sleep" -u "$nap_fd" _nap || :
   done < <(ramp_lines "$cx" "$cy" "$tx" "$ty" 1)
   (( wrote )) || return 1
   cx=$tx; cy=$ty
@@ -204,8 +361,7 @@ move_to() { # x y [for_off]: run the ramp, updating cx/cy/white_file on every wr
   printf '%s %s\n' "$cx" "$cy" >"$white_file" 2>/dev/null
 }
 
-# Sleep for $1 seconds without forking /usr/bin/sleep, checking off_file every <= 1 s
-# during longer steady_poll waits so toggling True Tone off/on responds within <= 1 s.
+# Sleep for $1 seconds without forking /usr/bin/sleep, checking off_file every <= 1 s.
 nap_wait() {
   local rem=$1 was_off=$2
   if [[ $rem =~ ^[0-9]+$ ]] && (( rem > 1 )); then
@@ -225,15 +381,6 @@ nap_wait() {
 
 far() { awk -v a="$1" -v b="$2" -v c="$3" -v d="$4" -v e="$DEADBAND_XY" 'BEGIN { exit !((a - c)^2 + (b - d)^2 > e^2) }'; }
 
-# Integer-prefix check matching awk numeric comparison for plain non-negative lux/room values.
-steady_room_ok() {
-  local l=$1 r=$2 li ri
-  [[ $MIN_LUX =~ ^[0-9]+$ && $l =~ ^[0-9]+(\.[0-9]+)?$ && $r =~ ^[0-9]+(\.[0-9]+)?$ ]] || return 1
-  li=${l%%.*}
-  ri=${r%%.*}
-  (( 10#$li >= 10#$MIN_LUX && 10#$ri > 0 ))
-}
-
 # True when integer Kelvin $1 is within 14 K of $2 (always inside DEADBAND_XY=0.0015).
 room_within_jitter() {
   local r=$1 ref=$2 d
@@ -246,6 +393,7 @@ room_within_jitter() {
 last_room=""
 checked_room=""
 steady_ticks=0
+panel_was_off=0
 steady_poll=${OMARCHY_MAC_TRUETONE_STEADY_POLL:-$POLL_SECONDS}
 if [[ -z ${OMARCHY_MAC_TRUETONE_STEADY_POLL:-} && $POLL_SECONDS =~ ^[1-9][0-9]*$ ]] && (( POLL_SECONDS < 5 )); then
   steady_poll=5
@@ -256,31 +404,66 @@ while :; do
   was_off=0
   if ! panel_on; then
     [[ -e $off_file ]] && was_off=1
+    panel_was_off=1
     last_room=""
     checked_room=""
-  elif [[ -e $off_file ]]; then
-    was_off=1
-    IFS= read -r cur_adapt <"$out" 2>/dev/null || cur_adapt=""
-    if (( ramp_incomplete )) || [[ $cx != "$REFERENCE_X" || $cy != "$REFERENCE_Y" || $cur_adapt != "$identity" ]]; then
-      if [[ $cur_adapt != "$identity" ]] && far "$cx" "$cy" "$REFERENCE_X" "$REFERENCE_Y"; then
-        move_to "$REFERENCE_X" "$REFERENCE_Y" 1 && did_change=1
-      elif [[ $cur_adapt == "$identity" ]] || printf '%s\n' "$identity" >"$out" 2>/dev/null; then
-        [[ $cur_adapt != "$identity" ]] && did_change=1
-        cx=$REFERENCE_X; cy=$REFERENCE_Y
-        ramp_incomplete=0
-        printf '%s %s\n' "$cx" "$cy" >"$white_file" 2>/dev/null
-      fi
-      last_room=""
-      checked_room=""
-    fi
   else
-    IFS= read -r lux <"$dir/in_illuminance_input" 2>/dev/null || lux=""
-    IFS= read -r room <"$dir/in_colortemp_input" 2>/dev/null || room=""
-    # Fast path: when illuminance is above MIN_LUX and rounded Kelvin is within 14 K
-    # of the settled or last-checked sub-deadband baseline, skip all awk/subshell forks.
-    if steady_room_ok "$lux" "$room"; then
-      room_int=$(( 10#${room%%.*} ))
-      if (( ramp_incomplete )) || { ! room_within_jitter "$room_int" "$last_room" && ! room_within_jitter "$room_int" "$checked_room"; }; then
+    if (( panel_was_off )); then
+      panel_was_off=0
+      ramp_incomplete=1
+    fi
+    if [[ -e $off_file ]]; then
+      was_off=1
+      IFS= read -r cur_adapt <"$out" 2>/dev/null || cur_adapt=""
+      if (( ramp_incomplete )) || [[ $cx != "$REFERENCE_X" || $cy != "$REFERENCE_Y" || $cur_adapt != "$identity" ]]; then
+        if [[ $cur_adapt != "$identity" ]] && far "$cx" "$cy" "$REFERENCE_X" "$REFERENCE_Y"; then
+          if move_to "$REFERENCE_X" "$REFERENCE_Y" 1; then
+            did_change=1
+          elif panel_on && [[ -e $off_file ]] && printf '%s\n' "$identity" >"$out" 2>/dev/null; then
+            did_change=1
+            cx=$REFERENCE_X; cy=$REFERENCE_Y
+            ramp_incomplete=0
+            printf '%s %s\n' "$cx" "$cy" >"$white_file" 2>/dev/null
+          fi
+        elif [[ $cur_adapt == "$identity" ]] || printf '%s\n' "$identity" >"$out" 2>/dev/null; then
+          [[ $cur_adapt != "$identity" ]] && did_change=1
+          cx=$REFERENCE_X; cy=$REFERENCE_Y
+          ramp_incomplete=0
+          printf '%s %s\n' "$cx" "$cy" >"$white_file" 2>/dev/null
+        fi
+        last_room=""
+        checked_room=""
+      fi
+    else
+      IFS= read -r lux <"$dir/in_illuminance_input" 2>/dev/null || lux=""
+      IFS= read -r room <"$dir/in_colortemp_input" 2>/dev/null || room=""
+      # Fast path: handle plain non-negative lux and Kelvin in bash without forking awk.
+      if [[ $MIN_LUX =~ ^[0-9]+$ && $lux =~ ^[0-9]+(\.[0-9]+)?$ && $room =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+        lux_int=$(( 10#${lux%%.*} ))
+        room_int=$(( 10#${room%%.*} ))
+        if (( lux_int >= 10#$MIN_LUX && room_int > 0 )); then
+          if (( ramp_incomplete )) || { ! room_within_jitter "$room_int" "$last_room" && ! room_within_jitter "$room_int" "$checked_room"; }; then
+            read -r tx ty < <(room_white "$room_int")
+            if (( ramp_incomplete )) || far "$cx" "$cy" "$tx" "$ty"; then
+              if move_to "$tx" "$ty" 0; then
+                did_change=1
+                last_room=$room_int
+                checked_room=""
+              else
+                last_room=""
+                checked_room=""
+              fi
+            else
+              [[ -z $last_room ]] && last_room=$room_int
+              checked_room=$room_int
+            fi
+          fi
+        else
+          last_room=""
+          checked_room=""
+        fi
+      elif [[ -n $lux && -n $room ]] && awk -v l="$lux" -v m="$MIN_LUX" -v r="$room" 'BEGIN { exit !(l >= m && r > 0) }'; then
+        room_int=${room%.*}
         read -r tx ty < <(room_white "$room_int")
         if (( ramp_incomplete )) || far "$cx" "$cy" "$tx" "$ty"; then
           if move_to "$tx" "$ty" 0; then
@@ -295,26 +478,10 @@ while :; do
           [[ -z $last_room ]] && last_room=$room_int
           checked_room=$room_int
         fi
-      fi
-    elif [[ -n $lux && -n $room ]] && awk -v l="$lux" -v m="$MIN_LUX" -v r="$room" 'BEGIN { exit !(l >= m && r > 0) }'; then
-      room_int=${room%.*}
-      read -r tx ty < <(room_white "$room_int")
-      if (( ramp_incomplete )) || far "$cx" "$cy" "$tx" "$ty"; then
-        if move_to "$tx" "$ty" 0; then
-          did_change=1
-          last_room=$room_int
-          checked_room=""
-        else
-          last_room=""
-          checked_room=""
-        fi
       else
-        [[ -z $last_room ]] && last_room=$room_int
-        checked_room=$room_int
+        last_room=""
+        checked_room=""
       fi
-    else
-      last_room=""
-      checked_room=""
     fi
   fi
   [[ -n $once ]] && exit 0
