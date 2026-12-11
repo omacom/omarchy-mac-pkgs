@@ -137,6 +137,16 @@ kvm_caps="" TEST_KVM_OFF=1 TEST_KVM_OUTPUT="  ✗ $kernel_line\n  ✗ $pauth_lin
   fail "on an M1 or M2 without the kernel support create shows each of omvm's lines" "$(cat "$test_tmp/out")"
 pass "create passes omvm kvm-params status's failing lines on, an M3-style chip line included"
 
+untested_line="macOS VMs are untested on this Mac's chip (M3) and will most likely fail"
+reset
+touch "$state/done" "$state/vmxfer-ready"
+kvm_caps="" TEST_KVM_OUTPUT="  \e[33m!\e[0m $untested_line\n  ✓ no kernel command line switches needed\n" run_cmd create --auto
+(( status == 0 )) && [[ $(value stage) == ready ]] && grep -Fq "⚠️  $untested_line" "$test_tmp/out" &&
+  grep -Fq "notify macOS VM: untested Mac $untested_line (omvm kvm-params status)." "$log" &&
+  ! grep -q $'\e' "$test_tmp/out" && grep -q '^omvm setup' "$log" ||
+  fail "on a chip omvm warns about, create shows the warning and goes on" "status=$status $(cat "$test_tmp/out"; cat "$log")"
+pass "create passes omvm kvm-params status's untested-chip warning on without failing"
+
 reset
 touch "$state/done"; kvm_on
 mkdir -p "$images/b-restore" "${creds%/*}"; touch "$images/b-restore/.ingested"
@@ -251,6 +261,29 @@ OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible" OMARCHY_MACOS_VM_HYPR_BINDINGS="
 (( status == 0 )) && cmp -s "$test_tmp/install-bindings.after1" "$home/.config/hypr/bindings.lua" ||
   fail "re-running install is idempotent for bindings.lua" "$(cat "$home/.config/hypr/bindings.lua")"
 pass "install wires hypr-macos-vm.lua, runs omvm-gui --install, and reloads Hyprland idempotently"
+
+printf 'apple,j504\0apple,t8122\0apple,arm-platform\0' >"$test_tmp/compatible-m3"
+OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible-m3" OMARCHY_MACOS_VM_HYPR_BINDINGS="$hypr_fixture" run_cmd install
+(( status == 0 )) && grep -Fq "macOS VMs are untested on this Mac's chip (M3) and will most likely fail; continuing." "$test_tmp/out" &&
+  ! grep -Fq 'need an M1 or M2' "$test_tmp/out" ||
+  fail "install on an M3 warns and goes on" "status=$status $(cat "$test_tmp/out")"
+printf 'apple,j604\0apple,t8132\0apple,arm-platform\0' >"$test_tmp/compatible-m4"
+cp "$home/.config/hypr/bindings.lua" "$test_tmp/install-bindings.before-m4"
+m4_line="this Mac's chip (M4) doesn't give VMs Apple's pointer-authentication registers; macOS VMs need an M1 or M2 Mac"
+OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible-m4" OMARCHY_MACOS_VM_HYPR_BINDINGS="$hypr_fixture" \
+  kvm_caps="" TEST_KVM_OFF=1 TEST_KVM_OUTPUT="  ✗ $m4_line\n" run_cmd install
+(( status == 1 )) && grep -Fq "$m4_line." "$test_tmp/out" && ! grep -q '^omvm-gui' "$log" &&
+  cmp -s "$test_tmp/install-bindings.before-m4" "$home/.config/hypr/bindings.lua" ||
+  fail "install on an M4 without Apple PAuth stops with omvm's chip line before changing anything" "status=$status $(cat "$test_tmp/out"; cat "$log")"
+OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible-m4" OMARCHY_MACOS_VM_HYPR_BINDINGS="$hypr_fixture" \
+  kvm_caps="" TEST_KVM_OUTPUT="  ! macOS VMs are untested on this Mac's chip (M4) and will most likely fail\n" run_cmd install
+(( status == 0 )) && grep -Fq "macOS VMs are untested on this Mac's chip (M4) and will most likely fail; continuing." "$test_tmp/out" ||
+  fail "install on an M4 whose kernel offers both capabilities warns and goes on" "status=$status $(cat "$test_tmp/out")"
+printf 'acme,x86-box\0' >"$test_tmp/compatible-other"
+OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible-other" OMARCHY_MACOS_VM_HYPR_BINDINGS="$hypr_fixture" run_cmd install
+(( status == 1 )) && grep -Fq 'macOS VMs need an M1 or M2 Mac running Omarchy.' "$test_tmp/out" ||
+  fail "install on a non-Apple board refuses" "status=$status $(cat "$test_tmp/out")"
+pass "install warns and goes on for an M3, and for a later chip only when the kernel offers both capabilities"
 
 cp "$home/.config/hypr/bindings.lua" "$test_tmp/install-bindings.before-apple"
 : >"$log"
