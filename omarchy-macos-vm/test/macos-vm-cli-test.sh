@@ -351,6 +351,9 @@ OMARCHY_MACOS_VM_EUID=0 SUDO_USER= OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatibl
 OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible-j314c" run_cmd apple-services import old-root --user "not-$me"
 (( status == 1 )) && grep -Fq -- "--user is for root; run omarchy-macos-vm apple-services import as not-$me" "$test_tmp/out" && [[ ! -s $log ]] ||
   fail "a normal user cannot import for someone else with --user" "status=$status $(cat "$test_tmp/out"; cat "$log")"
+OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible-j314c" run_cmd apple-services export-attestation /tmp/x --tool /opt/tool
+(( status == 0 )) && grep -Fxq "sudo $test_tmp/no-apple-helper export-attestation /tmp/x --tool /opt/tool" "$log" ||
+  fail "apple-services export-attestation runs the helper through sudo" "status=$status $(cat "$test_tmp/out"; cat "$log")"
 rm -f "$test_tmp/no-apple-helper"
 stub omarchy-pkg-missing 'exit 1'
 stub omarchy-pkg-add 'exit 0'

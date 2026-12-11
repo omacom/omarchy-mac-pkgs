@@ -7,6 +7,8 @@
                                      [--os-uuid UUID] [--qemu PATH]
     omarchy-macos-vm-apple-services enable VM --uuid IOPlatformUUID
     omarchy-macos-vm-apple-services repin
+    omarchy-macos-vm-apple-services export-attestation DIR [--tool PATH]
+                                     [--include-system-public-keys]
 
 Which Macs get Apple Services comes from omvm's apple-services-support.json,
 keyed by the first entry of the device tree's compatible list. On a Mac it marks
@@ -28,7 +30,10 @@ adds one stopped VM with its own identifier (its IOPlatformUUID) and an empty
 FairPlay checkpoint. `repin` follows a linux-aurora or omvm update: it refreshes the
 installed omvm helpers and re-pins the UID1 module to the one the installed
 omvm-uid1-provider package owns (omvm's pacman hook does the same after every such update;
-this is the manual recovery, and needs no other install).
+this is the manual recovery, and needs no other install). `export-attestation`
+runs aurora-sep-export-attestation into DIR: /dev/sep-bio takes one opener and
+the SEP signer holds it, so the signer is stopped for the export and started
+again, and only while no Apple Services VM is running.
 
 Secrets are copied with their modes and never printed. Nothing is written to
 SRC. A file that already exists here with other contents is never replaced,
@@ -51,6 +56,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 import xml.etree.ElementTree as ET
 
@@ -821,6 +827,84 @@ def cmd_enable(a):
         say(f'{a.vm}: already enrolled; its checkpoint is kept')
 
 
+SEP_SIGNER = 'omvm-sep-identity.service'
+SEP_SOCKET = '/run/omvm-identity/sep.sock'
+EXPORT_TOOL = 'aurora-sep-export-attestation'
+
+
+def export_tool(path):
+    if path:
+        require(Path(path).is_file(), f'no {path}')
+        return path
+    found = shutil.which(EXPORT_TOOL) or sys_path(f'/usr/lib/linux-aurora/{EXPORT_TOOL}')
+    require(found and Path(found).is_file(), f'no {EXPORT_TOOL} on this system; pass --tool PATH')
+    return str(found)
+
+
+def apple_services_vms_running():
+    names = set()
+    for cmdline in sys_path('/proc').glob('[0-9]*/cmdline'):
+        try:
+            args = cmdline.read_bytes().split(b'\0')
+        except OSError:
+            continue
+        if any(b'apple-fairplay-pci' in arg for arg in args):
+            guest = [arg[len(b'guest='):].split(b',')[0].decode(errors='replace')
+                     for arg in args if arg.startswith(b'guest=')]
+            names.add(guest[0] if guest else 'pid ' + cmdline.parent.name)
+    return sorted(names)
+
+
+def fairplay_helpers_active():
+    out = subprocess.run(['systemctl', 'list-units', '--plain', '--no-legend', '--state=active',
+                          'omvm-fairplay@*.service'],
+                         text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
+    return [line.split()[0] for line in out.splitlines() if line.startswith('omvm-fairplay@')]
+
+
+def signer_active():
+    return subprocess.run(['systemctl', 'is-active', '--quiet', SEP_SIGNER]).returncode == 0
+
+
+def start_signer(helpers):
+    subprocess.run(['systemctl', 'start', SEP_SIGNER])
+    up = False
+    for _ in range(int(os.environ.get('OMARCHY_MACOS_VM_SIGNER_WAIT', '60'))):
+        up = signer_active() and sys_path(SEP_SOCKET).exists()
+        if up:
+            break
+        time.sleep(0.5)
+    if up and helpers:
+        up = subprocess.run(['systemctl', 'start', *helpers]).returncode == 0
+    return up
+
+
+def cmd_export(a):
+    tool = export_tool(a.tool)
+    running = apple_services_vms_running()
+    require(not running, 'the SEP signer holds /dev/sep-bio, and stopping it for the export would cut off '
+            'the running Apple Services VM ' + ', '.join(running) + ': stop it first (omvm stop NAME)')
+    was_active = signer_active()
+    helpers = fairplay_helpers_active() if was_active else []
+    if was_active:
+        say('Stopping the SEP signer (omvm-sep-identity), which holds /dev/sep-bio, for the export'
+            + (' (and ' + ', '.join(helpers) + ', which needs it)' if helpers else ''))
+        run(['systemctl', 'stop', SEP_SIGNER])
+    try:
+        args = [sys.executable, '-I', tool, '--output-dir', a.dir]
+        if a.include_system_public_keys:
+            args.append('--include-system-public-keys')
+        exported = subprocess.run(args).returncode == 0
+    finally:
+        restarted = not was_active or start_signer(helpers)
+        if was_active:
+            say('SEP signer running again' + (' with ' + ', '.join(helpers) if helpers else '') if restarted else
+                'the SEP signer did not come back: systemctl status omvm-sep-identity ' + ' '.join(helpers))
+    require(exported, f'{EXPORT_TOOL} failed (above); if /dev/sep-bio is busy, another opener such as '
+            'fprintd holds it')
+    require(restarted, 'exported, but omvm-sep-identity did not start again: systemctl status omvm-sep-identity')
+
+
 def cmd_status(a):
     ok = lambda b: 'yes' if b else 'no'
     template = sys_path('/etc/omvm/apple-helpers.template.json')
@@ -881,6 +965,10 @@ def main():
     e.add_argument('--uuid', required=True)
     sub.add_parser('status')
     sub.add_parser('repin')
+    x = sub.add_parser('export-attestation')
+    x.add_argument('dir')
+    x.add_argument('--tool')
+    x.add_argument('--include-system-public-keys', action='store_true')
     a = p.parse_args()
     require(os.geteuid() == 0, 'run as root (omarchy-macos-vm apple-services does)')
     a.tier = board_tier()
@@ -888,7 +976,8 @@ def main():
         require(a.cmd != 'enable', UNSUPPORTED)
         say(UNSUPPORTED)
         return
-    {'import': cmd_import, 'enable': cmd_enable, 'status': cmd_status, 'repin': cmd_repin}[a.cmd](a)
+    {'import': cmd_import, 'enable': cmd_enable, 'status': cmd_status, 'repin': cmd_repin,
+     'export-attestation': cmd_export}[a.cmd](a)
 
 
 if __name__ == '__main__':

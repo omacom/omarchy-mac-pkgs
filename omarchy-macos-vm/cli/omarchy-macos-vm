@@ -105,6 +105,10 @@ Commands:
                        After a kernel or omvm update: refresh the helpers and
                        re-pin the UID1 module to the installed kernel's
   apple-services status
+  apple-services export-attestation DIR [--tool PATH] [--include-system-public-keys]
+                       Export the SEP attestation of this Mac's machine key;
+                       briefly stops the SEP signer, so no Apple Services VM
+                       may be running
                        Under sudo, apple-services acts for the user who ran
                        sudo; as root otherwise, pass --user NAME
   help                 Show this help message
@@ -1388,7 +1392,7 @@ apple_services() {
       return 1
     fi
   fi
-  if [[ $cmd == import || $cmd == enable || $cmd == repin || $cmd == status ]] && ! apple_board_ok; then
+  if [[ $cmd == import || $cmd == enable || $cmd == repin || $cmd == status || $cmd == export-attestation ]] && ! apple_board_ok; then
     if [[ $cmd == enable ]]; then
       echo "❌ $apple_board_refusal" >&2
       return 1
@@ -1408,8 +1412,15 @@ apple_services() {
   enable) apple_services_enable ;;
   status) as_root "$apple_helper" status ;;
   repin) as_root "$apple_helper" repin ;;
+  export-attestation)
+    [[ -n ${1:-} ]] || {
+      echo "Usage: omarchy-macos-vm apple-services export-attestation DIR [--tool PATH] [--include-system-public-keys]" >&2
+      return 1
+    }
+    as_root "$apple_helper" export-attestation "$@"
+    ;;
   *)
-    echo "Usage: omarchy-macos-vm apple-services import|enable|repin|status" >&2
+    echo "Usage: omarchy-macos-vm apple-services import|enable|repin|status|export-attestation" >&2
     return 1
     ;;
   esac

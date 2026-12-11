@@ -499,6 +499,78 @@ fi
         with self.assertRaisesRegex(MOD.Failure, 'import the Apple services first'):
             self.run_as_alice(['repin'])
 
+    def export_fixture(self, tool_rc=0):
+        write_stub(self.stub_bin / 'systemctl', """
+echo "systemctl $*" >>"$TEST_CALLS"
+case $1 in
+  list-units) [[ -e $TEST_SIGNER_UP ]] && echo 'omvm-fairplay@macos.service loaded active running helper' ;;
+  is-active) [[ -e $TEST_SIGNER_UP ]] ;;
+  stop) rm -f "$TEST_SIGNER_UP" ;;
+  start) [[ $2 != omvm-sep-identity.service ]] || touch "$TEST_SIGNER_UP" ;;
+esac
+""")
+        self.signer_up = self.td / 'signer-up'
+        self.signer_up.touch()
+        (self.host / 'run/omvm-identity').mkdir(parents=True, exist_ok=True)
+        (self.host / 'run/omvm-identity/sep.sock').touch()
+        (self.host / 'proc/4242').mkdir(parents=True, exist_ok=True)
+        (self.host / 'proc/4242/cmdline').write_bytes(b'/usr/bin/foot\0')
+        self.tool = self.td / 'aurora-sep-export-attestation'
+        self.tool.write_text('import os, sys\n'
+                             f'open({str(self.calls)!r}, "a").write("export " + " ".join(sys.argv[1:]) + '
+                             '(" signer-up" if os.path.exists(os.environ["TEST_SIGNER_UP"]) else " signer-down") + "\\n")\n'
+                             f'sys.exit({tool_rc})\n')
+        return {'TEST_SIGNER_UP': str(self.signer_up), 'OMARCHY_MACOS_VM_SIGNER_WAIT': '1'}
+
+    def test_export_stops_the_signer_around_the_tool_and_starts_it_again(self):
+        env = self.export_fixture()
+        out = self.run_as_alice(['export-attestation', '/tmp/x', '--tool', str(self.tool),
+                                 '--include-system-public-keys'], env)
+        lines = self.calls.read_text().splitlines()
+        stop = lines.index('systemctl stop omvm-sep-identity.service')
+        export = lines.index('export --output-dir /tmp/x --include-system-public-keys signer-down')
+        start = lines.index('systemctl start omvm-sep-identity.service')
+        helper = lines.index('systemctl start omvm-fairplay@macos.service')
+        self.assertLess(stop, export)
+        self.assertLess(export, start)
+        self.assertLess(start, helper)
+        self.assertTrue(self.signer_up.exists())
+        self.assertIn('SEP signer running again with omvm-fairplay@macos.service', out)
+
+    def test_failed_export_still_starts_the_signer(self):
+        env = self.export_fixture(tool_rc=1)
+        with self.assertRaisesRegex(MOD.Failure, 'aurora-sep-export-attestation failed'):
+            self.run_as_alice(['export-attestation', '/tmp/x', '--tool', str(self.tool)], env)
+        self.assertIn('systemctl start omvm-sep-identity.service', self.calls.read_text())
+        self.assertTrue(self.signer_up.exists())
+
+    def test_export_leaves_a_stopped_signer_stopped(self):
+        env = self.export_fixture()
+        self.signer_up.unlink()
+        self.run_as_alice(['export-attestation', '/tmp/x', '--tool', str(self.tool)], env)
+        calls = self.calls.read_text()
+        self.assertIn('export --output-dir /tmp/x signer-down', calls)
+        self.assertNotIn('systemctl stop', calls)
+        self.assertNotIn('systemctl start', calls)
+
+    def test_export_refuses_while_an_apple_services_vm_runs(self):
+        env = self.export_fixture()
+        (self.host / 'proc/4243').mkdir()
+        (self.host / 'proc/4243/cmdline').write_bytes(
+            b'qemu-system-aarch64\0-name\0guest=macos,debug-threads=on\0-device\0apple-fairplay-pci\0')
+        with self.assertRaisesRegex(MOD.Failure, 'running Apple Services VM macos: stop it first'):
+            self.run_as_alice(['export-attestation', '/tmp/x', '--tool', str(self.tool)], env)
+        self.assertNotIn('systemctl stop', self.calls.read_text())
+        self.assertNotIn('export ', self.calls.read_text())
+        self.assertTrue(self.signer_up.exists())
+
+    def test_export_without_the_tool_is_refused(self):
+        env = self.export_fixture()
+        with mock.patch.object(MOD.shutil, 'which', return_value=None), \
+             self.assertRaisesRegex(MOD.Failure, 'no aurora-sep-export-attestation on this system; pass --tool'):
+            self.run_as_alice(['export-attestation', '/tmp/x'], env)
+        self.assertEqual(self.calls.read_text(), '')
+
     def test_missing_device_tree_compatible_is_refused(self):
         (self.dt_dir / 'compatible').unlink()
         with self.assertRaisesRegex(MOD.Failure, "Apple Services aren't available on this Mac yet"):
