@@ -1,0 +1,63 @@
+#!/bin/bash
+# Loads apple-sep read-only for deep sleep on a MacBook Neo with the
+# deep-sleep mailbox, when Touch ID is off and the kernel supports keystore_only.
+
+tree=${OMARCHY_MAC_SEP_TREE:-/proc/device-tree}
+module=${OMARCHY_MAC_SEP_MODULE:-/sys/module/apple_sep}
+if [[ ${1:-} == "--needed" ]]; then
+  omarchy-hw-apple-silicon || exit 1
+else
+  omarchy-hw-apple-silicon || exit 0
+fi
+
+has_compatible() {
+  [[ -r $1 ]] && tr '\0' '\n' <"$1" | grep -Fxq "$2"
+}
+
+has_enabled_sep() {
+  local node status
+  for node in "$tree"/soc/sep@*; do
+    if has_compatible "$node/compatible" apple,sep; then
+      if [[ ! -r $node/status ]]; then
+        return 0
+      fi
+      status=$(tr -d '\0' <"$node/status")
+      if [[ $status == "okay" ]]; then
+        return 0
+      fi
+    fi
+  done
+  return 1
+}
+
+parameters=$(modinfo -F parm apple-sep 2>/dev/null)
+
+if [[ ${1:-} == "--needed" ]]; then
+  if [[ -d $module ]]; then
+    exit 1
+  elif ! has_compatible "$tree/compatible" apple,t8140; then
+    exit 1
+  elif [[ ! -r $tree/chosen/aurora,s2r-mailbox ]]; then
+    exit 1
+  elif ! has_enabled_sep; then
+    exit 1
+  elif ! grep -q '^keystore_only:' <<<"$parameters"; then
+    exit 1
+  else
+    exit 0
+  fi
+fi
+
+if [[ -d $module ]]; then
+  exit 0
+elif ! grep -q '^keystore_only:' <<<"$parameters"; then
+  echo "apple-sep does not declare keystore_only; refusing a writable load for deep sleep." >&2
+  exit 1
+fi
+
+options=(keystore_only=1)
+if grep -q '^xart_guard:' <<<"$parameters"; then
+  options+=(xart_guard=2)
+fi
+
+exec modprobe apple-sep "${options[@]}"

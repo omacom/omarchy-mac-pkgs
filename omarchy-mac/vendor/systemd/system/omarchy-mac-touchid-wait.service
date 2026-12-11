@@ -5,6 +5,7 @@
 # order them, and a wait that looked first would find no device.
 [Unit]
 Description=Wait for Touch ID's device
+ConditionPathExists=/etc/omarchy-mac/touchid-on
 After=omarchy-mac-touchid-load.service
 
 [Service]
