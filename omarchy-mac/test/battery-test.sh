@@ -43,6 +43,31 @@ else
   pass 'systemd-analyze cannot verify units here; drop-in verification not run'
 fi
 
+# UPower's is_macbook() ignores macsmc-battery/capacity on DMI "MacBook*" names.
+upower_name="$stage/usr/share/omarchy-mac/upower-product-name"
+[[ -s $upower_name ]] || fail 'stages upower-product-name override file'
+[[ $(<"$upower_name") != MacBook* ]] || fail 'upower-product-name must not start with MacBook'
+cat >"$stage/usr/lib/systemd/system/upower.service" <<'UNIT'
+[Unit]
+Description=Daemon for power management
+
+[Service]
+Type=dbus
+BusName=org.freedesktop.UPower
+ExecStart=sh -c true
+UNIT
+bind_path=$(systemd-analyze --root="$stage" cat-config systemd/system/upower.service |
+  awk -F= '/^\[/ { section = $0 } section == "[Service]" && $1 == "BindReadOnlyPaths" { value = $2 } END { print value }')
+[[ $bind_path == "-/usr/share/omarchy-mac/upower-product-name:/sys/devices/virtual/dmi/id/product_name" ]] ||
+  fail 'upower drop-in bind-mounts the product name override' "(BindReadOnlyPaths=${bind_path:-unset})"
+if verify=$(systemd-analyze --root="$stage" verify --man=no /usr/lib/systemd/system/upower.service 2>&1) && [[ -z $verify ]]; then
+  pass 'upower drop-in overrides DMI product_name without systemd warnings'
+elif probe=$(systemd-analyze --root="$stage" verify --man=no /usr/lib/systemd/system/probe.service 2>&1) && [[ -z $probe ]]; then
+  fail 'systemd accepts the upower drop-in without warnings' "$verify"
+else
+  pass 'upower drop-in overrides DMI product_name (systemd-analyze verify unavailable here)'
+fi
+
 battery="$work/sys/macsmc-battery"
 saved="$work/etc/udev/macsmc-battery.conf"
 mkdir -p "$battery" "${saved%/*}" "$work/bin"
