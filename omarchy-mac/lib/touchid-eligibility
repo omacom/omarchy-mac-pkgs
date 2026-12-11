@@ -14,6 +14,10 @@ compatible() {
   [[ -r $tree/compatible ]] && tr '\0' '\n' <"$tree/compatible" | grep -Fxq "$1"
 }
 
+sensor_compatible() {
+  [[ -r $sensor/compatible ]] && tr '\0' '\n' <"$sensor/compatible" | grep -Fxq "$1"
+}
+
 installed() {
   local directory
   for directory in "$firmware" "$firmware/vendor" "$firmware/updates"; do
@@ -54,6 +58,13 @@ sealed_board() {
   { compatible apple,t6040 && compatible apple,j616s; } || { compatible apple,t6041 && compatible apple,j616c; }
 }
 
+# The 14-inch M4 MacBook Pro uses an R3 sensor (no nonce session or root key);
+# gate on apple,mesa-r3-fingerprint so older kernels never offer it and future
+# T8132 sealed-sensor support stays separate.
+r3_t8132_board() {
+  compatible apple,t8132 && compatible apple,j604 && sensor_compatible apple,mesa-r3-fingerprint
+}
+
 # The boards the aurora driver has a profile for. M1-family Macs cold-boot
 # their enclave behind an xART guard that blocks matching, so they wait.
 if compatible apple,t8103 || compatible apple,t6000 || compatible apple,t6001; then
@@ -61,6 +72,7 @@ if compatible apple,t8103 || compatible apple,t6000 || compatible apple,t6001; t
   exit 0
 elif ! compatible apple,t8112 && ! compatible apple,t6020 && ! compatible apple,t6021 && ! compatible apple,t8140 &&
   ! { compatible apple,t8122 && { compatible apple,j613 || compatible apple,j615; }; } &&
+  ! r3_t8132_board &&
   ! sealed_board; then
   echo unsupported:board
   exit 0
