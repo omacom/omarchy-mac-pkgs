@@ -95,11 +95,19 @@ else
       [[ -e $dev/dri/by-path/platform-soc:display-subsystem-card ]] && break
       sleep 0.05
     done
-  elif [[ -e $proc/device-tree/display-subsystem ]]; then
-    for _ in {1..200}; do
-      [[ -e $dev/dri/by-path/platform-display-subsystem-card ]] && break
-      sleep 0.05
-    done
+  elif [[ -e $proc/device-tree/display-subsystem ]] &&
+    grep -zqx 'apple,t6050' "$proc/device-tree/compatible" 2>/dev/null; then
+    # M5: m1n1 enables the node only when it hands the display over; nothing enables it later.
+    status=okay
+    if [[ -e $proc/device-tree/display-subsystem/status ]]; then
+      status=$(tr -d '\0' <"$proc/device-tree/display-subsystem/status" 2>/dev/null) || status=unreadable
+    fi
+    if [[ $status == "okay" || $status == "ok" ]]; then
+      for _ in {1..200}; do
+        [[ -e $dev/dri/by-path/platform-display-subsystem-card ]] && break
+        sleep 0.05
+      done
+    fi
   fi
 fi
 exit 0
