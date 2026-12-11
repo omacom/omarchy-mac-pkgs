@@ -70,6 +70,8 @@ This is the status on the reference Macs. <span class="status ok">works</span> i
 | Fourth external display after HDMI unplug | <span class="status wip">known issue</span> | A stale DisplayPort link on the M2 Max after unplugging HDMI; replug or reboot |
 | Text console between Plymouth and the greeter | <span class="status wip">known issue</span> | Cosmetic, a few seconds |
 
+Every Mac running Aurora boots with `arm64.nosme` by default: Omarchy adds it to `GRUB_CMDLINE_LINUX` in `/etc/default/grub`, which feeds Limine and GRUB alike. Apple M4 and M5 chips implement SME without non-streaming SVE, and several prebuilt Electron apps and Widevine builds compiled with Clang 21–23 crash with `SIGILL` when SME is exposed; on M1–M3 Macs the option has no effect. To re-enable SME on an M4 or M5 Mac, replace `arm64.nosme` with `id_aa64pfr1.sme=2` in `/etc/default/grub` (merely removing `arm64.nosme` lets `setup-boot` add it back), run `sudo omarchy-mac-boot-update`, and reboot. An existing install picks `arm64.nosme` up with `sudo omarchy-lifecycle-dispatch setup-boot kernel-cmdline` and a reboot, not from a package upgrade alone.
+
 ## What Asahi supports on your chip
 
 Everything below the desktop is the Asahi Linux project's work, and the authoritative, current list of what each Apple chip supports is theirs:
@@ -97,9 +99,9 @@ USB-C and DisplayPort external displays stay off on an M3 Air for now, since the
 
 Anything marked work in progress there, Thunderbolt device support among them, is work in progress here too. The Aurora kernel adds the display, camera and USB4 work described above.
 
-### M4 and M5 Macs (edge testers)
+### M4 Macs (edge testers)
 
-The installer does not admit M4 or M5 Macs. On an M4 MacBook (`apple,t8132`), the Aurora kernel hands the built-in display to Linux only with two kernel options, and the GPU starts only once that display is there:
+The installer does not admit M4 Macs. On an M4 MacBook (`apple,t8132`), the Aurora kernel hands the built-in display to Linux only with two kernel options, and the GPU starts only once that display is there:
 
 ```
 apple_dart.j713_dcp=1 apple_dart.j713_display=1
@@ -108,8 +110,6 @@ apple_dart.j713_dcp=1 apple_dart.j713_display=1
 This applies to the M4 laptops: the MacBook Pro 14" and the MacBook Air 13" and 15". On the M4 Mac mini and iMac, Aurora's device tree leaves the built-in display path disabled, so the options change nothing there.
 
 When the running kernel has these options, Omarchy adds both to `GRUB_CMDLINE_LINUX` in `/etc/default/grub` at install, which feeds Limine and GRUB alike. A kernel without them gets nothing. To keep the display with the boot loader, set `apple_dart.j713_dcp=0` in `/etc/default/grub` and run `sudo omarchy-mac-boot-update`; Omarchy then adds neither option and never changes the one you set.
-
-On Aurora Macs, Omarchy sets `arm64.nosme` in `GRUB_CMDLINE_LINUX` by default (which feeds Limine and GRUB alike). Apple M4 and M5 chips implement SME without non-streaming SVE, and several prebuilt Electron apps and Widevine builds compiled with Clang 21–23 crash with `SIGILL` when SME is exposed; on M1–M3 Macs the option has no effect. To re-enable SME on an M4 or M5 Mac, replace `arm64.nosme` with `id_aa64pfr1.sme=2` in `/etc/default/grub` (merely removing `arm64.nosme` lets `setup-boot` add it back), run `sudo omarchy-mac-boot-update`, and reboot. An existing install picks `arm64.nosme` up with `sudo omarchy-lifecycle-dispatch setup-boot kernel-cmdline` and a reboot, not from a package upgrade alone.
 
 ### Experimental J514C login
 
