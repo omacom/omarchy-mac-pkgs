@@ -288,10 +288,8 @@ printf 'disabled\0' >"$tree/soc/spi@39b108000/fingerprint@0/status"
 [[ $(eligibility) == "none" ]] || fail 'a disabled sensor node is no Touch ID'
 machine apple,j314s apple,t6000 apple,arm-platform
 [[ $(eligibility) == "unsupported:m1-family" ]] || fail 'M1-family Macs wait for their xART guard path'
-machine apple,j314c apple,t6001 apple,arm-platform
-[[ $(eligibility) == "unsupported:m1-family" ]] || fail 'the 14-inch M1 Max still waits for a board test'
 passive_options=$'blacklist apple_sep\noptions apple_sep xart_writes=0 provision_keybag=0'
-for board in "apple,j313 apple,t8103" "apple,j316c apple,t6001"; do
+for board in "apple,j313 apple,t8103" "apple,j314c apple,t6001" "apple,j316c apple,t6001"; do
   read -r model chip <<<"$board"
   machine "$model" "$chip" apple,arm-platform
   [[ $(eligibility) == available && $(run touchid-options) == "$passive_options" ]] ||
@@ -301,8 +299,8 @@ for board in "apple,j313 apple,t8103" "apple,j316c apple,t6001"; do
     [[ $(eligibility) == unsupported:kernel ]] || fail "$model requires $capability"
   done
   grep -Fxv t6000_registration=1 "$fixture/expected-image" >"$fixture/apple-sep.ko.zst"
-  if [[ $model == apple,j316c ]]; then
-    [[ $(eligibility) == unsupported:kernel ]] || fail 'J316c requires both sensor registration recoveries'
+  if [[ $chip == apple,t6001 ]]; then
+    [[ $(eligibility) == unsupported:kernel ]] || fail "$model requires both sensor registration recoveries"
   else
     [[ $(eligibility) == available ]] || fail 'J313 has no T6000 registration dependency'
   fi
@@ -439,7 +437,7 @@ entry = b"AXGO" + bytes(4) + sys.argv[2].encode("ascii")
 (root / "guard-list").write_bytes(entry + struct.pack("<II", zlib.crc32(entry), 0))
 PYTHON
 }
-for board in "apple,j313 apple,t8103" "apple,j316c apple,t6001"; do
+for board in "apple,j313 apple,t8103" "apple,j314c apple,t6001" "apple,j316c apple,t6001"; do
   read -r model chip <<<"$board"
   machine "$model" "$chip"
   printf 'apple/mesacal-m1.bin\0' >"$tree/soc/spi@39b108000/fingerprint@0/firmware-name"
@@ -552,7 +550,7 @@ printf '%s\n' "$legacy_header" 'options apple_sep xart_writes=1 provision_keybag
 echo 'options apple_sep os_uuid_hi=0x1234 os_uuid_lo=0xabcd' >>"$fixture/etc/modprobe.conf"
 touch "$fixture/etc/touchid-on"
 # A build chroot may bind the host's device tree into the target.
-printf '%s\0' apple,j314c apple,t6001 >"$tree/compatible"
+printf '%s\0' apple,j314s apple,t6000 >"$tree/compatible"
 cp "$fixture/etc/modprobe.conf" "$fixture/legacy-options"
 run touchid-options --migrate && cmp -s "$fixture/legacy-options" "$fixture/etc/modprobe.conf" ||
   fail 'a live non-target board wins over a legacy-looking options block'
@@ -562,14 +560,16 @@ TEST_CHROOT=0 run touchid-options --migrate && ! grep -q 'writes=1' "$fixture/et
   fail 'upgrading an offline guarded installation withdraws persistent writes and preserves its identity'
 # Full owner entrypoint with real packaged helpers and activation. Fixed
 # production paths are mapped into this root. Only hardware and services are simulated.
-machine apple,j316c apple,t6001
 sed -e "s|/usr/lib/omarchy-mac/|$ROOT/lib/|g" -e "s|/run/omarchy-mac/|$fixture/run/|g" \
   -e "s|/etc/omarchy-mac/touchid-on|$fixture/etc/touchid-on|g" "$ROOT/entrypoints/enable-fingerprint" >"$work/owner-setup"
 chmod +x "$work/owner-setup"
-touch "$fixture/real-activation"
-run touchid-status
-out=$(run "$work/owner-setup" <<<yes 2>&1) && [[ $(<"$fixture/run/touchid") == ready && -e $fixture/etc/touchid-on ]] ||
-  fail 'the J316c owner can accept, load the checked driver and activate through the packaged entrypoint' "$out"
+for model in apple,j314c apple,j316c; do
+  machine "$model" apple,t6001
+  touch "$fixture/real-activation"
+  run touchid-status
+  out=$(run "$work/owner-setup" <<<yes 2>&1) && [[ $(<"$fixture/run/touchid") == ready && -e $fixture/etc/touchid-on ]] ||
+    fail "the $model owner can accept, load the checked driver and activate through the packaged entrypoint" "$out"
+done
 rm -rf "$fixture/module" "$fixture/driver" "$fixture/run"
 mkdir "$fixture/run"
 sed -i '/^xart_guard_pins_abi=/d' "$fixture/apple-sep.ko.zst"
@@ -1027,8 +1027,8 @@ for consent in yes no; do
   rm -rf "$fixture/module" "$fixture/sep-bio"
   run touchid-kernel-ready reader || fail 'a USB reader remains available when SEP is absent'
 done
-# A manual opt-in on the 14-inch M1 Max is not a package-managed J316c.
-machine apple,j314c apple,t6001
+# A manual opt-in on the 14-inch M1 Pro is not a package-managed board.
+machine apple,j314s apple,t6000
 mkdir -p "$fixture/etc"
 touch "$fixture/etc/touchid-on"
 manual='options apple_sep xart_guard=1 xart_guard_pins=1'
@@ -1039,7 +1039,7 @@ run touchid-options --migrate && TEST_CHROOT=0 run touchid-options --migrate &&
 mkdir -p "$fixture/module" "$fixture/driver/test.sep/diag"
 touch "$fixture/sep-bio"
 echo enabled >"$fixture/driver/test.sep/diag/xart"
-! ask unsupported:m1-family '' || fail 'manual consent does not authorize a writable J314c reader'
+! ask unsupported:m1-family '' || fail 'manual consent does not authorize a writable J314s reader'
 echo disabled >"$fixture/driver/test.sep/diag/xart"
 ask unsupported:m1-family '' && run touchid-options --remove &&
   [[ $(<"$fixture/etc/modprobe.conf") == "$manual" ]] ||

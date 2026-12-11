@@ -33,7 +33,7 @@ fi
 disk_ready() {
   local image=$1 parameters parameter
   [[ $("$modinfo" -F xart_guard_pins_abi "$image") == "1" ]] || return 1
-  if compatible apple,j316c; then
+  if guarded_m1_max; then
     [[ $("$modinfo" -F t6000_registration "$image") == "1" ]] || return 1
   fi
   parameters=$("$modinfo" -p "$image") || return 1
