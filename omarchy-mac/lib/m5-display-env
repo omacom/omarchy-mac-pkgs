@@ -1,0 +1,19 @@
+#!/bin/sh
+# Emit the Hyprland two-card DCP environment (KEY=VALUE, one per line) on M5
+# Macs whose bootloader handed the internal display controller over.
+#
+# Adapted from betizzel/omarchy-m5 (omarchy-aurora-firmware) and
+# rolotrealanis98's J716s daily session: aquamarine scans out on the apple-drm
+# display-subsystem card (linear buffers only) while the GPU renders through
+# Zink on Aurora Borealis Vulkan. Without the DCP handoff (e.g. simpledrm) or
+# on M1-M4 Macs, this prints nothing and the session runs as before.
+omarchy-hw-apple-silicon >/dev/null 2>&1 || exit 0
+proc=${OMARCHY_MAC_PROC:-/proc}
+dev=${OMARCHY_MAC_DEV:-/dev}
+card="$dev/dri/by-path/platform-display-subsystem-card"
+[ -e "$proc/device-tree/display-subsystem" ] || exit 0
+[ -e "$card" ] || exit 0
+printf 'AQ_DRM_DEVICES=%s\n' "$card"
+printf 'AQ_NO_MODIFIERS=1\n'
+printf 'MESA_LOADER_DRIVER_OVERRIDE=zink\n'
+printf 'ASAHI_M5_BRINGUP=1\n'
