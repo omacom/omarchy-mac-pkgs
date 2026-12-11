@@ -21,8 +21,9 @@ omvm-uid1-provider and qemu-vmapple packages and the linux-aurora device tree)
 the UID1 module, AES device tree, and identity-enabled QEMU. `import` copies them from another Linux install on this
 Mac (SRC is its mounted root; `old-root` opens the other Omarchy install on this
 disk read-only and imports from it). The running kernel must offer the SEP
-attestation export (SEP_BIO_EXPORT_ATTESTATION), and apple_sep is built in, so
-its options go on the kernel command line through a Limine drop-in. `enable`
+attestation export (SEP_BIO_EXPORT_ATTESTATION). apple_sep is a module that
+omvm-sep-identity loads with modprobe, which takes its options from the kernel
+command line, so they go there through a Limine drop-in. `enable`
 adds one stopped VM with its own identifier (its IOPlatformUUID) and an empty
 FairPlay checkpoint. `repin` follows a linux-aurora or omvm update: it refreshes the
 installed omvm helpers and re-pins the UID1 module to the one the installed
@@ -539,7 +540,8 @@ def import_sep(src, uid, plan):
     dropin = sep_limine_dropin()
     if not dropin.exists() or dropin.read_text() != text:
         require(shutil.which('limine-update'),
-                f'no limine-update: apple_sep is built in, so its options need the kernel command line ({dropin})')
+                f'no limine-update: apple_sep takes its options from the kernel command line ({dropin}) '
+                'when omvm-sep-identity loads it')
         write_private(dropin, text.encode(), mode=0o644)
         try:
             run(['limine-update'])
@@ -549,7 +551,7 @@ def import_sep(src, uid, plan):
     legacy = sys_path('/etc/modprobe.d/omvm-apple-sep.conf')
     if legacy.exists():
         legacy.unlink()
-        say(f'  removed {legacy}: apple_sep is built in, so its options are on the kernel command line now')
+        say(f'  removed {legacy}: apple_sep\'s options are on the kernel command line now')
     libexec = sys_path('/usr/local/libexec')
     share = omvm_share()
     if not (libexec / 'omvm-sep-identity-provider.py').exists():
