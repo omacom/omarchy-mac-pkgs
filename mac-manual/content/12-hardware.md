@@ -157,6 +157,8 @@ When the running kernel has these options, Omarchy adds both to `GRUB_CMDLINE_LI
 
 On the 14-inch M4 MacBook Pro (`apple,j604`), Touch ID is offered through the experimental consent flow once both the booted device tree and the running kernel's `t8132-j604.dtb` mark its R3 sensor (`apple,mesa-r3-fingerprint`), carving `apple/mesacal-j604.bin` from the iBoot System Container without a sealed sensor root key.
 
+On a 14-inch M4 MacBook Pro (`apple,j604`) running an Aurora kernel with DCP `panel_adaptation` support (`aurora-silicon/linux#4297`), `omarchy-mac-truetone.service` matches the built-in panel's white point to room light while keeping compositor night light independent. Use `omarchy mac truetone status`, `omarchy mac truetone off` and `omarchy mac truetone on` to check or toggle it. Because the unit is enabled through a vendor wants link, disable it permanently with `sudo systemctl mask --now omarchy-mac-truetone.service`, which restores the panel's native white.
+
 ### M5 Macs (edge testers)
 
 On an M5 Mac (`apple,t8142` or `apple,t6050`) whose boot loader handed the internal display controller over, `omarchy-mac` ships a systemd user-environment generator (`/usr/lib/systemd/user-environment-generators/60-omarchy-mac-m5-display`) that sets `AQ_DRM_DEVICES=/dev/dri/by-path/platform-display-subsystem-card`, `AQ_NO_MODIFIERS=1`, and `MESA_LOADER_DRIVER_OVERRIDE=zink` for graphical user sessions so Hyprland scans out on the `apple-drm` display card and renders OpenGL over Vulkan through Zink. Without a display handoff (such as `simpledrm`), or on M1–M4 Macs, the generator emits nothing.
