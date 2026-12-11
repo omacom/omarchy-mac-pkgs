@@ -40,6 +40,7 @@ The initramfs is systemd-based. Omarchy sets the platform's baseline of mkinitcp
 - `apple_pmp`, the power management coprocessor's driver, on the same terms, so an encrypted root does not wait 20 seconds for it before the passphrase prompt;
 - the display gate's Type-C, crossbar and DisplayPort drivers, on the same terms, so an external display works on a first boot or after a slow passphrase;
 - `pwm-apple` and a udev rule, so the keyboard backlight is on at the passphrase prompt;
+- the display brightness Omarchy saves on the EFI system partition at shutdown (`loader/credentials/omarchy-backlight.cred`, [omacom/omarchy#21585](https://github.com/omacom/omarchy/pull/21585)), applied as the panel's backlight appears, so the passphrase prompt is not lit at the firmware's brightness and the screen does not dim once the disk unlocks; without that file, systemd restores the brightness after unlock as before;
 - a vendor firmware service that copies Apple firmware onto the root, and a second copy before `cryptsetup-pre.target` on encrypted Macs, so Wi-Fi and input work at the passphrase prompt;
 - a Plymouth drop-in, so the passphrase prompt is graphical;
 - the `kmod-static-nodes` ordering fix that btrfs roots need on Apple hardware.
