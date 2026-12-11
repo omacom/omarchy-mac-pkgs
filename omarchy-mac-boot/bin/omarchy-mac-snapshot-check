@@ -180,8 +180,10 @@ booted_snapshot() {
 }
 
 # The kernel, boot firmware and Limine packages installed in the running root.
+# pacman -Q prints real names, so aura and uboot-aurora stand beside the
+# m1n1-aurora and uboot-asahi they provide.
 boot_packages() {
-  pacman -Q 2>/dev/null | awk '$1 ~ /^(linux-aurora|linux-asahi|m1n1-aurora|m1n1|uboot-asahi|limine)$/ { print "  " $0 }'
+  pacman -Q 2>/dev/null | awk '$1 ~ /^(linux-aurora|linux-asahi|aura|m1n1-aurora|m1n1|uboot-aurora|uboot-asahi|limine)$/ { print "  " $0 }'
 }
 
 # restore, kernels <id> or nothing, from limine-snapper-sync's arguments.
