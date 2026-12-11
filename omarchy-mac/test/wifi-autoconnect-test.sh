@@ -48,3 +48,23 @@ printf '[device]\nwifi.backend=iwd\n[device-x]\nmatch-device=driver:mt7932-fullm
 printf '[device]\nwifi.backend=iwd\n[device-x]\nwifi.iwd.autoconnect=false\nmatch-device=driver:mt7932-fullmac\n' >"$work/order.conf"
 [[ $(device_value mt7932-fullmac wifi.iwd.autoconnect "$work/order.conf") == "false" ]] || fail 'a key before match-device still applies'
 pass 'the model refuses stop-match and ignores key order'
+
+connection_value() {
+  awk -F= -v driver="$1" -v key="$2" '
+    /^\[/ { name[++n] = $0; next }
+    /^[[:space:]]*(#|$)/ { next }
+    { value[n, $1] = $2 }
+    END {
+      for (i = 1; i <= n; i++) {
+        if (name[i] !~ /^\[connection-/) continue
+        match_device = value[i, "match-device"]
+        if (match_device !~ /^driver:[^,;]+$/ || value[i, "stop-match"] != "") { print "UNSUPPORTED"; exit }
+        if (match_device == "driver:" driver && (i, key) in value) { print value[i, key]; exit }
+      }
+    }
+  ' "$3"
+}
+
+[[ $(connection_value brcmfmac wifi.powersave "$conf") == "3" ]] || fail "Broadcom brcmfmac keeps Wi-Fi power save on"
+[[ -z $(connection_value mt7932-fullmac wifi.powersave "$conf") ]] || fail "MT7932 does not receive the brcmfmac power save override"
+pass "Broadcom brcmfmac keeps Wi-Fi power save on"
