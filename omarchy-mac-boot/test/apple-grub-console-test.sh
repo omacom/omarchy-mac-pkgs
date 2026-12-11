@@ -273,7 +273,7 @@ for sme_choice in arm64.nosme id_aa64pfr1.sme=2 id-aa64pfr1.sme=2 id_aa64pfr1.sm
     printf 'GRUB_VIDEO_BACKEND="efi_gop"\nGRUB_CMDLINE_LINUX="rootflags=subvol=@,x-systemd.device-timeout=0 user4k=on"\n' >"$test_tmp/grub"
     printf '%s="quiet %s"\n' "$variable" "$sme_choice" >>"$test_tmp/grub"
     run
-    grep -q "$sme_choice" "$test_tmp/grub" || fail "explicit $sme_choice survives in $variable"
+    grep -Fq "$sme_choice" "$test_tmp/grub" || fail "explicit $sme_choice survives in $variable"
     if [[ $sme_choice == "arm64.nosme" ]]; then
       [[ $(grep -o 'arm64\.nosme' "$test_tmp/grub" | wc -l) == 1 ]] || fail "arm64.nosme is not duplicated"
     else

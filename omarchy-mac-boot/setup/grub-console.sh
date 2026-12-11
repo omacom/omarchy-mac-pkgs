@@ -326,7 +326,7 @@ omarchy-hw-apple-silicon || return 0
     has_sme_policy=0
     for word in "${words[@]}" "${default_words[@]}"; do
       [[ $word != user4k=* ]] || has_user4k=1
-      # The kernel reads - and _ alike in parameter names.
+      # Like module parameters, arm64's early ID-register parser (pi/idreg-override.c) reads - as _.
       name=${word%%=*}
       name=${name//-/_}
       [[ $name != "arm64.nosme" && $name != "id_aa64pfr1.sme" ]] || has_sme_policy=1
