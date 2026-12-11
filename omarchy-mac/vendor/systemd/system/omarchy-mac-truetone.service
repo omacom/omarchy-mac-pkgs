@@ -1,17 +1,19 @@
-# True Tone: the panel's white follows the room light through the display driver's panel_adaptation,
-# which the driver composes with the compositor's colour matrix (night light stays the compositor's).
-# A system service because panel_adaptation is a root-only sysfs attribute; the switch is
-# /etc/omarchy-mac/truetone-off ("omarchy-mac-truetone off|on").
+# Drives the built-in panel's hardware white-point adaptation (panel_adaptation).
+# Runs as root because panel_adaptation is root-only; toggle via omarchy-mac-truetone off|on.
 [Unit]
 Description=Match the built-in display's white to the room light (True Tone)
-After=systemd-udev-settle.service multi-user.target
+After=local-fs.target
 
 [Service]
 Type=simple
 ExecCondition=/usr/bin/omarchy-hw-apple-silicon
 ExecStart=/usr/bin/omarchy-mac-truetone
+ExecStopPost=-/usr/bin/omarchy-mac-truetone reset
 Restart=on-failure
 RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/run
 
 [Install]
 WantedBy=multi-user.target
