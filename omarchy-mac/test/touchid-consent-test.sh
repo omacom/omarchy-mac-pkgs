@@ -215,6 +215,13 @@ machine apple,j613 apple,t8122 apple,arm-platform
 [[ $(eligibility) == "available" ]] || fail 'the M3 Air J613 is available'
 rm "$tree/chosen/apfs-preboot-uuid"
 [[ $(eligibility) == "unsupported:no-os-identity" ]] || fail 'without the forwarded identity there is no lane for Linux'
+machine apple,j715 apple,t8132 apple,arm-platform
+printf 'apple/mesacal-j715.bin\0apple/msrk-j715.bin\0' >"$tree/soc/spi@39b108000/fingerprint@0/firmware-name"
+mkdir -p "$fixture/esp/asahi"
+touch "$fixture/esp/asahi/all_firmware.tar.gz"
+[[ $(eligibility) == "available" ]] || fail 'the J715 M4 Air is available when its factory records can rebuild both sealed files'
+machine apple,j713 apple,t8132 apple,arm-platform
+[[ $(eligibility) == "unsupported:board" ]] || fail 'the J715 receipt does not admit another T8132 board'
 neo
 rm "$fixture/firmware/vendor/apple/mesacal-j700.bin"
 [[ $(eligibility) == "unsupported:no-calibration" ]] ||

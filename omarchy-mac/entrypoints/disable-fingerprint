@@ -18,7 +18,8 @@ elif ! flock -w 300 "$lock_fd"; then
 fi
 
 # What Touch ID setup rebuilt from the factory records; the next setup rebuilds it.
-rebuilt=(/usr/lib/firmware/updates/apple/msrk-j700.bin /usr/lib/firmware/updates/apple/msrk-j616s.bin
+rebuilt=(/usr/lib/firmware/updates/apple/msrk-j700.bin /usr/lib/firmware/updates/apple/msrk-j715.bin
+  /usr/lib/firmware/updates/apple/mesacal-j715.bin /usr/lib/firmware/updates/apple/msrk-j616s.bin
   /usr/lib/firmware/updates/apple/mesacal-j616s.bin /usr/lib/firmware/updates/apple/msrk-j616c.bin
   /usr/lib/firmware/updates/apple/mesacal-j616c.bin)
 records=(/etc/omarchy-mac/touchid-on /etc/modprobe.d/omarchy-mac-touchid.conf)
