@@ -2,6 +2,42 @@
 
 set -uo pipefail
 
+euid=${OMARCHY_MACOS_VM_EUID:-$EUID}
+owner=
+owner_arg=
+if [[ ${1:-} == apple-services ]]; then
+  previous=
+  for arg in "$@"; do
+    [[ $previous == --user ]] && owner_arg=$arg
+    [[ $arg == --user=* ]] && owner_arg=${arg#--user=}
+    previous=$arg
+  done
+  if ((euid == 0)); then
+    owner=$owner_arg
+    [[ -n $owner || ${SUDO_USER:-root} == root ]] || owner=$SUDO_USER
+  fi
+  if [[ -n $owner ]]; then
+    owner_entry=$(getent passwd "$owner") || {
+      echo "omarchy-macos-vm apple-services: no user $owner" >&2
+      exit 1
+    }
+    IFS=: read -r _ _ owner_uid _ _ owner_home _ <<<"$owner_entry"
+    if [[ $owner_uid == 0 ]]; then
+      echo "omarchy-macos-vm apple-services: --user must name the VM owner, not root" >&2
+      exit 1
+    fi
+    export USER=$owner LOGNAME=$owner
+    if [[ $(stat -c %u -- "${HOME:-/nonexistent}" 2>/dev/null) != "$owner_uid" ]]; then
+      export HOME=$owner_home
+      unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME
+    fi
+    if [[ $(stat -c %u -- "${XDG_RUNTIME_DIR:-/nonexistent}" 2>/dev/null) != "$owner_uid" ]]; then
+      export XDG_RUNTIME_DIR=/run/user/$owner_uid
+      export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+    fi
+  fi
+fi
+
 marker=${OMARCHY_MACOS_VM_MARKER:-/etc/omarchy/macos-vm.enabled}
 state_dir=${OMARCHY_MACOS_VM_STATE:-/var/lib/omarchy/macos-vm}
 user_state=${XDG_STATE_HOME:-$HOME/.local/state}/omarchy-macos-vm
@@ -22,6 +58,12 @@ else
   REQUIRED_SPACE_GB=80
 fi
 VIRSH=(virsh -q -c qemu:///session)
+owner_cmd=()
+if [[ -n $owner ]]; then
+  owner_cmd=(runuser -u "$owner" --)
+  VIRSH=("${owner_cmd[@]}" "${VIRSH[@]}")
+  omvm() { "${owner_cmd[@]}" omvm "$@"; }
+fi
 progress_file=$user_state/progress
 stages_file=$user_state/stages
 create_log=$user_state/create.log
@@ -63,6 +105,8 @@ Commands:
                        After a kernel or omvm update: refresh the helpers and
                        re-pin the UID1 module to the installed kernel's
   apple-services status
+                       Under sudo, apple-services acts for the user who ran
+                       sudo; as root otherwise, pass --user NAME
   help                 Show this help message
 
 Examples:
@@ -679,7 +723,7 @@ wait_until_up() {
     remaining=$((deadline - $(boot_elapsed "$start" "$slept" "$spent")))
     ((remaining > 0)) || return 1
     allowance=$((remaining < 8 ? remaining : 8))
-    timeout "$allowance" omvm ssh "$vm_name" true </dev/null >/dev/null 2>&1 && return 0
+    timeout "$allowance" "${owner_cmd[@]}" omvm ssh "$vm_name" true </dev/null >/dev/null 2>&1 && return 0
     spent=$((spent + allowance))
     [[ $(vm_state) == running ]] || return 1
     remaining=$((deadline - $(boot_elapsed "$start" "$slept" "$spent")))
@@ -1304,7 +1348,7 @@ apple_services_enable() {
     return 1
   }
   omvm stop "$vm_name" >/dev/null || return 1
-  sudo "$apple_helper" enable "$vm_name" --uuid "$uuid" || return 1
+  as_root "$apple_helper" enable "$vm_name" --uuid "$uuid" || return 1
   omvm virt "$vm_name" --experimental-apple-services || return 1
   if ! apple_services_enabled; then
     echo "❌ $vm_name was redefined, but Apple services verification failed (missing $omvm_images/vms/$vm_name/apple_services or FairPlay relay socket in libvirt XML)." >&2
@@ -1313,9 +1357,37 @@ apple_services_enable() {
   echo "$vm_name: Apple services on (Apple Account sign-in in System Settings)."
 }
 
+as_root() {
+  if ((euid == 0)); then
+    "$@"
+  else
+    sudo "$@"
+  fi
+}
+
 apple_services() {
   local cmd=${1:-status}
   shift || true
+  local -a args=()
+  while (($#)); do
+    case $1 in
+    --user) shift ;;
+    --user=*) ;;
+    *) args+=("$1") ;;
+    esac
+    shift || true
+  done
+  set -- "${args[@]}"
+  if [[ $cmd == import || $cmd == enable ]]; then
+    if ((euid == 0)) && [[ -z $owner ]]; then
+      echo "❌ Run omarchy-macos-vm apple-services $cmd as the VM owner, with sudo from their account, or as root with --user NAME." >&2
+      return 1
+    fi
+    if ((euid != 0)) && [[ -n $owner_arg && $owner_arg != "$(id -un)" ]]; then
+      echo "❌ --user is for root; run omarchy-macos-vm apple-services $cmd as $owner_arg instead." >&2
+      return 1
+    fi
+  fi
   if [[ $cmd == import || $cmd == enable || $cmd == repin || $cmd == status ]] && ! apple_board_ok; then
     if [[ $cmd == enable ]]; then
       echo "❌ $apple_board_refusal" >&2
@@ -1331,11 +1403,11 @@ apple_services() {
       return 1
     }
     install_uid1_provider || return 1
-    sudo "$apple_helper" import "$@" --user "$(id -un)"
+    as_root "$apple_helper" import "$@" --user "${owner:-$(id -un)}"
     ;;
   enable) apple_services_enable ;;
-  status) sudo "$apple_helper" status ;;
-  repin) sudo "$apple_helper" repin ;;
+  status) as_root "$apple_helper" status ;;
+  repin) as_root "$apple_helper" repin ;;
   *)
     echo "Usage: omarchy-macos-vm apple-services import|enable|repin|status" >&2
     return 1

@@ -330,10 +330,33 @@ TEST_UID1_MISSING=1 TEST_PKG_ADD_FAIL=1 OMARCHY_APPLE_COMPATIBLE="$test_tmp/comp
 (( status == 1 )) && grep -Fxq 'pkg-add omvm-uid1-provider' "$log" && ! grep -q '^sudo' "$log" &&
   grep -Fq 'Could not install omvm-uid1-provider' "$test_tmp/out" ||
   fail "a failed omvm-uid1-provider install stops the import with a clear message" "status=$status $(cat "$test_tmp/out"; cat "$log")"
+printf '#!/bin/bash\necho "helper $*" >>"$TEST_LOG"\n' >"$test_tmp/no-apple-helper"
+chmod +x "$test_tmp/no-apple-helper"
+me=$(id -un)
+OMARCHY_MACOS_VM_EUID=0 SUDO_USER=$me OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible-j314c" run_cmd apple-services import old-root
+(( status == 0 )) && grep -Fxq "helper import old-root --user $me" "$log" && ! grep -q '^sudo' "$log" ||
+  fail "sudo apple-services import runs the helper as root for SUDO_USER, without sudo" "status=$status $(cat "$test_tmp/out"; cat "$log")"
+OMARCHY_MACOS_VM_EUID=0 SUDO_USER=root OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible-j314c" \
+  run_cmd apple-services import old-root --user "$me"
+(( status == 0 )) && grep -Fxq "helper import old-root --user $me" "$log" ||
+  fail "root apple-services import --user NAME passes that owner once" "status=$status $(cat "$test_tmp/out"; cat "$log")"
+for cmd in import enable; do
+  OMARCHY_MACOS_VM_EUID=0 SUDO_USER= OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible-j314c" run_cmd apple-services "$cmd" old-root
+  (( status == 1 )) && grep -Fq 'with sudo from their account, or as root with --user NAME' "$test_tmp/out" && [[ ! -s $log ]] ||
+    fail "root apple-services $cmd with no SUDO_USER and no --user is refused" "status=$status $(cat "$test_tmp/out"; cat "$log")"
+done
+OMARCHY_MACOS_VM_EUID=0 SUDO_USER= OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible-j314c" run_cmd apple-services status
+(( status == 0 )) && grep -Fxq 'helper status' "$log" && ! grep -q '^sudo' "$log" ||
+  fail "root apple-services status runs the helper without sudo" "status=$status $(cat "$test_tmp/out"; cat "$log")"
+OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible-j314c" run_cmd apple-services import old-root --user "not-$me"
+(( status == 1 )) && grep -Fq -- "--user is for root; run omarchy-macos-vm apple-services import as not-$me" "$test_tmp/out" && [[ ! -s $log ]] ||
+  fail "a normal user cannot import for someone else with --user" "status=$status $(cat "$test_tmp/out"; cat "$log")"
+rm -f "$test_tmp/no-apple-helper"
 stub omarchy-pkg-missing 'exit 1'
 stub omarchy-pkg-add 'exit 0'
 rm -f "$stub_bin/sudo"
 pass "apple-services import installs omvm-uid1-provider first and stops when it cannot"
+pass "under sudo apple-services acts for SUDO_USER without calling sudo again, and root needs SUDO_USER or --user"
 
 reset
 touch "$marker" "$state/done" "$vm/exists"

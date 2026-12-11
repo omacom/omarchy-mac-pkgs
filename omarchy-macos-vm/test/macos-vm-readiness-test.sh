@@ -557,6 +557,28 @@ run_cli create --auto
   fail "partially imported legacy identity must still fail closed without explicit basic selection" "$(cat "$test_tmp/out")"
 pass "explicit basic tier wins while partial legacy Apple setup still fails closed"
 
+reset_cli
+touch "$state/done" "$state/vmxfer-ready"; kvm_on
+run_cli create --auto
+install_apple_prereqs
+stub sudo 'echo "sudo $*" >>"$TEST_CALLS"; exit 1'
+stub runuser '[[ $1 == -u && $3 == -- ]] || exit 99; echo "runuser $2 $4 $5" >>"$TEST_CALLS"; shift 3; exec "$@"'
+stub getent '[[ $1 == passwd && $2 == alice ]] && echo "alice:x:$(id -u):$(id -g)::$HOME:/bin/bash"'
+OMARCHY_MACOS_VM_EUID=0 SUDO_USER=alice run_cli apple-services enable
+(( status == 0 )) && grep -Fxq 'apple-helper enable macos --uuid 11111111-2222-3333-4444-555555555555' "$calls" &&
+  grep -q '^runuser alice omvm ssh' "$calls" && grep -q '^runuser alice omvm stop' "$calls" &&
+  grep -q '^runuser alice omvm virt' "$calls" && grep -q '^runuser alice virsh' "$calls" &&
+  ! grep -q '^sudo\|^runuser .*apple-helper' "$calls" ||
+  fail "sudo apple-services enable drives the VM as SUDO_USER and runs the helper as root" "status=$status $(cat "$test_tmp/out"; cat "$calls")"
+rm -f "$images/vms/macos/apple_services" "$vm/apple_xml"
+OMARCHY_MACOS_VM_EUID=0 SUDO_USER= run_cli apple-services enable
+(( status == 1 )) && grep -Fq 'or as root with --user NAME' "$test_tmp/out" && ! grep -q 'apple-helper\|^omvm \|^runuser' "$calls" ||
+  fail "root apple-services enable without SUDO_USER or --user is refused" "status=$status $(cat "$test_tmp/out"; cat "$calls")"
+stub sudo '"$@"'
+stub getent 'exit 0'
+rm -f "$stub_bin/runuser"
+pass "sudo apple-services enable acts for SUDO_USER: omvm and virsh run as them, the helper as root without sudo"
+
 board=$test_tmp/compatible-j316c
 reset_cli
 touch "$state/done" "$state/vmxfer-ready"; kvm_on
