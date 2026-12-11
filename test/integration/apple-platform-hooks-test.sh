@@ -22,11 +22,12 @@ done
 
 [[ ! -e $platform_root/hypr ]] || fail "omarchy-mac ships no Hyprland files; Omarchy's own config carries the Mac's binds"
 
-# The keybindings menu shows the brightness keys as the F1 and F2 they are.
-[[ $(<"$platform_root/key-names") == $'XF86MonBrightnessUp F2\nXF86MonBrightnessDown F1' ]] ||
-  fail "omarchy-mac names the brightness keys F2 and F1"
+# The keybindings menu shows the brightness keys as the F1 and F2 they are, and
+# maps ALT to OPT for runtimes that look up modifier names in key-names.
+[[ $(<"$platform_root/key-names") == $'XF86MonBrightnessUp F2\nXF86MonBrightnessDown F1\nALT OPT' ]] ||
+  fail "omarchy-mac names the brightness keys F2/F1 and ALT as OPT"
 grep -Fq /usr/share/omarchy-platform/key-names "$runtime/bin/omarchy-menu-keybindings" || fail "the keybindings menu reads the platform's key names"
-pass "the keybindings menu names the Mac's brightness keys as its F-keys"
+pass "the keybindings menu names the Mac's brightness keys as F-keys and ALT as OPT"
 
 # The bar keeps clear of each MacBook panel's notch.
 CUTOUTS="$platform_root/display-cutouts.json" RUNTIME="$runtime" node <<'JS'
