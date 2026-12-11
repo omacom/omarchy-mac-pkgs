@@ -43,7 +43,7 @@ On a MacBook Neo or a 16-inch MacBook Pro with M4 Pro, setup also reads the sens
 
 After five fingerprints that don't match, Touch ID locks, and it stays locked after a restart, as on macOS. Your password at the login screen, a console login, a `sudo` prompt or an administrator dialog unlocks it again. The lock screen's password doesn't yet, so use one of those once if Touch ID keeps refusing your finger.
 
-Turning Touch ID off later removes your fingerprints and stops the driver loading. The key store stays.
+Turning Touch ID off later removes your fingerprints and stops the writable driver loading. The key store stays. On a MacBook Neo with deep sleep, the Secure Enclave driver still loads read-only (`keystore_only=1`) at boot so deep sleep can stop the enclave without writing to the shared anti-replay state.
 
 ## Resetting the Mac for a new owner
 

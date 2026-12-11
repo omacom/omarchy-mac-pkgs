@@ -1,0 +1,16 @@
+# Loads the Secure Enclave driver read-only at boot on a MacBook Neo with the
+# deep-sleep mailbox, while Touch ID is off, so apple-sleep can stop the SEP
+# and commit deep sleep instead of falling back to s2idle.
+[Unit]
+Description=Load the Secure Enclave driver read-only for deep sleep
+ConditionPathExists=!/etc/omarchy-mac/touchid-on
+After=local-fs.target omarchy-mac-touchid-status.service
+Before=display-manager.service fprintd.service sleep.target
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/bin/omarchy-hw-apple-silicon
+ExecCondition=/usr/lib/omarchy-mac/sep-deep-sleep --needed
+ExecStartPre=/usr/bin/udevadm wait --timeout=20 /dev/disk/by-partlabel/iBootSystemContainer
+ExecStart=/usr/lib/omarchy-mac/sep-deep-sleep
+TimeoutStartSec=30s
