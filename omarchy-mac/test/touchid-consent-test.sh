@@ -251,7 +251,7 @@ machine() {
   rm -rf "$fixture/driver" "$fixture/raced-load" "$fixture/no-build-id" "$fixture/replace-image" "$fixture/eligibility" "$fixture/real-activation"
   rm -f "$fixture/etc-options-at-load" "$fixture/owner-edit-at-load"
   : >"$fixture/admin-options"
-  printf '%s\n' xart_guard_pins_abi=1 t6000_registration=1 depends=macsmc,ecdh_generic \
+  printf '%s\n' xart_guard_pins_abi=1 xart_guard_pins_j314c=1 t6000_registration=1 depends=macsmc,ecdh_generic \
     param=xart_guard: param=xart_guard_pins: param=xart_writes: param=provision_keybag: >"$fixture/apple-sep.ko.zst"
   cp "$fixture/apple-sep.ko.zst" "$fixture/expected-image"
   mkdir -p "$tree/soc/spi@39b108000/fingerprint@0" "$tree/chosen" "$fixture/firmware" "$fixture/run"
@@ -313,6 +313,12 @@ for board in "apple,j313 apple,t8103" "apple,j314c apple,t6001" "apple,j316c app
     grep -Fxv "$capability" "$fixture/expected-image" >"$fixture/apple-sep.ko.zst"
     [[ $(eligibility) == unsupported:kernel ]] || fail "$model requires $capability"
   done
+  grep -Fxv xart_guard_pins_j314c=1 "$fixture/expected-image" >"$fixture/apple-sep.ko.zst"
+  if [[ $model == apple,j314c ]]; then
+    [[ $(eligibility) == unsupported:kernel ]] || fail 'J314c needs its board rule before offering setup'
+  else
+    [[ $(eligibility) == available ]] || fail "$model still accepts the original board table"
+  fi
   grep -Fxv t6000_registration=1 "$fixture/expected-image" >"$fixture/apple-sep.ko.zst"
   if [[ $chip == apple,t6001 ]]; then
     [[ $(eligibility) == unsupported:kernel ]] || fail "$model requires both sensor registration recoveries"
@@ -1077,6 +1083,22 @@ touch "$fixture/sep-bio"
 echo enabled >"$fixture/driver/test.sep/diag/xart"
 run touchid-load --boot && ! run touchid-kernel-ready reader ||
   fail 'a manual J314c preload leaves the service healthy and the unverified reader blocked'
+# The original combined guard and registration build had both read-only
+# controls but no J314c rule. Its microphone fallback must not adopt the
+# manual pin file, archive a refusal or attempt a writable insertion.
+machine apple,j314c apple,t6001
+mkdir -p "$fixture/etc"
+touch "$fixture/etc/touchid-on"
+echo "$manual" >"$fixture/etc/modprobe.conf"
+sed -i '/^xart_guard_pins_j314c=/d' "$fixture/apple-sep.ko.zst"
+echo 'alias=of:N*T*Capple,sep' >>"$fixture/apple-sep.ko.zst"
+cp "$fixture/apple-sep.ko.zst" "$fixture/expected-image"
+recovery_records
+! run touchid-load && run touchid-load --boot &&
+  grep -Fxq 'insmod xart_writes=0 provision_keybag=0' "$fixture/calls" &&
+  [[ $(<"$fixture/etc/modprobe.conf") == "$manual" && -s $fixture/guard-list &&
+    ! -e $fixture/run/touchid-guarded-build-id ]] ||
+  fail 'a pre-J314c guard permits only passive boot and preserves the manual setup'
 # A manual opt-in on the 14-inch M1 Pro is not a package-managed board.
 machine apple,j314s apple,t6000
 mkdir -p "$fixture/etc"

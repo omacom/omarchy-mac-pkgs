@@ -47,7 +47,13 @@ if ! "$helpers/touchid-kernel-ready" image "$image"; then
   fi
   writable=0
 fi
-"$helpers/touchid-options" --write --locked || exit 1
+if (( writable )); then
+  "$helpers/touchid-options" --write --locked || exit 1
+else
+  # Preserve an administrator's manual pins on a kernel without setup
+  # support. The read-only insertion supplies both controls explicitly.
+  "$helpers/touchid-options" --sync --locked || exit 1
+fi
 
 # insmod inserts exactly this image once, without merging options a second
 # time. Preserve other numeric apple_sep options such as the identity UUID,
@@ -99,7 +105,7 @@ while read -r directive name arguments; do
     additional[$key]="$key=$value"
   done
 done <<<"$configuration"
-(( passive )) || exit 1
+(( ! writable || passive )) || exit 1
 settings+=("${additional[@]}")
 
 depends=$("$modinfo" -F depends "$image") || exit 1
