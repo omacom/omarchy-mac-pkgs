@@ -59,6 +59,9 @@ def scanout(cards):
 handoff.scanout = scanout
 handoff.open_cards = lambda: {"/dev/dri/card1": -1}
 
+if frames[0] == "TERM_SETUP":
+    handoff.open_cards = lambda: os.kill(os.getpid(), signal.SIGTERM)
+
 notify = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
 if os.path.exists(f"{work}/notify"):
     os.unlink(f"{work}/notify")
@@ -165,6 +168,13 @@ printf '%s\n' 'card1:39=58' 'card1:39=58' 'TERM' >"$work/frames"
 handoff run || fail "a stop during the handoff ends it cleanly" "$(cat "$work/out")"
 [[ $(plymouth_calls) == 'plymouth deactivate;plymouth quit' ]] || fail "a stopped handoff quits Plymouth: $(plymouth_calls)"
 [[ ! -e $work/run/omarchy-splash-hold/adopt ]] || fail "a stopped handoff leaves no adopt file"
+
+new_boot
+echo TERM_SETUP >"$work/frames"
+status=0
+handoff run || status=$?
+[[ $status == 1 && -e $work/plymouth-running ]] ||
+  fail "a stop before cleanup is armed reports failure so ExecStopPost quits Plymouth" "$(cat "$work/out")"
 
 new_boot
 printf 'Job=\nActiveState=inactive\n' >"$work/units/display-manager.service"

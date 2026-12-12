@@ -174,7 +174,8 @@ def wait_for_compositor(cards, splash):
 
 
 def run():
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    # Outside the guarded wait, a stop must trigger the ExecStopPost fallback.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
     if not display_manager_coming():
         log("no display manager is starting; quitting Plymouth as plymouth-quit does")
         ok = plymouth("quit")
