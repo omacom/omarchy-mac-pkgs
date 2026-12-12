@@ -579,7 +579,7 @@ wire_desktop_ui() {
     fi
   fi
   if [[ -x $helper ]]; then
-    "$helper" --ui || echo "⚠️  Could not configure Hyprland bindings or macOS VM GUI." >&2
+    "$helper" "$1" || echo "⚠️  Could not update Hyprland bindings or macOS VM GUI." >&2
   fi
 }
 
@@ -962,7 +962,12 @@ install_macos() {
     echo "❌ Failed to create or verify the macOS launcher entry ($desktop_file)." >&2
     exit 1
   }
-  wire_desktop_ui
+  wire_desktop_ui --ui
+  with_create_lock finish_install "$selected_ram" "$selected_cores"
+}
+
+finish_install() {
+  local selected_ram=$1 selected_cores=$2
 
   if vm_ready; then
     echo ""
@@ -1061,6 +1066,18 @@ verify_create_readiness() {
   return 0
 }
 
+with_create_lock() {
+  mkdir -p "$user_state" || {
+    echo "❌ Cannot create user state directory $user_state." >&2
+    return 1
+  }
+  # Menu installs and the automatic user unit share all progress and stage files.
+  {
+    flock -x 9 || return 1
+    "$@" 9>&-
+  } 9>>"$user_state/create.lock"
+}
+
 create_macos() {
   local auto=0 arg tier missing reason ready_detail tmp_created
   for arg in "$@"; do
@@ -1082,10 +1099,6 @@ create_macos() {
     echo "The macOS VM $vm_name already exists. Launch 'macOS' via Super + Space"
     return 0
   fi
-  mkdir -p "$user_state" || {
-    echo "❌ Cannot create user state directory $user_state." >&2
-    return 1
-  }
   rm -f "$user_state/vm-created"
   reset_stages || {
     echo "❌ Cannot initialize stage tracking in $stages_file." >&2
@@ -1455,6 +1468,7 @@ remove_macos() {
     omvm kvm-params undo || echo "⚠ Could not drop the old kvm.emulate_nisv_ldst/kvm.apple_pauth switches; remove them from /etc/limine-entry-tool.d/omvm-kvm.conf and run limine-update." >&2
   fi
 
+  wire_desktop_ui --remove-ui
   local installed=() package
   for package in "${stack[@]}"; do
     omarchy-pkg-present "$package" && installed+=("$package")
@@ -1685,7 +1699,7 @@ status_macos() {
 
 case "${1:-}" in
 install) shift; install_macos "$@" ;;
-create) shift; create_macos "$@" ;;
+create) shift; with_create_lock create_macos "$@" ;;
 progress) show_progress ;;
 remove) remove_macos "${2:-}" ;;
 launch | start) launch_macos "${2:-}" ;;

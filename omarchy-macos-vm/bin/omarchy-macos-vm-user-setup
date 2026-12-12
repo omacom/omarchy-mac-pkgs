@@ -123,6 +123,42 @@ install_hypr_bindings() {
   hypr_changed=1
 }
 
+remove_desktop_ui() {
+  local target src tmp gui="${desktop_file%/*}/omvm-gui.desktop"
+  if [[ -f $gui && ! -L $gui ]] && grep -Fxq 'Name=macOS VM' "$gui"; then
+    rm -f "$gui" || return 1
+  fi
+  [[ -f $bindings_file ]] || return 0
+  grep -Fxq -- '-- omarchy-macos-vm: hypr-macos-vm.lua' "$bindings_file" || return 0
+  target=$(resolve_hypr_bindings_target) || return 1
+  src=$(resolve_hypr_bindings_src) || return 1
+  tmp=$(mktemp "${target%/*}/.bindings.lua.XXXXXX") || return 1
+  # Older installs have no closing marker. Only remove an exact, complete block.
+  if ! python3 - "$target" "$src" >"$tmp" <<'PYTHON'
+from pathlib import Path
+import sys
+
+bindings, src = (Path(arg).read_bytes() for arg in sys.argv[1:])
+block = b'-- omarchy-macos-vm: hypr-macos-vm.lua\n' + src
+if not block.endswith(b'\n'):
+    block += b'\n'
+start = bindings.find(block)
+if start < 0 or (start and bindings[start-1:start] != b'\n'):
+    sys.exit('The macOS shortcuts have changed. Leaving bindings.lua untouched.')
+sys.stdout.buffer.write(bindings[:start] + bindings[start+len(block):])
+PYTHON
+  then
+    rm -f "$tmp"
+    return 1
+  fi
+  if ! chmod --reference="$target" "$tmp" || ! mv -fT "$tmp" "$target"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  hypr_changed=1
+  reload_hyprland
+}
+
 install_omvm_gui() {
   local before="" after=""
   if ! command -v omvm-gui >/dev/null 2>&1; then
@@ -187,11 +223,14 @@ case ${1:-} in
     rm -f "$state/user-setup-error"
     echo "omarchy-macos-vm-user-setup: omvm is ready; next steps: /var/lib/omarchy/macos-vm/next-steps.txt"
     ;;
+  --remove-ui)
+    remove_desktop_ui
+    ;;
   --ui)
     setup_desktop_ui
     ;;
   *)
-    echo "Usage: omarchy-macos-vm-user-setup [--ui]" >&2
+    echo "Usage: omarchy-macos-vm-user-setup [--ui|--remove-ui]" >&2
     exit 64
     ;;
 esac

@@ -38,7 +38,11 @@ stub virsh 'cat "$TEST_VMDIR/state" 2>/dev/null'
 stub omvm 'echo "omvm $*" >>"$TEST_LOG"
 case $1 in
   mode) [[ -e $TEST_VMDIR/exists ]] && echo local ;;
-  ingest) echo "== verifying transfer checksums"; echo "== unpacking bundle"; echo "== wrote vm.env"
+  ingest) if flock -n "$XDG_STATE_HOME/omarchy-macos-vm/create.lock" true; then
+            echo "ingest ran without the create lock" >&2
+            exit 1
+          fi
+          echo "== verifying transfer checksums"; echo "== unpacking bundle"; echo "== wrote vm.env"
           mkdir -p "$OMVM_IMAGES/b-restore" && touch "$OMVM_IMAGES/b-restore/.ingested" ;;
   setup) echo "==> creating guest account x"; [[ -z ${TEST_SETUP_FAIL:-} ]] || exit 1; mkdir -p "$OMVM_IMAGES/b-v0" ;;
   virt) touch "$TEST_VMDIR/exists" ;;
@@ -377,3 +381,23 @@ OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible" OMARCHY_MACOS_VM_HYPR_BINDINGS="
   [[ $(value stage) == failed && $(value failed_stage) == kernel ]] ||
   fail "install with the VM on VMXFER creates it and keeps a failure" "status=$status $(cat "$test_tmp/out")"
 pass "install names a defined VM that waits for the macOS step, and still creates or fails as before once it is on VMXFER"
+
+bindings=$home/.config/hypr/bindings.lua
+gui=$home/.local/share/applications/omvm-gui.desktop
+printf '%s\n' '-- later user binding' >>"$bindings"
+mv "$bindings" "$home/dotfile"
+ln -s "$home/dotfile" "$bindings"
+printf '[Desktop Entry]\nName=macOS VM\nExec=omvm-gui\n' >"$gui"
+stub sudo 'exec "$@"'
+OMARCHY_MACOS_VM_HYPR_BINDINGS="$hypr_fixture" HYPRLAND_INSTANCE_SIGNATURE=sig-remove run_cmd remove
+(( status == 0 )) && [[ -L $bindings && ! -e $gui ]] &&
+  grep -Fxq -- '-- existing user binding' "$bindings" &&
+  grep -Fxq -- '-- later user binding' "$bindings" &&
+  ! grep -Eq 'hypr-macos-vm.lua|CTRL \+ ALT' "$bindings" &&
+  grep -Fxq 'hyprctl reload' "$log" ||
+  fail "remove clears the shortcuts and launcher, preserving user bindings and links" "$(cat "$bindings")"
+pass "remove clears the shortcuts and launcher, preserving user bindings and links"
+printf '[Desktop Entry]\nName=Custom\nExec=custom\n' >"$gui"
+run_cmd remove
+(( status == 0 )) && grep -Fxq 'Exec=custom' "$gui" || fail "remove preserves a custom launcher"
+pass "remove preserves a custom launcher"

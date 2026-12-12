@@ -52,6 +52,7 @@ import platform
 import pwd
 import re
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -343,6 +344,14 @@ class OldRoot:
     base = Path('/run/omarchy-macos-vm/import-src')
 
     def __enter__(self):
+        self.mounts, self.mapper = [], None
+        try:
+            return self._open()
+        except BaseException:
+            self.__exit__()
+            raise
+
+    def _open(self):
         mine = run(['findmnt', '-no', 'SOURCE', '/']).split('[')[0].strip()
         backing = set(run(['lsblk', '-nso', 'PATH', mine]).split())
         disks = json.loads(run(['lsblk', '-J', '-o', 'PATH,FSTYPE,UUID']))
@@ -356,25 +365,27 @@ class OldRoot:
                     ext4.append(n)
                 walk(n.get('children') or [])
         walk(disks['blockdevices'])
-        self.mounts, self.mapper = [], None
         self.key = self._mount(None, '/run/omarchy-macos-vm/import-key')
         mounted = set(run(['findmnt', '-rno', 'SOURCE']).split())
         for part in ext4:
             if part['path'] in mounted:
                 continue
-            subprocess.run(['mount', '-o', 'ro,noload', part['path'], str(self.key)],
-                           stderr=subprocess.DEVNULL)
+            if subprocess.run(['mount', '-o', 'ro,noload', part['path'], str(self.key)],
+                              stderr=subprocess.DEVNULL).returncode:
+                continue
+            self.mounts.append(self.key)
             state = self.key / 'omarchy/encrypt.state'
             if state.is_file():
                 fields = dict(l.split('=', 1) for l in state.read_text().split() if '=' in l)
                 match = [l for l in luks if l.get('uuid') == fields.get('luks_uuid')]
                 if match and (self.key / 'omarchy/luks-key').is_file():
-                    self.mounts.append(self.key)
-                    self.mapper = 'omarchy-macos-vm-import'
+                    mapper = 'omarchy-macos-vm-import'
                     run(['cryptsetup', 'open', '--readonly', '--key-file',
-                         str(self.key / 'omarchy/luks-key'), match[0]['path'], self.mapper])
+                         str(self.key / 'omarchy/luks-key'), match[0]['path'], mapper])
+                    self.mapper = mapper
                     break
-            subprocess.run(['umount', str(self.key)], stderr=subprocess.DEVNULL)
+            run(['umount', str(self.key)])
+            self.mounts.pop()
         require(self.mapper, 'no other Omarchy install with a key file on this disk; mount it and pass its root')
         dev = '/dev/mapper/' + self.mapper
         self.root = self._mount(dev, self.base, 'ro,subvol=@')
@@ -544,15 +555,21 @@ def import_sep(src, uid, plan):
             '# (Data volume) UUID, which selects its Secure Enclave lane.\n'
             'KERNEL_CMDLINE[default]+=" ' + ' '.join('apple_sep.' + o for o in options) + '"\n')
     dropin = sep_limine_dropin()
-    if not dropin.exists() or dropin.read_text() != text:
+    previous = dropin.read_bytes() if dropin.exists() else None
+    if previous != text.encode():
         require(shutil.which('limine-update'),
                 f'no limine-update: apple_sep takes its options from the kernel command line ({dropin}) '
                 'when omvm-sep-identity loads it')
         write_private(dropin, text.encode(), mode=0o644)
         try:
             run(['limine-update'])
-        except subprocess.CalledProcessError:
-            raise Failure(f'limine-update failed: the boot entries lack {dropin}; fix it and run sudo limine-update')
+        except (OSError, subprocess.CalledProcessError):
+            # Leave the next import able to detect and apply the change.
+            if previous is None:
+                dropin.unlink()
+            else:
+                write_private(dropin, previous, mode=0o644)
+            raise Failure('limine-update failed: restored the previous boot configuration; fix it and retry import')
         reboot_reasons.append('attach the SEP with the imported identity')
     legacy = sys_path('/etc/modprobe.d/omvm-apple-sep.conf')
     if legacy.exists():
@@ -690,15 +707,40 @@ def import_qemu(src, homes, qemu):
     require('apple-fairplay-pci' in help_text, 'the imported QEMU has no FairPlay device')
 
 
+def identity_bytes(home, relative):
+    """Read below a source home without following links, even if a directory changes."""
+    require(relative.parts and not relative.is_absolute() and '..' not in relative.parts,
+            'unsafe identity file path')
+    directory = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for part in relative.parts[:-1]:
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+            os.close(directory)
+            directory = child
+        fd = os.open(relative.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        with os.fdopen(fd, 'rb') as f:
+            require(stat.S_ISREG(os.fstat(fd).st_mode), 'expected a regular identity file')
+            return f.read()
+    finally:
+        os.close(directory)
+
+
 def import_identity(homes, user):
     say('Host identity certificate (Apple-issued chain for the SEP key):')
     for home in homes:
         for path in sorted(glob.glob(str(home / '*/.config/omvm/apple-services/identity-provider.json'))
                            + glob.glob(str(home / '*/vm-artifacts/vms/*/identity-provider.json'))
                            + glob.glob(str(home / '*/.local/share/omvm/images/vms/*/identity-provider.json'))):
-            provider = json.loads(Path(path).read_text())
-            files = {k: Path(path).parent / provider[k] for k in ('certificate_chain', 'public_key', 'trust_root')}
-            if not all(f.is_file() for f in files.values()):
+            relative = Path(path).relative_to(home)
+            try:
+                provider = json.loads(identity_bytes(home, relative))
+                files = {}
+                for key in ('certificate_chain', 'public_key', 'trust_root'):
+                    cert = Path(provider[key])
+                    require(cert.parts and not cert.is_absolute() and '..' not in cert.parts,
+                            'unsafe identity file path')
+                    files[key] = (cert.name, identity_bytes(home, relative.parent / cert))
+            except (Failure, OSError, ValueError, TypeError, KeyError):
                 continue
             dest = sys_path(Path(user.pw_dir) / '.config/omvm/apple-services')
             for d in (dest.parent.parent, dest.parent, dest, dest / 'identity-issued'):
@@ -708,9 +750,13 @@ def import_identity(homes, user):
             for d in (dest, dest / 'identity-issued'):
                 os.chmod(d, 0o700)
             out = {}
-            for k, f in files.items():
-                copy_file(f, dest / 'identity-issued' / f.name, mode=0o600, owner=(user.pw_uid, user.pw_gid))
-                out[k] = 'identity-issued/' + f.name
+            for k, (name, data) in files.items():
+                target = dest / 'identity-issued' / name
+                if target.exists():
+                    require(target.read_bytes() == data, f'{target} already exists here with other contents; left as it is')
+                else:
+                    write_private(target, data, owner=(user.pw_uid, user.pw_gid))
+                out[k] = 'identity-issued/' + name
             out['socket'] = '/run/omvm-identity/sep.sock'
             write_private(dest / 'identity-provider.json', (json.dumps(out) + '\n').encode(),
                           owner=(user.pw_uid, user.pw_gid))

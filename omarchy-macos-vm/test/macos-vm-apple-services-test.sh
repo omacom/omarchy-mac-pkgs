@@ -418,6 +418,63 @@ fi
         with self.assertRaisesRegex(MOD.Failure, 'limine-update failed'):
             self.run_as_alice(self.import_args(), extra_env={'TEST_LIMINE_RC': '1'})
 
+        dropin = self.host / 'etc/limine-entry-tool.d/omvm-apple-sep.conf'
+        self.assertFalse(dropin.exists())
+        dropin.write_text('previous')
+        with self.assertRaisesRegex(MOD.Failure, 'limine-update failed'):
+            self.run_as_alice(self.import_args(), extra_env={'TEST_LIMINE_RC': '1'})
+        self.assertEqual(dropin.read_text(), 'previous')
+        out = self.run_as_alice(self.import_args())
+        self.assertIn('Restart Omarchy to attach the SEP', out)
+        self.assertEqual(self.calls.read_text().count('limine-update'), 3)
+
+    def test_identity_paths_stay_below_provider(self):
+        base = self.src_home / 'alice/.config/omvm/apple-services'
+        provider = base / 'identity-provider.json'
+        data = json.loads(provider.read_text())
+        outside = base.parent / 'outside'
+        outside.write_text('fixture')
+        (base / 'link').symlink_to(base.parent)
+        for path in (str(outside), '../outside', 'link/outside'):
+            provider.write_text(json.dumps(dict(data, public_key=path)))
+            with self.subTest(path=path), self.assertRaisesRegex(MOD.Failure, 'no identity-provider'):
+                MOD.import_identity([self.src_home], None)
+        link = self.td / 'linked-home'
+        link.symlink_to(self.src_home)
+        with self.assertRaises(OSError):
+            MOD.identity_bytes(link, provider.relative_to(self.src_home))
+
+    def test_old_root_unwinds_partial_acquisition(self):
+        key = self.td / 'key'
+        (key / 'omarchy').mkdir(parents=True)
+        (key / 'omarchy/encrypt.state').write_text('luks_uuid=test')
+        (key / 'omarchy/luks-key').touch()
+        root = self.td / 'root'
+        disks = json.dumps({'blockdevices': [{'path': 'key', 'fstype': 'ext4'},
+                                            {'path': 'other', 'fstype': 'crypto_LUKS', 'uuid': 'test'}]})
+        for fail_open in (True, False):
+            old = MOD.OldRoot()
+            old.base = root
+            mount = old._mount
+
+            def fake_mount(dev, path, opts=None):
+                return mount(dev, path if dev else key, opts)
+
+            steps = ['current', 'current', disks, 'current']
+            if not fail_open:
+                steps.extend(['', ''])
+            steps.append(MOD.Failure('fixture failure'))
+            with mock.patch.object(old, '_mount', fake_mount), mock.patch.object(MOD, 'run', side_effect=steps), \
+                 mock.patch.object(MOD.subprocess, 'run') as sub:
+                sub.return_value.returncode = 0
+                with self.assertRaisesRegex(MOD.Failure, 'fixture failure'):
+                    old.__enter__()
+            cleanup = [call.args[0] for call in sub.call_args_list[1:]]
+            expected = [['umount', str(key)]]
+            if not fail_open:
+                expected = [['umount', str(root)], *expected, ['cryptsetup', 'close', 'omarchy-macos-vm-import']]
+            self.assertEqual(cleanup, expected)
+
     def test_unsupported_macs_change_nothing_and_only_enable_fails(self):
         (self.dt_dir / 'compatible').write_bytes(b'apple,j316c\0apple,t6001\0apple,arm-platform\0')
         before = sorted(str(p) for p in self.host.rglob('*'))
