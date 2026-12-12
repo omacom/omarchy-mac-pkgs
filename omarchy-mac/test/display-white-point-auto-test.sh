@@ -1,0 +1,344 @@
+#!/bin/bash
+set -euo pipefail
+# shellcheck source=base-test.sh
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/base-test.sh"
+
+t=$(mktemp -d)
+loop=""
+cleanup() {
+  [[ -z $loop ]] || kill "$loop" 2>/dev/null || true
+  rm -rf "$t"
+}
+trap cleanup EXIT
+REAL_SLEEP=$(command -v sleep)
+export REAL_SLEEP
+"$ROOT/install" "$t/stage"
+auto="$t/stage/usr/bin/omarchy-display-white-point-auto"
+units="$t/stage/usr/lib/systemd/user"
+unit="$units/omarchy-display-white-point-auto.service"
+wants="$units/graphical-session.target.wants/omarchy-display-white-point-auto.service"
+[[ -x $auto ]] || fail "omarchy-display-white-point-auto is staged executable"
+grep -F 'Follow the colour of the room light with the display white point' "$auto" >/dev/null || fail "command metadata"
+[[ -f $unit ]] || fail "user unit is staged"
+[[ -L $wants && $(readlink "$wants") == "../omarchy-display-white-point-auto.service" ]] || fail "unit linked to the session"
+grep -qxF 'ConditionPathExists=%h/.local/state/omarchy/toggles/white-point-auto-on' "$unit" || fail "unit waits for the on toggle"
+grep -qxF 'ExecCondition=/usr/bin/omarchy-hw-apple-silicon' "$unit" || fail "unit gates on omarchy-hw-apple-silicon"
+grep -qxF 'ExecCondition=/usr/bin/omarchy-display-white-point-auto --available' "$unit" || fail "unit gates on the colour sensor"
+grep -qxF 'ExecStart=/usr/bin/omarchy-display-white-point-auto' "$unit" || fail "unit runs the loop"
+
+if command -v systemd-analyze >/dev/null 2>&1; then
+  systemd-analyze --root="$t/stage" cat-config systemd/user/omarchy-display-white-point-auto.service 2>/dev/null |
+    grep -qxF 'ExecStart=/usr/bin/omarchy-display-white-point-auto' ||
+    fail "systemd cat-config reads the staged unit"
+  # As in gpu-check-test.sh: verify under --root, and accept a container where even a trivial unit cannot verify.
+  verify_root="$t/verify-root"
+  stub_systemd_boot_targets "$verify_root"
+  mkdir -p "$verify_root/usr/lib/systemd/system/graphical-session.target.wants" "$verify_root/usr/bin"
+  cp "$unit" "$verify_root/usr/lib/systemd/system/omarchy-display-white-point-auto.service"
+  ln -sfn ../omarchy-display-white-point-auto.service \
+    "$verify_root/usr/lib/systemd/system/graphical-session.target.wants/omarchy-display-white-point-auto.service"
+  printf '[Unit]\nDescription=Graphical Session\nDefaultDependencies=no\n' >"$verify_root/usr/lib/systemd/system/graphical-session.target"
+  printf '[Service]\nExecStart=/usr/bin/omarchy-hw-apple-silicon\n' >"$verify_root/usr/lib/systemd/system/probe.service"
+  cp "$auto" "$verify_root/usr/bin/omarchy-display-white-point-auto"
+  printf '#!/bin/bash\nexit 0\n' >"$verify_root/usr/bin/omarchy-hw-apple-silicon"
+  chmod +x "$verify_root/usr/bin/"*
+  if verify_out=$(systemd-analyze --root="$verify_root" verify --man=no /usr/lib/systemd/system/omarchy-display-white-point-auto.service 2>&1) && [[ -z $verify_out ]]; then
+    pass "the staged unit passes systemd-analyze verify"
+  elif probe_out=$(systemd-analyze --root="$verify_root" verify --man=no /usr/lib/systemd/system/probe.service 2>&1) && [[ -z $probe_out ]]; then
+    fail "systemd-analyze verifies the staged unit" "$verify_out"
+  else
+    pass "the staged unit is read by systemd (systemd-analyze verify unsupported in this container)"
+  fi
+else
+  pass "the white point loop is staged with its user unit (systemd-analyze unavailable here)"
+fi
+
+mkdir -p "$t/bin" "$t/home" "$t/run"
+printf '#!/bin/bash\nexit 0\n' >"$t/bin/omarchy-hw-apple-silicon"
+# hyprsunset as hyprctl sees it: its temperature in $SCREEN, no answer while $SCREEN is missing.
+# FAIL_AT refuses that temperature; PAUSE_AT holds the call open, right after the write, until $RELEASE exists.
+cat >"$t/bin/hyprctl" <<'SH'
+#!/bin/bash
+[[ $1 == hyprsunset && -f $SCREEN ]] || exit 3
+case $2 in
+  temperature)
+    if [[ -n ${3:-} ]]; then
+      [[ ${FAIL_AT:-} == "$3" ]] && exit 4
+      echo "$3" >"$SCREEN"; echo "temperature $3" >>"$CALLS"
+      if [[ ${PAUSE_AT:-} == "$3" ]]; then
+        : >"$PAUSED"
+        while [[ ! -e $RELEASE ]]; do "$REAL_SLEEP" 0.05; done
+      fi
+      echo ok
+    else
+      cat "$SCREEN"
+    fi
+    ;;
+  identity) echo identity >>"$CALLS"; echo ok ;;
+esac
+SH
+printf '#!/bin/bash\nexit 1\n' >"$t/bin/pgrep"
+# shellcheck disable=SC2016 # the stand-in expands $CALLS when it runs
+printf '#!/bin/bash\necho "start $*" >>"$CALLS"\n' >"$t/bin/uwsm-app"
+# shellcheck disable=SC2016 # the stand-in expands $CALLS when it runs
+printf '#!/bin/bash\necho "shell $*" >>"$CALLS"\n' >"$t/bin/omarchy-shell"
+# The fade's short pauses are skipped and the loop's 3 s poll is shortened.
+# shellcheck disable=SC2016 # the stand-in expands its own $1 when it runs
+printf '#!/bin/bash\n[[ $1 == 0.* ]] && exit 0\n[[ $1 == 3 ]] && set -- "${POLL_STUB:-0.01}"\nexec "$REAL_SLEEP" "$@"\n' >"$t/bin/sleep"
+chmod +x "$t/bin/"*
+export PATH="$t/bin:$PATH" HOME="$t/home" XDG_RUNTIME_DIR="$t/run" SCREEN="$t/screen" CALLS="$t/calls" PAUSED="$t/paused" RELEASE="$t/release"
+unset XDG_STATE_HOME
+state="$t/home/.local/state/omarchy/white-point-auto"
+toggle="$t/home/.local/state/omarchy/toggles/white-point-auto-on"
+
+# A quarter of the way from the panel's 6500 K to the room, in mired, kept between 4800 K and 6500 K.
+[[ $("$auto" --map-cct 2700) == 4800 && $("$auto" --map-cct 4000) == 5600 && $("$auto" --map-cct 5000) == 6050 ]] ||
+  fail "warm rooms" "$("$auto" --map-cct 2700) $("$auto" --map-cct 4000) $("$auto" --map-cct 5000)"
+[[ $("$auto" --map-cct 6500) == 6500 && $("$auto" --map-cct 9000) == 6500 && $("$auto" --map-cct 1000) == 4800 ]] ||
+  fail "daylight and the warm limit" "$("$auto" --map-cct 6500) $("$auto" --map-cct 9000) $("$auto" --map-cct 1000)"
+"$auto" --map-cct >/dev/null 2>&1 && fail "map-cct without a value should fail"
+"$auto" --map-cct warm >/dev/null 2>&1 && fail "map-cct with a word should fail"
+pass "a room's colour temperature maps to a white point between 4800 K and native 6500 K"
+
+# The M1 Air's sensor, an older kernel's sensor without colour channels, and the lid angle sensor alone.
+mkdir -p "$t/iio/iio:device0" "$t/old/iio:device0" "$t/lid/iio:device0"
+printf 'aop-sensors-als\n' >"$t/iio/iio:device0/name"
+printf 'aop-sensors-als\n' >"$t/old/iio:device0/name"
+printf 'aop-sensors-las\n' >"$t/lid/iio:device0/name"
+echo 0.041814 >"$t/old/iio:device0/in_illuminance_input"
+echo 1 >"$t/lid/iio:device0/in_colortemp_input"; echo 1 >"$t/lid/iio:device0/in_illuminance_input"
+sensor="$t/iio/iio:device0"
+room() { echo "$1" >"$sensor/in_illuminance_input"; echo "$2" >"$sensor/in_colortemp_input"; }
+room 92.265228 6200.377929
+OMARCHY_IIO_DEVICES_DIR="$t/iio" "$auto" --available || fail "--available with a colour sensor"
+OMARCHY_IIO_DEVICES_DIR="$t/old" "$auto" --available && fail "--available with a sensor that has no colour temperature"
+OMARCHY_IIO_DEVICES_DIR="$t/lid" "$auto" --available && fail "--available with only the lid angle sensor"
+printf '#!/bin/bash\nexit 1\n' >"$t/bin/omarchy-hw-apple-silicon"
+OMARCHY_IIO_DEVICES_DIR="$t/iio" "$auto" --available && fail "--available off Apple Silicon"
+printf '#!/bin/bash\nexit 0\n' >"$t/bin/omarchy-hw-apple-silicon"
+printf '#!/bin/bash\nexit 1\n' >"$t/bin/omarchy-hw-apple-silicon"
+if map_out=$("$auto" --map-cct 2700 2>"$t/map-err"); then fail "--map-cct off Apple Silicon should fail"; fi
+[[ -z $map_out ]] || fail "--map-cct off Apple Silicon prints nothing" "$map_out"
+grep -q 'Apple Silicon' "$t/map-err" || fail "--map-cct off Apple Silicon says why" "$(<"$t/map-err")"
+"$auto" --once || fail "the loop off Apple Silicon has nothing to do and exits 0"
+printf '#!/bin/bash\nexit 0\n' >"$t/bin/omarchy-hw-apple-silicon"
+pass "--available needs an ambient light sensor with a colour temperature channel"
+export OMARCHY_IIO_DEVICES_DIR="$t/iio"
+
+screen() { cat "$SCREEN"; }
+reset() { echo "$1" >"$SCREEN"; : >"$CALLS"; }
+
+reset 6000; room 300 2700
+"$auto" --once
+[[ ! -s $CALLS && $(screen) == 6000 ]] || fail "without the on toggle nothing is written" "$(tr '\n' ' ' <"$CALLS")"
+mkdir -p "${toggle%/*}"; : >"$toggle"
+pass "the loop does nothing until its toggle is created"
+
+"$auto" --once
+[[ $(screen) == 4800 && $(<"$state") == 4800 ]] || fail "a warm room warms the screen" "$(screen) $(<"$state")"
+grep -q identity "$CALLS" && fail "a warm white point is not the identity matrix"
+reset 4800; room 300 4000; "$auto" --once
+[[ $(screen) == 5600 && $(<"$state") == 5600 ]] || fail "a less warm room follows" "$(screen)"
+pass "a warm room warms the screen from hyprsunset's default, and the record says what was written"
+
+reset 5600; room 300 4100; "$auto" --once
+[[ ! -s $CALLS ]] || fail "a change under 100 K is not written" "$(tr '\n' ' ' <"$CALLS")"
+reset 5600; room 2 2700; "$auto" --once
+[[ ! -s $CALLS ]] || fail "a dim room's colour is not used" "$(tr '\n' ' ' <"$CALLS")"
+reset 5600; echo 0.041814 >"$sensor/in_illuminance_input"; : >"$sensor/in_colortemp_input"; "$auto" --once
+[[ ! -s $CALLS ]] || fail "a dark room without a colour reading holds the white point" "$(tr '\n' ' ' <"$CALLS")"
+pass "small changes, dim rooms and a dark room with no colour reading leave the white point"
+
+reset 5600; room 1000 7000; "$auto" --once
+[[ $(screen) == 6500 ]] || fail "daylight returns to native white" "$(screen)"
+grep -qx identity "$CALLS" || fail "daylight puts the identity matrix back" "$(tr '\n' ' ' <"$CALLS")"
+[[ ! -e $state ]] || fail "at native white the loop holds nothing" "$(<"$state")"
+reset 6500; "$auto" --once
+[[ ! -s $CALLS ]] || fail "native white already shown is left" "$(tr '\n' ' ' <"$CALLS")"
+pass "daylight puts the identity matrix back and holds nothing"
+
+# Night light is any warm temperature this loop did not write, including one warmer than its own limit or not.
+echo 4800 >"$state"
+for night in 4000 5000 5900; do
+  reset "$night"; room 300 2700; "$auto" --once
+  [[ ! -s $CALLS && $(screen) == "$night" ]] || fail "night light at $night K is left alone" "$(tr '\n' ' ' <"$CALLS")"
+done
+rm -f "$state"
+reset 4000; room 1000 7000; "$auto" --once
+[[ ! -s $CALLS ]] || fail "night light is left even in daylight" "$(tr '\n' ' ' <"$CALLS")"
+pass "night light, at 4000, 5000 or 5900 K, is never overwritten"
+
+# A restarted hyprsunset (6000 K) in a warm room.
+echo 5600 >"$state"; reset 6000; room 300 4000; "$auto" --once
+[[ $(screen) == 5600 ]] || fail "after a hyprsunset restart the room's white point comes back" "$(screen)"
+# Night light seen and then turned off (6500 K and the identity matrix): the room's white point comes back.
+echo 5600 >"$state"; reset 4000; room 300 4000; "$auto" --once
+[[ ! -s $CALLS && ! -e $state ]] || fail "night light over the loop's white point ends its ownership" "$(tr '\n' ' ' <"$CALLS")"
+echo 6500 >"$SCREEN"; "$auto" --once
+[[ $(screen) == 5600 ]] || fail "after night light is turned off the room's white point comes back" "$(screen)"
+pass "after night light is turned off, or hyprsunset restarts, the room's white point comes back"
+
+# Ownership lost without a fade must not survive in the record, or a later night light at that value is claimed.
+echo 4800 >"$state"; reset 4000; room 1000 7000; "$auto" --once
+[[ ! -e $state ]] || fail "the record is cleared when night light takes the screen in daylight" "$(<"$state")"
+reset 4800; room 1000 7000; "$auto" --once
+[[ ! -s $CALLS ]] || fail "a later night light at the old value is not claimed" "$(tr '\n' ' ' <"$CALLS")"
+pass "the state file is cleared when night light takes over without a fade"
+
+# The loop holds 4800 K and night light is toggled: native white (6500 K) is left alone until night light
+# is toggled again or the room shifts.
+reset 6000; room 300 2700; rm -f "$state"
+"$auto" & loop=$!
+for _ in $(seq 50); do [[ $(screen) == 4800 ]] && break; "$REAL_SLEEP" 0.1; done
+[[ $(screen) == 4800 ]] || fail "the loop warms the screen" "$(screen)"
+for _ in $(seq 50); do grep -q "^shell" "$CALLS" && break; "$REAL_SLEEP" 0.1; done
+: >"$CALLS"; echo 6500 >"$SCREEN"
+"$REAL_SLEEP" 2
+[[ $(screen) == 6500 && ! -s $CALLS ]] || fail "a toggle to native white is held" "$(screen) $(tr '\n' ' ' <"$CALLS")"
+echo 4000 >"$SCREEN"; "$REAL_SLEEP" 1
+[[ $(screen) == 4000 && ! -s $CALLS ]] || fail "night light on is left alone" "$(screen) $(tr '\n' ' ' <"$CALLS")"
+echo 6500 >"$SCREEN"
+for _ in $(seq 60); do [[ $(screen) == 4800 ]] && break; "$REAL_SLEEP" 0.1; done
+[[ $(screen) == 4800 ]] || fail "night light turned off lets the room's white point back" "$(screen)"
+echo 6500 >"$SCREEN"; "$REAL_SLEEP" 1
+[[ $(screen) == 6500 ]] || fail "native white is held again after the next toggle" "$(screen)"
+room 300 4000
+for _ in $(seq 100); do (( $(screen) < 6500 )) && break; "$REAL_SLEEP" 0.1; done
+"$REAL_SLEEP" 3
+(( $(screen) >= 5500 && $(screen) <= 5650 )) || fail "the room shifting ends the step aside" "$(screen)"
+kill -TERM "$loop"; wait "$loop" || true; loop=""
+[[ $(screen) == 6500 ]] || fail "stopping restores native white" "$(screen)"
+pass "an unowned native white is held until night light is toggled again or the room shifts"
+
+rm -f "$SCREEN"; : >"$CALLS"; room 300 2700; "$auto" --once
+for _ in $(seq 30); do grep -q '^start' "$CALLS" && break; "$REAL_SLEEP" 0.1; done
+grep -q '^start -- hyprsunset' "$CALLS" || fail "a missing hyprsunset is started" "$(tr '\n' ' ' <"$CALLS")"
+pass "hyprsunset is started when it does not answer"
+
+# The loop: turning the toggle off, or stopping the unit, puts native white back.
+reset 6000; room 300 2700; rm -f "$state"
+"$auto" & loop=$!
+for _ in $(seq 50); do [[ $(screen) == 4800 ]] && break; "$REAL_SLEEP" 0.1; done
+[[ $(screen) == 4800 ]] || fail "the loop warms the screen" "$(screen)"
+rm -f "$toggle"
+for _ in $(seq 60); do kill -0 "$loop" 2>/dev/null || break; "$REAL_SLEEP" 0.1; done
+kill -0 "$loop" 2>/dev/null && fail "the loop stops when the toggle goes"
+loop=""
+[[ $(screen) == 6500 ]] || fail "turning it off restores native white" "$(screen)"
+grep -qx identity "$CALLS" || fail "turning it off puts the identity matrix back"
+pass "removing the toggle stops the loop and restores native white"
+
+: >"$toggle"; reset 6000
+"$auto" & loop=$!
+for _ in $(seq 50); do [[ $(screen) == 4800 ]] && break; "$REAL_SLEEP" 0.1; done
+kill -TERM "$loop"; wait "$loop" || true; loop=""
+[[ $(screen) == 6500 ]] || fail "stopping the unit restores native white" "$(screen)"
+echo 4000 >"$SCREEN"; echo 4800 >"$state"
+"$auto" & loop=$!
+"$REAL_SLEEP" 0.5; kill -TERM "$loop"; wait "$loop" || true; loop=""
+[[ $(screen) == 4000 ]] || fail "stopping leaves night light alone" "$(screen)"
+pass "stopping the unit restores native white, but never undoes night light"
+
+# A fade is paused after one of its writes (PAUSE_AT) and released by the test.
+pause_fade() {
+  rm -f "$PAUSED" "$RELEASE"
+  export PAUSE_AT=$1
+}
+wait_paused() {
+  for _ in $(seq 100); do [[ -e $PAUSED ]] && return 0; "$REAL_SLEEP" 0.05; done
+  fail "the fade reached its pause"
+}
+release_fade() {
+  unset PAUSE_AT
+  : >"$RELEASE"
+}
+
+# The loop is stopped part-way through its first fade: the step being written is still its own.
+rm -f "$state"; reset 6500; room 300 2700
+pause_fade 6180
+"$auto" & loop=$!
+wait_paused
+kill -TERM "$loop"
+release_fade
+wait "$loop" || true; loop=""
+[[ $(screen) == 6500 && ! -e $state ]] || fail "stopping mid-fade restores native white and clears the record" "$(screen) $(cat "$state" 2>/dev/null)"
+grep -qx identity "$CALLS" || fail "stopping mid-fade puts the identity matrix back"
+pass "a stop part-way through a fade, even before its first poll, puts native white back"
+
+# A write that fails part-way leaves the record at the last step written, which the next run still owns.
+rm -f "$state"; reset 6500; room 300 2700
+FAIL_AT=5900 "$auto" --once
+[[ $(screen) == 5920 && $(<"$state") == 5920 ]] || fail "a failed step leaves the record at the last step written" "$(screen) $(cat "$state" 2>/dev/null)"
+"$auto" --once
+[[ $(screen) == 4800 && $(<"$state") == 4800 ]] || fail "the next run carries on from its own step" "$(screen) $(cat "$state" 2>/dev/null)"
+pass "each step of a fade is recorded as it is written"
+
+# Night light, or native white, turned on while the fade is writing: the fade stops and claims nothing.
+for foreign in 4000 6500; do
+  rm -f "$state"; reset 6500; room 300 2700
+  pause_fade 6100
+  "$auto" --once & loop=$!
+  wait_paused
+  echo "$foreign" >"$SCREEN"; : >"$CALLS"
+  release_fade
+  wait "$loop" || true; loop=""
+  grep -q '^temperature' "$CALLS" && fail "a fade does not write over $foreign K" "$(tr '\n' ' ' <"$CALLS")"
+  [[ $(screen) == "$foreign" && ! -e $state ]] || fail "the fade steps aside for $foreign K and claims nothing" "$(screen) $(cat "$state" 2>/dev/null)"
+done
+pass "a white point written during a fade is left alone and never recorded as the loop's"
+
+# The bar's night light indicator is refreshed once a fade or a restore has settled, and a failing shell is no matter.
+rm -f "$state"; reset 6000; room 300 2700; "$auto" --once
+grep -q '^temperature 4800' "$CALLS" || fail "the fade ran" "$(tr '\n' ' ' <"$CALLS")"
+[[ $(tail -n 1 "$CALLS") == "shell -q nightlight refresh" ]] || fail "the bar is refreshed after a fade" "$(tail -n 2 "$CALLS" | tr '\n' ' ')"
+reset 4800; room 300 2700; "$auto" --once
+[[ ! -s $CALLS ]] || fail "the bar is not refreshed when nothing was written" "$(tr '\n' ' ' <"$CALLS")"
+printf '#!/bin/bash\nexit 1\n' >"$t/bin/omarchy-shell"
+reset 6000; rm -f "$state"; "$auto" --once || fail "a failing omarchy-shell does not fail the loop"
+[[ $(screen) == 4800 ]] || fail "the fade completes without the shell" "$(screen)"
+# shellcheck disable=SC2016 # the stand-in expands $CALLS when it runs
+printf '#!/bin/bash\necho "shell $*" >>"$CALLS"\n' >"$t/bin/omarchy-shell"
+reset 6000; rm -f "$state"
+"$auto" & loop=$!
+for _ in $(seq 50); do [[ $(screen) == 4800 ]] && break; "$REAL_SLEEP" 0.1; done
+for _ in $(seq 50); do grep -q "^shell" "$CALLS" && break; "$REAL_SLEEP" 0.1; done
+: >"$CALLS"; kill -TERM "$loop"; wait "$loop" || true; loop=""
+[[ $(screen) == 6500 && $(tail -n 1 "$CALLS") == "shell -q nightlight refresh" ]] || fail "the bar is refreshed after native white is restored" "$(tr '\n' ' ' <"$CALLS")"
+pass "the bar's night light indicator is refreshed after a fade and after native white is restored"
+
+# Stopping while night light holds the screen leaves it alone and drops the record, so a later night light
+# at the old value is not claimed. The long poll keeps the loop from noticing before it is stopped.
+reset 6000; room 300 2700; rm -f "$state"
+POLL_STUB=5 "$auto" & loop=$!
+for _ in $(seq 50); do grep -q "^shell" "$CALLS" && break; "$REAL_SLEEP" 0.1; done
+[[ $(screen) == 4800 && $(<"$state") == 4800 ]] || fail "the loop warms the screen and records it" "$(screen) $(cat "$state" 2>/dev/null)"
+echo 4000 >"$SCREEN"; : >"$CALLS"
+kill -TERM "$loop"; wait "$loop" || true; loop=""
+[[ $(screen) == 4000 && ! -s $CALLS ]] || fail "stopping leaves night light alone" "$(screen) $(tr '\n' ' ' <"$CALLS")"
+[[ ! -e $state ]] || fail "stopping over night light clears the record" "$(<"$state")"
+reset 4800; room 1000 7000; "$auto" --once
+[[ ! -s $CALLS ]] || fail "a night light at the old value is not claimed after the stop" "$(tr '\n' ' ' <"$CALLS")"
+pass "a stop while night light holds the screen clears the record"
+
+# A white point of 6000 to 6499 K that the loop did not write is faded from where it is, not from 6500 K.
+for start in 6000 6200; do
+  rm -f "$state"; reset "$start"; room 300 2700; "$auto" --once
+  first=$(grep -m1 '^temperature' "$CALLS")
+  [[ $first == "temperature $(( start - 20 ))" && $(screen) == 4800 && $(<"$state") == 4800 ]] ||
+    fail "a fade from $start K starts at $start K" "$first $(screen)"
+done
+rm -f "$state"; reset 6000; room 1000 7000; "$auto" --once
+[[ ! -s $CALLS && $(screen) == 6000 ]] || fail "daylight leaves a near-native white point it did not write" "$(tr '\n' ' ' <"$CALLS")"
+pass "an unowned 6000 to 6499 K is faded from its own value, and daylight still leaves it"
+
+# The same value seen mid-fade is no different from one seen at a check: the loop takes over again.
+rm -f "$state"; reset 6500; room 300 2700
+pause_fade 6100
+"$auto" & loop=$!
+wait_paused
+echo 6200 >"$SCREEN"
+release_fade
+for _ in $(seq 100); do [[ $(screen) == 4800 ]] && break; "$REAL_SLEEP" 0.1; done
+[[ $(screen) == 4800 ]] || fail "a foreign 6200 K seen mid-fade is faded from at the next check" "$(screen)"
+kill -TERM "$loop"; wait "$loop" || true; loop=""
+pass "a foreign 6000 to 6499 K seen mid-fade is not held as native white"
