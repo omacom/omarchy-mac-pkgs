@@ -147,6 +147,10 @@ esac
 SH
 cat >"$stub_bin/blkid" <<'SH'
 #!/bin/bash
+if [[ " $* " == *" -t UUID=4f4d5801-424f-4f54-8000-000000000001 "* ]]; then
+  for dev in ${TEST_BOOT_DEVICES:-}; do echo "$dev"; done
+  exit 0
+fi
 [[ "$*" == *"/dev/mapper/root"* && -n ${TEST_MAPPER_UUID:-} ]] || exit 2
 echo "$TEST_MAPPER_UUID"
 SH

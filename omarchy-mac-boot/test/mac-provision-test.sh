@@ -109,6 +109,14 @@ if [[ " $* " == *" --mountpoint "* && " $* " == *" UUID "* && ${*: -1} == */boot
   echo "${TEST_BOOT_UUID-4f4d5801-424f-4f54-8000-000000000001}"
   exit 0
 fi
+if [[ " $* " == *" --mountpoint "* && " $* " == *" FSTYPE "* && ${*: -1} == */boot ]]; then
+  [[ -z ${TEST_BOOT_UUID-x} ]] || echo ext4
+  exit 0
+fi
+if [[ " $* " == *" --mountpoint "* && " $* " == *" PARTUUID "* && ${*: -1} == */boot ]]; then
+  [[ -z ${TEST_BOOT_UUID-x} ]] || echo "${TEST_BOOT_PARTUUID-8c35d14d-2f04-4079-88cf-8ddd0469a6e9}"
+  exit 0
+fi
 exec /usr/bin/findmnt "$@"
 SH
 cat >"$stub_bin/omarchy-mac-esp" <<'SH'
@@ -128,9 +136,10 @@ for token in ${TEST_TOKENS-}; do printf '  %s: luks2-keyring\n\tKeyslot:    3\n'
 printf 'Digests:\n  0: pbkdf2\n'
 SH
 chmod +x "$stub_bin"/*
+stub_boot_keydev_world "$stub_bin" "$test_tmp/world"
 
 luks_uuid=1b2c3d4e-0000-4000-8000-000000000001
-key_line="rd.luks.key=$luks_uuid=/omarchy/luks-key:UUID=4f4d5801-424f-4f54-8000-000000000001"
+key_line="rd.luks.key=$luks_uuid=/omarchy/luks-key:PARTUUID=$KEYDEV_DEV_BOOT"
 grub_line="GRUB_CMDLINE_LINUX=\"quiet rd.luks.name=$luks_uuid=root $key_line\""
 
 # An image's first boot after the initramfs encrypted the root: phase

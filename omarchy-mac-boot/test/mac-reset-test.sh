@@ -25,7 +25,7 @@ entry=$root/usr/lib/omarchy/mac-boot
 reset_dir=$root/run/omarchy-mac-boot/reset
 
 luks_uuid=1b2c3d4e-0000-4000-8000-000000000001
-token="rd.luks.key=$luks_uuid=/omarchy/luks-key:UUID=4f4d5801-424f-4f54-8000-000000000001"
+token="rd.luks.key=$luks_uuid=/omarchy/luks-key:PARTUUID=8c35d14d-2f04-4079-88cf-8ddd0469a6e9"
 old_id=0123456789abcdef0123456789abcdef
 new_id=fedcba9876543210fedcba9876543210
 other_id=11111111111111111111111111111111
@@ -51,6 +51,14 @@ cat >"$stub_bin/findmnt" <<'SH'
 #!/bin/bash
 if [[ " $* " == *" --mountpoint "* && " $* " == *" UUID "* && ${*: -1} == */boot ]]; then
   echo "${TEST_BOOT_UUID-4f4d5801-424f-4f54-8000-000000000001}"
+  exit 0
+fi
+if [[ " $* " == *" --mountpoint "* && " $* " == *" FSTYPE "* && ${*: -1} == */boot ]]; then
+  [[ -z ${TEST_BOOT_UUID-x} ]] || echo ext4
+  exit 0
+fi
+if [[ " $* " == *" --mountpoint "* && " $* " == *" PARTUUID "* && ${*: -1} == */boot ]]; then
+  [[ -z ${TEST_BOOT_UUID-x} ]] || echo "${TEST_BOOT_PARTUUID-8c35d14d-2f04-4079-88cf-8ddd0469a6e9}"
   exit 0
 fi
 exec /usr/bin/findmnt "$@"
@@ -121,6 +129,7 @@ last=${!#}
 exec /usr/bin/cp "$@"
 SH
 chmod +x "$stub_bin"/*
+stub_boot_keydev_world "$stub_bin" "$test_tmp/world"
 
 # The factory root's boot rebuild: GRUB, or on a Limine factory root the
 # command line, a new UKI and an entry for its machine-id with the UKI's hash.

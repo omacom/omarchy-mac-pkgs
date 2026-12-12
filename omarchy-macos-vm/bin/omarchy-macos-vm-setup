@@ -1,0 +1,388 @@
+#!/bin/bash
+
+set -uo pipefail
+
+export HOME=${HOME:-/root}
+root=${OMARCHY_MACOS_VM_ROOT:-}
+marker=$root/etc/omarchy/macos-vm.enabled
+state_dir=$root/var/lib/omarchy/macos-vm
+done_stamp=$state_dir/done
+next_steps=$state_dir/next-steps.txt
+esp=${OMARCHY_ESP:-/boot/efi}
+packages=(qemu-vmapple mesa-honeykrisp-vmapple omvm)
+optional_packages=(virt-manager python-gobject gtk4 libadwaita usbutils)
+users_helper=${OMARCHY_MACOS_VM_USERS:-/usr/lib/omarchy-macos-vm/omarchy-macos-vm-users}
+credentials_helper=${OMARCHY_MACOS_VM_CREDENTIALS:-/usr/lib/omarchy-macos-vm/omarchy-macos-vm-credentials}
+network_wait=${OMARCHY_MACOS_VM_NETWORK_WAIT:-900}
+
+current_stage=init
+stages_file=$state_dir/stages
+
+say() { printf 'omarchy-macos-vm-setup: %s\n' "$*"; }
+set_stage_outcome() {
+  local stage=$1 outcome=$2 tmp
+  mkdir -p "$state_dir" || return 1
+  tmp=$(mktemp "$state_dir/.stages.XXXXXX") || return 1
+  {
+    [[ -f $stages_file ]] && grep -v "^$stage=" "$stages_file" || true
+    printf '%s=%s\n' "$stage" "$outcome"
+  } >"$tmp" && chmod 0644 "$tmp" && mv -f "$tmp" "$stages_file" || { rm -f "$tmp"; return 1; }
+}
+stage_outcome() { sed -n "s/^$1=//p" "$stages_file" 2>/dev/null | tail -1; }
+
+fail() {
+  local msg=$1 code=${2:-1}
+  say "$msg" >&2
+  mkdir -p "$state_dir" && printf '%s\n' "$msg" >"$state_dir/last-error"
+  [[ -n ${current_stage:-} ]] && set_stage_outcome "$current_stage" failed || true
+  if [[ $code == 75 ]]; then set_status retrying "$current_stage"; else set_status failed "$current_stage"; fi
+  exit "$code"
+}
+
+set_status() {
+  local stage=$1 failed_stage=${2:-} tmp
+  mkdir -p "$state_dir" || return 1
+  tmp=$(mktemp "$state_dir/.status.XXXXXX") || return 1
+  {
+    printf 'stage=%s\n' "$stage"
+    [[ -n $failed_stage ]] && printf 'failed_stage=%s\n' "$failed_stage"
+    printf 'updated=%s\n' "$(date -u +%FT%TZ)"
+  } >"$tmp" && chmod 0644 "$tmp" && mv -f "$tmp" "$state_dir/status" || { rm -f "$tmp"; return 1; }
+}
+
+users() { [[ -x $users_helper ]] && "$users_helper" "$@"; }
+
+package_hosts() {
+  local repo
+  {
+    for repo in $(pacman-conf --repo-list 2>/dev/null); do pacman-conf -r "$repo" Server 2>/dev/null | head -1; done
+    marker_value repo
+  } | sed -n 's|^https\{0,1\}://\([^/:]*\).*|\1|p' | sort -u
+}
+
+online() {
+  local host code
+  local -a hosts
+  mapfile -t hosts < <(package_hosts)
+  ((${#hosts[@]})) || hosts=(arm-mirror.omarchy.org)
+  for host in "${hosts[@]}"; do
+    getent ahosts "$host" >/dev/null 2>&1 || return 1
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "https://$host/" 2>/dev/null)
+    [[ -n $code && $code != 000 ]] || return 1
+  done
+}
+
+wait_for_network() {
+  local waited=0 delay=5 told=0
+  until online; do
+    if ((!told)); then
+      set_status waiting-for-internet
+      say "no internet yet; waiting up to ${network_wait}s for the package mirrors"
+      users notify -u critical "macOS VM: waiting for internet" \
+        "Connect to Wi-Fi: the macOS VM is set up as soon as this Mac is online."
+      told=1
+    fi
+    ((waited < network_wait)) || fail "no internet after ${network_wait}s; trying again in a few minutes" 75
+    sleep "$delay"
+    ((waited += delay))
+    ((delay < 60)) && ((delay *= 2))
+  done
+  ((told)) && say "online"
+  return 0
+}
+
+marker_value() {
+  python3 -I -c 'import json, sys
+try:
+    value = json.load(open(sys.argv[1])).get(sys.argv[2], "")
+except Exception:
+    value = ""
+print(value if isinstance(value, str) else "")' "$marker" "$1" 2>/dev/null || true
+}
+
+wait_for_pacman() {
+  local tries=0
+  while [[ -e $root/var/lib/pacman/db.lck ]]; do
+    (( tries++ < 120 )) || fail "pacman's lock /var/lib/pacman/db.lck stayed for 10 minutes" 75
+    sleep 5
+  done
+}
+
+is_installed() { pacman -Q "$1" >/dev/null 2>&1; }
+
+all_installed() {
+  local package
+  for package in "${packages[@]}"; do
+    is_installed "$package" || return 1
+  done
+}
+
+archives_in() {
+  local dir=$1 package file newest
+  for package in "${packages[@]}"; do
+    newest=""
+    for file in "$dir/$package"-[0-9]*.pkg.tar.*; do
+      [[ -f $file && $file != *.sig ]] || continue
+      [[ $(basename "$file") =~ ^$package-[^-]+-[^-]+-[^-]+\.pkg\.tar\.[a-z0-9]+$ ]] || continue
+      newest=$file
+    done
+    [[ -n $newest ]] || return 1
+    printf '%s\n' "$newest"
+  done
+}
+
+repository_conf=$root/etc/pacman.d/omarchy-macos-vm.conf
+repository_header='# Written by omarchy-macos-vm-setup from the marker'"'"'s repo; it is rewritten, not edited.'
+repository_siglevel='SigLevel = Required DatabaseOptional TrustedOnly'
+repository_url_pattern='^https://[A-Za-z0-9._~:/%@+-]+$'
+
+generated_repository_url() {
+  local -a lines
+  [[ -f $repository_conf && ! -L $repository_conf ]] || return 1
+  mapfile -t lines <"$repository_conf" || return 1
+  if ((${#lines[@]} == 4)) && [[ ${lines[0]} == "$repository_header" ]]; then
+    lines=("${lines[@]:1}")
+    [[ ${lines[1]} == "$repository_siglevel" ]] || return 1
+  elif ((${#lines[@]} == 3)); then
+    [[ ${lines[1]} == 'SigLevel = Optional TrustAll' ]] || return 1
+  else
+    return 1
+  fi
+  [[ ${lines[0]} == '[omarchy-macos-vm]' && ${lines[2]} == 'Server = '* ]] || return 1
+  [[ ${lines[2]#Server = } =~ $repository_url_pattern ]] || return 1
+  printf '%s\n' "${lines[2]#Server = }"
+}
+
+write_repository_conf() {
+  local url=$1 tmp
+  mkdir -p "${repository_conf%/*}" || fail "cannot create ${repository_conf%/*}"
+  tmp=$(mktemp "${repository_conf%/*}/.omarchy-macos-vm.conf.XXXXXX") || fail "cannot write $repository_conf"
+  printf '%s\n[omarchy-macos-vm]\n%s\nServer = %s\n' "$repository_header" "$repository_siglevel" "$url" >"$tmp" &&
+    chmod 0644 "$tmp" && mv -f "$tmp" "$repository_conf" || { rm -f "$tmp"; fail "cannot write $repository_conf"; }
+}
+
+repository_conf_trusted() {
+  local probe defined effective repo level line required trusted
+  probe=$(mktemp) || return 1
+  if ! printf '[options]\nInclude = %s\n' "$repository_conf" >"$probe" ||
+    ! defined=$(pacman-conf --config "$probe" --repo-list); then
+    rm -f "$probe"
+    return 1
+  fi
+  rm -f "$probe"
+  [[ -n $defined ]] || return 1
+  effective=$(pacman-conf --repo-list) || return 1
+  while IFS= read -r repo; do
+    [[ -n $repo ]] || return 1
+    grep -Fxq -- "$repo" <<<"$effective" || continue
+    level=$(pacman-conf -r "$repo" SigLevel) || return 1
+    required=0 trusted=0
+    while IFS= read -r line; do
+      case $line in
+        PackageRequired) required=1 ;;
+        PackageTrustedOnly) trusted=1 ;;
+        DatabaseRequired | DatabaseOptional | DatabaseNever | DatabaseTrustedOnly | DatabaseTrustAll) ;;
+        *) return 1 ;;
+      esac
+    done <<<"$level"
+    ((required && trusted)) || return 1
+  done <<<"$defined"
+}
+
+check_repository_conf() {
+  local mode=${1:-sync} url
+  [[ -e $repository_conf || -L $repository_conf ]] || return 0
+  if url=$(generated_repository_url); then
+    if [[ $(head -1 "$repository_conf") != "$repository_header" ]]; then
+      write_repository_conf "$url"
+      say "$repository_conf now requires signatures from the host keyring"
+    fi
+  elif [[ $mode == "replace" ]]; then
+    fail "$repository_conf was not written by this setup, so the marker's repo is not written over it; move it aside"
+  elif [[ $mode == "sync" ]] && ! repository_conf_trusted; then
+    fail "$repository_conf was not written by this setup and pacman may use it without trusted package signatures; check its SigLevel, then remove it or move it aside"
+  fi
+}
+
+add_repository() {
+  local url=$1
+  [[ $url =~ $repository_url_pattern ]] || fail "the marker's repo $url is not an https:// URL"
+  check_repository_conf replace
+  write_repository_conf "$url"
+  grep -Fqx "Include = /etc/pacman.d/omarchy-macos-vm.conf" "$root/etc/pacman.conf" ||
+    printf '\nInclude = /etc/pacman.d/omarchy-macos-vm.conf\n' >>"$root/etc/pacman.conf" ||
+    fail "cannot add the omarchy-macos-vm repository to /etc/pacman.conf"
+}
+
+install_stack() {
+  local repo dir missing=() package
+  local -a archives=()
+  current_stage=stack
+  set_stage_outcome stack pending
+  check_repository_conf repair-only
+  if all_installed; then
+    say "the macOS VM packages are installed"
+    set_stage_outcome stack ok
+    return 0
+  fi
+  repo=$(marker_value repo)
+  for dir in "$repo" "$state_dir/repo" "$esp/omarchy/macos-vm/repo"; do
+    [[ -n $dir && $dir != https://* && -d $dir ]] || continue
+    mapfile -t archives < <(archives_in "$dir") || true
+    (( ${#archives[@]} == ${#packages[@]} )) && break
+    archives=()
+  done
+  wait_for_network
+  set_status installing
+  wait_for_pacman
+  if (( ${#archives[@]} == 0 )) && [[ $repo == https://* ]]; then
+    check_repository_conf replace
+  else
+    check_repository_conf
+  fi
+  if (( ${#archives[@]} )); then
+    pacman -Sy --noconfirm || say "could not refresh the package databases; trying with the old ones"
+    say "installing ${archives[*]##*/}"
+    pacman -U --needed --noconfirm "${archives[@]}" || fail "pacman -U failed" 75
+  else
+    if [[ $repo == https://* ]]; then
+      add_repository "$repo"
+      pacman -Sy --noconfirm || fail "cannot refresh the package databases" 75
+    fi
+    pacman -S --needed --noconfirm "${packages[@]}" ||
+      fail "the macOS VM packages are in no package directory and no repository (see omarchy-mac-pkgs omarchy-macos-vm/BUILD.md)" 75
+  fi
+  for package in "${packages[@]}"; do
+    is_installed "$package" || missing+=("$package")
+  done
+  (( ${#missing[@]} == 0 )) ||
+    fail "required macOS VM packages are still missing after install: ${missing[*]}" 75
+  if ! pacman -S --needed --noconfirm "${optional_packages[@]}"; then
+    for package in "${optional_packages[@]}"; do
+      pacman -S --needed --noconfirm "$package" ||
+        say "could not install $package; omvm works without it"
+    done
+  fi
+  set_stage_outcome stack ok
+}
+
+host_setup() {
+  current_stage=host
+  set_stage_outcome host pending
+  set_status host-setup
+  systemd-sysusers omvm.conf || fail "cannot create the omvm system group"
+  systemd-tmpfiles --create omvm-udmabuf.conf || fail "cannot apply omvm udmabuf limits"
+  systemctl --global enable omarchy-macos-vm-user.service omarchy-macos-vm-create.service omarchy-macos-vm-create.path ||
+    fail "cannot enable omarchy-macos-vm-user.service for users"
+  systemctl enable omarchy-macos-vm-vmxfer.service >/dev/null 2>&1 ||
+    fail "cannot enable omarchy-macos-vm-vmxfer.service"
+  systemctl disable omarchy-macos-vm-oneshot-restore.service >/dev/null 2>&1 || true
+  omvm kvm-params undo ||
+    say "warning: cannot drop the old kvm.* switches from /etc/limine-entry-tool.d/omvm-kvm.conf (omvm kvm-params undo)"
+  set_stage_outcome host ok
+}
+
+vm_on_vmxfer() {
+  local device dir found=1 here=0
+  device=$(lsblk -rno PATH,LABEL 2>/dev/null | awk '$2=="VMXFER"{print $1; exit}')
+  [[ -n $device ]] || return 1
+  dir=${OMARCHY_MACOS_VM_VMXFER_DIR:-$(findmnt -rno TARGET "$device" | head -1)}
+  if [[ -z $dir ]]; then
+    dir=$(mktemp -d) || return 1
+    mount -t exfat -o ro "$device" "$dir" 2>/dev/null || { rmdir "$dir"; return 1; }
+    here=1
+  fi
+  [[ -f $dir/vmxfer.sha256 ]] && compgen -G "$dir/*-restore.tar.gz" >/dev/null && found=0
+  if ((here)); then umount "$dir" && rmdir "$dir"; fi
+  return $found
+}
+
+publish_next_steps() {
+  local tmp=$1
+  [[ -s $tmp ]] || { rm -f "$tmp"; fail "$next_steps is empty"; }
+  chmod 0644 "$tmp" && mv -f "$tmp" "$next_steps" || { rm -f "$tmp"; fail "cannot write $next_steps"; }
+}
+
+stage_macos_step() {
+  local tmp error
+  current_stage=macos_step
+  set_stage_outcome macos_step pending
+  set_status staging-macos-step
+  tmp=$(mktemp "$state_dir/.next-steps.XXXXXX") || fail "cannot write $next_steps"
+  if vm_on_vmxfer; then
+    {
+      printf 'The restored macOS VM is on VMXFER (the installer made it before this first boot).\n\n' &&
+        printf '1. Log in: Omarchy imports, sets up, and defines the VM in the background (omvm ingest, setup, virt; 20-40 minutes).\n\n' &&
+        printf 'Then open "macOS" from the launcher (Super + Space), or "macOS VM" for Start/Stop/Restart controls.\n' &&
+        printf 'Shortcuts: Ctrl+Alt+M switches macOS <-> Omarchy; Ctrl+Alt+Super releases input.\n' &&
+        printf 'Progress: omarchy-macos-vm progress (opens by itself in a terminal)\n'
+    } >"$tmp" || { rm -f "$tmp"; fail "cannot write $next_steps"; }
+    publish_next_steps "$tmp"
+    say "the restored VM is on VMXFER; next steps for the owner are in $next_steps"
+    set_stage_outcome macos_step ok
+    return 0
+  fi
+  if ! omvm macos-step >"$tmp" 2>&1; then
+    error=$(tail -n 1 "$tmp")
+    rm -f "$tmp"
+    fail "omvm macos-step failed: $error"
+  fi
+  {
+    printf '\nAfter the macOS step, return to Omarchy: the VM is finished automatically at login (omvm ingest, setup, virt).\n' &&
+      printf 'Then open "macOS" from Super + Space, or "macOS VM" for Start/Stop/Restart controls (Ctrl+Alt+M: switch macOS <-> Omarchy; Ctrl+Alt+Super: release input).\n'
+  } >>"$tmp" || { rm -f "$tmp"; fail "cannot append to $next_steps"; }
+  publish_next_steps "$tmp"
+  say "next steps for the owner are in $next_steps"
+  set_stage_outcome macos_step ok
+}
+
+verify_setup_complete() {
+  local stage
+  for stage in stack host macos_step; do
+    [[ $(stage_outcome "$stage") == ok ]] || fail "setup stage '$stage' did not complete (state: $(stage_outcome "$stage"))"
+  done
+  all_installed || fail "required macOS VM packages are not all installed"
+  [[ -s $next_steps ]] || fail "missing $next_steps"
+}
+
+main() {
+  local pkg_versions
+  [[ -e $marker ]] || { say "no $marker; nothing to do"; return 0; }
+  [[ ! -e $done_stamp ]] || { say "already done ($done_stamp)"; return 0; }
+  mkdir -p "$state_dir" || fail "cannot create $state_dir"
+  current_stage=hardware
+  if [[ ${OMARCHY_MACOS_VM_SKIP_HW:-0} != 1 ]]; then
+    grep -qs 'apple,arm-platform' "$root/proc/device-tree/compatible" || fail "not an Apple Silicon Mac"
+    [[ $(getconf PAGESIZE) == 16384 ]] || fail "omvm needs a 16K-page kernel"
+  fi
+  install_stack || fail "install_stack failed"
+  host_setup || fail "host_setup failed"
+  stage_macos_step || fail "stage_macos_step failed"
+  current_stage=finalize
+  verify_setup_complete
+  pkg_versions=$(pacman -Q "${packages[@]}") || fail "cannot verify installed macOS VM package versions"
+  {
+    printf 'done=%s\n' "$(date -u +%FT%TZ)"
+    printf '%s\n' "$pkg_versions" | sed 's/^/package=/'
+  } >"$done_stamp.new" && mv -f "$done_stamp.new" "$done_stamp" || {
+    rm -f "$done_stamp.new"
+    fail "cannot write $done_stamp"
+  }
+  rm -f "$state_dir/last-error"
+  set_status "done"
+  systemctl disable omarchy-macos-vm-setup.service >/dev/null 2>&1 || true
+  if [[ -x $credentials_helper ]]; then
+    "$credentials_helper" || say "could not hand over the macOS VM account yet; the next boot retries"
+  fi
+  systemctl start --no-block omarchy-macos-vm-vmxfer.service >/dev/null 2>&1 || true
+  users kick || true
+  say "the macOS VM stack is installed"
+}
+
+main "$@"
+setup_status=$?
+if (( setup_status == 0 )) && [[ -n ${NOTIFY_SOCKET:-} ]]; then
+  exec systemd-notify --ready
+else
+  exit "$setup_status"
+fi

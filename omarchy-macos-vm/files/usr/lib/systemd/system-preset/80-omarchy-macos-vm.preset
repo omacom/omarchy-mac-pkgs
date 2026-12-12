@@ -1,0 +1,2 @@
+enable omarchy-macos-vm-setup.service
+enable omarchy-macos-vm-vmxfer.service

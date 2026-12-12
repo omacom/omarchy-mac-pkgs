@@ -1,0 +1,156 @@
+#!/bin/bash
+
+set -uo pipefail
+
+state_dir=${OMARCHY_MACOS_VM_STATE:-/var/lib/omarchy/macos-vm}
+marker=${OMARCHY_MACOS_VM_MARKER:-/etc/omarchy/macos-vm.enabled}
+user_state=${XDG_STATE_HOME:-$HOME/.local/state}/omarchy-macos-vm
+config_file=${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/macos-vm.conf
+images=${OMVM_IMAGES:-${XDG_DATA_HOME:-$HOME/.local/share}/omvm/images}
+created=$user_state/vm-created
+progress_file=$user_state/progress
+stages_file=$user_state/stages
+kvm_caps_file=${OMARCHY_MACOS_VM_KVM_CAPS:-}
+vm_name=${OMVM_VM:-macos}
+unit=omarchy-macos-vm-creating
+progress_cmd="omarchy-launch-floating-terminal-with-presentation 'omarchy-macos-vm progress'"
+apple_provider=${XDG_CONFIG_HOME:-$HOME/.config}/omvm/apple-services/identity-provider.json
+apple_sep_conf=${OMARCHY_MACOS_VM_APPLE_SEP_CONF:-/etc/omvm/sep-identity.conf}
+apple_compatible=${OMARCHY_APPLE_COMPATIBLE:-/proc/device-tree/compatible}
+
+progress_value() { sed -n "s/^$1=//p" "$progress_file" 2>/dev/null | tail -1; }
+apple_services_selection() {
+  local selected
+  case ${OMARCHY_MACOS_VM_APPLE_SERVICES:-} in
+    1) echo apple-services; return ;;
+    0) echo basic; return ;;
+  esac
+  selected=$(sed -n 's/^APPLE_SERVICES=//p' "$config_file" 2>/dev/null | tail -1)
+  case $selected in
+    1) echo apple-services; return ;;
+    0) echo basic; return ;;
+  esac
+  [[ -f $marker ]] || return 0
+  python3 -I -c 'import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+    if d.get("tier") in ("basic", "apple-services"):
+        print(d["tier"])
+    elif isinstance(d.get("apple_services"), bool):
+        print("apple-services" if d["apple_services"] else "basic")
+except Exception:
+    pass' "$marker" 2>/dev/null
+}
+
+apple_services_tier() {
+  local model=
+  { IFS= read -r -d '' model <"$apple_compatible"; } 2>/dev/null || true
+  model=${model%%$'\n'*}
+  [[ -n $model ]] || { echo unsupported; return; }
+  jq -r --arg model "$model" 'if .schema == 1 then ((.models[$model] // .default // "unsupported") | strings) else "unsupported" end' \
+    "${OMVM_APPLE_SERVICES_SUPPORT:-/usr/share/omvm/apple-services-support.json}" 2>/dev/null | grep -m1 . || echo unsupported
+}
+apple_board_ok() { [[ $(apple_services_tier) != unsupported ]]; }
+
+apple_services_requested() {
+  apple_board_ok || return 1
+  case $(apple_services_selection) in
+    apple-services) return 0 ;;
+    basic) return 1 ;;
+  esac
+  [[ -e $apple_sep_conf || -e $apple_provider || -e $images/vms/$vm_name/apple_services ]]
+}
+
+setup_incomplete_or_failed() {
+  local pstage stage
+  pstage=$(progress_value stage)
+  [[ $pstage == ready && -s $stages_file && -s $created ]] || return 0
+  for stage in stack credentials ingest kernel setup virt launcher; do
+    [[ $(sed -n "s/^$stage=//p" "$stages_file" | tail -1) == ok ]] || return 0
+  done
+  grep -Eq '=(failed|skipped|pending)$' "$stages_file" && return 0
+  if apple_services_requested; then
+    [[ $(sed -n 's/^apple_services=//p' "$stages_file" | tail -1) == ok &&
+      -e $images/vms/$vm_name/apple_services ]] || return 0
+  fi
+  return 1
+}
+
+notify() {
+  local i wait=${OMARCHY_MACOS_VM_NOTIFY_WAIT:-90}
+  for ((i = 0; i < wait; i += 2)); do
+    busctl --user status org.freedesktop.Notifications >/dev/null 2>&1 && break
+    sleep 2
+  done
+  echo "notification: $*"
+  omarchy-notification-send "$@" 2>/dev/null && return 0
+  local args=() a
+  for a in "$@"; do [[ $a == --exec ]] && break; args+=("$a"); done
+  notify-send "${args[@]}" 2>/dev/null || true
+}
+
+kvm_caps_problem=
+kvm_caps_on() {
+  kvm_caps_problem=
+  if [[ -n $kvm_caps_file ]]; then
+    grep -qx 'nisv_ldst 1' "$kvm_caps_file" 2>/dev/null && grep -qx 'apple_pauth 1' "$kvm_caps_file"
+    return
+  fi
+  local output line
+  output=$(omvm kvm-params status 2>&1) && return 0
+  while IFS= read -r line; do
+    kvm_caps_problem+=${kvm_caps_problem:+; }$line
+  done < <(sed -E $'s/\x1b\\[[0-9;]*m//g' <<<"$output" | sed -nE 's/^[[:space:]]*✗[[:space:]]*//p')
+  return 1
+}
+
+waiting_for_macos_step() { [[ $(sed -n 's/^ingest=//p' "$stages_file" 2>/dev/null | tail -1) == waiting ]]; }
+
+if omvm mode "$vm_name" >/dev/null 2>&1 && ! waiting_for_macos_step; then
+  if setup_incomplete_or_failed; then
+    detail=$(progress_value detail)
+    notify -u critical "macOS VM setup incomplete" \
+      "${detail:-A setup step did not complete; run omarchy-macos-vm create to inspect and retry.}" \
+      --exec "$progress_cmd"
+    exit 1
+  fi
+  exit 0
+fi
+
+ingested=0
+compgen -G "$images/*-restore/.ingested" >/dev/null && ingested=1
+if ((!ingested)) && [[ ! -e $state_dir/vmxfer-ready ]]; then
+  exit 0
+fi
+
+if ! kvm_caps_on; then
+  if [[ -n $kvm_caps_problem ]]; then
+    notify -u critical "macOS VM: KVM support missing" "$kvm_caps_problem (omvm kvm-params status)."
+  else
+    notify -u critical "macOS VM: KVM support missing" \
+      "The running kernel lacks the macOS-guest KVM capabilities (omvm kvm-params status); update linux-aurora and restart into it to finish the macOS VM."
+  fi
+  exit 0
+fi
+
+if ! command -v omarchy-macos-vm >/dev/null; then
+  notify -u critical -t 0 "macOS VM: finish it" \
+    "In a terminal: omvm ingest && omvm setup && omvm virt $vm_name"
+  exit 0
+fi
+
+if systemctl --user is-active --quiet "$unit.service"; then
+  exit 0
+fi
+systemctl --user reset-failed "$unit.service" 2>/dev/null || true
+run_env=()
+[[ -n ${WAYLAND_DISPLAY:-} ]] && run_env+=(--setenv="WAYLAND_DISPLAY=$WAYLAND_DISPLAY")
+[[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] && run_env+=(--setenv="HYPRLAND_INSTANCE_SIGNATURE=$HYPRLAND_INSTANCE_SIGNATURE")
+systemd-run --user --unit="$unit" --collect --quiet --description="Omarchy: create the macOS VM" \
+  "${run_env[@]}" --property="SuccessExitStatus=2 3" "$(command -v omarchy-macos-vm)" create --auto || exit 1
+notify "Creating the macOS VM" "Finishing it in the background (10-40 minutes); click to see the progress." --exec "$progress_cmd"
+if [[ -n ${WAYLAND_DISPLAY:-} && -z ${OMARCHY_MACOS_VM_NO_TERMINAL:-} ]]; then
+  systemd-run --user --unit=omarchy-macos-vm-progress-view --collect --quiet \
+    omarchy-launch-floating-terminal-with-presentation "omarchy-macos-vm progress" ||
+    echo "could not open the progress view: omarchy-macos-vm progress" >&2
+fi

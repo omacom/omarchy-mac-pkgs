@@ -104,7 +104,8 @@ GATE_HELPER=$FILES/usr/lib/omarchy/mac-boot/limine-ready
 [[ -x $GATE_HOOK && -x $GATE_HELPER ]] && grep -Fq '/usr/lib/omarchy/mac-boot/limine-ready' "$GATE_HOOK" &&
   grep -Fq 'exit 100' "$GATE_HELPER" && grep -Fq 'limine.enabled' "$GATE_HELPER" && grep -Fq '/etc/default/limine' "$GATE_HELPER" ||
   fail "the pre hook shares the early package activation gate"
-grep -Fq 'rd.luks.key=' "$SCRIPT" && grep -Fq "UUID=$BOOT_UUID" "$SCRIPT" &&
+grep -Fq 'rd.luks.key=${uuid}=/omarchy/luks-key:$BOOT_KEYDEV' "$SCRIPT" && grep -Fq 'BOOT_KEYDEV=PARTUUID=$partuuid' "$SCRIPT" &&
+  ! grep -Fq 'luks-key:UUID=' "$SCRIPT" &&
   grep -Fq 'rd.luks.name=' "$SCRIPT" && ! grep -Fq 'root=/dev/mapper/root' "$SCRIPT" ||
   fail "the GRUB cmdline names the mapper, the LUKS UUID and the Boot-partition key"
 grep -Fq 'root UUID=' "$SCRIPT" && grep -Fq 'none luks' "$SCRIPT" ||
@@ -306,7 +307,9 @@ UNLOCK_TMP=$unlock_tmp OMARCHY_MAC_UNLOCK_CONSOLE="$unlock_tmp/console" PATH="$u
   fail "without a splash unlock-failed writes the message to the console"
 set_grub() {
   printf '%s\n' "$1" >"$unlock_tmp/root/etc/default/grub"
-  bash -c 'set -euo pipefail; source "$1"; ROOT_MNT=$2; omarchy_mac_encrypt_set_grub_cmdline "$3"' \
+  bash -c 'set -euo pipefail; source "$1"; ROOT_MNT=$2
+    omarchy_mac_encrypt_boot_keydev() { BOOT_KEYDEV=PARTUUID=8c35d14d-2f04-4079-88cf-8ddd0469a6e9; }
+    omarchy_mac_encrypt_set_grub_cmdline "$3"' \
     bash "$SCRIPT" "$unlock_tmp/root" "1111aaaa-2222-bbbb-3333-cccc4444dddd"
 }
 set_grub 'GRUB_CMDLINE_LINUX="zswap.enabled=0"'
@@ -499,8 +502,10 @@ loops=()
 kpartx_disks=()
 bg_pids=()
 gpt_links=()
+slot_parts=()
+slot_nodes=()
 cleanup() {
-  local pid loop mnt link disk
+  local pid loop mnt link disk node
   for pid in "${bg_pids[@]+"${bg_pids[@]}"}"; do
     kill -TERM "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
@@ -509,6 +514,11 @@ cleanup() {
   for mnt in "$tmp"/mnt-*; do
     [[ -d $mnt ]] || continue
     umount -R "$mnt" 2>/dev/null || umount "$mnt" 2>/dev/null || true
+  done
+  for node in "${slot_parts[@]+"${slot_parts[@]}"}"; do
+    while findmnt -S "$node" >/dev/null 2>&1; do
+      umount "$(findmnt -n -o TARGET -S "$node" | head -n 1)" 2>/dev/null || break
+    done
   done
   for disk in "${kpartx_disks[@]+"${kpartx_disks[@]}"}"; do
     kpartx -d "$disk" >/dev/null 2>&1 || true
@@ -519,6 +529,9 @@ cleanup() {
   for link in "${gpt_links[@]+"${gpt_links[@]}"}"; do
     [[ -L $link ]] || continue
     rm -f "$link"
+  done
+  for node in "${slot_nodes[@]+"${slot_nodes[@]}"}"; do
+    rm -f "$node"
   done
   rm -rf "$tmp"
 }
@@ -653,15 +666,96 @@ make_esp() {
   mkdir -p "$ESP_MNT/omarchy" "$ESP_MNT/EFI/BOOT"
 }
 
+attach_partscan() {
+  local img=$1
+  ATTACHED_LOOP=$(losetup --find --show --partscan --sector-size 512 "$img")
+  loops+=("$ATTACHED_LOOP")
+}
+
+partscan_part() {
+  local disk=$1 n=$2 dir dev node mine=0
+  dir=/sys/class/block/${disk##*/}p$n
+  for _ in $(seq 1 50); do
+    [[ -f $dir/partition && -r $dir/dev ]] && break
+    sleep 0.1
+  done
+  [[ -f $dir/partition && -r $dir/dev ]] || fail "the kernel did not scan GPT partition $n of $disk"
+  dev=/dev/${disk##*/}p$n
+  for node in "${slot_nodes[@]+"${slot_nodes[@]}"}"; do
+    [[ $node != "$dev" ]] || mine=1
+  done
+  if [[ -b $dev && $(stat -c '%Hr:%Lr' "$dev") != "$(<"$dir/dev")" ]]; then
+    (( mine )) || fail "$dev exists with another device number; not ours to replace"
+    rm -f "$dev"
+  fi
+  if [[ ! -b $dev ]]; then
+    mknod "$dev" b "$(cut -d: -f1 "$dir/dev")" "$(cut -d: -f2 "$dir/dev")"
+    (( mine )) || slot_nodes+=("$dev")
+  fi
+  slot_parts+=("$dev")
+  PARTSCAN_PART=$dev
+}
+
+attach_boot() {
+  attach_partscan "$tmp/boot.img"
+  BOOT_DISK=$ATTACHED_LOOP
+  partscan_part "$BOOT_DISK" 1
+  BOOT_LOOP=$PARTSCAN_PART
+}
+
+detach_boot() {
+  detach_loop "$BOOT_DISK"
+}
+
 make_boot() {
   local img=$tmp/boot.img
   dd if=/dev/zero of="$img" bs=1M count=64 status=none
-  mkfs.ext4 -F -q -U "$BOOT_UUID" "$img"
-  attach_loop "$img"
-  BOOT_LOOP=$ATTACHED_LOOP
+  sgdisk -n 1:2048:0 -t 1:8300 "$img" >/dev/null
+  attach_boot
+  mkfs.ext4 -F -q -U "$BOOT_UUID" "$BOOT_LOOP"
+  BOOT_PARTUUID=$(blkid -c /dev/null -o value -s PARTUUID "$BOOT_LOOP")
+  [[ -n $BOOT_PARTUUID ]] || fail "the Boot partition fixture has a PARTUUID"
   BOOT_MNT=$tmp/mnt-boot
   mkdir -p "$BOOT_MNT"
   mount "$BOOT_LOOP" "$BOOT_MNT"
+}
+
+make_slot_disk() {
+  local img=$tmp/slot.img name i
+  dd if=/dev/zero of="$img" bs=1M count=288 status=none
+  sgdisk -n 1:2048:+32M -t 1:ef00 -n 2:0:+64M -t 2:8300 -n 3:0:0 -t 3:8300 "$img" >/dev/null
+  attach_partscan "$img"
+  SLOT_DISK=$ATTACHED_LOOP
+  name=${SLOT_DISK##*/}
+  SLOT_SYSFS=$tmp/slot-sysfs
+  mkdir -p "$SLOT_SYSFS"
+  for i in 1 2 3; do
+    partscan_part "$SLOT_DISK" "$i"
+    ln -s "/sys/class/block/${name}p$i" "$SLOT_SYSFS/${name}p$i"
+  done
+  SLOT_ESP=/dev/${name}p1
+  SLOT_BOOT=/dev/${name}p2
+  mkfs.vfat -F 32 -i 4F4D5801 "$SLOT_ESP" >/dev/null 2>&1
+  mkfs.ext4 -F -q -U "$BOOT_UUID" "$SLOT_BOOT"
+  mkfs.btrfs -q -f "/dev/${name}p3"
+  SLOT_ESP_PARTUUID=$(blkid -c /dev/null -o value -s PARTUUID "$SLOT_ESP")
+  SLOT_BOOT_PARTUUID=$(blkid -c /dev/null -o value -s PARTUUID "$SLOT_BOOT")
+  [[ -n $SLOT_ESP_PARTUUID && -n $SLOT_BOOT_PARTUUID ]] || fail "the slot disk's ESP and Boot carry GPT PARTUUIDs"
+  [[ $(</sys/class/block/${name}p2/start) -gt $(</sys/class/block/${name}p1/start) &&
+     $(</sys/class/block/${name}p3/start) -gt $(</sys/class/block/${name}p2/start) ]] ||
+    fail "the slot disk lays out ESP, Boot and root in start-sector order"
+}
+
+drop_slot_disk() {
+  local node
+  for node in "${SLOT_DISK}p1" "${SLOT_DISK}p2" "${SLOT_DISK}p3"; do
+    while findmnt -S "$node" >/dev/null 2>&1; do
+      umount "$(findmnt -n -o TARGET -S "$node" | head -n 1)" || fail "could not release $node"
+    done
+  done
+  detach_loop "$SLOT_DISK"
+  rm -rf "$SLOT_SYSFS"
+  SLOT_DISK=""
 }
 
 seed_chroot_shell() {
@@ -824,6 +918,8 @@ rm -f "$boot_mnt/omarchy/encrypt.state"
 
 # no Boot partition: an installed Mac with its own layout is left alone, a
 # fresh image with a missing Boot is an error (no journal to encrypt with)
+umount "$boot_mnt"
+detach_boot
 case_dir=$tmp/run
 mkdir -p "$case_dir"
 OMARCHY_MAC_ENCRYPT_ESP="$esp_mnt" OMARCHY_MAC_ENCRYPT_SYSTEMD_RUN="$tmp/systemd" \
@@ -859,9 +955,8 @@ drop_root_disk
 # A legacy Mac the quattro guided installer encrypted, migrated to sd-encrypt:
 # it has neither the image's ESP nor its Boot partition, and its passphrase
 # unlocks the root. The unit leaves it alone and never touches the header.
-umount "$esp_mnt" "$boot_mnt"
+umount "$esp_mnt"
 detach_loop "$ESP_LOOP"
-detach_loop "$BOOT_LOOP"
 make_root_disk "$tmp/legacy-luks.img" 128
 printf 'legacy-passphrase' >"$tmp/legacy.pass"
 cryptsetup luksFormat --type luks2 --batch-mode --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --key-file "$tmp/legacy.pass" "$ROOT_PART"
@@ -879,9 +974,6 @@ drop_root_disk
 attach_loop "$tmp/esp.img"
 ESP_LOOP=$ATTACHED_LOOP
 mount "$ESP_LOOP" "$esp_mnt"
-attach_loop "$tmp/boot.img"
-BOOT_LOOP=$ATTACHED_LOOP
-mount "$BOOT_LOOP" "$boot_mnt"
 make_root_disk "$tmp/noboot.img" 256
 mkdir -p "$tmp/mnt-noboot"
 mount "$ROOT_PART" "$tmp/mnt-noboot"
@@ -895,6 +987,8 @@ grep -Fq 'unusable on a fresh image' "$case_dir/out" || fail "the fresh image's 
 [[ $(blkid -c /dev/null -o value -s TYPE "$ROOT_PART") == btrfs ]] || fail "nothing is encrypted without the journal"
 echo 'ok - a fresh image without its Boot partition stops with a clear message'
 drop_root_disk
+attach_boot
+mount "$BOOT_LOOP" "$boot_mnt"
 
 if ROOT_MNT=$tmp/mnt-chroot-missing ESP_MNT=$esp_mnt BOOT_MNT= \
      bash -c 'source "$1"; mkdir -p "$ROOT_MNT"; omarchy_mac_encrypt_bind_chroot' bash "$SCRIPT" \
@@ -1038,34 +1132,37 @@ echo 'ok - root resolves from root=UUID=, PARTUUID=, rd.luks.name= or the btrfs 
 drop_root_disk
 
 # the ESP and Boot the unit mounts itself are released when it fails
-mkdir -p /dev/disk/by-uuid
-ln -sfn "$BOOT_LOOP" "/dev/disk/by-uuid/$BOOT_UUID"
-gpt_links+=("/dev/disk/by-uuid/$BOOT_UUID")
-mkdir -p "$boot_mnt/omarchy"
-printf 'format=1\nphase=bogus\npartition=unknown\nluks_uuid=\n' >"$boot_mnt/omarchy/encrypt.state"
+make_slot_disk
+mkdir -p "$tmp/mnt-slot-boot"
 case_dir=$tmp/run
 mkdir -p "$case_dir"
-# The fixtures are mounted read-write here; the unit mounts the same devices
-# itself (ESP read-only), which vfat refuses while another mount holds them.
-umount "$esp_mnt"
-umount "$boot_mnt"
-rm -f "$tmp/failed"
-if OMARCHY_MAC_ENCRYPT_SYSTEMD_RUN="$tmp/systemd" OMARCHY_MAC_ENCRYPT_FAILED_FILE="$tmp/failed" \
-  bash "$SCRIPT" >"$case_dir/out" 2>&1; then
-  mount "$ESP_LOOP" "$esp_mnt"; mount "$BOOT_LOOP" "$boot_mnt"
-  fail "an invalid phase must stop"
-fi
-grep -Fq 'inconsistent encryption state' "$tmp/failed" ||
-  fail "a failure is recorded in the failed marker for the installed system to show"
-
-mount "$ESP_LOOP" "$esp_mnt"
-mount "$BOOT_LOOP" "$boot_mnt"
-grep -Fq 'phase is invalid' "$case_dir/out" || fail "the invalid phase is named"
-grep -Fq 'Repair: inspect' "$case_dir/out" || fail "without a key to resume with, the repair hint does not name --resume-only"
-findmnt /run/omarchy-mac-encrypt/esp >/dev/null 2>&1 && fail "cleanup left the ESP mounted"
-findmnt /run/omarchy-mac-encrypt/boot >/dev/null 2>&1 && fail "cleanup left the Boot partition mounted"
-grep -Fq 'phase=bogus' "$boot_mnt/omarchy/encrypt.state" || fail "the ESP/Boot mounted by the unit were the fixtures"
-rm -f "$boot_mnt/omarchy/encrypt.state"
+for dt in none; do
+  rm -f "$tmp/dt-esp"
+  [[ $dt == none ]] || printf '%s\0' "$SLOT_ESP_PARTUUID" >"$tmp/dt-esp"
+  mount "$SLOT_BOOT" "$tmp/mnt-slot-boot"
+  mkdir -p "$tmp/mnt-slot-boot/omarchy"
+  printf 'format=1\nphase=bogus\npartition=unknown\nluks_uuid=\n' >"$tmp/mnt-slot-boot/omarchy/encrypt.state"
+  umount "$tmp/mnt-slot-boot"
+  rm -f "$tmp/failed"
+  if OMARCHY_MAC_ENCRYPT_SYSTEMD_RUN="$tmp/systemd" OMARCHY_MAC_ENCRYPT_FAILED_FILE="$tmp/failed" \
+    OMARCHY_MAC_ENCRYPT_SYSFS_BLOCK="$SLOT_SYSFS" OMARCHY_MAC_ENCRYPT_DEVICE_TREE_ESP="$tmp/dt-esp" \
+    bash "$SCRIPT" >"$case_dir/out" 2>&1; then
+    fail "an invalid phase must stop (device tree: $dt)"
+  fi
+  grep -Fq 'inconsistent encryption state' "$tmp/failed" ||
+    fail "a failure is recorded in the failed marker for the installed system to show (device tree: $dt)"
+  grep -Fq 'phase is invalid (bogus)' "$case_dir/out" || fail "the invalid phase is named (device tree: $dt)"
+  grep -Fq 'Repair: inspect' "$case_dir/out" || fail "without a key to resume with, the repair hint does not name --resume-only"
+  findmnt /run/omarchy-mac-encrypt/esp >/dev/null 2>&1 && fail "cleanup left the ESP mounted (device tree: $dt)"
+  findmnt /run/omarchy-mac-encrypt/boot >/dev/null 2>&1 && fail "cleanup left the Boot partition mounted (device tree: $dt)"
+  findmnt -S "$SLOT_ESP" >/dev/null 2>&1 && fail "the slot ESP is still mounted (device tree: $dt)"
+  findmnt -S "$SLOT_BOOT" >/dev/null 2>&1 && fail "the slot Boot partition is still mounted (device tree: $dt)"
+  mount "$SLOT_BOOT" "$tmp/mnt-slot-boot"
+  grep -Fq 'phase=bogus' "$tmp/mnt-slot-boot/omarchy/encrypt.state" || fail "the Boot the unit read was the slot disk's (device tree: $dt)"
+  rm -f "$tmp/mnt-slot-boot/omarchy/encrypt.state"
+  umount "$tmp/mnt-slot-boot"
+done
+drop_slot_disk
 echo 'ok - the unit mounts ESP and Boot itself and releases them on failure'
 
 # mounted plaintext must abort (never reencrypt a still-mounted filesystem)
@@ -1155,8 +1252,9 @@ grep -Fxq "root UUID=$luks_uuid none luks" "$tmp/mnt-mapped/etc/crypttab" ||
   fail "crypttab names the LUKS UUID with a prompt entry"
 grep -Fq "rd.luks.name=${luks_uuid}=root" "$tmp/mnt-mapped/etc/default/grub" &&
   ! grep -Fq 'root=/dev/mapper/root' "$tmp/mnt-mapped/etc/default/grub" &&
-  grep -Fq "rd.luks.key=${luks_uuid}=/omarchy/luks-key:UUID=$BOOT_UUID" "$tmp/mnt-mapped/etc/default/grub" ||
-  fail "GRUB_CMDLINE_LINUX names the LUKS mapping and the Boot key and leaves root= to grub-mkconfig"
+  grep -Fq "rd.luks.key=${luks_uuid}=/omarchy/luks-key:PARTUUID=$BOOT_PARTUUID" "$tmp/mnt-mapped/etc/default/grub" &&
+  ! grep -Fq ":UUID=$BOOT_UUID" "$tmp/mnt-mapped/etc/default/grub" ||
+  fail "GRUB_CMDLINE_LINUX names the LUKS mapping and the Boot key by the Boot PARTUUID and leaves root= to grub-mkconfig"
 [[ $(cat "$tmp/mnt-mapped/var/lib/omarchy/mac-first-boot/boot.log") == 'omarchy-mac-boot-update grub=0 ' ]] ||
   fail "a Limine Mac only rebuilds its UKI inside the opened root: no GRUB, no separate mkinitcpio -P ($(cat "$tmp/mnt-mapped/var/lib/omarchy/mac-first-boot/boot.log"))"
 progress=$(sed -n 's/^system-update --progress=//p' "$tmp/plymouth.log" | tr '\n' ' ')

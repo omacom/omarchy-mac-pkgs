@@ -1,0 +1,25 @@
+[Unit]
+Description=Omarchy: install the macOS VM stack (omvm) requested at install
+ConditionPathExists=/etc/omarchy/macos-vm.enabled
+ConditionPathExists=!/var/lib/omarchy/macos-vm/done
+Wants=network-online.target
+After=network-online.target omarchy-mac-first-boot.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+NotifyAccess=main
+Environment=HOME=/root
+Environment=PATH=/usr/share/omarchy/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
+ExecStart=/usr/lib/omarchy-macos-vm/omarchy-macos-vm-setup
+Restart=no
+RestartForceExitStatus=75
+RestartSec=30s
+RestartSteps=5
+RestartMaxDelaySec=10min
+TimeoutStartSec=1h
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

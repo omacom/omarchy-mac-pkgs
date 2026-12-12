@@ -1,0 +1,12 @@
+#!/bin/bash
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+shopt -s nullglob
+tests=(*-test.sh)
+if ((${#tests[@]} == 0)); then
+  echo "No package tests found"
+  exit 0
+fi
+for test in "${tests[@]}"; do
+  bash "$test"
+done

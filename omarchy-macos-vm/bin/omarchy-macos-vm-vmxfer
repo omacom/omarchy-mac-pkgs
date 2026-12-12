@@ -1,0 +1,60 @@
+#!/bin/bash
+
+set -uo pipefail
+
+root=${OMARCHY_MACOS_VM_ROOT:-}
+state_dir=$root/var/lib/omarchy/macos-vm
+stamp=$state_dir/vmxfer-ready
+mnt=${OMARCHY_MACOS_VM_VMXFER_MNT:-/run/omarchy-macos-vm/vmxfer}
+users_helper=${OMARCHY_MACOS_VM_USERS:-/usr/lib/omarchy-macos-vm/omarchy-macos-vm-users}
+credentials_helper=${OMARCHY_MACOS_VM_CREDENTIALS:-/usr/lib/omarchy-macos-vm/omarchy-macos-vm-credentials}
+
+say() { printf 'omarchy-macos-vm-vmxfer: %s\n' "$*"; }
+
+if [[ -x $credentials_helper ]]; then
+  "$credentials_helper" || say "could not hand over the macOS VM account yet"
+fi
+
+device=$(lsblk -rno PATH,LABEL | awk '$2=="VMXFER"{print $1; exit}')
+if [[ -z $device ]]; then
+  rm -f "$stamp" "$state_dir/vmxfer-error"
+  say "no VMXFER partition"
+  exit 0
+fi
+
+mounted_here=0
+if [[ -n ${OMARCHY_MACOS_VM_VMXFER_DIR:-} ]]; then
+  dir=$OMARCHY_MACOS_VM_VMXFER_DIR
+else
+  dir=$(findmnt -rno TARGET "$device" | head -1)
+  if [[ -z $dir ]]; then
+    mkdir -p "$mnt" && mount -t exfat -o ro,nosuid,nodev,noexec,fmask=0133,dmask=0022 "$device" "$mnt" || {
+      rm -f "$stamp"
+      mkdir -p "$state_dir" 2>/dev/null && printf 'cannot mount %s read-only\n' "$device" >"$state_dir/vmxfer-error" || true
+      say "cannot mount $device read-only" >&2
+      exit 1
+    }
+    dir=$mnt
+    mounted_here=1
+  fi
+fi
+
+if [[ -f $dir/vmxfer.sha256 ]] && compgen -G "$dir/*-restore.tar.gz" >/dev/null; then
+  if ! mkdir -p "$state_dir" ||
+    ! printf 'device=%s\nmount=%s\nfound=%s\n' "$device" "$dir" "$(date -u +%FT%TZ)" >"$stamp.new" ||
+    ! mv -f "$stamp.new" "$stamp"; then
+    rm -f "$stamp.new" "$stamp"
+    say "cannot write $stamp" >&2
+    ((mounted_here)) && umount "$mnt" || true
+    exit 1
+  fi
+  rm -f "$state_dir/vmxfer-error"
+  say "the restored macOS VM is on $device ($dir): it is finished at the next login"
+  [[ -x $users_helper ]] && "$users_helper" kick
+  exit 0
+fi
+
+rm -f "$stamp" "$state_dir/vmxfer-error"
+say "$device has no restored VM yet"
+((mounted_here)) && umount "$mnt"
+exit 0
