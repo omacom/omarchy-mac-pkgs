@@ -147,3 +147,32 @@ mac_run >/dev/null || fail 'the whole setup-boot activates Limine again on the s
 ! grep -q '^MAX_SNAPSHOT_ENTRIES=' "$etc/limine" || fail 'the whole setup-boot rewrites the Limine defaults' "$(cat "$etc/limine")"
 grep -q '^limine-snapper-sync' "$mac/calls" || fail 'the whole setup-boot runs the Limine activation' "$(cat "$mac/calls")"
 pass 'the whole setup-boot reruns the Limine activation that kernel-cmdline leaves out'
+
+# kernel-cmdline on a Mac nothing can rebuild (a Limine gate without its defaults, no
+# GRUB tools): no leaf follows the console leaf, so it keeps the journal and fails, run
+# after run, until something can build the change.
+pending=$mac/state/grub-console.pending
+printf 'GRUB_CMDLINE_LINUX=""\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n' >"$etc/grub"
+rm "$etc/limine"
+for attempt in first second; do
+  status=0
+  OMARCHY_GRUB_PROBE=omarchy-test-absent-grub-probe mac_run kernel-cmdline >/dev/null 2>"$mac/err" || status=$?
+  (( status != 0 )) || fail "kernel-cmdline fails when nothing can rebuild the boot files ($attempt run)"
+  grep -Fq "neither an active Limine nor GRUB's tools" "$mac/err" || fail "kernel-cmdline says why it failed ($attempt run)" "$(cat "$mac/err")"
+  [[ -e $pending ]] || fail "kernel-cmdline keeps the journal when nothing was rebuilt ($attempt run)"
+  [[ ! -e $mac/calls ]] || fail "kernel-cmdline rebuilds nothing without Limine or GRUB's tools ($attempt run)" "$(cat "$mac/calls")"
+done
+grep -Eq '^GRUB_CMDLINE_LINUX=".*arm64\.nosme' "$etc/grub" || fail 'the GRUB defaults hold the change waiting to be built' "$(cat "$etc/grub")"
+mac_run kernel-cmdline >/dev/null || fail 'kernel-cmdline succeeds once GRUB tools are back'
+grep -q '^update-grub' "$mac/calls" || fail 'the pending change is built once GRUB tools are back' "$(cat "$mac/calls")"
+[[ ! -e $pending ]] || fail 'a built change clears the journal'
+pass 'kernel-cmdline keeps its journal and fails while nothing can rebuild the boot files, and builds the change once something can'
+
+# The whole setup-boot on the same Mac still leaves the build to the Limine leaf after it.
+printf 'GRUB_CMDLINE_LINUX=""\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n' >"$etc/grub"
+rm -f "$etc/limine"
+OMARCHY_GRUB_PROBE=omarchy-test-absent-grub-probe mac_run >/dev/null || fail 'the whole setup-boot succeeds without GRUB tools on a Mac that opted into Limine'
+grep -Fxq limine-update "$mac/calls" || fail 'the Limine leaf builds the change' "$(cat "$mac/calls")"
+grep -Fq 'arm64.nosme' "$esp/EFI/Linux/omarchy_linux-aurora.efi" || fail 'the Limine leaf builds the UKI with the change' "$(cat "$esp/EFI/Linux/omarchy_linux-aurora.efi")"
+[[ ! -e $pending ]] || fail 'the whole setup-boot clears the journal for the Limine leaf to build'
+pass 'the whole setup-boot on that Mac clears the journal and leaves the build to the Limine leaf'

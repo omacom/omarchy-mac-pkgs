@@ -357,6 +357,10 @@ omarchy-hw-apple-silicon || return 0
     elif command -v "${OMARCHY_GRUB_PROBE:-grub-probe}" >/dev/null 2>&1 &&
       command -v "${OMARCHY_GRUB_MKCONFIG:-grub-mkconfig}" >/dev/null 2>&1; then
       sudo "${OMARCHY_UPDATE_GRUB:-update-grub}" >/dev/null || exit 1
+    elif [[ ${OMARCHY_SETUP_BOOT_KERNEL_CMDLINE:-} == "1" ]]; then
+      # setup-boot kernel-cmdline runs no leaf after this one to build them.
+      echo "setup-boot kernel-cmdline: $grub_default changed, but this Mac has neither an active Limine nor GRUB's tools (grub-probe, grub-mkconfig) to rebuild the boot files with; the change stays pending for the next setup-boot" >&2
+      exit 1
     fi
     # Fresh images without GRUB get their first UKI from the following leaf.
     sudo rm -f "$pending" || exit 1
