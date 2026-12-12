@@ -142,11 +142,19 @@ case "$*" in
     [[ -n $state ]] || exit 1
     echo "$state,relatime"
     ;;
+  "-n -o PARTUUID --mountpoint "*/boot)
+    [[ -n ${TEST_BOOT_PARTUUID:-} ]] || exit 1
+    echo "$TEST_BOOT_PARTUUID"
+    ;;
   *) exit 1 ;;
 esac
 SH
 cat >"$stub_bin/blkid" <<'SH'
 #!/bin/bash
+if [[ " $* " == *" -t UUID=4f4d5801-424f-4f54-8000-000000000001 "* ]]; then
+  for dev in ${TEST_BOOT_DEVICES:-}; do echo "$dev"; done
+  exit 0
+fi
 [[ "$*" == *"/dev/mapper/root"* && -n ${TEST_MAPPER_UUID:-} ]] || exit 2
 echo "$TEST_MAPPER_UUID"
 SH
@@ -262,6 +270,8 @@ run_check() {
     TEST_INITRAMFS_ANALYZE="${TEST_INITRAMFS_ANALYZE:-$test_tmp/initramfs.analyze}" \
     TEST_LSBLK="${TEST_LSBLK:-}" \
     TEST_MAPPER_UUID="${TEST_MAPPER_UUID:-}" \
+    TEST_BOOT_PARTUUID="${TEST_BOOT_PARTUUID:-}" \
+    TEST_BOOT_DEVICES="${TEST_BOOT_DEVICES:-}" \
     OMARCHY_BOOT_CHECK_ROOT="$root" \
     OMARCHY_BOOT_CHECK_UNAME="$kver" \
     PATH="$stub_bin:$ROOT/bin:$PATH" \
@@ -459,6 +469,25 @@ printf 'format=1\nphase=encrypted\npartition=PART-1\nluks_uuid=abcd-ef\n' >"$roo
 run_check
 expect_pass "rd.luks.key= during the first-boot window"
 pass "boot-check accepts the throwaway keyfile only while first-boot markers remain"
+
+dev_boot=8c35d14d-2f04-4079-88cf-8ddd0469a6e9
+main_boot=0ad12062-c43f-4bc4-b7c5-0b9f3c131d01
+TEST_BOOT_DEVICES="/dev/nvme0n1p6 /dev/nvme0n1p10" run_check
+expect_fail "rd.luks.key= by the shared Boot UUID with two Boot partitions" \
+  "reads the disk key from UUID=4f4d5801-424f-4f54-8000-000000000001, which 2 partitions carry"
+TEST_BOOT_DEVICES="/dev/vda2" run_check
+expect_pass "rd.luks.key= by the Boot UUID on a Mac with one Boot partition"
+sed -i "s|luks-key:UUID=4f4d5801-424f-4f54-8000-000000000001|luks-key:PARTUUID=$dev_boot|" "$root/boot/grub/grub.cfg"
+TEST_BOOT_PARTUUID=$dev_boot TEST_BOOT_DEVICES="/dev/nvme0n1p6 /dev/nvme0n1p10" run_check
+expect_pass "rd.luks.key= by the PARTUUID of the Boot partition at /boot"
+TEST_BOOT_PARTUUID=${dev_boot^^} run_check
+expect_pass "a PARTUUID compares without case"
+TEST_BOOT_PARTUUID=$main_boot run_check
+expect_fail "rd.luks.key= by another Boot partition's PARTUUID" \
+  "reads the disk key from PARTUUID=$dev_boot, not from the Boot partition mounted at /boot"
+run_check
+expect_fail "rd.luks.key= by PARTUUID when /boot is not a partition" "not from the Boot partition mounted at /boot"
+pass "boot-check requires the first-boot key device to be the Boot partition at /boot"
 
 system
 encrypt_root

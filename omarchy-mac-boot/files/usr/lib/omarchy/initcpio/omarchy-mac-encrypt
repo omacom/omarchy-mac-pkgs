@@ -16,6 +16,11 @@ REDUCE_BYTES=$((32 * 1024 * 1024))
 KEY_BYTES=64
 PROVISIONING_DIR=/var/lib/omarchy/provisioning
 PROGRESS_FILE=${OMARCHY_MAC_ENCRYPT_PROGRESS_FILE:-/run/omarchy-mac-encrypt.progress}
+# Tests point these at fixtures; the initrd reads the live ones.
+DEVICE_TREE_ESP=${OMARCHY_MAC_ENCRYPT_DEVICE_TREE_ESP:-/proc/device-tree/chosen/asahi,efi-system-partition}
+SYSFS_BLOCK=${OMARCHY_MAC_ENCRYPT_SYSFS_BLOCK:-/sys/class/block}
+DEV_DIR=${OMARCHY_MAC_ENCRYPT_DEV_DIR:-/dev}
+MOUNT_BASE=${OMARCHY_MAC_ENCRYPT_MOUNT_BASE:-/run/omarchy-mac-encrypt}
 
 omarchy_mac_encrypt_say() {
     printf 'omarchy-mac-encrypt: %s\n' "$*"
@@ -24,9 +29,11 @@ omarchy_mac_encrypt_say() {
 
 # Keep bounded, non-secret failure evidence across an initrd reboot. Logging
 # is best effort and must never stop the reader that drains cryptsetup output.
+# Nothing is logged on a Boot partition before it is proven to be this slot's.
 omarchy_mac_encrypt_diagnostic() {
     local file=${BOOT_MNT:-}/omarchy/encrypt.log size message=$*
     [[ -n ${BOOT_MNT:-} && -d $BOOT_MNT/omarchy ]] || return 0
+    [[ ${BOOT_MOUNTED:-0} == 0 || ${BOOT_WRITABLE:-0} == 1 ]] || return 0
     [[ ! -L $file && ( ! -e $file || -f $file ) ]] || return 0
     size=$(stat -c %s "$file" 2>/dev/null || printf 0)
     (( size < 65536 )) || return 0
@@ -251,6 +258,205 @@ omarchy_mac_encrypt_write_state() {
     STATE_PHASE=$phase
 }
 
+omarchy_mac_encrypt_uevent() {
+    local file=$1 key=$2 line
+    [[ -r $file ]] || return 0
+    while IFS= read -r line || [[ -n $line ]]; do
+        if [[ $line == "$key="* ]]; then
+            printf '%s\n' "${line#*=}"
+            return 0
+        fi
+    done <"$file"
+}
+
+# Every partition sysfs knows: its node, disk, start sector and PARTUUID.
+omarchy_mac_encrypt_scan_partitions() {
+    local dir name disk start uuid
+    PART_DEVS=()
+    PART_DISKS=()
+    PART_STARTS=()
+    PART_UUIDS=()
+    for dir in "$SYSFS_BLOCK"/*; do
+        [[ -f $dir/partition ]] || continue
+        name=$(omarchy_mac_encrypt_uevent "$dir/uevent" DEVNAME)
+        [[ -n $name && $name != */* && $name != .* ]] || continue
+        disk=$(cd -P -- "$dir/.." 2>/dev/null && pwd) || disk=""
+        start=""
+        [[ ! -r $dir/start ]] || start=$(<"$dir/start")
+        [[ $start =~ ^[0-9]+$ ]] || start=""
+        uuid=$(omarchy_mac_encrypt_uevent "$dir/uevent" PARTUUID)
+        [[ -n $uuid ]] || uuid=$(blkid -c /dev/null -o value -s PARTUUID "$DEV_DIR/$name" 2>/dev/null || true)
+        PART_DEVS+=("$DEV_DIR/$name")
+        PART_DISKS+=("$disk")
+        PART_STARTS+=("$start")
+        PART_UUIDS+=("${uuid,,}")
+    done
+}
+
+omarchy_mac_encrypt_fsuuid() {
+    blkid -c /dev/null -o value -s UUID "$1" 2>/dev/null || true
+}
+
+omarchy_mac_encrypt_is_image_esp() {
+    local uuid
+    [[ $(blkid -c /dev/null -o value -s TYPE "$1" 2>/dev/null || true) == vfat ]] || return 1
+    uuid=$(omarchy_mac_encrypt_fsuuid "$1")
+    [[ ${uuid^^} == "$ESP_UUID" ]]
+}
+
+omarchy_mac_encrypt_is_image_boot() {
+    local uuid
+    [[ $(blkid -c /dev/null -o value -s TYPE "$1" 2>/dev/null || true) == ext4 ]] || return 1
+    uuid=$(omarchy_mac_encrypt_fsuuid "$1")
+    [[ ${uuid,,} == "$BOOT_UUID" ]]
+}
+
+# The partition that starts next after partition index $1 on the same disk, as
+# the installer lays out stub, ESP, Boot and Root (omarchy-esp-generator's rule).
+omarchy_mac_encrypt_next_partition() {
+    local i=$1 j best=""
+    [[ -n ${PART_STARTS[i]} && -n ${PART_DISKS[i]} ]] || return 1
+    for j in "${!PART_DEVS[@]}"; do
+        [[ ${PART_DISKS[j]} == "${PART_DISKS[i]}" && -n ${PART_STARTS[j]} ]] || continue
+        (( PART_STARTS[j] > PART_STARTS[i] )) || continue
+        if [[ -z $best ]] || (( PART_STARTS[j] < PART_STARTS[best] )); then
+            best=$j
+        fi
+    done
+    [[ -n $best ]] || return 1
+    printf '%s\n' "$best"
+}
+
+# The booted install's ESP, Boot and root, anchored to the device tree's ESP,
+# before anything is mounted. 0 proven, 1 this boot has no image ESP, 2 the
+# slot cannot be proven, 3 this boot's image ESP or Boot partition is missing.
+omarchy_mac_encrypt_select_slot() {
+    local anchor="" i waits next esp_index="" boot_index="" root_index=""
+    local -a esps=() boots=() anchored=()
+    ESP_DEV=""
+    BOOT_DEV=""
+    SLOT_ROOT_DEV=""
+    SLOT_PROBE_DEV=""
+    SLOT_ANCHORED=0
+    SLOT_LAYOUT=0
+    SLOT_DUAL=0
+    SLOT_REASON=""
+    if [[ -e $DEVICE_TREE_ESP ]]; then
+        IFS= read -r -d '' anchor <"$DEVICE_TREE_ESP" || true
+        anchor=${anchor,,}
+        # Not every Stage 2 names a PARTUUID: that boot is unanchored.
+        [[ $anchor =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || anchor=""
+        [[ -z $anchor ]] || SLOT_ANCHORED=1
+    fi
+    waits=${OMARCHY_MAC_ENCRYPT_SLOT_WAIT:-300}
+    for (( i = 0; ; i++ )); do
+        omarchy_mac_encrypt_scan_partitions
+        [[ -n $anchor ]] || break
+        [[ " ${PART_UUIDS[*]} " != *" $anchor "* ]] || break
+        (( i < waits )) || break
+        sleep 0.1
+    done
+    for i in "${!PART_DEVS[@]}"; do
+        if omarchy_mac_encrypt_is_image_esp "${PART_DEVS[i]}"; then
+            esps+=("$i")
+        elif omarchy_mac_encrypt_is_image_boot "${PART_DEVS[i]}"; then
+            boots+=("$i")
+        fi
+        [[ -z $anchor || ${PART_UUIDS[i]} != "$anchor" ]] || anchored+=("$i")
+    done
+    (( ${#esps[@]} <= 1 && ${#boots[@]} <= 1 )) || SLOT_DUAL=1
+
+    if [[ -n $anchor ]]; then
+        if (( ${#anchored[@]} == 0 )); then
+            SLOT_REASON="no partition carries the device tree's ESP PARTUUID $anchor"
+            (( ${#esps[@]} + ${#boots[@]} > 0 )) || return 1
+            return 2
+        fi
+        if (( ${#anchored[@]} > 1 )); then
+            SLOT_REASON="${#anchored[@]} partitions carry the device tree's ESP PARTUUID $anchor"
+            return 2
+        fi
+        esp_index=${anchored[0]}
+        if [[ " ${esps[*]} " != *" $esp_index "* ]]; then
+            SLOT_REASON="the ESP this Mac booted, ${PART_DEVS[esp_index]}, is not an Omarchy image ESP"
+            return 1
+        fi
+        SLOT_LAYOUT=1
+        ESP_DEV=${PART_DEVS[esp_index]}
+        if ! next=$(omarchy_mac_encrypt_next_partition "$esp_index"); then
+            SLOT_REASON="no partition follows the ESP this Mac booted, $ESP_DEV"
+            (( ${#boots[@]} > 0 )) || return 3
+            return 2
+        fi
+        if [[ " ${boots[*]} " != *" $next "* ]]; then
+            if i=$(omarchy_mac_encrypt_next_partition "$next"); then
+                SLOT_PROBE_DEV=${PART_DEVS[i]}
+            fi
+            if (( ${#boots[@]} == 0 )); then
+                SLOT_REASON="${PART_DEVS[next]} after the ESP this Mac booted is not the image's Boot partition, and no partition carries its Boot UUID"
+                return 3
+            fi
+            SLOT_REASON="no Boot partition follows the ESP this Mac booted, $ESP_DEV; ${PART_DEVS[next]} is not one, and another install's Boot is never borrowed"
+            return 2
+        fi
+        boot_index=$next
+        BOOT_DEV=${PART_DEVS[boot_index]}
+        if ! root_index=$(omarchy_mac_encrypt_next_partition "$boot_index"); then
+            SLOT_REASON="no root partition follows this boot's Boot partition $BOOT_DEV"
+            return 2
+        fi
+        SLOT_ROOT_DEV=${PART_DEVS[root_index]}
+        return 0
+    fi
+
+    if (( SLOT_DUAL )); then
+        SLOT_REASON="${#esps[@]} image ESPs and ${#boots[@]} Boot partitions, and no PARTUUID for the booted ESP in the device tree"
+        return 2
+    elif (( ${#esps[@]} + ${#boots[@]} == 0 )); then
+        SLOT_REASON="no partition carries the image's ESP or Boot UUID"
+        return 1
+    elif (( ${#esps[@]} == 1 )); then
+        esp_index=${esps[0]}
+    fi
+
+    SLOT_LAYOUT=1
+    [[ -z $esp_index ]] || ESP_DEV=${PART_DEVS[esp_index]}
+    if [[ -n $esp_index ]] && next=$(omarchy_mac_encrypt_next_partition "$esp_index") &&
+       [[ " ${boots[*]} " == *" $next "* ]]; then
+        boot_index=$next
+    elif (( ${#boots[@]} == 1 )) &&
+         [[ -z $esp_index || ${PART_DISKS[boots[0]]} == "${PART_DISKS[esp_index]}" ]]; then
+        boot_index=${boots[0]}
+    elif (( ${#boots[@]} == 0 )); then
+        SLOT_REASON="no partition carries the image's Boot UUID"
+        return 3
+    else
+        SLOT_REASON="no Boot partition follows the image ESP ${ESP_DEV:-<none>}"
+        return 2
+    fi
+    BOOT_DEV=${PART_DEVS[boot_index]}
+    if [[ -z $ESP_DEV ]]; then
+        SLOT_REASON="ESP UUID=$ESP_UUID is absent"
+        return 3
+    fi
+    if next=$(omarchy_mac_encrypt_next_partition "$boot_index"); then
+        root_index=$next
+        SLOT_ROOT_DEV=${PART_DEVS[root_index]}
+    fi
+    return 0
+}
+
+# The image's fixed ESP or Boot partition for this boot. With the device tree
+# naming the booted ESP, only that slot counts; without it, any disk.
+omarchy_mac_encrypt_image_layout() {
+    [[ ${ESP_MOUNTED:-0} == 1 || -n ${OMARCHY_MAC_ENCRYPT_ESP:-} || -n ${OMARCHY_MAC_ENCRYPT_BOOT:-} ]] && return 0
+    [[ ${SLOT_LAYOUT:-0} == 1 ]] && return 0
+    [[ ${SLOT_ANCHORED:-0} == 0 ]] || return 1
+    [[ -e /dev/disk/by-uuid/$ESP_UUID || -e /dev/disk/by-uuid/$BOOT_UUID ]] && return 0
+    [[ -n $(blkid -c /dev/null -o device -t "UUID=$ESP_UUID" 2>/dev/null || true) ||
+       -n $(blkid -c /dev/null -o device -t "UUID=$BOOT_UUID" 2>/dev/null || true) ]]
+}
+
 omarchy_mac_encrypt_mount_esp() {
     if [[ -n ${OMARCHY_MAC_ENCRYPT_ESP:-} ]]; then
         [[ -d $OMARCHY_MAC_ENCRYPT_ESP ]] || omarchy_mac_encrypt_fail "OMARCHY_MAC_ENCRYPT_ESP is not a directory"
@@ -258,15 +464,20 @@ omarchy_mac_encrypt_mount_esp() {
         ESP_MOUNTED=0
         return
     fi
-    ESP_MNT=/run/omarchy-mac-encrypt/esp
+    if [[ -z ${ESP_DEV:-} ]]; then
+        omarchy_mac_encrypt_say "no image ESP UUID=$ESP_UUID for this boot${SLOT_REASON:+: $SLOT_REASON}"
+        return 1
+    fi
+    ESP_MNT=$MOUNT_BASE/esp
     mkdir -p "$ESP_MNT"
-    mount -o ro -t vfat "UUID=$ESP_UUID" "$ESP_MNT" || {
-        omarchy_mac_encrypt_say "could not mount ESP UUID=$ESP_UUID read-only"
+    mount -o ro -t vfat "$ESP_DEV" "$ESP_MNT" || {
+        omarchy_mac_encrypt_say "could not mount ESP $ESP_DEV read-only"
         return 1
     }
     ESP_MOUNTED=1
 }
 
+# Read-only until the root and encrypt.state are proven to be this slot's.
 omarchy_mac_encrypt_mount_boot() {
     if [[ -n ${OMARCHY_MAC_ENCRYPT_BOOT:-} ]]; then
         [[ -d $OMARCHY_MAC_ENCRYPT_BOOT ]] || omarchy_mac_encrypt_fail "OMARCHY_MAC_ENCRYPT_BOOT is not a directory"
@@ -274,26 +485,58 @@ omarchy_mac_encrypt_mount_boot() {
         BOOT_MOUNTED=0
         return
     fi
-    BOOT_MNT=/run/omarchy-mac-encrypt/boot
-    mkdir -p "$BOOT_MNT"
-    [[ -b /dev/disk/by-uuid/$BOOT_UUID ]] || {
-        omarchy_mac_encrypt_say "Boot partition node UUID=$BOOT_UUID is absent"
+    if [[ -z ${BOOT_DEV:-} ]]; then
+        omarchy_mac_encrypt_say "Boot partition node UUID=$BOOT_UUID is absent for this boot${SLOT_REASON:+: $SLOT_REASON}"
         return 1
-    }
-    mount -t ext4 "UUID=$BOOT_UUID" "$BOOT_MNT" || {
-        omarchy_mac_encrypt_say "could not mount Boot UUID=$BOOT_UUID"
+    fi
+    BOOT_MNT=$MOUNT_BASE/boot
+    mkdir -p "$BOOT_MNT"
+    mount -o ro,noload -t ext4 "$BOOT_DEV" "$BOOT_MNT" || {
+        omarchy_mac_encrypt_say "could not mount Boot $BOOT_DEV"
         return 1
     }
     BOOT_MOUNTED=1
 }
 
-# The image's fixed ESP or Boot partition: mounted here, or present on any
-# disk. A Mac without both never had this unit's journal or throwaway key.
-omarchy_mac_encrypt_image_layout() {
-    [[ ${ESP_MOUNTED:-0} == 1 || -n ${OMARCHY_MAC_ENCRYPT_ESP:-} || -n ${OMARCHY_MAC_ENCRYPT_BOOT:-} ]] && return 0
-    [[ -e /dev/disk/by-uuid/$ESP_UUID || -e /dev/disk/by-uuid/$BOOT_UUID ]] && return 0
-    [[ -n $(blkid -c /dev/null -o device -t "UUID=$ESP_UUID" 2>/dev/null || true) ||
-       -n $(blkid -c /dev/null -o device -t "UUID=$BOOT_UUID" 2>/dev/null || true) ]]
+omarchy_mac_encrypt_prove_slot() {
+    local part
+    [[ -n ${BOOT_DEV:-} ]] ||
+        omarchy_mac_encrypt_fail "this boot's Boot partition is not proven; refusing to write to it"
+    if [[ ${SLOT_ANCHORED:-0} == 1 || -n ${SLOT_ROOT_DEV:-} ]]; then
+        [[ -n ${SLOT_ROOT_DEV:-} && ${ROOT_DEV:-} == "$SLOT_ROOT_DEV" && ${ROOT_CHECKED:-0} == 1 ]] ||
+            omarchy_mac_encrypt_fail "the root after this boot's Boot partition $BOOT_DEV is not proven; refusing to write to it"
+    fi
+    if [[ -n ${ROOT_DEV:-} && -n ${STATE_PARTITION:-} && $STATE_PARTITION != unknown ]]; then
+        part=$(omarchy_mac_encrypt_partuuid "$ROOT_DEV")
+        [[ $part == unknown || $part == "$STATE_PARTITION" ]] ||
+            omarchy_mac_encrypt_inconsistent "encrypt.state partition=$STATE_PARTITION does not match $part"
+    fi
+}
+
+omarchy_mac_encrypt_boot_writable() {
+    [[ ${BOOT_MOUNTED:-0} == 1 && ${BOOT_WRITABLE:-0} == 0 ]] || return 0
+    omarchy_mac_encrypt_prove_slot
+    local seen=$STATE_SEEN now="" format=$STATE_FORMAT phase=$STATE_PHASE part=$STATE_PARTITION
+    local luks=$LUKS_UUID extra=$STATE_EXTRA
+    umount "$BOOT_MNT" || omarchy_mac_encrypt_fail "could not unmount this boot's read-only Boot partition $BOOT_DEV"
+    BOOT_MOUNTED=0
+    mount -o rw -t ext4 "$BOOT_DEV" "$BOOT_MNT" ||
+        omarchy_mac_encrypt_fail "could not mount this boot's Boot partition $BOOT_DEV read-write"
+    BOOT_MOUNTED=1
+    BOOT_WRITABLE=1
+    if omarchy_mac_encrypt_read_state; then
+        now="phase=$STATE_PHASE partition=$STATE_PARTITION luks_uuid=$LUKS_UUID"
+    fi
+    if [[ $now != "$seen" ]]; then
+        omarchy_mac_encrypt_say "replaying Boot's journal changed encrypt.state (${seen:-absent} -> ${now:-absent}); deciding again"
+        STATE_REPLAYED=1
+        return 0
+    fi
+    STATE_FORMAT=$format
+    STATE_PHASE=$phase
+    STATE_PARTITION=$part
+    LUKS_UUID=$luks
+    STATE_EXTRA=$extra
 }
 
 # GPT PARTUUID / PARTLABEL survive LUKS; the plaintext btrfs UUID and label do
@@ -338,22 +581,64 @@ omarchy_mac_encrypt_find_by_fslabel() {
         omarchy_mac_encrypt_find_by_tag LABEL "$label"
 }
 
+omarchy_mac_encrypt_read_cmdline() {
+    local arg cmdline=${OMARCHY_MAC_ENCRYPT_CMDLINE:-/proc/cmdline}
+    CMDLINE_ROOT=""
+    CMDLINE_LUKS=""
+    [[ -r $cmdline ]] || return 0
+    # shellcheck disable=SC2013
+    for arg in $(cat "$cmdline"); do
+        case $arg in
+            root=*) CMDLINE_ROOT=${arg#root=} ;;
+            rd.luks.name=*=*) CMDLINE_LUKS=${arg#rd.luks.name=}; CMDLINE_LUKS=${CMDLINE_LUKS%%=*} ;;
+            rd.luks.uuid=*) CMDLINE_LUKS=${arg#rd.luks.uuid=} ;;
+        esac
+    done
+    CMDLINE_LUKS=${CMDLINE_LUKS#luks-}
+}
+
+# The slot's root must be what the command line boots: a plaintext root its
+# root=, a LUKS root its rd.luks.name=. Every image shares the btrfs UUID, so
+# root=UUID= of a LUKS slot may name another install's plaintext root.
+omarchy_mac_encrypt_check_cmdline_root() {
+    local type actual="" wanted
+    omarchy_mac_encrypt_read_cmdline
+    type=$(omarchy_mac_encrypt_fstype "$ROOT_DEV")
+    if [[ $type == crypto_LUKS ]]; then
+        [[ -n $CMDLINE_LUKS ]] || return 0
+        actual=$(cryptsetup luksUUID "$ROOT_DEV" 2>/dev/null || true)
+        [[ -n $actual && ${actual,,} == "${CMDLINE_LUKS,,}" ]] || omarchy_mac_encrypt_fail \
+            "this boot's root $ROOT_DEV is LUKS ${actual:-<unreadable>} but the command line unlocks $CMDLINE_LUKS; refusing to touch either"
+        return 0
+    fi
+    wanted=${CMDLINE_ROOT#*=}
+    case $CMDLINE_ROOT in
+        UUID=*) actual=$(omarchy_mac_encrypt_fsuuid "$ROOT_DEV"); [[ -n $actual && ${actual,,} == "${wanted,,}" ]] ;;
+        PARTUUID=*) actual=$(omarchy_mac_encrypt_partuuid "$ROOT_DEV"); [[ ${actual,,} == "${wanted,,}" ]] ;;
+        /dev/mapper/*|"") true ;;
+        /dev/*) [[ $(readlink -f "$CMDLINE_ROOT" 2>/dev/null) == "$(readlink -f "$ROOT_DEV")" ]] ;;
+        *) true ;;
+    esac || omarchy_mac_encrypt_fail \
+        "this boot's root $ROOT_DEV is not root=$CMDLINE_ROOT from the command line; refusing to touch it"
+}
+
 omarchy_mac_encrypt_resolve_root() {
-    local path spec="" luks="" arg cmdline=${OMARCHY_MAC_ENCRYPT_CMDLINE:-/proc/cmdline}
+    local path spec="" luks=""
+    if [[ -n ${SLOT_ROOT_DEV:-} ]]; then
+        ROOT_DEV=$SLOT_ROOT_DEV
+        omarchy_mac_encrypt_check_cmdline_root
+        ROOT_CHECKED=1
+        return
+    fi
+    [[ ${SLOT_DUAL:-0} == 0 ]] ||
+        omarchy_mac_encrypt_fail "cannot tell which root follows this boot's Boot partition; refusing to touch any"
     if path=$(omarchy_mac_encrypt_find_by_partuuid "${STATE_PARTITION:-}"); then
         ROOT_DEV=$path
         return
     fi
-    if [[ -r $cmdline ]]; then
-        # shellcheck disable=SC2013
-        for arg in $(cat "$cmdline"); do
-            case $arg in
-                root=*) spec=${arg#root=} ;;
-                rd.luks.name=*=*) luks=${arg#rd.luks.name=}; luks=${luks%%=*} ;;
-                rd.luks.uuid=*) luks=${arg#rd.luks.uuid=} ;;
-            esac
-        done
-    fi
+    omarchy_mac_encrypt_read_cmdline
+    spec=$CMDLINE_ROOT
+    luks=$CMDLINE_LUKS
     path=""
     case $spec in
         UUID=*) path=$(omarchy_mac_encrypt_find_by_fsuuid "${spec#UUID=}") || path="" ;;
@@ -382,11 +667,14 @@ omarchy_mac_encrypt_resolve_root() {
 # mapper aliases the inner btrfs UUID and label.
 omarchy_mac_encrypt_check_root_device() {
     local type root_disk esp_dev esp_disk
+    # The slot's root came from sysfs as the partition after its Boot partition.
+    [[ -z ${SLOT_ROOT_DEV:-} || $ROOT_DEV != "$SLOT_ROOT_DEV" ]] || return 0
     type=$(lsblk -ndo TYPE "$ROOT_DEV" 2>/dev/null | awk 'NF { print; exit }' || true)
     [[ $type == part ]] ||
         omarchy_mac_encrypt_fail "resolved root $ROOT_DEV is a ${type:-unknown} device, not a partition"
     [[ ${ESP_MOUNTED:-0} == 1 ]] || return 0
-    esp_dev=$(findmnt -no SOURCE "$ESP_MNT" 2>/dev/null | awk 'NF { print; exit }' || true)
+    esp_dev=${ESP_DEV:-}
+    [[ -n $esp_dev ]] || esp_dev=$(findmnt -no SOURCE "$ESP_MNT" 2>/dev/null | awk 'NF { print; exit }' || true)
     [[ -n $esp_dev ]] || return 0
     root_disk=$(lsblk -ndo PKNAME "$ROOT_DEV" 2>/dev/null | awk 'NF { print; exit }' || true)
     esp_disk=$(lsblk -ndo PKNAME "$esp_dev" 2>/dev/null | awk 'NF { print; exit }' || true)
@@ -404,7 +692,7 @@ omarchy_mac_encrypt_check_root_device() {
 # reset restores it along with a re-armed marker. A root that cannot be probed
 # is not fresh. rescue=nologreplay keeps the probe from replaying the btrfs log.
 omarchy_mac_encrypt_fresh_image() {
-    local mnt=/run/omarchy-mac-encrypt/probe fresh=1 dir
+    local mnt=$MOUNT_BASE/probe fresh=1 dir
     mkdir -p "$mnt"
     if ! mount -o ro,rescue=nologreplay,subvol=@ "$ROOT_DEV" "$mnt" 2>/dev/null &&
        ! mount -o ro,subvol=@ "$ROOT_DEV" "$mnt"; then
@@ -487,7 +775,7 @@ omarchy_mac_encrypt_unmount_plaintext() {
 
 omarchy_mac_encrypt_shrink() {
     local mnt fs
-    mnt=/run/omarchy-mac-encrypt/shrink
+    mnt=$MOUNT_BASE/shrink
     mkdir -p "$mnt"
     mount "$ROOT_DEV" "$mnt" || omarchy_mac_encrypt_fail "could not mount btrfs to measure it"
     fs=$(omarchy_mac_encrypt_extent "$mnt") || {
@@ -514,7 +802,7 @@ omarchy_mac_encrypt_shrink() {
 
 omarchy_mac_encrypt_measure_shrunk() {
     local mnt fs
-    mnt=/run/omarchy-mac-encrypt/shrink
+    mnt=$MOUNT_BASE/shrink
     mkdir -p "$mnt"
     mount "$ROOT_DEV" "$mnt" || omarchy_mac_encrypt_fail "could not mount btrfs to measure it"
     fs=$(omarchy_mac_encrypt_extent "$mnt") || {
@@ -527,8 +815,65 @@ omarchy_mac_encrypt_measure_shrunk() {
     omarchy_mac_encrypt_say "btrfs extent ${fs} bytes after prior shrink; --device-size ${DEVICE_SIZE}"
 }
 
+omarchy_mac_encrypt_boot_keydev() {
+    local dev=${BOOT_DEV:-} source="" real anchor="" partuuid="" i boot_index="" esp_index="" next matches=0 boots
+    local re='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    BOOT_KEYDEV=""
+    [[ -z ${BOOT_MNT:-} ]] ||
+        source=$(findmnt -no SOURCE "$BOOT_MNT" 2>/dev/null | awk 'NF { print; exit }' || true)
+    [[ -n $dev ]] || dev=$source
+    [[ -n $dev ]] ||
+        omarchy_mac_encrypt_fail "cannot tell which partition is this boot's Boot partition; refusing to name a key device"
+    real=$(readlink -f "$dev" 2>/dev/null || true)
+    [[ -n $real ]] || real=$dev
+    if [[ -n $source && $(readlink -f "$source" 2>/dev/null || printf '%s' "$source") != "$real" ]]; then
+        omarchy_mac_encrypt_fail "the Boot partition mounted at $BOOT_MNT is $source, not $dev; refusing to name a key device"
+    fi
+    omarchy_mac_encrypt_is_image_boot "$dev" ||
+        omarchy_mac_encrypt_fail "the key device $dev is not the image's ext4 Boot partition; refusing to name it"
+
+    omarchy_mac_encrypt_scan_partitions
+    for i in "${!PART_DEVS[@]}"; do
+        [[ ${PART_DEVS[i]##*/} != "${real##*/}" ]] || boot_index=$i
+    done
+    [[ -z $boot_index ]] || partuuid=${PART_UUIDS[boot_index]}
+    [[ $partuuid =~ $re ]] ||
+        omarchy_mac_encrypt_fail "the Boot partition $dev has no GPT PARTUUID to name as the key device"
+    for i in "${!PART_UUIDS[@]}"; do
+        [[ ${PART_UUIDS[i]} != "$partuuid" ]] || matches=$((matches + 1))
+    done
+    (( matches == 1 )) ||
+        omarchy_mac_encrypt_fail "$matches partitions carry the Boot partition's PARTUUID $partuuid; refusing to name a key device"
+
+    if [[ -e $DEVICE_TREE_ESP ]]; then
+        IFS= read -r -d '' anchor <"$DEVICE_TREE_ESP" || true
+        anchor=${anchor,,}
+        [[ $anchor =~ $re ]] || anchor=""
+    fi
+    if [[ -n $anchor ]]; then
+        matches=0
+        for i in "${!PART_UUIDS[@]}"; do
+            [[ ${PART_UUIDS[i]} == "$anchor" ]] || continue
+            esp_index=$i
+            matches=$((matches + 1))
+        done
+        (( matches == 1 )) ||
+            omarchy_mac_encrypt_fail "$matches partitions carry the device tree's ESP PARTUUID $anchor; refusing to name a key device"
+        if ! next=$(omarchy_mac_encrypt_next_partition "$esp_index") || [[ $next != "$boot_index" ]]; then
+            omarchy_mac_encrypt_fail "the Boot partition $dev does not follow the ESP this Mac booted (PARTUUID $anchor); refusing to name a key device"
+        fi
+    else
+        boots=$(blkid -c /dev/null -o device -t "UUID=$BOOT_UUID" 2>/dev/null | awk 'NF { n++ } END { print n + 0 }')
+        (( boots <= 1 )) ||
+            omarchy_mac_encrypt_fail "$boots partitions carry the image's Boot UUID and the device tree names no ESP; refusing to name a key device"
+    fi
+    BOOT_KEYDEV=PARTUUID=$partuuid
+    omarchy_mac_encrypt_say "key device for rd.luks.key=: Boot partition $dev, PARTUUID=$partuuid"
+}
+
 omarchy_mac_encrypt_ensure_key() {
     local key=$BOOT_MNT/omarchy/luks-key
+    omarchy_mac_encrypt_boot_keydev
     mkdir -p "$BOOT_MNT/omarchy"
     if [[ -f $key && $(stat -c %s "$key") -eq $KEY_BYTES ]]; then
         chmod 0600 "$key"
@@ -543,6 +888,7 @@ omarchy_mac_encrypt_ensure_key() {
 
 omarchy_mac_encrypt_require_key() {
     local key=$BOOT_MNT/omarchy/luks-key
+    omarchy_mac_encrypt_boot_keydev
     [[ -f $key && $(stat -c %s "$key") -eq $KEY_BYTES ]] ||
         omarchy_mac_encrypt_inconsistent "throwaway key /boot/omarchy/luks-key is missing"
     chmod 0600 "$key"
@@ -784,7 +1130,7 @@ omarchy_mac_encrypt_bind_chroot() {
     [[ -n ${BOOT_MNT:-} && -d $BOOT_MNT ]] ||
         omarchy_mac_encrypt_fail "Boot partition is not mounted; refusing to chroot"
     if [[ -z ${OMARCHY_MAC_ENCRYPT_BOOT:-} ]]; then
-        [[ -b /dev/disk/by-uuid/$BOOT_UUID ]] ||
+        [[ -n ${BOOT_DEV:-} && -e $BOOT_DEV && ${BOOT_WRITABLE:-0} == 1 ]] ||
             omarchy_mac_encrypt_fail "Boot partition node is absent; refusing to chroot"
     fi
     [[ -n ${ESP_MNT:-} && -d $ESP_MNT ]] ||
@@ -952,7 +1298,8 @@ omarchy_mac_encrypt_set_grub_cmdline() {
             *) kept+=("$arg") ;;
         esac
     done
-    kept+=("rd.luks.name=${uuid}=root" "rd.luks.key=${uuid}=/omarchy/luks-key:UUID=$BOOT_UUID")
+    omarchy_mac_encrypt_boot_keydev
+    kept+=("rd.luks.name=${uuid}=root" "rd.luks.key=${uuid}=/omarchy/luks-key:$BOOT_KEYDEV")
     for i in "${!kept[@]}"; do
         arg=${kept[i]}
         case $arg in
@@ -1147,6 +1494,7 @@ omarchy_mac_encrypt_open_continue() {
 }
 
 omarchy_mac_encrypt_start() {
+    omarchy_mac_encrypt_boot_keydev
     STATE_PARTITION=$(omarchy_mac_encrypt_partuuid "$ROOT_DEV")
     LUKS_UUID=""
     omarchy_mac_encrypt_write_state plaintext
@@ -1171,8 +1519,8 @@ omarchy_mac_encrypt_cleanup() {
     omarchy_mac_encrypt_progress_creep_stop || true
     omarchy_mac_encrypt_umount_root lenient || true
     omarchy_mac_encrypt_esp_readonly || true
-    if [[ ${PROBE_MOUNTED:-0} == 1 ]] && findmnt /run/omarchy-mac-encrypt/probe >/dev/null 2>&1; then
-        umount /run/omarchy-mac-encrypt/probe || true
+    if [[ ${PROBE_MOUNTED:-0} == 1 ]] && findmnt "$MOUNT_BASE/probe" >/dev/null 2>&1; then
+        umount "$MOUNT_BASE/probe" || true
     fi
     if [[ ${ESP_MOUNTED:-0} == 1 && -n ${ESP_MNT:-} ]] && findmnt "$ESP_MNT" >/dev/null 2>&1; then
         umount "$ESP_MNT" || true
@@ -1189,6 +1537,7 @@ omarchy_mac_encrypt_main() {
     ESP_WAS_RO=0
     BOOT_MNT=""
     BOOT_MOUNTED=0
+    BOOT_WRITABLE=0
     BOOT_KEY=""
     ROOT_DEV=""
     ROOT_MNT=""
@@ -1203,10 +1552,29 @@ omarchy_mac_encrypt_main() {
     STATE_PARTITION=""
     LUKS_UUID=""
     STATE_EXTRA=""
+    ESP_DEV=""
+    BOOT_DEV=""
+    SLOT_ROOT_DEV=""
+    SLOT_LAYOUT=0
+    SLOT_DUAL=0
+    SLOT_ANCHORED=0
+    SLOT_REASON=""
+    SLOT_PROBE_DEV=""
+    ROOT_CHECKED=0
+    STATE_SEEN=""
+    STATE_REPLAYED=0
 
     trap 'omarchy_mac_encrypt_surface_unexpected $?; omarchy_mac_encrypt_cleanup' EXIT
     udevadm settle 2>/dev/null || true
-    local mounts_ok=1
+    local mounts_ok=1 slot=0
+    # Nothing is mounted until this boot's own ESP and Boot are proven: every
+    # image shares their UUIDs, and a second install's journal is not ours.
+    if [[ -z ${OMARCHY_MAC_ENCRYPT_ESP:-} || -z ${OMARCHY_MAC_ENCRYPT_BOOT:-} ]]; then
+        omarchy_mac_encrypt_select_slot || slot=$?
+        if (( slot == 2 )); then
+            omarchy_mac_encrypt_fail "cannot tell which ESP and Boot partition this boot belongs to: $SLOT_REASON; refusing to touch any install"
+        fi
+    fi
     omarchy_mac_encrypt_mount_esp || mounts_ok=0
     if (( mounts_ok )); then
         omarchy_mac_encrypt_read_conf "$ESP_MNT/omarchy/install.conf"
@@ -1218,8 +1586,10 @@ omarchy_mac_encrypt_main() {
         # installed Mac with its own layout that gained this unit through an
         # update) is left exactly as it is rather than dropped into the
         # emergency shell.
-        local probe_dev=""
-        probe_dev=$(omarchy_mac_encrypt_resolve_root >/dev/null 2>&1 && printf '%s' "$ROOT_DEV") || probe_dev=""
+        local probe_dev=${SLOT_ROOT_DEV:-$SLOT_PROBE_DEV}
+        if [[ -z $probe_dev && $SLOT_ANCHORED == 0 && $SLOT_DUAL == 0 ]]; then
+            probe_dev=$(omarchy_mac_encrypt_resolve_root >/dev/null 2>&1 && printf '%s' "$ROOT_DEV") || probe_dev=""
+        fi
         if [[ -n $probe_dev ]]; then
             ROOT_DEV=$probe_dev
             local probe_type
@@ -1233,7 +1603,7 @@ omarchy_mac_encrypt_main() {
                 if omarchy_mac_encrypt_image_layout; then
                     omarchy_mac_encrypt_fail "the root is LUKS but the ESP or Boot partition is unusable; the encryption journal and key are unreachable"
                 fi
-                omarchy_mac_encrypt_say "the root is LUKS and this Mac has neither the image's ESP nor its Boot partition; leaving unlock to sd-encrypt"
+                omarchy_mac_encrypt_say "the root is LUKS and this boot has neither the image's ESP nor its Boot partition; leaving unlock to sd-encrypt"
                 return 0
             fi
             if [[ $probe_type == btrfs ]] && omarchy_mac_encrypt_fresh_image; then
@@ -1244,19 +1614,40 @@ omarchy_mac_encrypt_main() {
         return 0
     fi
 
+    omarchy_mac_encrypt_dispatch
+}
+
+omarchy_mac_encrypt_dispatch() {
     local has_state=0
+    STATE_REPLAYED=0
+    STATE_SEEN=""
     if omarchy_mac_encrypt_read_state; then
         has_state=1
+        STATE_SEEN="phase=$STATE_PHASE partition=$STATE_PARTITION luks_uuid=$LUKS_UUID"
     fi
 
     if [[ $has_state == 1 && $STATE_PHASE == declined ]]; then
         omarchy_mac_encrypt_say "encryption was declined at install time; leaving the root alone"
         return 0
     fi
+    if [[ -n $SLOT_ROOT_DEV && $BOOT_MOUNTED == 1 && $BOOT_WRITABLE == 0 ]]; then
+        omarchy_mac_encrypt_resolve_root
+        omarchy_mac_encrypt_check_root_device
+        omarchy_mac_encrypt_boot_writable
+        if (( STATE_REPLAYED )); then
+            omarchy_mac_encrypt_dispatch
+            return 0
+        fi
+    fi
     if [[ $has_state == 0 && $CONF_ENCRYPT == 0 ]]; then
         # The decline outlives the ESP install.conf and a factory reset.
         STATE_PARTITION=unknown
         LUKS_UUID=""
+        omarchy_mac_encrypt_boot_writable
+        if (( STATE_REPLAYED )); then
+            omarchy_mac_encrypt_dispatch
+            return 0
+        fi
         omarchy_mac_encrypt_write_state declined
         omarchy_mac_encrypt_say "install.conf sets encrypt=0; recorded phase=declined, leaving the root alone"
         return 0
@@ -1275,6 +1666,11 @@ omarchy_mac_encrypt_main() {
                 "encrypt.state partition=$STATE_PARTITION does not match $current_part"
         fi
         [[ -n $STATE_PARTITION && $STATE_PARTITION != unknown ]] || STATE_PARTITION=$current_part
+        omarchy_mac_encrypt_boot_writable
+        if (( STATE_REPLAYED )); then
+            omarchy_mac_encrypt_dispatch
+            return 0
+        fi
         case $STATE_PHASE in
             plaintext)
                 [[ $fstype == btrfs ]] ||
@@ -1331,6 +1727,11 @@ omarchy_mac_encrypt_main() {
     if [[ $fstype == btrfs ]]; then
         if ! omarchy_mac_encrypt_fresh_image; then
             omarchy_mac_encrypt_say "no encrypt.state and no first-boot marker with deferred steps: not a fresh image; leaving the root alone"
+            return 0
+        fi
+        omarchy_mac_encrypt_boot_writable
+        if (( STATE_REPLAYED )); then
+            omarchy_mac_encrypt_dispatch
             return 0
         fi
         omarchy_mac_encrypt_start
