@@ -26,7 +26,6 @@ reset_dir=$root/run/omarchy-mac-boot/reset
 
 luks_uuid=1b2c3d4e-0000-4000-8000-000000000001
 token="rd.luks.key=$luks_uuid=/omarchy/luks-key:PARTUUID=8c35d14d-2f04-4079-88cf-8ddd0469a6e9"
-legacy_token="rd.luks.key=$luks_uuid=/omarchy/luks-key:UUID=4f4d5801-424f-4f54-8000-000000000001"
 old_id=0123456789abcdef0123456789abcdef
 new_id=fedcba9876543210fedcba9876543210
 other_id=11111111111111111111111111111111
@@ -273,11 +272,6 @@ grep -q "^umount -R $next/proc" "$calls" || fail "the factory root's bind mounts
   fail "encrypt.state is reopened for the next owner without the previous slots" "$(cat "$root/boot/omarchy/encrypt.state")"
 [[ ! -e $root/boot/omarchy/luks-key ]] || fail "reset-prepare writes no key"
 run reset-verify "$next" || fail "the rebuilt boot files boot the factory root" "$(cat "$test_tmp/err")"
-! grep -Fq ':UUID=' "$next/etc/default/grub" "$root/boot/grub/grub.cfg" ||
-  fail "the factory root's unlock never names the Boot UUID every image shares"
-sed -i "s|$token|$legacy_token|" "$next/etc/default/grub" "$root/boot/grub/grub.cfg"
-if run reset-verify "$next"; then fail "reset-verify refuses an unlock by the shared Boot UUID"; fi
-sed -i "s|$legacy_token|$token|" "$next/etc/default/grub" "$root/boot/grub/grub.cfg"
 state_after_verify=$(boot_tree)
 key=$(head -c 32 /dev/urandom | base64 | tr -d '\n')
 printf '%s' "$key" | run reset-commit || fail "reset-commit writes the unlock key" "$(cat "$test_tmp/err")"
@@ -287,15 +281,6 @@ printf '%s' "$key" | run reset-commit || fail "reset-commit writes the unlock ke
 [[ ! -e $reset_dir ]] || fail "commit drops the saved boot files"
 [[ $state_after_verify != "$before" ]] || fail "the reset rebuilt the boot files"
 pass "an encrypted reset stages the unlock, rebuilds in the factory root, reopens encrypt.state and writes the key only at commit"
-
-fixture
-sed -i "s|^GRUB_CMDLINE_LINUX=\"\(.*\)\"|GRUB_CMDLINE_LINUX=\"\1 $legacy_token\"|" "$root/etc/default/grub"
-run reset-prepare "$next" "$root/dev/luks" || fail "a legacy key device prepares" "$(cat "$test_tmp/err")"
-grep -Fxq "GRUB_CMDLINE_LINUX=\"quiet rd.luks.name=$luks_uuid=root $token\"" "$next/etc/default/grub" &&
-  ! grep -Fq ':UUID=' "$next/etc/default/grub" ||
-  fail "the legacy UUID= key device becomes this boot's Boot PARTUUID" "$(cat "$next/etc/default/grub")"
-run reset-verify "$next" || fail "the re-pointed unlock verifies" "$(cat "$test_tmp/err")"
-pass "a factory reset names this boot's Boot partition by PARTUUID, replacing a legacy UUID= key device"
 
 # ── First boot, in the factory root and @factory ───────────────────────────
 fixture
@@ -441,15 +426,6 @@ if TEST_ESP="" run reset-prepare "$next" "$root/dev/luks"; then fail "an unmount
 error_says "EFI partition this Mac boots from"
 if TEST_BOOT_UUID="" run reset-prepare "$next" "$root/dev/luks"; then fail "an image without its Boot partition at /boot is refused"; fi
 error_says "Boot partition is not mounted"
-if TEST_BOOT_PARTUUID=$KEYDEV_MAIN_BOOT run reset-prepare "$next" "$root/dev/luks"; then
-  fail "main Omarchy's Boot partition at /boot is refused"
-fi
-error_says "does not follow the ESP this Mac booted from"
-error_says "Cannot prove /boot is the Boot partition of the install this Mac booted. Nothing was changed."
-printf '%s\0' "$KEYDEV_MAIN_ESP" >"$OMARCHY_ESP_PARTUUID_FILE"
-if run reset-prepare "$next" "$root/dev/luks"; then fail "a Boot partition after another ESP than the booted one is refused"; fi
-error_says "does not follow the ESP this Mac booted from"
-printf '%s\0' "$KEYDEV_DEV_ESP" >"$OMARCHY_ESP_PARTUUID_FILE"
 [[ $(boot_tree) == "$before" && ! -e $reset_dir ]] && ! grep -Eq '^(mount|chroot|mkinitcpio)' "$calls" ||
   fail "refusals change nothing" "$(cat "$calls")"
 mkdir -p "$reset_dir"

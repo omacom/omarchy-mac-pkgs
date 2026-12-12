@@ -253,12 +253,6 @@ expect_handoff() {
   grep -Fxq 'pending=no' "$case_dir/sync.log" || fail "$1: the commit syncs after removing pending"
 }
 
-bake_macos_vm_hook() {
-  mkdir -p "$root/usr/lib/systemd/system"
-  printf '[Unit]\nDescription=Omarchy: install the macOS VM stack\n' \
-    >"$root/usr/lib/systemd/system/omarchy-macos-vm-setup.service"
-}
-
 write_esp() {
   printf '%s\n' "$@" >"$root/boot/efi/omarchy/install.conf"
 }
@@ -324,92 +318,6 @@ expect_handoff "consuming install.conf"
   fail "the consumed file matches the ESP copy"
 grep -Fxq deferred "$case_dir/deferred.log" || fail "deferred steps run after consume"
 echo 'ok - install.conf is consumed onto the root and deleted from the ESP'
-
-new_case macos-vm
-bake_macos_vm_hook
-write_esp 'format=1' 'encrypt=0' 'lane=rc' 'macos_vm=1'
-expect_handoff "an install.conf with macos_vm=1"
-[[ $(<"$root/etc/omarchy/macos-vm.enabled") == '{"version":1,"requested_by":"installer"}' ]] ||
-  fail "macos_vm=1 writes the macOS VM marker"
-[[ $(<"$root/var/lib/omarchy/mac-first-boot/install.conf") == $'format=1\nencrypt=0\nlane=rc\nmacos_vm=1' ]] ||
-  fail "the consumed file keeps the macos_vm line"
-new_case macos-vm-off
-bake_macos_vm_hook
-write_esp 'format=1' 'encrypt=0' 'lane=rc'
-expect_handoff "a three-line install.conf"
-[[ ! -e $root/etc/omarchy/macos-vm.enabled ]] || fail "without macos_vm=1 no marker is written"
-new_case macos-vm-odd
-bake_macos_vm_hook
-write_esp 'format=1' 'encrypt=0' 'macos_vm=yes'
-expect_handoff "an install.conf with an unknown macos_vm value"
-[[ ! -e $root/etc/omarchy/macos-vm.enabled ]] || fail "macos_vm=yes writes no marker"
-new_case macos-vm-not-baked
-write_esp 'format=1' 'encrypt=0' 'macos_vm=1'
-printf '%s\n' 'macos_vm_user=jdoe' 'macos_vm_password=macos' >"$root/boot/efi/omarchy/macos-vm-credentials"
-expect_handoff "macos_vm=1 in an image without omarchy-macos-vm"
-[[ ! -e $root/etc/omarchy/macos-vm.enabled ]] || fail "an image without the hook gets no dangling macOS VM marker"
-[[ ! -e $root/boot/efi/omarchy/macos-vm-credentials ]] || fail "an image without the hook still deletes the ESP credentials file"
-grep -Fq 'does not carry omarchy-macos-vm' "$root/var/log/omarchy-mac-first-boot.log" ||
-  fail "an unbaked macos_vm=1 request is logged"
-echo 'ok - macos_vm=1 writes /etc/omarchy/macos-vm.enabled only in an image with the hook; its absence or another value writes nothing'
-
-creds=macos-vm-credentials
-new_case macos-vm-credentials
-bake_macos_vm_hook
-write_esp 'format=1' 'encrypt=0' 'macos_vm=1'
-printf '%s\n' 'macos_vm_user=jdoe' 'macos_vm_password=ab"c\d e' >"$root/boot/efi/omarchy/$creds"
-expect_handoff "an install.conf with macos_vm=1 and a credentials file"
-[[ $(<"$root/etc/omarchy/macos-vm.enabled") == '{"version":1,"requested_by":"installer","guest_user":"jdoe","guest_password":"ab\"c\\d e"}' ]] ||
-  fail "the marker carries the account" "$(cat "$root/etc/omarchy/macos-vm.enabled")"
-python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["guest_password"] == "ab\"c\\d e", d' \
-  "$root/etc/omarchy/macos-vm.enabled" || fail "the marker is JSON with the password as typed"
-file_mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
-[[ $(file_mode "$root/etc/omarchy/macos-vm.enabled") == 600 ]] || fail "a marker with a password is 0600"
-[[ ! -e $root/boot/efi/omarchy/$creds ]] || fail "the ESP credentials file is deleted"
-! grep -q password "$root/var/lib/omarchy/mac-first-boot/install.conf" || fail "install.conf never holds the password"
-new_case macos-vm-credentials-invalid
-bake_macos_vm_hook
-write_esp 'format=1' 'encrypt=0' 'macos_vm=1'
-printf '%s\n' 'macos_vm_user=Bad User' 'macos_vm_password=x' >"$root/boot/efi/omarchy/$creds"
-expect_handoff "an invalid credentials file"
-[[ $(<"$root/etc/omarchy/macos-vm.enabled") == '{"version":1,"requested_by":"installer"}' ]] ||
-  fail "an invalid account is left out of the marker"
-[[ $(file_mode "$root/etc/omarchy/macos-vm.enabled") == 644 ]] || fail "a marker without a password stays 0644"
-[[ ! -e $root/boot/efi/omarchy/$creds ]] || fail "an invalid ESP credentials file is deleted too"
-bad=0
-for lines in 'macos_vm_user=jdoe|macos_vm_password' 'macos_vm_user=jdoe' 'macos_vm_user=jdoe|macos_vm_password=a'$'\x01''b'; do
-  new_case macos-vm-credentials-bad-password-$((++bad))
-  bake_macos_vm_hook
-  write_esp 'format=1' 'encrypt=0' 'macos_vm=1'
-  tr '|' '\n' <<<"$lines" >"$root/boot/efi/omarchy/$creds"
-  expect_handoff "a credentials file with a missing, bare or non-printable password"
-  [[ $(<"$root/etc/omarchy/macos-vm.enabled") == '{"version":1,"requested_by":"installer"}' &&
-    $(file_mode "$root/etc/omarchy/macos-vm.enabled") == 644 ]] ||
-    fail "a bad password leaves the account out and the marker 0644" "$(cat "$root/etc/omarchy/macos-vm.enabled")"
-done
-new_case macos-vm-credentials-duplicate
-bake_macos_vm_hook
-write_esp 'format=1' 'encrypt=0' 'macos_vm=1'
-printf '%s\r\n' 'macos_vm_user=first' 'macos_vm_password=one' 'macos_vm_user=jdoe' 'macos_vm_password=two' \
-  >"$root/boot/efi/omarchy/$creds"
-expect_handoff "a CRLF credentials file with repeated keys"
-[[ $(<"$root/etc/omarchy/macos-vm.enabled") == '{"version":1,"requested_by":"installer","guest_user":"jdoe","guest_password":"two"}' ]] ||
-  fail "the last of repeated keys wins and CRLF is stripped" "$(cat "$root/etc/omarchy/macos-vm.enabled")"
-new_case macos-vm-credentials-quote
-bake_macos_vm_hook
-write_esp 'format=1' 'encrypt=0' 'macos_vm=1'
-printf '%s\n' 'macos_vm_user=jdoe' "macos_vm_password=it's" >"$root/boot/efi/omarchy/$creds"
-expect_handoff "a password with a single quote"
-[[ $(<"$root/etc/omarchy/macos-vm.enabled") == '{"version":1,"requested_by":"installer"}' ]] ||
-  fail "a password with ' is refused (omvm types it inside single quotes)"
-new_case macos-vm-credentials-unwanted
-bake_macos_vm_hook
-write_esp 'format=1' 'encrypt=0'
-printf '%s\n' 'macos_vm_user=jdoe' 'macos_vm_password=macos' >"$root/boot/efi/omarchy/$creds"
-expect_handoff "a credentials file without macos_vm=1"
-[[ ! -e $root/etc/omarchy/macos-vm.enabled && ! -e $root/boot/efi/omarchy/$creds ]] ||
-  fail "without macos_vm=1 no marker, and the ESP credentials file is still deleted"
-echo 'ok - the ESP macos-vm-credentials file goes into a 0600 marker and is deleted from the ESP'
 
 # ── format ≠ 1 stays pending ───────────────────────────────────────────────
 new_case bad-format

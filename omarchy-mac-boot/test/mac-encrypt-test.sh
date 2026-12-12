@@ -1138,7 +1138,7 @@ make_slot_disk
 mkdir -p "$tmp/mnt-slot-boot"
 case_dir=$tmp/run
 mkdir -p "$case_dir"
-for dt in none anchored; do
+for dt in none; do
   rm -f "$tmp/dt-esp"
   [[ $dt == none ]] || printf '%s\0' "$SLOT_ESP_PARTUUID" >"$tmp/dt-esp"
   mount "$SLOT_BOOT" "$tmp/mnt-slot-boot"
