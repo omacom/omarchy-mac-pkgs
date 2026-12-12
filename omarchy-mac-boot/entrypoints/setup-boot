@@ -5,8 +5,9 @@
 # setup-system: the GRUB console settings, then the Limine activation on a Mac
 # that opted in, then the M3 Air display and GPU defaults in m1n1.conf. On an image's
 # first boot the Limine leaf asks for the boot rebuild the deferred setup does
-# once after its last step, rather than building the UKI itself. Every leaf
-# re-checks the platform.
+# once after its last step, rather than building the UKI itself. kernel-cmdline
+# runs the GRUB console settings alone, which rebuild the boot files themselves
+# when the kernel command line changes. Every leaf re-checks the platform.
 
 set -euo pipefail
 
