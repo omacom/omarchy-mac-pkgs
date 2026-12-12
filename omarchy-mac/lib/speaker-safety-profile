@@ -1,11 +1,18 @@
 #!/bin/bash
 # speakersafetyd's ExecCondition: exits 1, so systemd skips the unit, when the
-# daemon has no profile for this Mac. It reads its profile as here, by the first
-# compatible less its letter suffix (apple,j614c is apple/j614.conf), and panics without one.
+# daemon has no profile for this Mac or when speakerguardd v2 owns the speakers.
 
 tree=${OMARCHY_MAC_SPEAKER_TREE:-/proc/device-tree}
 profiles=${OMARCHY_MAC_SPEAKER_PROFILES:-/usr/share/speakersafetyd}
+usr_root=/usr
+if (( EUID != 0 )); then
+  usr_root=${OMARCHY_USR_ROOT:-/usr}
+fi
 omarchy-hw-apple-silicon || exit 1
+
+if [[ -x $usr_root/libexec/speakerguardd/speakerguardd-gate || -x $usr_root/lib/speakerguardd/speakerguardd-gate ]]; then
+  exit 1
+fi
 
 machine=""
 if [[ -r $tree/compatible ]]; then
