@@ -185,16 +185,19 @@ touch "$loaded"
 modprobe apple-sep || fail "the Secure Enclave driver did not load"
 
 # The node and keybag appear a few seconds after the driver binds. Their add
-# event starts the activation; starting it here too waits for its answer.
-echo "Starting Touch ID..."
-for ((attempt = 0; attempt < 200; attempt++)); do
-  if [[ -e $node_path && -e $keybag ]]; then
-    break
-  fi
-  sleep 0.1
-done
-rm -f "${status_file%/*}/touchid-activated"
-systemctl start omarchy-mac-touchid-activate.service 2>/dev/null
+# event starts the activation; starting it here too waits for its answer. A
+# keystore_only=1 load never creates them, so skip the wait and ask to restart.
+if [[ ! -r $module/parameters/keystore_only || $(<"$module/parameters/keystore_only") != "1" ]]; then
+  echo "Starting Touch ID..."
+  for ((attempt = 0; attempt < 200; attempt++)); do
+    if [[ -e $node_path && -e $keybag ]]; then
+      break
+    fi
+    sleep 0.1
+  done
+  rm -f "${status_file%/*}/touchid-activated"
+  systemctl start omarchy-mac-touchid-activate.service 2>/dev/null
+fi
 if [[ $(cat "$status_file" 2>/dev/null) == "ready" ]]; then
   # An fprintd that started without the reader found none and kept no
   # allowance for its node, so it starts again with both.

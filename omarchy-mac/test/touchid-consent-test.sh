@@ -42,7 +42,7 @@ printf '#!/bin/sh\necho modprobe "$@" >>"%s"\ncp "%s" "%s" 2>/dev/null\n[ -e "%s
 printf '#!/bin/sh\necho systemctl "$@" >>"%s"\n[ "$1" = start ] && printf "%%s\\n" "$(cat "%s")" >"%s"\nexit 0\n' \
   "$fixture/calls" "$fixture/activation" "$fixture/run/touchid" >"$fixture/bin/systemctl"
 printf '#!/bin/sh\n[ -e "%s" ] || echo /usr/lib/omarchy/mac/enable-fingerprint\n' "$fixture/no-hook" >"$fixture/bin/omarchy-lifecycle-dispatch"
-printf '#!/bin/sh\nexit 0\n' >"$fixture/bin/sleep"
+printf '#!/bin/sh\necho sleep >>"%s"\nexit 0\n' "$fixture/sleeps" >"$fixture/bin/sleep"
 printf '#!/bin/sh\necho calibration >>"%s"\nprintf calibration >"$2"\n' "$fixture/calls" >"$fixture/extractors/extract-mesa-calibration"
 chmod +x "$fixture/bin/"* "$fixture/extractors/"*
 
@@ -539,6 +539,17 @@ mkdir -p "$fixture/module"
 echo not-ready >"$fixture/activation"
 ! out=$(run touchid-enable 2>&1) && [[ -e $fixture/etc/touchid-on && -e $fixture/etc/modprobe.conf && $out == *"turns on when this Mac restarts"* ]] ||
   fail 'a driver loaded before it could write keeps the agreement for the next boot' "$out"
+# A keystore_only=1 load never creates /dev/sep-bio or the keybag, so skip the
+# 20 s wait and prompt to restart immediately.
+neo
+mkdir -p "$fixture/module/parameters"
+printf '1\n' >"$fixture/module/parameters/keystore_only"
+touch "$fixture/no-node" "$fixture/no-keybag"
+: >"$fixture/sleeps"
+echo ready >"$fixture/activation"
+! out=$(run touchid-enable 2>&1) && [[ -e $fixture/etc/touchid-on && -e $fixture/etc/modprobe.conf && $out == *"turns on when this Mac restarts"* ]] &&
+  [[ ! -s $fixture/sleeps ]] && ! grep -q 'systemctl start' "$fixture/calls" ||
+  fail 'a keystore_only=1 load skips the 20 s wait and prompts to restart' "$out"
 machine apple,j414c apple,t6021 apple,arm-platform
 mkdir -p "$fixture/module"
 echo ready >"$fixture/activation"

@@ -4,6 +4,7 @@
 
 tree=${OMARCHY_MAC_SEP_TREE:-/proc/device-tree}
 module=${OMARCHY_MAC_SEP_MODULE:-/sys/module/apple_sep}
+driver=${OMARCHY_MAC_SEP_DRIVER:-/sys/bus/platform/drivers/apple_sep}
 if [[ ${1:-} == "--needed" ]]; then
   omarchy-hw-apple-silicon || exit 1
 else
@@ -30,6 +31,21 @@ has_enabled_sep() {
   return 1
 }
 
+# Skip if modprobe.d or the kernel command line already sets apple_sep options
+# (e.g. a "--" terminator or duplicate parameter) or if modprobe -c fails.
+check_modprobe_options() {
+  local config
+  if ! config=$(modprobe -c 2>/dev/null); then
+    echo "Skipping read-only apple-sep load: modprobe -c failed." >&2
+    return 1
+  elif grep -Eq '^options[[:space:]]+apple[_-]sep([[:space:]]|$)' <<<"$config"; then
+    echo "Skipping read-only apple-sep load: apple_sep options are already configured." >&2
+    return 1
+  else
+    return 0
+  fi
+}
+
 parameters=$(modinfo -F parm apple-sep 2>/dev/null)
 
 if [[ ${1:-} == "--needed" ]]; then
@@ -43,6 +59,8 @@ if [[ ${1:-} == "--needed" ]]; then
     exit 1
   elif ! grep -q '^keystore_only:' <<<"$parameters"; then
     exit 1
+  elif ! check_modprobe_options; then
+    exit 1
   else
     exit 0
   fi
@@ -53,6 +71,8 @@ if [[ -d $module ]]; then
 elif ! grep -q '^keystore_only:' <<<"$parameters"; then
   echo "apple-sep does not declare keystore_only; refusing a writable load for deep sleep." >&2
   exit 1
+elif ! check_modprobe_options; then
+  exit 0
 fi
 
 options=(keystore_only=1)
@@ -60,4 +80,24 @@ if grep -q '^xart_guard:' <<<"$parameters"; then
   options+=(xart_guard=2)
 fi
 
-exec modprobe apple-sep "${options[@]}"
+if ! modprobe apple-sep "${options[@]}"; then
+  echo "apple-sep failed to load for deep sleep." >&2
+  exit 1
+fi
+
+if [[ ! -r $module/parameters/keystore_only || $(<"$module/parameters/keystore_only") != "1" ]]; then
+  echo "apple-sep loaded without keystore_only=1." >&2
+  exit 1
+fi
+
+bound=0
+for device in "$driver"/*.sep; do
+  if [[ -e $device ]]; then
+    bound=1
+    break
+  fi
+done
+if (( ! bound )); then
+  echo "apple-sep loaded but did not bind any SEP device." >&2
+  exit 1
+fi
