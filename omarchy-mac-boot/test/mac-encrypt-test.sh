@@ -1132,8 +1132,6 @@ echo 'ok - root resolves from root=UUID=, PARTUUID=, rd.luks.name= or the btrfs 
 drop_root_disk
 
 # the ESP and Boot the unit mounts itself are released when it fails
-# The unit picks ESP, Boot and root from sysfs as adjacent GPT partitions of one
-# disk; the sysfs view holds only that disk's, not other loop devices on the host.
 make_slot_disk
 mkdir -p "$tmp/mnt-slot-boot"
 case_dir=$tmp/run
