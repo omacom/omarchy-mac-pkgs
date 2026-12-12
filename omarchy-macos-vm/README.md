@@ -69,7 +69,7 @@ The recipes for this package and its stack (`omvm`, `qemu-vmapple`, `mesa-honeyk
 
 ## Tests
 
-`test/all` runs the setup script against a staged root with pacman, systemctl, and omvm stubbed, and `omarchy-macos-vm`'s progress, launcher and progress view against stubbed omvm and systemd.
+`test/all` runs the package's `test/*-test.sh` suites; it has none at the moment.
 
 ## Readiness and optional Apple services
 
