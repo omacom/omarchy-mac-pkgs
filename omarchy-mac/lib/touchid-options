@@ -88,14 +88,6 @@ is_managed() {
   return 1
 }
 
-if [[ $mode == "--is-managed" ]]; then
-  if is_managed; then
-    exit 0
-  else
-    exit 1
-  fi
-fi
-
 lock_options() {
   if (( ! locked )); then
     if ! { mkdir -p -m 0755 "${lock%/*}" && exec {lock_fd}>>"$lock"; } 2>/dev/null; then
@@ -119,8 +111,11 @@ if [[ $mode == "--migrate" ]] || guarded_m1; then
     echo "xart_writes=0 provision_keybag=0"
     exit 0
   fi
-  lock_options
+  if [[ $mode != "--is-managed" ]]; then lock_options; fi
   source "$helpers/touchid-guarded-options.sh"
+  exit 0
+elif [[ $mode == "--is-managed" ]]; then
+  is_managed
   exit 0
 elif other_touchid_board; then
   if [[ $mode == "--ensure" ]]; then mode=--sync; fi
@@ -129,7 +124,9 @@ else
   if [[ $mode == "--ensure" ]]; then exit 2; fi
   if [[ $mode == "--sync" || $mode == "--remove" ]]; then
     lock_options
-    if [[ ! -e $agreed ]] && is_managed; then rm -f -- "$options"; fi
+    if [[ $mode == "--remove" || ! -e $agreed ]] && is_managed; then
+      rm -f -- "$options"
+    fi
     exit 0
   fi
   exit 1

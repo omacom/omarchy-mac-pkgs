@@ -47,12 +47,19 @@ if ! "$helpers/touchid-kernel-ready" image "$image"; then
   fi
   writable=0
 fi
-if (( writable )); then
-  "$helpers/touchid-options" --write --locked || exit 1
-else
-  # Preserve an administrator's manual pins on a kernel without setup
-  # support. The read-only insertion supplies both controls explicitly.
+if [[ ${1:-} == "--boot" ]]; then
+  # Preserve manual settings even on kernels with a passive fallback.
   "$helpers/touchid-options" --sync --locked || exit 1
+else
+  "$helpers/touchid-options" --write --locked || exit 1
+fi
+
+# Only discount the package's own defaults in the merged configuration.
+# An identical line in an administrator file is an explicit denial.
+if (( writable )) && ! "$helpers/touchid-options" --is-managed; then
+  echo "Skipping Touch ID. The driver options are manually managed." >&2
+  [[ ${1:-} == "--boot" ]] && exit 0
+  exit 1
 fi
 
 # insmod inserts exactly this image once, without merging options a second

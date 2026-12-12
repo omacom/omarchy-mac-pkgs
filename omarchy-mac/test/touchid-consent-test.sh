@@ -41,7 +41,10 @@ cat >"$fixture/bin/modprobe" <<'SH'
 #!/bin/bash
 fixture=${OMARCHY_MAC_TOUCHID_TREE%/*}
 case $1 in
-  --showconfig) cat "$OMARCHY_MAC_TOUCHID_OPTIONS" "$fixture/admin-options"; exit $? ;;
+  --showconfig)
+    if [[ -f $OMARCHY_MAC_TOUCHID_OPTIONS ]]; then cat "$OMARCHY_MAC_TOUCHID_OPTIONS"; fi
+    cat "$fixture/admin-options"
+    exit $? ;;
   -a)
     echo "modprobe $*" >>"$fixture/calls"
     [[ ! -f $fixture/replace-image ]] || echo old >"$fixture/apple-sep.ko.zst"
@@ -1020,7 +1023,8 @@ ask blocked '' && grep -q 'Restart this Mac' "$fixture/out" && ! grep -q 'Boot a
 machine apple,j316c apple,t6001
 mkdir -p "$fixture/etc"
 touch "$fixture/etc/touchid-on"
-printf '%s\n' 'options apple_sep xart_writes=1 provision_keybag=1 xart_guard=1 xart_guard_pins=1 os_uuid_lo=0xabc' >"$fixture/etc/modprobe.conf"
+printf '%s\n' "$legacy_header" 'options apple_sep xart_writes=1 provision_keybag=1 xart_guard=1 xart_guard_pins=1' \
+  'options apple_sep os_uuid_lo=0xabc' >"$fixture/etc/modprobe.conf"
 run touchid-options --ensure && PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >"$fixture/out" 2>&1 &&
   [[ ! -e $fixture/etc/touchid-on ]] && grep -Fxq 'options apple_sep os_uuid_lo=0xabc' "$fixture/etc/modprobe.conf" &&
   ! grep -Eq '^blacklist |xart_writes=1|provision_keybag=1' "$fixture/etc/modprobe.conf" ||
@@ -1066,6 +1070,38 @@ for consent in yes no; do
   rm -rf "$fixture/module" "$fixture/sep-bio"
   run touchid-kernel-ready reader || fail 'a USB reader remains available when SEP is absent'
 done
+# The upgrade hooks must not infer ownership from driver parameter names.
+machine apple,j314c apple,t6001
+mkdir -p "$fixture/etc"
+manual='options apple_sep xart_writes=1 provision_keybag=1 xart_guard_pins=1'
+echo "$manual" >"$fixture/etc/modprobe.conf"
+for consent in no yes; do
+  if [[ $consent == yes ]]; then touch "$fixture/etc/touchid-on"; fi
+  run touchid-options --migrate && run touchid-options --sync &&
+    [[ $(<"$fixture/etc/modprobe.conf") == "$manual" ]] ||
+    fail "automatic sync keeps unmarked administrator options with consent $consent"
+done
+echo unsupported:kernel >"$fixture/eligibility"
+for retained in no yes; do
+  manual='options apple_sep xart_writes=0 xart_guard=1 xart_guard_pins=1'
+  if [[ $retained == yes ]]; then manual=$legacy_header$'\n'"$manual"; fi
+  echo "$manual" >"$fixture/etc/modprobe.conf"
+  run touchid-options --migrate && run touchid-options --sync && ask unsupported:kernel '' &&
+    [[ $(<"$fixture/etc/modprobe.conf") == "$manual" ]] ||
+    fail "a setup revisit preserves custom read-only pins with retained header $retained"
+done
+# A line identical to the package's passive defaults still denies writes
+# when an administrator supplied it, in this file or another drop-in.
+manual='options apple_sep xart_writes=0 provision_keybag=0'
+echo "$manual" >"$fixture/etc/modprobe.conf"
+run touchid-load --boot 2>/dev/null && ! grep -q insmod "$fixture/calls" ||
+  fail 'an unmarked two-control denial cannot be mistaken for managed defaults'
+printf '%s\n' "$legacy_header" "$passive_options" 'options apple_sep xart_guard=1 xart_guard_pins=1' >"$fixture/etc/modprobe.conf"
+cp "$fixture/etc/modprobe.conf" "$work/with-custom-pins"
+echo "$manual" >"$fixture/admin-options"
+run touchid-options --sync && ! run touchid-load --boot 2>/dev/null &&
+  cmp -s "$work/with-custom-pins" "$fixture/etc/modprobe.conf" && ! grep -q insmod "$fixture/calls" ||
+  fail 'boot keeps appended manual pins and respects a second read-only directive'
 # A pin-only J314c installation on Aurora 11 predates the supported
 # package path. The marker alone must not convert or load that setup.
 machine apple,j314c apple,t6001
@@ -1078,6 +1114,10 @@ run touchid-options --migrate && run touchid-options --sync && run touchid-load 
   ! run touchid-load && ! grep -Eq '^(modprobe|insmod) ' "$fixture/calls" &&
   [[ $(<"$fixture/etc/modprobe.conf") == "$manual" && $(eligibility) == unsupported:kernel ]] ||
   fail 'an unsupported J314c kernel keeps manual pins and skips the boot load without enabling Touch ID'
+mv "$fixture/etc/modprobe.conf" "$fixture/admin-options"
+echo unsupported:kernel >"$fixture/eligibility"
+run touchid-options --sync && ask unsupported:kernel '' && [[ ! -e $fixture/etc/modprobe.conf ]] ||
+  fail 'a marker with pins in a separate drop-in never creates options for an incompatible kernel'
 mkdir -p "$fixture/module" "$fixture/driver/test.sep/diag"
 touch "$fixture/sep-bio"
 echo enabled >"$fixture/driver/test.sep/diag/xart"
@@ -1118,6 +1158,10 @@ echo disabled >"$fixture/driver/test.sep/diag/xart"
 ask unsupported:m1-family '' && run touchid-options --remove &&
   [[ $(<"$fixture/etc/modprobe.conf") == "$manual" ]] ||
   fail 'read-only SEP allows USB and package opt-out preserves unmanaged pins'
+printf '%s\n' "$legacy_header" 'options apple_sep xart_writes=1 provision_keybag=1' >"$fixture/etc/modprobe.conf"
+PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >"$fixture/out" 2>&1 &&
+  [[ ! -e $fixture/etc/modprobe.conf && ! -e $fixture/etc/touchid-on ]] ||
+  fail 'opt-out on an unlisted board clears package-owned writable options before removing consent'
 machine apple,j293 apple,t8103
 mkdir -p "$fixture/module" "$fixture/driver/test.sep/diag"
 touch "$fixture/sep-bio"
