@@ -71,11 +71,15 @@ done
 for name in update-grub limine-snapper-sync systemctl; do
   printf '#!/bin/bash\necho "${0##*/} $*" >>"$TEST_CALLS"\n' >"$stubs/$name"
 done
-# limine-update builds the UKI from the command line in the Limine defaults.
+# limine-update builds the UKI and the menu entry's cmdline from the command line in the
+# Limine defaults; with TEST_UKI_FAILS it carries on as limine-entry-tool can, building neither.
 cat >"$stubs/limine-update" <<'SH'
 #!/bin/bash
 echo limine-update >>"$TEST_CALLS"
-sed -En 's/^KERNEL_CMDLINE\[default\]\+?="(.*)"$/UKI \1/p' "$OMARCHY_LIMINE_DEFAULT" >"$OMARCHY_ESP/EFI/Linux/omarchy_linux-aurora.efi"
+[[ -z ${TEST_UKI_FAILS:-} ]] || exit 0
+cmdline=$(sed -En 's/^KERNEL_CMDLINE\[default\]\+?="(.*)"$/\1/p' "$OMARCHY_LIMINE_DEFAULT")
+printf 'UKI %s\n' "$cmdline" >"$OMARCHY_ESP/EFI/Linux/omarchy_linux-aurora.efi"
+sed -i "s|^    cmdline: .*|    cmdline: $cmdline|" "$OMARCHY_ESP/limine.conf"
 SH
 cat >"$stubs/findmnt" <<'SH'
 #!/bin/bash
@@ -105,7 +109,7 @@ ln -s /dev/null "$hook"
 printf 'LIMINE\n' >"$mac/limine/BOOTAA64.EFI"
 printf 'LIMINE older\n' >"$esp/EFI/BOOT/BOOTAA64.EFI"
 printf 'UKI root=UUID=root-uuid rw rootflags=subvol=@ quiet splash\n' >"$esp/EFI/Linux/omarchy_linux-aurora.efi"
-printf 'timeout: 5\ninterface_branding: Omarchy Bootloader\n\n/+Omarchy\ncomment: machine-id=aaaabbbbccccddddeeeeffff00001111\n  //linux-aurora\n    protocol: efi\n    path: boot():/EFI/Linux/omarchy_linux-aurora.efi\n' >"$esp/limine.conf"
+printf 'timeout: 5\ninterface_branding: Omarchy Bootloader\n\n/+Omarchy\ncomment: machine-id=aaaabbbbccccddddeeeeffff00001111\n  //linux-aurora\n    protocol: efi\n    path: boot():/EFI/Linux/omarchy_linux-aurora.efi\n    cmdline: root=UUID=root-uuid rw rootflags=subvol=@ quiet splash\n' >"$esp/limine.conf"
 printf 'timeout: 5\nquiet: yes\ninterface_branding: Omarchy Bootloader\n' >"$mac/runtime/default/limine/limine.conf"
 : >"$mac/limine.enabled"
 cp "$etc/limine" "$mac/limine-before"
@@ -139,6 +143,21 @@ grep -Fxq limine-update "$mac/calls" || fail 'kernel-cmdline rebuilds Limine' "$
 mac_run kernel-cmdline >/dev/null || fail 'a second setup-boot kernel-cmdline succeeds'
 [[ ! -e $mac/calls ]] || fail 'a second kernel-cmdline run with nothing to change rebuilds nothing' "$(cat "$mac/calls")"
 pass "setup-boot kernel-cmdline rebuilds Limine with the new argument through the boot update, keeping the owner's Limine defaults but the command line, and their masked hook"
+
+# A Mac whose GRUB defaults and Limine entry predate arm64.nosme, and a boot update whose
+# UKI fails to build but carries on, as limine-entry-tool can: kernel-cmdline finds the
+# entry without the new word, keeps the journal and fails. The run that builds it clears it.
+sed -i 's/ arm64\.nosme//' "$etc/grub" "$esp/limine.conf"
+status=0
+TEST_UKI_FAILS=1 mac_run kernel-cmdline >/dev/null 2>"$mac/err" || status=$?
+(( status != 0 )) || fail 'kernel-cmdline fails when the rebuilt Limine entry lacks the new word'
+grep -Fq 'linux-aurora entry in' "$mac/err" && grep -Fq 'lacks arm64.nosme;' "$mac/err" || fail 'kernel-cmdline names the word the Limine entry lacks' "$(cat "$mac/err")"
+[[ -e $mac/state/grub-console.pending ]] || fail 'kernel-cmdline keeps the journal when the Limine entry lacks the new word'
+grep -Fxq limine-update "$mac/calls" || fail 'the boot update ran limine-update' "$(cat "$mac/calls")"
+mac_run kernel-cmdline >/dev/null || fail 'the next kernel-cmdline builds the Limine entry'
+grep -Eq '^    cmdline: .*arm64\.nosme' "$esp/limine.conf" || fail 'the retry builds the Limine entry with arm64.nosme' "$(cat "$esp/limine.conf")"
+[[ ! -e $mac/state/grub-console.pending ]] || fail 'a built Limine entry clears the journal'
+pass "kernel-cmdline keeps its journal and fails when the boot update leaves the Limine entry without the new word, and clears it once the entry is built"
 
 # The same Mac through the whole setup-boot: the Limine activation runs again,
 # rewriting the defaults and relinking the hook over the owner's mask.

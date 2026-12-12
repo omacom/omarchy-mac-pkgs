@@ -36,7 +36,9 @@ done
 cat >"$stubs/limine-update" <<'SH'
 #!/bin/bash
 echo limine-update >>"$TEST_CALLS"
-sed -En 's/^KERNEL_CMDLINE\[default\]\+?="(.*)"$/UKI \1/p' "$OMARCHY_LIMINE_DEFAULT" >"$OMARCHY_ESP/EFI/Linux/omarchy_linux-aurora.efi"
+cmdline=$(sed -En 's/^KERNEL_CMDLINE\[default\]\+?="(.*)"$/\1/p' "$OMARCHY_LIMINE_DEFAULT")
+printf 'UKI %s\n' "$cmdline" >"$OMARCHY_ESP/EFI/Linux/omarchy_linux-aurora.efi"
+sed -i "s|^    cmdline: .*|    cmdline: $cmdline|" "$OMARCHY_ESP/limine.conf"
 SH
 cat >"$stubs/findmnt" <<'SH'
 #!/bin/bash
@@ -64,7 +66,7 @@ ln -s /dev/null "$hook"
 printf 'LIMINE\n' >"$mac/limine/BOOTAA64.EFI"
 printf 'LIMINE older\n' >"$esp/EFI/BOOT/BOOTAA64.EFI"
 printf 'UKI root=UUID=root-uuid rw rootflags=subvol=@ quiet splash\n' >"$esp/EFI/Linux/omarchy_linux-aurora.efi"
-printf 'timeout: 5\ninterface_branding: Omarchy Bootloader\n\n/+Omarchy\ncomment: machine-id=aaaabbbbccccddddeeeeffff00001111\n  //linux-aurora\n    protocol: efi\n    path: boot():/EFI/Linux/omarchy_linux-aurora.efi\n' >"$esp/limine.conf"
+printf 'timeout: 5\ninterface_branding: Omarchy Bootloader\n\n/+Omarchy\ncomment: machine-id=aaaabbbbccccddddeeeeffff00001111\n  //linux-aurora\n    protocol: efi\n    path: boot():/EFI/Linux/omarchy_linux-aurora.efi\n    cmdline: root=UUID=root-uuid rw rootflags=subvol=@ quiet splash\n' >"$esp/limine.conf"
 printf 'timeout: 5\nquiet: yes\ninterface_branding: Omarchy Bootloader\n' >"$mac/runtime/default/limine/limine.conf"
 : >"$mac/limine.enabled"
 
@@ -102,6 +104,7 @@ dispatch setup-boot kernel-cmdline
 [[ $(<"$tmp/arguments") == "setup-boot kernel-cmdline" ]] || fail "the dispatcher hands setup-boot its mode" "$(cat "$tmp/arguments")"
 grep -Eq '^GRUB_CMDLINE_LINUX=".*arm64\.nosme' "$etc/grub" || fail "kernel-cmdline puts arm64.nosme in the GRUB defaults" "$(cat "$etc/grub")"
 grep -Fq 'arm64.nosme' "$esp/EFI/Linux/omarchy_linux-aurora.efi" || fail "kernel-cmdline rebuilds the Limine UKI with arm64.nosme" "$(cat "$esp/EFI/Linux/omarchy_linux-aurora.efi")"
+grep -Eq '^    cmdline: .*arm64\.nosme' "$esp/limine.conf" || fail "kernel-cmdline rebuilds the Limine entry with arm64.nosme" "$(cat "$esp/limine.conf")"
 diff <(grep -Ev '^KERNEL_CMDLINE\[default\]\+?=' "$tmp/limine-before") <(grep -Ev '^KERNEL_CMDLINE\[default\]\+?=' "$etc/limine") >/dev/null ||
   fail "kernel-cmdline keeps every Limine defaults line but the command line" "$(cat "$etc/limine")"
 [[ -L $hook && $(readlink "$hook") == /dev/null ]] || fail "kernel-cmdline keeps the owner's masked command-line hook" "$(ls -l "$hook")"

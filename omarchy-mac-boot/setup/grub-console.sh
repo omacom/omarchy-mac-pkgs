@@ -350,10 +350,47 @@ omarchy-hw-apple-silicon || return 0
   fi
   grub_console_set GRUB_CMDLINE_LINUX "$wanted_cmdline" || exit 1
 
+  # limine-entry-tool can carry on after a UKI fails to build, leaving the kernel's
+  # menu entry as it was. Fails unless that entry boots every word of the
+  # command line omarchy-mac-limine-cmdline derived into the Limine defaults.
+  grub_console_limine_entry_built() {
+    local limine_default=${OMARCHY_LIMINE_DEFAULT:-/etc/default/limine} esp kernel derived entry word
+    local -a derived_words=() missing=()
+    derived=$(sed -n -E 's/^[[:space:]]*KERNEL_CMDLINE\[default\][[:space:]]*\+?="(.*)"[[:space:]]*$/\1/p' "$limine_default" 2>/dev/null | tail -n 1)
+    esp=$(sed -n -E 's/^[[:space:]]*ESP_PATH=("([^"]*)"|'\''([^'\'']*)'\''|([^[:space:]#"'\'']*)).*/\2\3\4/p' "$limine_default" 2>/dev/null | tail -n 1)
+    kernel=$(omarchy-mac-kernel 2>/dev/null) || kernel=""
+    if [[ -z $derived || $esp != /* || -z $kernel ]]; then
+      echo "setup-boot kernel-cmdline: cannot read the kernel, the derived command line or ESP_PATH from $limine_default to check the rebuilt Limine entry; the change stays pending for the next setup-boot" >&2
+      return 1
+    fi
+    entry=$(sudo awk -v entry="//$kernel" '
+      { line = $0; sub(/^[[:space:]]+/, "", line) }
+      inside && line ~ /^\// { exit }
+      line == entry { inside = 1; next }
+      inside && line ~ /^cmdline:/ { sub(/^cmdline:[[:space:]]*/, "", line); print line; exit }
+    ' "$esp/limine.conf" 2>/dev/null) || entry=""
+    if [[ -z $entry ]]; then
+      echo "setup-boot kernel-cmdline: the boot update finished, but $esp/limine.conf has no cmdline for the $kernel entry; the change stays pending for the next setup-boot" >&2
+      return 1
+    fi
+    read -ra derived_words <<<"$derived"
+    for word in "${derived_words[@]}"; do
+      [[ " $entry " == *" $word "* ]] || missing+=("$word")
+    done
+    if (( ${#missing[@]} > 0 )); then
+      echo "setup-boot kernel-cmdline: the boot update finished, but the $kernel entry in $esp/limine.conf lacks ${missing[*]}; the change stays pending for the next setup-boot" >&2
+      return 1
+    fi
+  }
+
   if (( changed )); then
     if omarchy-mac-limine-active; then
       # /etc/default/grub remains the shared command-line source on Limine.
       sudo omarchy-mac-boot-update || exit 1
+      # setup-boot kernel-cmdline has no later leaf to rebuild after a silent skip.
+      if [[ ${OMARCHY_SETUP_BOOT_KERNEL_CMDLINE:-} == "1" ]]; then
+        grub_console_limine_entry_built || exit 1
+      fi
     elif command -v "${OMARCHY_GRUB_PROBE:-grub-probe}" >/dev/null 2>&1 &&
       command -v "${OMARCHY_GRUB_MKCONFIG:-grub-mkconfig}" >/dev/null 2>&1; then
       sudo "${OMARCHY_UPDATE_GRUB:-update-grub}" >/dev/null || exit 1
