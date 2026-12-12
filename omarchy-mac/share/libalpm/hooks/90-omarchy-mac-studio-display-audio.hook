@@ -5,7 +5,7 @@
 Type = Path
 Operation = Install
 Operation = Upgrade
-Target = usr/lib/udev/rules.d/99-studio-display-audio.rules
+Target = usr/lib/udev/rules.d/99-omarchy-mac-studio-display-audio.rules
 
 [Action]
 Description = Applying the Studio Display microphone power rule...

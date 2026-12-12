@@ -1,7 +1,0 @@
-# Keep the Apple Studio Display USB microphone (05ac:1114) out of runtime
-# suspend. PipeWire suspending the idle capture node is the trigger for the
-# device's second-open stall (hw_ptr stuck at 0 until the device is
-# re-plugged); the WirePlumber drop-in 99-studio-display-mic.conf keeps the
-# node open on the desktop side, and this rule pins power/control = on so the
-# kernel-side runtime PM never suspends the device behind it either.
-ACTION=="add|change", SUBSYSTEM=="usb", ATTR{idVendor}=="05ac", ATTR{idProduct}=="1114", ATTR{power/control}="on"

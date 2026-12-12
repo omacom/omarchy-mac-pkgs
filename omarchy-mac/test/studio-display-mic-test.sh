@@ -48,7 +48,7 @@ assert "session.suspend-timeout-seconds" not in out, (
 PY
 pass 'studio display mic: only the display mic node (05ac:1114, Audio/Source) keeps its capture open'
 
-rules=$stage/usr/lib/udev/rules.d/99-studio-display-audio.rules
+rules=$stage/usr/lib/udev/rules.d/99-omarchy-mac-studio-display-audio.rules
 [[ -f $rules && ! -L $rules ]] || fail 'stages the Studio Display udev rule'
 grep -q 'ATTR{idVendor}=="05ac"' "$rules" && grep -q 'ATTR{idProduct}=="1114"' "$rules" &&
   grep -q 'ATTR{power/control}="on"' "$rules" ||
@@ -58,7 +58,7 @@ grep -q 'ATTR{idVendor}=="05ac"' "$rules" && grep -q 'ATTR{idProduct}=="1114"' "
 # plugged in, so a pacman hook re-triggers it, as AGENTS.md asks.
 hook=$stage/usr/share/libalpm/hooks/90-omarchy-mac-studio-display-audio.hook
 [[ -f $hook ]] || fail 'the Studio Display audio pacman hook is staged'
-grep -Fxq 'Target = usr/lib/udev/rules.d/99-studio-display-audio.rules' "$hook" &&
+grep -Fxq 'Target = usr/lib/udev/rules.d/99-omarchy-mac-studio-display-audio.rules' "$hook" &&
   grep -Fxq 'Operation = Install' "$hook" && grep -Fxq 'Operation = Upgrade' "$hook" &&
   grep -Fxq 'When = PostTransaction' "$hook" ||
   fail 'the hook runs after the transaction that installs or updates the rule'
