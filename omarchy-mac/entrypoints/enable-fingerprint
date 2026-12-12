@@ -41,7 +41,7 @@ if [[ -e /etc/omarchy-mac/touchid-on ]]; then
     exit $?
   fi
   options_status=0
-  /usr/lib/omarchy-mac/touchid-options --ensure || options_status=$?
+  /usr/lib/omarchy-mac/touchid-options --ensure --locked || options_status=$?
   exec {lock_fd}>&-
   if (( options_status == 2 )); then
     echo "This Mac's built-in reader is unsupported. Setup can continue with another fingerprint reader."

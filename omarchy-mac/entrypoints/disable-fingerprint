@@ -27,7 +27,7 @@ for file in /etc/omarchy-mac/touchid-on "${rebuilt[@]}" "${rebuilt[@]/%/.new}"; 
 done
 # Keep administrator settings (including OS identity and read-only denials)
 # across opt-out, even when an earlier setup already removed its consent.
-if ! /usr/lib/omarchy-mac/touchid-options --remove; then
+if ! /usr/lib/omarchy-mac/touchid-options --remove --locked; then
   echo "Touch ID could not be turned off: its driver options could not be cleared." >&2
   exit 1
 fi
@@ -46,6 +46,10 @@ fi
 # An enrolled reader may still be open in fprintd following fingerprint
 # removal. Revoke its access as soon as the owner's agreement is gone.
 /usr/lib/omarchy-mac/touchid-status --withdraw || exit 1
+options=/etc/modprobe.d/omarchy-mac-touchid.conf
+if [[ -e $options && ! $options -ef /dev/null ]]; then
+  echo "Kept your edited $options; its apple_sep options remain in place."
+fi
 # Without the record this takes the re-arm out of sudo's and polkit's stacks.
 /usr/lib/omarchy-mac/touchid-pam || exit 1
 exit 0

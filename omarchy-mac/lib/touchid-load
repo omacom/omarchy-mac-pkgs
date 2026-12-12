@@ -12,7 +12,7 @@ if ! guarded_m1; then
   other_touchid_board || exit 1
   exec modprobe apple-sep
 fi
-"$helpers/touchid-options" --write || exit 1
+"$helpers/touchid-options" --write --locked || exit 1
 if [[ -d $module ]]; then
   "$helpers/touchid-kernel-ready" activate || exit 2
   exit 0

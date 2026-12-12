@@ -1,126 +1,260 @@
 #!/bin/bash
-# Guarded M1 writes are authorized for one checked insertion only. An automatic
-# load on an older kernel must never inherit permission to write or provision.
-helpers=${OMARCHY_MAC_TOUCHID_HELPERS:-/usr/lib/omarchy-mac}
-options=${OMARCHY_MAC_TOUCHID_OPTIONS:-/etc/modprobe.d/omarchy-mac-touchid.conf}
-agreed=${OMARCHY_MAC_TOUCHID_AGREED:-/etc/omarchy-mac/touchid-on}
-action=${1:-}
-managed_comment="# The owner turned on Touch ID; omarchy-mac's disable-fingerprint removes this."
-saved_comment="# Read-only defaults for retained Apple SEP driver settings."
-passive='options apple_sep xart_writes=0 provision_keybag=0'
-guarded=0
+# Compute, write or sync /etc/modprobe.d/omarchy-mac-touchid.conf using only
+# apple_sep parameters the installed kernel declares.
+set -euo pipefail
 
-if [[ $action == "--migrate" ]]; then
-  [[ -f $options ]] || exit 0
-  status=${OMARCHY_MAC_TOUCHID_STATUS:-/run/omarchy-mac/touchid}
-  lock=${status%/*}/touchid.lock
-  mkdir -p -m 0755 "${lock%/*}" && exec {lock_fd}>>"$lock" && flock -w 300 "$lock_fd" || exit 1
-  [[ -f $options ]] || exit 0
-  source "$helpers/touchid-board.sh" || exit 1
-  if [[ -r $tree/compatible ]] && ! systemd-detect-virt --quiet --chroot; then
-    guarded_m1 || exit 0
+mode="--sync"
+locked=0
+running=0
+while (( $# > 0 )); do
+  case $1 in
+    --print | --write | --sync | --is-managed | --ensure | --remove | --migrate)
+      mode=$1
+      shift
+      ;;
+    --locked)
+      locked=1
+      shift
+      ;;
+    --running)
+      running=1
+      shift
+      ;;
+    --*)
+      echo "Usage: touchid-options [--print|--write|--sync|--is-managed|--ensure|--remove|--migrate] [--running] [--locked] [ROOT]" >&2
+      exit 2
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+if (( $# > 1 )); then
+  echo "Usage: touchid-options [--print|--write|--sync|--is-managed|--ensure|--remove|--migrate] [--running] [--locked] [ROOT]" >&2
+  exit 2
+fi
+root=${1:-}
+if [[ -n $root ]]; then
+  [[ $root == /* ]] || { echo "Use an absolute root directory" >&2; exit 2; }
+  root=${root%/}
+fi
+
+if [[ $mode != "--migrate" ]] && ! omarchy-hw-apple-silicon; then
+  if [[ $mode != "--sync" ]]; then
+    exit 1
   else
-    # An offline target can see the builder's device tree. Identify the old
-    # package-owned block by its header and the option line it generated.
-    awk -v header="$managed_comment" '
-      previous == header && /^options apple_sep xart_writes=1 provision_keybag=1 (xart_guard=1 )?xart_guard_pins=1([[:space:]]|$)/ { found = 1 }
-      { previous = $0 }
-      END { exit !found }
-    ' "$options" || exit 0
-  fi
-  guarded=1
-  if [[ -e $agreed ]]; then action=--write; else action=--remove; fi
-else
-  omarchy-hw-apple-silicon || exit 1
-  source "$helpers/touchid-board.sh" || exit 1
-  if guarded_m1; then
-    guarded=1
-  elif ! other_touchid_board; then
-    case $action in
-      --ensure) exit 2 ;; # No package-managed driver options on this board.
-      --remove) grep -Fxq "$managed_comment" "$options" 2>/dev/null || exit 0 ;;
-      *) exit 1 ;;
-    esac
+    exit 0
   fi
 fi
 
-if (( guarded )); then
-  settings=$(printf '%s\n' 'blacklist apple_sep' "$passive")
-elif compatible apple,j616c; then
-  settings='options apple_sep xart_writes=1 provision_keybag=1 xart_guard=1'
+if [[ -n $root ]]; then
+  agreed="$root/etc/omarchy-mac/touchid-on"
+  options="$root/etc/modprobe.d/omarchy-mac-touchid.conf"
+  module="$root/sys/module/apple_sep"
+  modules_dir="$root/usr/lib/modules"
+  pacman_db="$root/var/lib/pacman/local"
+  lock="$root/run/omarchy-mac/touchid.lock"
 else
-  settings='options apple_sep xart_writes=1 provision_keybag=1'
+  agreed=${OMARCHY_MAC_TOUCHID_AGREED:-/etc/omarchy-mac/touchid-on}
+  options=${OMARCHY_MAC_TOUCHID_OPTIONS:-/etc/modprobe.d/omarchy-mac-touchid.conf}
+  module=${OMARCHY_MAC_TOUCHID_MODULE:-/sys/module/apple_sep}
+  modules_dir=${OMARCHY_MAC_TOUCHID_MODULES_DIR:-/usr/lib/modules}
+  pacman_db=${OMARCHY_MAC_TOUCHID_PACMAN_DB:-/var/lib/pacman/local}
+  default_lock=/run/omarchy-mac/touchid.lock
+  if [[ -n ${OMARCHY_MAC_TOUCHID_STATUS:-} ]]; then
+    default_lock="${OMARCHY_MAC_TOUCHID_STATUS%/*}/touchid.lock"
+  fi
+  lock=${OMARCHY_MAC_TOUCHID_LOCK:-$default_lock}
 fi
-case $action in
-  "") printf '%s\n' "$settings"; exit 0 ;;
-  --ensure) (( guarded )) || [[ ! -e $options ]] || exit 0 ;;
-  --remove) [[ -e $options || -L $options ]] || exit 0 ;;
-  --write) ;;
-  *) exit 1 ;;
-esac
+lock_wait=${OMARCHY_MAC_TOUCHID_LOCK_WAIT:-300}
 
-custom_settings() {
-  [[ -e $options || -L $options ]] || return 0
-  [[ -f $options ]] || return 1
-  # Remove our old options, preserving custom UUIDs, stricter settings and
-  # unrelated directives. An ambiguous write setting becomes an explicit deny.
-  awk -v header="$managed_comment" -v saved="$saved_comment" -v passive="$passive" '
-    {
-      while (sub(/\\$/, "")) {
-        if ((getline suffix) != 1) exit 1
-        $0 = $0 suffix
-      }
-    }
-    $0 == header { managed = 1; next }
-    $0 == saved { managed = 3; next }
-    $0 == "blacklist apple_sep" && managed == 1 { managed = 2; next }
-    $0 == passive && managed == 2 { managed = 0; next }
-    managed == 3 && /^options apple_sep (xart_writes=0( provision_keybag=0)?|provision_keybag=0)$/ { managed = 0; next }
-    { managed = 0 }
-    $1 == "options" && ($2 == "apple_sep" || $2 == "apple-sep") {
-      opts = ""
-      for (i = 3; i <= NF; i++) {
-        field = $i
-        split(field, parts, "=")
-        key = parts[1]
-        gsub(/-/, "_", key)
-        if (key == "xart_writes" || key == "provision_keybag") {
-          if (field == parts[1] "=1") continue
-          if (denied[key]++) continue
-          field = key "=0"
-        } else if ((key == "xart_guard" || key == "xart_guard_pins") && field == parts[1] "=1") continue
-        opts = opts " " field
-      }
-      if (opts) print "options apple_sep" opts
-      next
-    }
-    { print }
-  ' "$options"
-}
-custom=$(custom_settings) || exit 1
-if [[ $action == "--remove" ]]; then
-  if [[ -z ${custom//[[:space:]]/} ]]; then
-    rm -f "$options"
-    exit $?
-  elif (( guarded )); then
-    defaults=()
-    for option in xart_writes=0 provision_keybag=0; do
-      grep -Eq "^options apple_sep (.*[[:space:]])?$option([[:space:]]|$)" <<<"$custom" || defaults+=("$option")
-    done
-    content=$custom
-    if (( ${#defaults[@]} )); then
-      content=$(printf '%s\n' "$saved_comment" "options apple_sep ${defaults[*]}" "$custom")
+managed_header="# The owner turned on Touch ID; omarchy-mac's disable-fingerprint removes this."
+
+is_managed() {
+  local option_line
+  [[ -f $options && ! -L $options ]] || return 1
+  for option_line in \
+    "options apple_sep xart_writes=1 provision_keybag=1" \
+    "options apple_sep xart_writes=1 provision_keybag=1 xart_guard=1" \
+    "options apple_sep xart_writes=1" \
+    "options apple_sep xart_writes=1 xart_guard=1" \
+    "options apple_sep provision_keybag=1" \
+    "options apple_sep provision_keybag=1 xart_guard=1" \
+    "options apple_sep xart_guard=1"; do
+    if cmp -s "$options" <(printf '%s\n%s\n' "$managed_header" "$option_line"); then
+      return 0
     fi
+  done
+  return 1
+}
+
+if [[ $mode == "--is-managed" ]]; then
+  if is_managed; then
+    exit 0
   else
-    content=$custom
+    exit 1
   fi
-else
-  content=$(printf '%s\n' "$managed_comment" "$settings")
-  [[ -z $custom ]] || content+=$'\n'"$custom"
 fi
 
-cmp -s "$options" <(printf '%s\n' "$content") && exit 0
-mkdir -p -m 0755 "${options%/*}" || exit 1
-temporary=$(mktemp "${options%/*}/.omarchy-mac-touchid.XXXXXX") || exit 1
-trap 'rm -f "$temporary"' EXIT
-printf '%s\n' "$content" >"$temporary" && chmod 0644 "$temporary" && mv -fT "$temporary" "$options"
+lock_options() {
+  if (( ! locked )); then
+    if ! { mkdir -p -m 0755 "${lock%/*}" && exec {lock_fd}>>"$lock"; } 2>/dev/null; then
+      echo "Touch ID's driver options could not be synced: its lock, $lock, could not be opened." >&2
+      exit 1
+    elif ! flock -w "$lock_wait" "$lock_fd"; then
+      echo "Touch ID's driver options could not be synced: another Touch ID setup or removal is still running." >&2
+      exit 1
+    fi
+  fi
+}
+
+# Only a positively identified, supported non-M1 board can use the
+# ordinary writer. Never infer permission from module parameters alone.
+helpers=${OMARCHY_MAC_TOUCHID_HELPERS:-$root/usr/lib/omarchy-mac}
+if [[ $mode == "--migrate" && ! -f $options ]]; then exit 0; fi
+source "$helpers/touchid-board.sh"
+if [[ -n $root ]]; then tree="$root/proc/device-tree"; fi
+if [[ $mode == "--migrate" ]] || guarded_m1; then
+  if [[ $mode == "--print" ]]; then
+    echo "xart_writes=0 provision_keybag=0"
+    exit 0
+  fi
+  lock_options
+  source "$helpers/touchid-guarded-options.sh"
+  exit 0
+elif other_touchid_board; then
+  if [[ $mode == "--ensure" ]]; then mode=--sync; fi
+else
+  # A manual marker on another board never authorizes automatic writes.
+  if [[ $mode == "--ensure" ]]; then exit 2; fi
+  if [[ $mode == "--sync" || $mode == "--remove" ]]; then
+    lock_options
+    if [[ ! -e $agreed ]] && is_managed; then rm -f -- "$options"; fi
+    exit 0
+  fi
+  exit 1
+fi
+
+probed=0
+has_xart_writes=0
+has_provision_keybag=0
+has_xart_guard=0
+
+scan_parms() {
+  local parms=$1
+  probed=1
+  if grep -Eq '^xart_writes(:|$)' <<<"$parms"; then
+    has_xart_writes=1
+  fi
+  if grep -Eq '^provision_keybag(:|$)' <<<"$parms"; then
+    has_provision_keybag=1
+  fi
+  if grep -Eq '^xart_guard(:|$)' <<<"$parms"; then
+    has_xart_guard=1
+  fi
+}
+
+mods=()
+if (( ! running )); then
+  shopt -s nullglob
+  mods=("$modules_dir"/*/kernel/drivers/soc/apple/apple*sep.ko*)
+  shopt -u nullglob
+
+  # Exclude unowned kernel-modules-hook saved trees when package-owned modules exist.
+  if (( ${#mods[@]} > 0 )) && [[ -d $pacman_db ]] && command -v pacman >/dev/null 2>&1; then
+    owned=()
+    for mod in "${mods[@]}"; do
+      if [[ -n $root ]]; then
+        pacman --root "$root" -Qqo "$mod" >/dev/null 2>&1 && owned+=("$mod")
+      else
+        pacman -Qqo "$mod" >/dev/null 2>&1 && owned+=("$mod")
+      fi
+    done
+    if (( ${#owned[@]} > 0 )); then
+      mods=("${owned[@]}")
+    fi
+  fi
+fi
+
+if (( ${#mods[@]} > 0 )); then
+  for mod in "${mods[@]}"; do
+    if parms=$(modinfo -F parm "$mod" 2>/dev/null); then
+      scan_parms "$parms"
+    fi
+  done
+elif [[ -z $root ]]; then
+  if parms=$(modinfo -F parm apple_sep 2>/dev/null); then
+    scan_parms "$parms"
+  fi
+fi
+
+if (( ! probed )) && (( running || ${#mods[@]} == 0 )) && [[ -d $module/parameters ]]; then
+  probed=1
+  [[ -e $module/parameters/xart_writes ]] && has_xart_writes=1
+  [[ -e $module/parameters/provision_keybag ]] && has_provision_keybag=1
+  [[ -e $module/parameters/xart_guard ]] && has_xart_guard=1
+fi
+
+driver_options=()
+if (( probed )); then
+  (( has_xart_writes )) && driver_options+=("xart_writes=1")
+  (( has_provision_keybag )) && driver_options+=("provision_keybag=1")
+  if (( has_xart_guard )) && compatible apple,j616c; then driver_options+=("xart_guard=1"); fi
+fi
+joined="${driver_options[*]}"
+
+if [[ $mode == "--print" ]]; then
+  if (( ! probed )); then
+    exit 3
+  fi
+  if [[ -n $joined ]]; then
+    printf '%s\n' "$joined"
+  fi
+  exit 0
+fi
+
+lock_options
+
+if [[ ! -e $agreed || $mode == "--remove" ]]; then
+  if is_managed; then
+    rm -f -- "$options" || {
+      echo "Touch ID's driver options could not be removed from $options" >&2
+      exit 1
+    }
+  fi
+  exit 0
+fi
+
+if (( ! probed )); then
+  exit 0
+fi
+
+if [[ -L $options ]]; then
+  exit 0
+elif [[ -f $options ]] && ! is_managed; then
+  exit 0
+fi
+
+if [[ -n $joined ]]; then
+  desired_line="options apple_sep $joined"
+  if [[ $mode == "--sync" && -f $options && ! -L $options ]] &&
+    [[ $(<"$options") == "$managed_header"$'\n'"$desired_line" ]]; then
+    exit 0
+  fi
+  tmp=""
+  if ! { mkdir -p -m 0755 "${options%/*}" &&
+    tmp=$(mktemp "${options%/*}/.${options##*/}.XXXXXX") &&
+    printf '%s\n%s\n' "$managed_header" "$desired_line" >"$tmp" &&
+    chmod 0644 "$tmp" && mv -fT "$tmp" "$options"; }; then
+    [[ -n $tmp ]] && rm -f -- "$tmp" 2>/dev/null || true
+    echo "Touch ID's driver options could not be written to $options" >&2
+    exit 1
+  fi
+else
+  if is_managed; then
+    rm -f -- "$options" || {
+      echo "Touch ID's driver options could not be removed from $options" >&2
+      exit 1
+    }
+  fi
+fi
