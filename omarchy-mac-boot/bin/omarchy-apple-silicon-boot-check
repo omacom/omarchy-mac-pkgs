@@ -368,6 +368,27 @@ if (( ! limine_mac )) && root_on_luks && busybox_encrypt_in_initramfs; then
   (( kernel_entries > 0 )) || fail "/boot/grub/grub.cfg has no linux entry for vmlinuz-$kernel"
 fi
 
+check_luks_keydev() {
+  local label=$1 word spec want boot_partuuid count
+  for word in $2; do
+    [[ $word == rd.luks.key=*:* ]] || continue
+    spec=${word##*:}
+    case ${spec,,} in
+      partuuid=*)
+        boot_partuuid=$(sudo findmnt -n -o PARTUUID --mountpoint "$(path /boot)" 2>/dev/null || true)
+        want=${spec#*=}
+        [[ -n $boot_partuuid && ${want,,} == "${boot_partuuid,,}" ]] ||
+          fail "$label reads the disk key from $spec, not from the Boot partition mounted at /boot"
+        ;;
+      uuid=4f4d5801-424f-4f54-8000-000000000001)
+        count=$(sudo blkid -c /dev/null -o device -t "UUID=${spec#*=}" 2>/dev/null | awk 'NF { n++ } END { print n + 0 }')
+        (( count <= 1 )) ||
+          fail "$label reads the disk key from $spec, which $count partitions carry; it must name this install's Boot partition by PARTUUID="
+        ;;
+    esac
+  done
+}
+
 crypttab=$(path /etc/crypttab)
 has_crypttab_root=0
 if [[ -f $crypttab ]] && sudo grep -Eq '^[[:space:]]*root[[:space:]]' "$crypttab"; then
@@ -385,6 +406,7 @@ elif (( has_crypttab_root )); then
       fail "/boot/grub/grub.cfg does not set rd.luks.name= for the encrypted root"
     sudo grep -Eq "rd\\.luks\\.name=${crypttab_uuid}=" "$grub_cfg" ||
       fail "/boot/grub/grub.cfg rd.luks.name= UUID does not match crypttab"
+    check_luks_keydev /boot/grub/grub.cfg "$(sudo grep -E '^[[:space:]]*linux[[:space:]]' "$grub_cfg" || true)"
     # update-grub emits root=UUID=<filesystem inside the mapper> unless
     # GRUB_DISABLE_LINUX_UUID is set; both name the opened root.
     # Only the kernel lines: grub's own `set root=` and other entries do not
@@ -542,6 +564,7 @@ if (( limine_mac )); then
   if (( has_crypttab_root )); then
     grep -Eq "rd\\.luks\\.name=${crypttab_uuid}=" <<<"$limine_cmdline" ||
       fail "the Limine $kernel entry does not set rd.luks.name= for the encrypted root"
+    check_luks_keydev "the Limine $kernel entry" "$limine_cmdline"
     mapper_uuid=$(sudo blkid -o value -s UUID /dev/mapper/root 2>/dev/null || true)
     [[ -z $mapper_uuid || ${limine_root#root=UUID=} == "$mapper_uuid" ]] ||
       fail "the Limine $kernel entry root=UUID= does not name the filesystem on /dev/mapper/root"

@@ -106,10 +106,10 @@ reset_esp() {
 }
 
 grub_add_rd_luks_key() {
-  local file=$1 uuid=$2
-  local token="rd.luks.key=${uuid}=/omarchy/luks-key:UUID=$BOOT_UUID"
+  local file=$1 uuid=$2 keydev=$3
+  local token="rd.luks.key=${uuid}=/omarchy/luks-key:${keydev}"
   local tmp status=0
-  [[ -f $file ]] || return 1
+  [[ -f $file && $keydev == PARTUUID=* ]] || return 1
   # Check every step and replace the defaults only with a complete, verified
   # copy.
   tmp=$(mktemp "$file.XXXXXX") || return 1
@@ -185,7 +185,7 @@ fstab_drop_growfs() {
 # it gets the live crypttab, GRUB defaults with rd.luks.key=, and an fstab
 # without x-systemd.growfs.
 stage_reset_unlock() {
-  local next=$1 uuid=$2 grub=$1/etc/default/grub
+  local next=$1 uuid=$2 keydev=$3 grub=$1/etc/default/grub
   if [[ -f $CRYPTTAB ]]; then
     install -Dm644 "$CRYPTTAB" "$next/etc/crypttab" || return 1
   fi
@@ -196,7 +196,7 @@ stage_reset_unlock() {
     return 1
   fi
   fstab_drop_growfs "$next/etc/fstab" || return 1
-  grub_add_rd_luks_key "$grub" "$uuid"
+  grub_add_rd_luks_key "$grub" "$uuid" "$keydev"
 }
 
 # The ESP's menu starts over from the factory root's template, so the previous
@@ -468,7 +468,7 @@ factory_limine() {
 }
 
 reset_prepare() {
-  local next=${1:-} device=${2:-} uuid="" esp baseline
+  local next=${1:-} device=${2:-} uuid="" keydev="" esp baseline
   require_apple_silicon
   (( $# == 1 || $# == 2 )) || refuse "Usage: reset-prepare <factory-root> [<luks-device>]"
   require_factory_root "$next"
@@ -485,6 +485,10 @@ reset_prepare() {
     refuse "The factory system's kernel differs from the one this Mac boots. Resetting needs a coordinated boot-package restore."
   esp=$(reset_esp) ||
     refuse "The EFI partition this Mac boots from is not where its boot files are written."
+  if [[ -n $uuid ]]; then
+    keydev=$(boot_keydev) ||
+      refuse "Cannot prove /boot is the Boot partition of the install this Mac booted. Nothing was changed."
+  fi
 
   install -d -m 700 "$RESET_DIR" && printf 'esp=%s\nluks_uuid=%s\n' "$esp" "$uuid" >"$RESET_STATE" ||
     refuse "Could not record the reset in /run/omarchy-mac-boot/reset."
@@ -493,7 +497,7 @@ reset_prepare() {
   scrub_factory_baseline "$baseline" || refuse "Could not remove the first-boot markers from the @factory snapshot."
   arm_factory_first_boot "$next" || refuse "Could not arm the factory system's first boot."
   if [[ -n $uuid ]]; then
-    stage_reset_unlock "$next" "$uuid" || refuse "Could not stage the factory system's disk unlock."
+    stage_reset_unlock "$next" "$uuid" "$keydev" || refuse "Could not stage the factory system's disk unlock."
   fi
   if limine_mac; then
     reset_limine_menu "$next" "$(esp_prefix "$esp")" || refuse "Could not start the Limine menu over."
@@ -508,7 +512,7 @@ reset_prepare() {
 }
 
 reset_verify() {
-  local next=${1:-} esp uuid kernel token
+  local next=${1:-} esp uuid kernel token keydev
   require_apple_silicon
   (( $# == 1 )) || refuse "Usage: reset-verify <factory-root>"
   require_factory_root "$next"
@@ -524,7 +528,9 @@ reset_verify() {
   if [[ -n $uuid ]]; then
     initramfs_orders_firmware ||
       refuse "The factory system's boot image would ask for the disk password before the keyboard firmware loads."
-    token="rd.luks.key=$uuid=/omarchy/luks-key:UUID=$BOOT_UUID"
+    keydev=$(boot_keydev) ||
+      refuse "Cannot prove /boot is the Boot partition of the install this Mac booted."
+    token="rd.luks.key=$uuid=/omarchy/luks-key:$keydev"
     grep -Fq -- "$token" "$next/etc/default/grub" ||
       refuse "The factory system's GRUB defaults do not unlock its disk at the next boot."
   fi
