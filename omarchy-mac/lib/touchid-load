@@ -27,8 +27,14 @@ fi
 
 # A package update can replace the module between modinfo and insertion.
 # Keep its compression suffix; libkmod can insert compressed modules directly.
-path=$("$modinfo" -n apple_sep) || exit 1
-[[ $path == /* && -f $path ]] || exit 1
+# A retained agreement can outlive the kernel that supplied apple_sep.
+if ! path=$("$modinfo" -n apple_sep) || [[ $path != /* || ! -f $path ]]; then
+  if [[ ${1:-} == "--boot" ]]; then
+    echo "Skipping Touch ID. This kernel has no loadable Secure Enclave driver." >&2
+    exit 0
+  fi
+  exit 1
+fi
 directory=$(mktemp -d "${status%/*}/touchid-module-XXXXXXXX") || exit 1
 trap 'rm -rf -- "$directory"' EXIT
 image=$directory/${path##*/}

@@ -94,7 +94,7 @@ fixture=${OMARCHY_MAC_TOUCHID_TREE%/*}
 image=${!#}
 [[ $image != apple_sep ]] || image="$fixture/apple-sep.ko.zst"
 case $1 in
-  -n) printf '%s\n' "$image" ;;
+  -n) [[ -f $image ]] && printf '%s\n' "$image" ;;
   -p) sed -n 's/^param=//p' "$image" ;;
   -F)
     if [[ $2 == parm && -r ${SEP_PARMS_FILE:-} ]]; then
@@ -1102,6 +1102,13 @@ echo "$manual" >"$fixture/admin-options"
 run touchid-options --sync && ! run touchid-load --boot 2>/dev/null &&
   cmp -s "$work/with-custom-pins" "$fixture/etc/modprobe.conf" && ! grep -q insmod "$fixture/calls" ||
   fail 'boot keeps appended manual pins and respects a second read-only directive'
+machine apple,j314c apple,t6001
+mkdir -p "$fixture/etc"
+touch "$fixture/etc/touchid-on"
+rm "$fixture/apple-sep.ko.zst"
+run touchid-load --boot 2>/dev/null && ! run touchid-load &&
+  [[ ! -e $fixture/etc/modprobe.conf && ! -s $fixture/calls ]] ||
+  fail 'a retained agreement with no installed driver skips boot and still refuses setup'
 # A pin-only J314c installation on Aurora 11 predates the supported
 # package path. The marker alone must not convert or load that setup.
 machine apple,j314c apple,t6001
