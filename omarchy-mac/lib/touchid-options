@@ -8,7 +8,7 @@ locked=0
 running=0
 while (( $# > 0 )); do
   case $1 in
-    --print | --write | --sync | --is-managed)
+    --print | --write | --sync | --is-managed | --ensure | --remove | --migrate)
       mode=$1
       shift
       ;;
@@ -21,7 +21,7 @@ while (( $# > 0 )); do
       shift
       ;;
     --*)
-      echo "Usage: touchid-options [--print|--write|--sync|--is-managed] [--running] [--locked] [ROOT]" >&2
+      echo "Usage: touchid-options [--print|--write|--sync|--is-managed|--ensure|--remove|--migrate] [--running] [--locked] [ROOT]" >&2
       exit 2
       ;;
     *)
@@ -30,7 +30,7 @@ while (( $# > 0 )); do
   esac
 done
 if (( $# > 1 )); then
-  echo "Usage: touchid-options [--print|--write|--sync|--is-managed] [--running] [--locked] [ROOT]" >&2
+  echo "Usage: touchid-options [--print|--write|--sync|--is-managed|--ensure|--remove|--migrate] [--running] [--locked] [ROOT]" >&2
   exit 2
 fi
 root=${1:-}
@@ -39,8 +39,8 @@ if [[ -n $root ]]; then
   root=${root%/}
 fi
 
-if ! omarchy-hw-apple-silicon; then
-  if [[ $mode == "--is-managed" ]]; then
+if [[ $mode != "--migrate" ]] && ! omarchy-hw-apple-silicon; then
+  if [[ $mode != "--sync" ]]; then
     exit 1
   else
     exit 0
@@ -48,7 +48,6 @@ if ! omarchy-hw-apple-silicon; then
 fi
 
 if [[ -n $root ]]; then
-  tree="$root/proc/device-tree"
   agreed="$root/etc/omarchy-mac/touchid-on"
   options="$root/etc/modprobe.d/omarchy-mac-touchid.conf"
   module="$root/sys/module/apple_sep"
@@ -56,7 +55,6 @@ if [[ -n $root ]]; then
   pacman_db="$root/var/lib/pacman/local"
   lock="$root/run/omarchy-mac/touchid.lock"
 else
-  tree=${OMARCHY_MAC_TOUCHID_TREE:-/proc/device-tree}
   agreed=${OMARCHY_MAC_TOUCHID_AGREED:-/etc/omarchy-mac/touchid-on}
   options=${OMARCHY_MAC_TOUCHID_OPTIONS:-/etc/modprobe.d/omarchy-mac-touchid.conf}
   module=${OMARCHY_MAC_TOUCHID_MODULE:-/sys/module/apple_sep}
@@ -90,12 +88,48 @@ is_managed() {
   return 1
 }
 
-if [[ $mode == "--is-managed" ]]; then
-  if is_managed; then
-    exit 0
-  else
-    exit 1
+lock_options() {
+  if (( ! locked )); then
+    if ! { mkdir -p -m 0755 "${lock%/*}" && exec {lock_fd}>>"$lock"; } 2>/dev/null; then
+      echo "Touch ID's driver options could not be synced: its lock, $lock, could not be opened." >&2
+      exit 1
+    elif ! flock -w "$lock_wait" "$lock_fd"; then
+      echo "Touch ID's driver options could not be synced: another Touch ID setup or removal is still running." >&2
+      exit 1
+    fi
   fi
+}
+
+# Only a positively identified, supported non-M1 board can use the
+# ordinary writer. Never infer permission from module parameters alone.
+helpers=${OMARCHY_MAC_TOUCHID_HELPERS:-$root/usr/lib/omarchy-mac}
+if [[ $mode == "--migrate" && ! -f $options ]]; then exit 0; fi
+source "$helpers/touchid-board.sh"
+if [[ -n $root ]]; then tree="$root/proc/device-tree"; fi
+if [[ $mode == "--migrate" ]] || guarded_m1; then
+  if [[ $mode == "--print" ]]; then
+    echo "xart_writes=0 provision_keybag=0"
+    exit 0
+  fi
+  if [[ $mode != "--is-managed" ]]; then lock_options; fi
+  source "$helpers/touchid-guarded-options.sh"
+  exit 0
+elif [[ $mode == "--is-managed" ]]; then
+  is_managed
+  exit 0
+elif other_touchid_board; then
+  if [[ $mode == "--ensure" ]]; then mode=--sync; fi
+else
+  # A manual marker on another board never authorizes automatic writes.
+  if [[ $mode == "--ensure" ]]; then exit 2; fi
+  if [[ $mode == "--sync" || $mode == "--remove" ]]; then
+    lock_options
+    if [[ $mode == "--remove" || ! -e $agreed ]] && is_managed; then
+      rm -f -- "$options"
+    fi
+    exit 0
+  fi
+  exit 1
 fi
 
 probed=0
@@ -158,16 +192,11 @@ if (( ! probed )) && (( running || ${#mods[@]} == 0 )) && [[ -d $module/paramete
   [[ -e $module/parameters/xart_guard ]] && has_xart_guard=1
 fi
 
-is_j616c=0
-if [[ -r $tree/compatible ]] && tr '\0' '\n' <"$tree/compatible" 2>/dev/null | grep -Fxq apple,j616c; then
-  is_j616c=1
-fi
-
 driver_options=()
 if (( probed )); then
   (( has_xart_writes )) && driver_options+=("xart_writes=1")
   (( has_provision_keybag )) && driver_options+=("provision_keybag=1")
-  (( is_j616c && has_xart_guard )) && driver_options+=("xart_guard=1")
+  if (( has_xart_guard )) && compatible apple,j616c; then driver_options+=("xart_guard=1"); fi
 fi
 joined="${driver_options[*]}"
 
@@ -181,19 +210,9 @@ if [[ $mode == "--print" ]]; then
   exit 0
 fi
 
-# Serialize unlocked sync/write callers under touchid.lock and check agreement
-# under the lock so a concurrent disable-fingerprint cannot be undone.
-if (( ! locked )); then
-  if ! { mkdir -p -m 0755 "${lock%/*}" && exec {lock_fd}>>"$lock"; } 2>/dev/null; then
-    echo "Touch ID's driver options could not be synced: its lock, $lock, could not be opened." >&2
-    exit 1
-  elif ! flock -w "$lock_wait" "$lock_fd"; then
-    echo "Touch ID's driver options could not be synced: another Touch ID setup or removal is still running." >&2
-    exit 1
-  fi
-fi
+lock_options
 
-if [[ ! -e $agreed ]]; then
+if [[ ! -e $agreed || $mode == "--remove" ]]; then
   if is_managed; then
     rm -f -- "$options" || {
       echo "Touch ID's driver options could not be removed from $options" >&2

@@ -1,0 +1,147 @@
+#!/bin/bash
+# Called under the setup/removal lock, from setup or the boot service.
+helpers=${OMARCHY_MAC_TOUCHID_HELPERS:-/usr/lib/omarchy-mac}
+agreed=${OMARCHY_MAC_TOUCHID_AGREED:-/etc/omarchy-mac/touchid-on}
+status=${OMARCHY_MAC_TOUCHID_STATUS:-/run/omarchy-mac/touchid}
+module=${OMARCHY_MAC_TOUCHID_MODULE:-/sys/module/apple_sep}
+modinfo=${OMARCHY_MAC_TOUCHID_MODINFO:-modinfo}
+omarchy-hw-apple-silicon || exit 1
+source "$helpers/touchid-board.sh" || exit 1
+[[ -e $agreed ]] || exit 1
+if ! guarded_m1; then
+  if ! other_touchid_board; then
+    # A retained marker on an unmanaged board is not a load request.
+    [[ ${1:-} == "--boot" ]] && exit 0
+    exit 1
+  fi
+  exec modprobe apple-sep
+fi
+if [[ -d $module ]]; then
+  # A manual preload cannot be replaced. Leave the activation and reader
+  # checks in force, and report a restart only to interactive setup.
+  [[ ${1:-} == "--boot" ]] && exit 0
+  "$helpers/touchid-options" --write --locked || exit 1
+  "$helpers/touchid-kernel-ready" activate || exit 2
+  exit 0
+fi
+
+# A package update can replace the module between modinfo and insertion.
+# Keep its compression suffix; libkmod can insert compressed modules directly.
+# A retained agreement can outlive the kernel that supplied apple_sep.
+if ! path=$("$modinfo" -n apple_sep) || [[ $path != /* || ! -f $path ]]; then
+  if [[ ${1:-} == "--boot" ]]; then
+    echo "Skipping Touch ID. This kernel has no loadable Secure Enclave driver." >&2
+    exit 0
+  fi
+  exit 1
+fi
+directory=$(mktemp -d "${status%/*}/touchid-module-XXXXXXXX") || exit 1
+trap 'rm -rf -- "$directory"' EXIT
+image=$directory/${path##*/}
+cp --reflink=auto -- "$path" "$image" || exit 1
+writable=1
+if ! "$helpers/touchid-kernel-ready" image "$image"; then
+  # The M1 microphones also use SEP. On a kernel that normally autoloads
+  # apple,sep (#180), keep that boot-time read-only function after a downgrade.
+  [[ ${1:-} == "--boot" ]] || exit 1
+  aliases=$("$modinfo" -F alias "$image") || exit 1
+  parameters=$("$modinfo" -p "$image") || exit 1
+  if ! grep -Fxq 'of:N*T*Capple,sep' <<<"$aliases" ||
+    ! grep -q '^xart_writes:' <<<"$parameters" || ! grep -q '^provision_keybag:' <<<"$parameters"; then
+    echo "Skipping Touch ID. This kernel supports neither guarded setup nor a read-only SEP autoload." >&2
+    exit 0
+  fi
+  writable=0
+fi
+if [[ ${1:-} == "--boot" ]]; then
+  # Preserve manual settings even on kernels with a passive fallback.
+  "$helpers/touchid-options" --sync --locked || exit 1
+else
+  "$helpers/touchid-options" --write --locked || exit 1
+fi
+
+# Only discount the package's own defaults in the merged configuration.
+# An identical line in an administrator file is an explicit denial.
+if (( writable )) && ! "$helpers/touchid-options" --is-managed; then
+  echo "Skipping Touch ID. The driver options are manually managed." >&2
+  [[ ${1:-} == "--boot" ]] && exit 0
+  exit 1
+fi
+
+# insmod inserts exactly this image once, without merging options a second
+# time. Preserve other numeric apple_sep options such as the identity UUID,
+# and honor conflicting admin settings by declining the writable load.
+configuration=$(modprobe --showconfig) || exit 1
+if (( writable )); then
+  settings=(xart_writes=1 provision_keybag=1 xart_guard=1 xart_guard_pins=1)
+else
+  settings=(xart_writes=0 provision_keybag=0)
+fi
+declare -A additional=()
+passive=0
+while read -r directive name arguments; do
+  case $directive in
+    install|softdep)
+      # kmod applies these directives by pattern, including to named loads.
+      if [[ apple_sep == $name ]]; then
+        echo "Touch ID cannot bypass the configured $directive for $name." >&2
+        exit 1
+      fi
+      continue ;;
+    options) [[ $name == "apple_sep" ]] || continue ;;
+    *) continue ;;
+  esac
+  if [[ $arguments == "xart_writes=0 provision_keybag=0" ]] && (( ! passive )); then
+    passive=1
+    continue
+  fi
+  read -r -a fields <<<"$arguments"
+  for field in "${fields[@]}"; do
+    key=${field%%=*}
+    key=${key//-/_}
+    value=${field#*=}
+    if [[ $value == \"*\" ]]; then value=${value:1:-1}; fi
+    [[ $field == *=* && $key =~ ^[a-zA-Z0-9_]+$ &&
+      $value =~ ^[+-]?([0-9]+|0[xX][[:xdigit:]]+|0[bB][01]+|0[oO][0-7]+)$ ]] || exit 1
+    case $key in
+      xart_writes|provision_keybag|xart_guard|xart_guard_pins)
+        if (( ! writable )) || [[ $value == 1 ]]; then
+          continue
+        fi
+        echo "Touch ID cannot override apple_sep $field." >&2
+        exit 1 ;;
+    esac
+    if [[ -v additional[$key] && ${additional[$key]} != "$key=$value" ]]; then
+      echo "Touch ID cannot choose between conflicting apple_sep $key values." >&2
+      exit 1
+    fi
+    additional[$key]="$key=$value"
+  done
+done <<<"$configuration"
+(( ! writable || passive )) || exit 1
+settings+=("${additional[@]}")
+
+depends=$("$modinfo" -F depends "$image") || exit 1
+if [[ -n $depends ]]; then
+  [[ $depends =~ ^[[:alnum:]_-]+(,[[:alnum:]_-]+)*$ ]] || exit 1
+  IFS=, read -r -a dependencies <<<"$depends"
+  modprobe -a -- "${dependencies[@]}" || exit 1
+fi
+if (( ! writable )); then
+  insmod "$image" "${settings[@]}"
+  exit $?
+fi
+"$helpers/touchid-retry-aside" --recover || {
+  echo "Touch ID kept the existing keybag and guard list. Their state does not prove a safe retry." >&2
+  exit 1
+}
+rm -f "${status%/*}/touchid-guarded-build-id" || exit 1
+insmod "$image" "${settings[@]}" || exit 1
+# The kernel rejects an already-loaded module. Tie activation to the build we
+# just inserted, even if a later package update changes the module on disk.
+note=$module/notes/.note.gnu.build-id
+if [[ ! -s $note ]] || ! cp "$note" "$directory/build-id" ||
+  ! mv -T "$directory/build-id" "${status%/*}/touchid-guarded-build-id"; then
+  echo "The writable Secure Enclave driver loaded, but its build ID could not be recorded. Fingerprint activation is blocked." >&2
+  exit 3
+fi

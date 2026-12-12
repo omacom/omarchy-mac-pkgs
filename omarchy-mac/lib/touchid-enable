@@ -21,6 +21,7 @@ container=${OMARCHY_MAC_TOUCHID_CONTAINER:-/dev/disk/by-partlabel/iBootSystemCon
 python=${OMARCHY_MAC_TOUCHID_PYTHON:-python3}
 lock_wait=${OMARCHY_MAC_TOUCHID_LOCK_WAIT:-300}
 omarchy-hw-apple-silicon || exit 0
+source "$helpers/touchid-board.sh" || exit 1
 
 # Once this run records the agreement, a failure takes it back, so a Touch ID
 # that never came up doesn't load at every boot and is offered again after a
@@ -44,9 +45,10 @@ fail() {
   cleanup_tmp_modprobe_dir
   if (( recorded )); then
     rm -f "$agreed"
+    "$helpers/touchid-status" --withdraw || echo "Touch ID could not stop fingerprint access after removing its agreement." >&2
   fi
   if (( lock_held )) && [[ ! -e $agreed ]]; then
-    "$helpers/touchid-options" --sync --locked >/dev/null 2>&1 || true
+    "$helpers/touchid-options" --sync --locked || echo "Touch ID could not clear its managed options in $options." >&2
   fi
   if (( rebuilt )); then
     rm -f "$firmware/updates/$root_key"
@@ -171,74 +173,90 @@ fi
 { mkdir -p -m 0755 "${agreed%/*}" &&
   printf '%s\n' "# The owner turned on Touch ID; omarchy-mac's disable-fingerprint removes this." >"$agreed" &&
   chmod 0644 "$agreed"; } || fail "the owner's agreement could not be recorded in $agreed"
-# Write only options the installed kernel declares for future boots, while
-# activating the running kernel through modprobe.d (never modprobe argv, so
-# /proc/cmdline overrides such as apple_sep.xart_writes=0 still win).
-running_rc=0
-running_options=$("$helpers/touchid-options" --running --print) || running_rc=$?
-installed_rc=0
-installed_options=$("$helpers/touchid-options" --print) || installed_rc=$?
 preloaded=0
-if [[ -n $running_options && -d $module && ! -e $options && ! -e $loaded ]]; then
-  preloaded=1
-fi
-admin_options=0
-if [[ -L $options ]] || { [[ -f $options ]] && ! "$helpers/touchid-options" --is-managed; }; then
-  admin_options=1
-fi
-build_runtime_modprobe_dir() {
-  local run_opts=$1
-  local opt_name=${options##*/}
-  tmp_modprobe_dir=$(mktemp -d "${loaded%/*}/.touchid-modprobe.XXXXXX") || return 1
-  if [[ -n $run_opts ]]; then
-    printf '%s\n' "options apple_sep $run_opts" >"$tmp_modprobe_dir/$opt_name" || return 1
-  else
-    # A 0-byte file of the same basename shadows any managed $options file in
-    # /etc/modprobe.d while letting kmod resolve every other modprobe.d file.
-    : >"$tmp_modprobe_dir/$opt_name" || return 1
+if guarded_m1; then
+  load_result=0
+  "$helpers/touchid-load" || load_result=$?
+  if (( load_result == 2 )); then
+    echo "The driver was already running. Restart this Mac to load Touch ID with the guarded options, then set up the fingerprint again." >&2
+    exit 1
+  elif (( load_result == 3 )); then
+    echo "Your Touch ID agreement was kept. Restart this Mac before trying again. If this repeats, check the kernel package for a missing build ID." >&2
+    exit 1
+  elif (( load_result )); then
+    fail "the Secure Enclave driver did not load; see the messages above"
   fi
-}
-use_runtime_conf=0
-runtime_opts=""
-if (( ! admin_options )); then
-  if (( running_rc == 0 )); then
-    if (( installed_rc != 0 )) || [[ $running_options != "$installed_options" ]]; then
-      use_runtime_conf=1
-      runtime_opts=$running_options
-    fi
-  elif [[ -e $options ]] || (( installed_rc == 0 )); then
-    # Running kernel capabilities could not be probed, so shadow any managed
-    # $options file rather than feeding unverified options to the running kernel.
-    use_runtime_conf=1
-    runtime_opts=""
-  fi
-fi
-mkdir -p -m 0755 "${loaded%/*}"
-if (( use_runtime_conf )); then
-  if [[ -e $options && ! -f $options && ! -L $options ]]; then
-    fail "the driver's options could not be written to $options"
-  fi
-  # Load through the private -C override first so future-boot options are not
-  # visible to concurrent ordinary modprobe calls before this load completes,
-  # while leaving any earlier agreement's $options intact on disk.
-  build_runtime_modprobe_dir "$runtime_opts" ||
-    fail "the driver's runtime options could not be prepared"
-  modprobe -C "$tmp_modprobe_dir" \
-    -C /etc/modprobe.d -C /run/modprobe.d -C /usr/local/lib/modprobe.d -C /usr/lib/modprobe.d \
-    apple-sep || fail "the Secure Enclave driver did not load"
-  cleanup_tmp_modprobe_dir
-  (( preloaded )) || touch "$loaded"
-  "$helpers/touchid-options" --write --locked >/dev/null 2>&1 ||
-    fail "the driver's options could not be written to $options"
+  touch "$loaded" || fail "the driver load could not be recorded"
 else
-  "$helpers/touchid-options" --write --locked >/dev/null 2>&1 ||
-    fail "the driver's options could not be written to $options"
-  modprobe apple-sep || fail "the Secure Enclave driver did not load"
-  (( preloaded )) || touch "$loaded"
+  # Write only options the installed kernel declares for future boots, while
+  # activating the running kernel through modprobe.d (never modprobe argv, so
+  # /proc/cmdline overrides such as apple_sep.xart_writes=0 still win).
+  running_rc=0
+  running_options=$("$helpers/touchid-options" --running --print) || running_rc=$?
+  installed_rc=0
+  installed_options=$("$helpers/touchid-options" --print) || installed_rc=$?
+  if [[ -n $running_options && -d $module && ! -e $options && ! -e $loaded ]]; then
+    preloaded=1
+  fi
+  admin_options=0
+  if [[ -L $options ]] || { [[ -f $options ]] && ! "$helpers/touchid-options" --is-managed; }; then
+    admin_options=1
+  fi
+  build_runtime_modprobe_dir() {
+    local run_opts=$1
+    local opt_name=${options##*/}
+    tmp_modprobe_dir=$(mktemp -d "${loaded%/*}/.touchid-modprobe.XXXXXX") || return 1
+    if [[ -n $run_opts ]]; then
+      printf '%s\n' "options apple_sep $run_opts" >"$tmp_modprobe_dir/$opt_name" || return 1
+    else
+      # A 0-byte file of the same basename shadows any managed $options file in
+      # /etc/modprobe.d while letting kmod resolve every other modprobe.d file.
+      : >"$tmp_modprobe_dir/$opt_name" || return 1
+    fi
+  }
+  use_runtime_conf=0
+  runtime_opts=""
+  if (( ! admin_options )); then
+    if (( running_rc == 0 )); then
+      if (( installed_rc != 0 )) || [[ $running_options != "$installed_options" ]]; then
+        use_runtime_conf=1
+        runtime_opts=$running_options
+      fi
+    elif [[ -e $options ]] || (( installed_rc == 0 )); then
+      # Running kernel capabilities could not be probed, so shadow any managed
+      # $options file rather than feeding unverified options to the running kernel.
+      use_runtime_conf=1
+      runtime_opts=""
+    fi
+  fi
+  mkdir -p -m 0755 "${loaded%/*}"
+  if (( use_runtime_conf )); then
+    if [[ -e $options && ! -f $options && ! -L $options ]]; then
+      fail "the driver's options could not be written to $options"
+    fi
+    # Load through the private -C override first so future-boot options are not
+    # visible to concurrent ordinary modprobe calls before this load completes,
+    # while leaving any earlier agreement's $options intact on disk.
+    build_runtime_modprobe_dir "$runtime_opts" ||
+      fail "the driver's runtime options could not be prepared"
+    modprobe -C "$tmp_modprobe_dir" \
+      -C /etc/modprobe.d -C /run/modprobe.d -C /usr/local/lib/modprobe.d -C /usr/lib/modprobe.d \
+      apple-sep || fail "the Secure Enclave driver did not load"
+    cleanup_tmp_modprobe_dir
+    (( preloaded )) || touch "$loaded"
+    "$helpers/touchid-options" --write --locked >/dev/null 2>&1 ||
+      fail "the driver's options could not be written to $options"
+  else
+    "$helpers/touchid-options" --write --locked >/dev/null 2>&1 ||
+      fail "the driver's options could not be written to $options"
+    modprobe apple-sep || fail "the Secure Enclave driver did not load"
+    (( preloaded )) || touch "$loaded"
+  fi
 fi
 
 # The node and keybag appear a few seconds after the driver binds. Their add
-# event starts the activation; starting it here too waits for its answer.
+# event can start activation before the build ID is saved. Start it again
+# now that the running driver can be checked, and wait for its answer.
 echo "Starting Touch ID..."
 for ((attempt = 0; attempt < 200; attempt++)); do
   if [[ -e $node_path && -e $keybag ]]; then
@@ -248,7 +266,8 @@ for ((attempt = 0; attempt < 200; attempt++)); do
 done
 rm -f "${status_file%/*}/touchid-activated"
 systemctl start omarchy-mac-touchid-activate.service 2>/dev/null
-if [[ $(cat "$status_file" 2>/dev/null) == "ready" ]]; then
+if "$helpers/touchid-kernel-ready" activate && [[ $(cat "$status_file" 2>/dev/null) == "ready" ]] &&
+  "$helpers/touchid-kernel-ready" reader; then
   # An fprintd that started without the reader found none and kept no
   # allowance for its node, so it starts again with both.
   systemctl try-restart fprintd.service 2>/dev/null
