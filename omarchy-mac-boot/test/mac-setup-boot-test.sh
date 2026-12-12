@@ -75,7 +75,7 @@ done
 cat >"$stubs/limine-update" <<'SH'
 #!/bin/bash
 echo limine-update >>"$TEST_CALLS"
-sed -n 's/^KERNEL_CMDLINE\[default\]="\(.*\)"$/UKI \1/p' "$OMARCHY_LIMINE_DEFAULT" >"$OMARCHY_ESP/EFI/Linux/omarchy_linux-aurora.efi"
+sed -En 's/^KERNEL_CMDLINE\[default\]\+?="(.*)"$/UKI \1/p' "$OMARCHY_LIMINE_DEFAULT" >"$OMARCHY_ESP/EFI/Linux/omarchy_linux-aurora.efi"
 SH
 cat >"$stubs/findmnt" <<'SH'
 #!/bin/bash
@@ -127,8 +127,8 @@ mac_run() {
 mac_run kernel-cmdline >/dev/null || fail 'setup-boot kernel-cmdline succeeds on a Limine Mac'
 grep -Eq '^GRUB_CMDLINE_LINUX=".*arm64\.nosme' "$etc/grub" || fail 'kernel-cmdline puts arm64.nosme in the GRUB defaults' "$(cat "$etc/grub")"
 grep -Fq 'arm64.nosme' "$esp/EFI/Linux/omarchy_linux-aurora.efi" || fail 'kernel-cmdline rebuilds the Limine UKI with arm64.nosme' "$(cat "$esp/EFI/Linux/omarchy_linux-aurora.efi")"
-grep -Eq '^KERNEL_CMDLINE\[default\]=".*arm64\.nosme' "$etc/limine" || fail "the Limine defaults' command line carries arm64.nosme" "$(cat "$etc/limine")"
-diff <(grep -v '^KERNEL_CMDLINE\[default\]=' "$mac/limine-before") <(grep -v '^KERNEL_CMDLINE\[default\]=' "$etc/limine") >/dev/null ||
+grep -Eq '^KERNEL_CMDLINE\[default\]\+?=".*arm64\.nosme' "$etc/limine" || fail "the Limine defaults' command line carries arm64.nosme" "$(cat "$etc/limine")"
+diff <(grep -Ev '^KERNEL_CMDLINE\[default\]\+?=' "$mac/limine-before") <(grep -Ev '^KERNEL_CMDLINE\[default\]\+?=' "$etc/limine") >/dev/null ||
   fail 'kernel-cmdline keeps every Limine defaults line but the command line' "$(cat "$etc/limine")"
 [[ -L $hook && $(readlink "$hook") == /dev/null ]] || fail "kernel-cmdline keeps the owner's masked command-line hook" "$(ls -l "$hook")"
 cmp -s "$mac/limine/BOOTAA64.EFI" "$esp/EFI/BOOT/BOOTAA64.EFI" || fail 'the boot update kernel-cmdline runs redeploys a drifted ESP loader' "$(cat "$esp/EFI/BOOT/BOOTAA64.EFI")"
