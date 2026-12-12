@@ -9,11 +9,18 @@ omarchy-hw-apple-silicon || exit 1
 source "$helpers/touchid-board.sh" || exit 1
 [[ -e $agreed ]] || exit 1
 if ! guarded_m1; then
-  other_touchid_board || exit 1
+  if ! other_touchid_board; then
+    # A retained marker on an unmanaged board is not a load request.
+    [[ ${1:-} == "--boot" ]] && exit 0
+    exit 1
+  fi
   exec modprobe apple-sep
 fi
-"$helpers/touchid-options" --write --locked || exit 1
 if [[ -d $module ]]; then
+  # A manual preload cannot be replaced. Leave the activation and reader
+  # checks in force, and report a restart only to interactive setup.
+  [[ ${1:-} == "--boot" ]] && exit 0
+  "$helpers/touchid-options" --write --locked || exit 1
   "$helpers/touchid-kernel-ready" activate || exit 2
   exit 0
 fi
@@ -31,11 +38,16 @@ if ! "$helpers/touchid-kernel-ready" image "$image"; then
   # The M1 microphones also use SEP. On a kernel that normally autoloads
   # apple,sep (#180), keep that boot-time read-only function after a downgrade.
   [[ ${1:-} == "--boot" ]] || exit 1
-  "$modinfo" -F alias "$image" | grep -Fxq 'of:N*T*Capple,sep' || exit 1
-  parameters=$("$modinfo" -p "$image") &&
-    grep -q '^xart_writes:' <<<"$parameters" && grep -q '^provision_keybag:' <<<"$parameters" || exit 1
+  aliases=$("$modinfo" -F alias "$image") || exit 1
+  parameters=$("$modinfo" -p "$image") || exit 1
+  if ! grep -Fxq 'of:N*T*Capple,sep' <<<"$aliases" ||
+    ! grep -q '^xart_writes:' <<<"$parameters" || ! grep -q '^provision_keybag:' <<<"$parameters"; then
+    echo "Skipping Touch ID. This kernel supports neither guarded setup nor a read-only SEP autoload." >&2
+    exit 0
+  fi
   writable=0
 fi
+"$helpers/touchid-options" --write --locked || exit 1
 
 # insmod inserts exactly this image once, without merging options a second
 # time. Preserve other numeric apple_sep options such as the identity UUID,

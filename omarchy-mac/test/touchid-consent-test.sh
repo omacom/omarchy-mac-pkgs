@@ -519,7 +519,8 @@ for control in xart_writes provision_keybag; do
   sed -i "/^param=$control:/d" "$fixture/apple-sep.ko.zst"
   echo 'alias=of:N*T*Capple,sep' >>"$fixture/apple-sep.ko.zst"
   cp "$fixture/apple-sep.ko.zst" "$fixture/expected-image"
-  ! run touchid-load --boot && ! grep -q insmod "$fixture/calls" || fail "passive boot needs a working $control switch"
+  run touchid-load --boot 2>/dev/null && ! run touchid-load && ! grep -q insmod "$fixture/calls" ||
+    fail "boot skips an unsafe passive load and setup still refuses a missing $control switch"
 done
 machine apple,j316c apple,t6001
 touch "$fixture/no-build-id"
@@ -1059,12 +1060,31 @@ for consent in yes no; do
   rm -rf "$fixture/module" "$fixture/sep-bio"
   run touchid-kernel-ready reader || fail 'a USB reader remains available when SEP is absent'
 done
+# A pin-only J314c installation on Aurora 11 predates the supported
+# package path. The marker alone must not convert or load that setup.
+machine apple,j314c apple,t6001
+mkdir -p "$fixture/etc"
+touch "$fixture/etc/touchid-on"
+manual='options apple_sep xart_guard=1 xart_guard_pins=1'
+echo "$manual" >"$fixture/etc/modprobe.conf"
+printf '%s\n' param=xart_guard: param=xart_guard_pins: >"$fixture/apple-sep.ko.zst"
+run touchid-options --migrate && run touchid-options --sync && run touchid-load --boot 2>/dev/null &&
+  ! run touchid-load && ! grep -Eq '^(modprobe|insmod) ' "$fixture/calls" &&
+  [[ $(<"$fixture/etc/modprobe.conf") == "$manual" && $(eligibility) == unsupported:kernel ]] ||
+  fail 'an unsupported J314c kernel keeps manual pins and skips the boot load without enabling Touch ID'
+mkdir -p "$fixture/module" "$fixture/driver/test.sep/diag"
+touch "$fixture/sep-bio"
+echo enabled >"$fixture/driver/test.sep/diag/xart"
+run touchid-load --boot && ! run touchid-kernel-ready reader ||
+  fail 'a manual J314c preload leaves the service healthy and the unverified reader blocked'
 # A manual opt-in on the 14-inch M1 Pro is not a package-managed board.
 machine apple,j314s apple,t6000
 mkdir -p "$fixture/etc"
 touch "$fixture/etc/touchid-on"
 manual='options apple_sep xart_guard=1 xart_guard_pins=1'
 echo "$manual" >"$fixture/etc/modprobe.conf"
+run touchid-load --boot && ! run touchid-load && ! grep -Eq '^(modprobe|insmod) ' "$fixture/calls" ||
+  fail 'a manual marker on an unmanaged board skips the boot load without authorizing a setup load'
 run touchid-options --migrate && TEST_CHROOT=0 run touchid-options --migrate && run touchid-options --sync &&
   ask unsupported:m1-family '' && [[ $(<"$fixture/etc/modprobe.conf") == "$manual" ]] ||
   fail 'an upgrade preserves manual pins and a retained marker allows USB when SEP is absent'
