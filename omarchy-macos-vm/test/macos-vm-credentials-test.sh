@@ -78,6 +78,14 @@ run_helper
   fail "a symlinked ~/.config/omarchy is refused" "$(cat "$test_tmp/out")"
 pass "a symlink in the owner's config is refused"
 
+new_root config_link
+add_owner jdoe
+ln -s "$test_tmp/elsewhere" "$root/home/jdoe/.config"
+run_helper
+(( status != 0 )) && [[ ! -e $test_tmp/elsewhere/omarchy ]] ||
+  fail "a symlinked .config must not receive even a directory"
+pass "a symlinked .config is refused before creating omarchy"
+
 new_root plain
 printf '{"version":1,"requested_by":"menu"}\n' >"$marker"; chmod 644 "$marker"
 add_owner jdoe

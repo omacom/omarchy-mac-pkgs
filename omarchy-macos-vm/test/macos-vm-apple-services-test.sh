@@ -319,6 +319,12 @@ fi
             )
         self.assertFalse(Path(str(self.host) + self.old_ko_rel).exists())
 
+    def test_missing_package_ignores_emulator_in_old_user_xml(self):
+        self.pkg_qemu.unlink()
+        with self.assertRaisesRegex(MOD.Failure, 'pass --qemu'):
+            self.run_as_alice(self.import_args())
+        self.assertFalse(self.pkg_qemu.exists())
+
     def test_legacy_fallbacks_when_packaged_artifacts_and_native_dt_absent(self):
         self.pkg_ko.unlink()
         self.pkg_qemu.unlink()
@@ -326,7 +332,7 @@ fi
         (self.board_dir / 'of_node/status').write_bytes(b'disabled\0')
 
         out = self.run_as_alice(
-            ['import', str(self.src), '--user', 'alice', '--os-uuid', '11111111-2222-3333-4444-555555555555'],
+            self.import_args() + ['--qemu', str(self.src / 'usr/local/bin/qemu-legacy')],
             extra_env={'TEST_OLD_KO_VERMAGIC': f'{RELEASE} SMP preempt mod_unload aarch64'},
         )
         self.assertIn('Imported.', out)

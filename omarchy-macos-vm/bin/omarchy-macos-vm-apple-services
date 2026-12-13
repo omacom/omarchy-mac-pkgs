@@ -59,7 +59,6 @@ import sys
 import tempfile
 import time
 import uuid
-import xml.etree.ElementTree as ET
 
 SEP_STATE = ['aurora-sep-keybag.bin', 'aurora-sep-refkey.bin', 'aurora-sep-refkey-v2.bin',
              'aurora-sep-host-state.bin', 'aurora-sep-xart-owned.bin']
@@ -662,24 +661,7 @@ def import_helpers(src, uid):
     write_private(sys_path('/etc/omvm/apple-helpers.template.json'), (json.dumps(template, indent=2) + '\n').encode())
 
 
-def find_qemu(src, homes):
-    for home in homes:
-        for path in sorted(glob.glob(str(home / '*/.config/libvirt/qemu/*.xml'))):
-            try:
-                root = ET.parse(path).getroot()
-            except ET.ParseError:
-                continue
-            text = ET.tostring(root, encoding='unicode')
-            emulator = root.findtext('devices/emulator') or ''
-            if 'identity=on' in text and 'apple-fairplay-pci' in text and emulator:
-                candidate = Path(str(home) + emulator[len('/home'):]) if emulator.startswith('/home/') \
-                    else under(src, emulator)
-                if candidate.is_file():
-                    return candidate
-    return None
-
-
-def import_qemu(src, homes, qemu):
+def import_qemu(qemu):
     say('Identity-enabled QEMU:')
     pkg_qemu = apple_qemu_path()
     pkg_bundle = sys_path('/usr/lib/qemu-vmapple/qemu-bundle')
@@ -693,8 +675,9 @@ def import_qemu(src, homes, qemu):
             if not bundle.exists() and pkg_bundle.is_dir():
                 shutil.copytree(pkg_bundle, bundle, symlinks=False)
             return
-    qemu = Path(qemu) if qemu else find_qemu(src, homes)
-    require(qemu and qemu.is_file(), 'no identity-enabled QEMU in the source install; pass --qemu')
+    require(qemu, 'pass --qemu with a trusted identity-enabled QEMU binary')
+    qemu = Path(qemu)
+    require(qemu.is_file(), 'the supplied --qemu binary does not exist')
     copy_file(qemu, pkg_qemu, mode=0o755)
     bundle = pkg_qemu.parent / 'qemu-bundle'
     if not bundle.exists():
@@ -775,7 +758,7 @@ def cmd_import(a):
         plan = plan_sep(src, a.os_uuid)
         import_helpers(src, user.pw_uid)
         import_sep(src, user.pw_uid, plan)
-        import_qemu(src, homes, a.qemu)
+        import_qemu(a.qemu)
         import_identity(homes, user)
         say('Imported. Per VM: omarchy-macos-vm apple-services enable')
         if reboot_reasons:
