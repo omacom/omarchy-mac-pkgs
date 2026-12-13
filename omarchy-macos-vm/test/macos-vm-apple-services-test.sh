@@ -206,6 +206,9 @@ fi
         MOD.reboot_reasons.clear()
         with mock.patch.dict(os.environ, env, clear=False), \
              mock.patch.object(MOD.os, 'geteuid', return_value=0), \
+             mock.patch.object(MOD.os, 'setgroups'), \
+             mock.patch.object(MOD.os, 'setgid'), \
+             mock.patch.object(MOD.os, 'setuid'), \
              mock.patch.object(MOD.os, 'chown'), \
              mock.patch.object(MOD.os, 'fchown'), \
              mock.patch.object(MOD.platform, 'release', return_value=RELEASE), \
@@ -433,6 +436,16 @@ fi
         out = self.run_as_alice(self.import_args())
         self.assertIn('Restart Omarchy to attach the SEP', out)
         self.assertEqual(self.calls.read_text().count('limine-update'), 3)
+
+    def test_identity_drop_failure_precedes_destination_access(self):
+        user = pwd.struct_passwd(('alice', 'x', 1000, 1000, '', '/home/alice', '/bin/bash'))
+        with mock.patch.object(MOD, 'os') as ops, mock.patch.object(MOD, 'sys_path') as destination:
+            ops.setuid.side_effect = PermissionError
+            with self.assertRaises(PermissionError):
+                MOD.write_identity_as_owner({}, user)
+            self.assertEqual(ops.mock_calls, [
+                mock.call.setgroups([]), mock.call.setgid(1000), mock.call.setuid(1000)])
+            destination.assert_not_called()
 
     def test_identity_paths_stay_below_provider(self):
         base = self.src_home / 'alice/.config/omvm/apple-services'

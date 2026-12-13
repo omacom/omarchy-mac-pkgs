@@ -38,7 +38,7 @@ stub virsh 'cat "$TEST_VMDIR/state" 2>/dev/null'
 stub omvm 'echo "omvm $*" >>"$TEST_LOG"
 case $1 in
   mode) [[ -e $TEST_VMDIR/exists ]] && echo local ;;
-  ingest) if flock -n "$XDG_STATE_HOME/omarchy-macos-vm/create.lock" true; then
+  ingest) if flock -n "$XDG_STATE_HOME/omarchy-macos-vm.create.lock" true; then
             echo "ingest ran without the create lock" >&2
             exit 1
           fi
@@ -207,9 +207,13 @@ touch "$marker" "$state/done" "$state/vmxfer-ready" "$state/oneshot-armed" "$sta
 stub gum 'exit 0'
 stub sudo 'exec "$@"'
 stub omarchy-pkg-present 'echo "pkg-present $*" >>"$TEST_LOG"; exit 0'
-stub omarchy-pkg-remove 'echo "pkg-remove $*" >>"$TEST_LOG"; exit 0'
+stub omarchy-pkg-remove 'flock -n "$XDG_STATE_HOME/omarchy-macos-vm.create.lock" true && exit 1
+echo "pkg-remove $*" >>"$TEST_LOG"; exit 0'
 run_cmd remove
 (( status == 0 )) || fail "remove succeeds" "$(cat "$test_tmp/out")"
+grep -Fxq 'systemctl --user stop omarchy-macos-vm-creating.service' "$log" &&
+  [[ -f $home/.local/state/omarchy-macos-vm.create.lock ]] ||
+  fail "remove stops automatic creation and preserves the shared lock"
 grep -Fxq 'pkg-remove omvm qemu-vmapple mesa-honeykrisp-vmapple' "$log" &&
   ! grep -q 'linux-aurora-vmapple\|boot-default' "$log" ||
   fail "remove removes the 3 VM packages without touching linux-aurora-vmapple or boot-default" "$(cat "$log")"

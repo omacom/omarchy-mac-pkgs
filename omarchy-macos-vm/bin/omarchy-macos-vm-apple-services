@@ -708,6 +708,29 @@ def identity_bytes(home, relative):
         os.close(directory)
 
 
+def write_identity_as_owner(files, user):
+    os.setgroups([])
+    os.setgid(user.pw_gid)
+    os.setuid(user.pw_uid)
+    dest = sys_path(Path(user.pw_dir) / '.config/omvm/apple-services')
+    for d in (dest.parent.parent, dest.parent, dest, dest / 'identity-issued'):
+        if not d.exists():
+            d.mkdir(parents=True)
+    for d in (dest, dest / 'identity-issued'):
+        os.chmod(d, 0o700)
+    out = {}
+    for k, (name, data) in files.items():
+        target = dest / 'identity-issued' / name
+        if target.exists():
+            require(target.read_bytes() == data, f'{target} already exists here with other contents; left as it is')
+        else:
+            write_private(target, data, owner=(user.pw_uid, user.pw_gid))
+        out[k] = 'identity-issued/' + name
+    out['socket'] = '/run/omvm-identity/sep.sock'
+    write_private(dest / 'identity-provider.json', (json.dumps(out) + '\n').encode(),
+                  owner=(user.pw_uid, user.pw_gid))
+
+
 def import_identity(homes, user):
     say('Host identity certificate (Apple-issued chain for the SEP key):')
     for home in homes:
@@ -725,24 +748,19 @@ def import_identity(homes, user):
                     files[key] = (cert.name, identity_bytes(home, relative.parent / cert))
             except (Failure, OSError, ValueError, TypeError, KeyError):
                 continue
-            dest = sys_path(Path(user.pw_dir) / '.config/omvm/apple-services')
-            for d in (dest.parent.parent, dest.parent, dest, dest / 'identity-issued'):
-                if not d.exists():
-                    d.mkdir(parents=True)
-                    os.chown(d, user.pw_uid, user.pw_gid)
-            for d in (dest, dest / 'identity-issued'):
-                os.chmod(d, 0o700)
-            out = {}
-            for k, (name, data) in files.items():
-                target = dest / 'identity-issued' / name
-                if target.exists():
-                    require(target.read_bytes() == data, f'{target} already exists here with other contents; left as it is')
-                else:
-                    write_private(target, data, owner=(user.pw_uid, user.pw_gid))
-                out[k] = 'identity-issued/' + name
-            out['socket'] = '/run/omvm-identity/sep.sock'
-            write_private(dest / 'identity-provider.json', (json.dumps(out) + '\n').encode(),
-                          owner=(user.pw_uid, user.pw_gid))
+            # OldRoot still needs root for unmounting after the import.
+            pid = os.fork()
+            if pid == 0:
+                result = 1
+                try:
+                    write_identity_as_owner(files, user)
+                    result = 0
+                except Exception as exc:
+                    print(f'Identity import failed: {exc}', file=sys.stderr, flush=True)
+                finally:
+                    os._exit(result)
+            _, status = os.waitpid(pid, 0)
+            require(status == 0, 'could not import identity as the VM owner')
             return
     raise Failure('no identity-provider.json with its certificate files in the source home')
 

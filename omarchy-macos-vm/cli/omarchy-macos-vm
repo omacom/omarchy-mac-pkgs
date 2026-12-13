@@ -1067,15 +1067,16 @@ verify_create_readiness() {
 }
 
 with_create_lock() {
-  mkdir -p "$user_state" || {
-    echo "❌ Cannot create user state directory $user_state." >&2
+  mkdir -p "${user_state%/*}" || {
+    echo "❌ Cannot create state directory ${user_state%/*}." >&2
     return 1
   }
   # Menu installs and the automatic user unit share all progress and stage files.
   {
     flock -x 9 || return 1
+    mkdir -p "$user_state" || return 1
     "$@" 9>&-
-  } 9>>"$user_state/create.lock"
+  } 9>>"$user_state.create.lock"
 }
 
 create_macos() {
@@ -1447,6 +1448,22 @@ remove_macos() {
     exit 1
   fi
 
+  # Stop the login launcher before its transient worker. A collected unit
+  # may already be absent (systemctl exit status 5).
+  local unit
+  for unit in omarchy-macos-vm-create.service "$creating_unit.service"; do
+    systemctl --user stop "$unit" || {
+      if [[ $? != 5 ]]; then
+        echo "❌ Could not stop $unit. Removal cancelled." >&2
+        return 1
+      fi
+    }
+  done
+  with_create_lock remove_macos_locked "$purge"
+}
+
+remove_macos_locked() {
+  local purge=$1
   echo "Removing macOS VM..."
   if vm_exists; then
     omvm virt rm --yes "$vm_name" || {
