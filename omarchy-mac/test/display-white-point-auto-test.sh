@@ -342,3 +342,32 @@ for _ in $(seq 100); do [[ $(screen) == 4800 ]] && break; "$REAL_SLEEP" 0.1; don
 [[ $(screen) == 4800 ]] || fail "a foreign 6200 K seen mid-fade is faded from at the next check" "$(screen)"
 kill -TERM "$loop"; wait "$loop" || true; loop=""
 pass "a foreign 6000 to 6499 K seen mid-fade is not held as native white"
+
+# --once while the loop is running must not race on the state file or hyprsunset, and must not break ownership.
+rm -f "$state"; reset 6000; room 300 2700
+POLL_STUB=5 "$auto" & loop=$!
+for _ in $(seq 50); do grep -q "^shell" "$CALLS" && break; "$REAL_SLEEP" 0.1; done
+[[ $(screen) == 4800 && $(<"$state") == 4800 ]] || fail "the loop warms the screen before the lock check" "$(screen) $(cat "$state" 2>/dev/null)"
+: >"$CALLS"; room 300 4000
+if "$auto" --once 2>"$t/lock-err"; then fail "--once should fail while the loop is running"; fi
+grep -q 'already running' "$t/lock-err" || fail "--once says another instance is running" "$(<"$t/lock-err")"
+[[ ! -s $CALLS && $(screen) == 4800 && $(<"$state") == 4800 ]] ||
+  fail "a refused --once writes nothing and leaves ownership intact" "$(screen) $(cat "$state" 2>/dev/null) $(tr '\n' ' ' <"$CALLS")"
+"$auto" --available || fail "--available still works while the loop is running"
+[[ $("$auto" --map-cct 2700) == 4800 ]] || fail "--map-cct still works while the loop is running"
+kill -TERM "$loop"; wait "$loop" || true; loop=""
+[[ $(screen) == 6500 && ! -e $state ]] || fail "stopping the loop still restores native white after a refused --once" "$(screen) $(cat "$state" 2>/dev/null)"
+"$auto" --once || fail "--once succeeds once the loop has exited"
+[[ $(screen) == 5600 && $(<"$state") == 5600 ]] || fail "--once warms the screen once the lock is free" "$(screen) $(cat "$state" 2>/dev/null)"
+pass "--once refuses to run beside a running loop and leaves ownership intact"
+
+# Starting hyprsunset must not leak the lock fd to the spawned background process.
+# shellcheck disable=SC2016 # the stand-in spawns a background sleeper and expands $REAL_SLEEP when it runs
+printf '#!/bin/bash\n"$REAL_SLEEP" 2 &\n' >"$t/bin/uwsm-app"
+chmod +x "$t/bin/uwsm-app"
+rm -f "$SCREEN" "$state"; room 300 2700
+"$auto" --once || fail "--once when hyprsunset is missing"
+reset 6000
+"$auto" --once || fail "a spawned hyprsunset does not hold the lock after --once exits"
+[[ $(screen) == 4800 ]] || fail "the next --once runs after hyprsunset was started" "$(screen)"
+pass "starting hyprsunset does not leak the instance lock"

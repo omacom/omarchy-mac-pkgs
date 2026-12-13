@@ -31,6 +31,9 @@ RECHECK_POLLS=10
 ON_TOGGLE="$HOME/.local/state/omarchy/toggles/white-point-auto-on"
 # The last temperature this loop wrote, so after a restart it can tell its own white point from night light.
 STATE_FILE="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/white-point-auto"
+# Held for the life of the process so --once cannot race with a running loop.
+LOCK_FILE="${XDG_RUNTIME_DIR:+${XDG_RUNTIME_DIR}/omarchy-display-white-point-auto.lock}"
+LOCK_FILE="${LOCK_FILE:-${STATE_FILE%/*}/white-point-auto.lock}"
 
 once=0
 available_only=0
@@ -169,7 +172,7 @@ read_current() {
 
 start_hyprsunset() {
   pgrep -x -u "$UID" hyprsunset >/dev/null 2>&1 && return 0
-  setsid uwsm-app -- hyprsunset >/dev/null 2>&1 &
+  setsid uwsm-app -- hyprsunset >/dev/null 2>&1 9>&- &
 }
 
 # hyprsunset tints slightly even at 6500 K, so native white is its identity matrix.
@@ -335,7 +338,12 @@ restore_native() {
   refresh_bar
 }
 
-mkdir -p "${STATE_FILE%/*}" 2>/dev/null || true
+mkdir -p "${STATE_FILE%/*}" "${LOCK_FILE%/*}" 2>/dev/null || true
+exec 9>>"$LOCK_FILE"
+if ! flock -n 9; then
+  echo "omarchy-display-white-point-auto is already running" >&2
+  exit 1
+fi
 load_state
 trap 'restore_native; exit 0' TERM INT
 tick
@@ -345,7 +353,7 @@ if (( once )); then
 fi
 
 while true; do
-  sleep "$POLL_SECONDS" &
+  sleep "$POLL_SECONDS" 9>&- &
   wait $! || true
   polls=$(( polls + 1 ))
   if [[ ! -e $ON_TOGGLE ]]; then
