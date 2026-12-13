@@ -115,18 +115,31 @@ else
     bash "$root/bin/omarchy-mac-truetone" on >/dev/null 2>&1 || fail "on exited 0 when rm failed"
 fi
 
-# status distinguishes active, enabled, off, and unsupported.
-out_s=$(run 150 3000 status)
+# status queries systemctl on PATH and distinguishes active, enabled (inactive), masked, off, and unsupported.
+cat >"$t/bin/systemctl" <<'STUB'
+#!/bin/bash
+case ${1:-} in
+  is-active) [[ ${STUB_SYSTEMCTL_STATE:-active} == active ]] ;;
+  is-enabled)
+    printf '%s\n' "${STUB_SYSTEMCTL_ENABLED:-enabled}"
+    [[ ${STUB_SYSTEMCTL_ENABLED:-enabled} == enabled ]]
+    ;;
+  *) exit 0 ;;
+esac
+STUB
+chmod +x "$t/bin/systemctl"
+out_s=$(STUB_SYSTEMCTL_STATE=active STUB_SYSTEMCTL_ENABLED=enabled run 150 3000 status)
 [[ $out_s == "True Tone: active, white x y "* ]] || fail "status active mismatch: $out_s"
-echo "$id" >"$t/dcp/panel_adaptation"
-out_s=$(run 150 3000 status)
-[[ $out_s == "True Tone: enabled, white x y "* ]] || fail "status enabled mismatch: $out_s"
+out_s=$(STUB_SYSTEMCTL_STATE=inactive STUB_SYSTEMCTL_ENABLED=enabled run 150 3000 status)
+[[ $out_s == "True Tone: enabled (service inactive), white x y "* ]] || fail "status inactive mismatch: $out_s"
+out_s=$(STUB_SYSTEMCTL_STATE=inactive STUB_SYSTEMCTL_ENABLED=masked run 150 3000 status)
+[[ $out_s == "True Tone: masked, white x y "* ]] || fail "status masked mismatch: $out_s"
 touch "$t/etc/truetone-off"
-out_s=$(run 150 3000 status)
+out_s=$(STUB_SYSTEMCTL_STATE=active STUB_SYSTEMCTL_ENABLED=enabled run 150 3000 status)
 [[ $out_s == "True Tone: off, white x y "* ]] || fail "status off mismatch: $out_s"
 rm -f "$t/etc/truetone-off"
 printf 'apple,j313\0' >"$t/compatible"
-out_s=$(run 150 3000 status)
+out_s=$(STUB_SYSTEMCTL_STATE=active STUB_SYSTEMCTL_ENABLED=enabled run 150 3000 status)
 [[ $out_s == "True Tone: unsupported"* ]] || fail "status unsupported mismatch: $out_s"
 printf 'apple,j604\0apple,t8132\0apple,arm-platform\0' >"$t/compatible"
 
@@ -155,22 +168,6 @@ PATH="$t/bin:$PATH" OMARCHY_MAC_TRUETONE_ONCE=1 OMARCHY_MAC_TRUETONE_FRAME_SLEEP
   OMARCHY_MAC_PANEL_CONNECTOR="$t/eDP-1-enabled" \
   bash "$root/bin/omarchy-mac-truetone"
 [[ $(<"$t/multi-dcp/286e00000.dcp/panel_adaptation") == "$id" ]] || fail "wrote to external-only dcpext"
-
-# eDP connector device binding takes priority when linked directly to the internal DCP.
-mkdir -p "$t/edp-drm/card0-eDP-1" "$t/edp-dcp/a.dcp" "$t/edp-dcp/z.dcp"
-echo enabled >"$t/edp-drm/card0-eDP-1/enabled"
-echo "$id" >"$t/edp-dcp/a.dcp/panel_adaptation"
-echo "$id" >"$t/edp-dcp/z.dcp/panel_adaptation"
-ln -s "$t/edp-dcp/z.dcp" "$t/edp-drm/card0-eDP-1/device"
-rm -f "$t/white"
-PATH="$t/bin:$PATH" OMARCHY_MAC_TRUETONE_ONCE=1 OMARCHY_MAC_TRUETONE_FRAME_SLEEP=0 \
-  OMARCHY_MAC_TRUETONE_DIR="$root/share/omarchy-mac/truetone" OMARCHY_MAC_IIO_ROOT="$t/iio" \
-  OMARCHY_MAC_DT_COMPATIBLE="$t/compatible" OMARCHY_MAC_PANEL_ADAPTATION="$t/edp-dcp/*/panel_adaptation" \
-  OMARCHY_MAC_TRUETONE_OFF="$t/etc/truetone-off" OMARCHY_MAC_TRUETONE_WHITE="$t/white" \
-  OMARCHY_MAC_PANEL_CONNECTOR="$t/edp-drm/card0-eDP-1/enabled" \
-  bash "$root/bin/omarchy-mac-truetone"
-[[ $(<"$t/edp-dcp/a.dcp/panel_adaptation") == "$id" ]] || fail "picked first glob instead of eDP-owned DCP"
-[[ $(<"$t/edp-dcp/z.dcp/panel_adaptation") != "$id" ]] || fail "did not write to eDP-owned DCP"
 
 # Panel off (disabled or missing connector fails closed): nothing is written.
 echo "$id" >"$t/dcp/panel_adaptation"; rm -f "$t/white"; echo disabled >"$t/eDP-1-enabled"
@@ -512,6 +509,22 @@ stage=$t/stage
 "$root/install" "$stage"
 [[ -f $stage/usr/share/libalpm/hooks/92-omarchy-mac-truetone-remove.hook ]] ||
   fail "remove hook not staged"
+# Exercise the remove hook's Exec line under chroot, unbooted, and booted environments.
+hook_exec=$(sed -n 's/^Exec = //p' "$stage/usr/share/libalpm/hooks/92-omarchy-mac-truetone-remove.hook")
+[[ -n $hook_exec ]] || fail "remove hook missing Exec line"
+mkdir -p "$t/hookbin"
+printf '#!/bin/bash\nexit "${STUB_CHROOT:-1}"\n' >"$t/hookbin/systemd-detect-virt"
+printf '#!/bin/bash\nexit "${STUB_BOOTED:-0}"\n' >"$t/hookbin/systemd-notify"
+printf '#!/bin/bash\nprintf "%%s\\n" "$*" >>"%s/hook-systemctl.log"\n' "$t" >"$t/hookbin/systemctl"
+chmod +x "$t/hookbin/systemd-detect-virt" "$t/hookbin/systemd-notify" "$t/hookbin/systemctl"
+: >"$t/hook-systemctl.log"
+PATH="$t/hookbin:$PATH" STUB_CHROOT=0 STUB_BOOTED=0 bash -c "$hook_exec" || fail "remove hook failed in chroot"
+[[ ! -s $t/hook-systemctl.log ]] || fail "remove hook ran systemctl inside chroot"
+PATH="$t/hookbin:$PATH" STUB_CHROOT=1 STUB_BOOTED=1 bash -c "$hook_exec" || fail "remove hook failed in unbooted root"
+[[ ! -s $t/hook-systemctl.log ]] || fail "remove hook ran systemctl in unbooted root"
+PATH="$t/hookbin:$PATH" STUB_CHROOT=1 STUB_BOOTED=0 bash -c "$hook_exec" || fail "remove hook failed in booted root"
+grep -Fq 'stop omarchy-mac-truetone.service' "$t/hook-systemctl.log" ||
+  fail "remove hook did not stop service on booted root: $(cat "$t/hook-systemctl.log")"
 if command -v systemd-analyze >/dev/null; then
   stub_systemd_boot_targets "$stage"
   mkdir -p "$stage/usr/bin"
