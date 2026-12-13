@@ -1,0 +1,11 @@
+[Unit]
+Description=Prepare suspend on M1 Pro MacBooks
+ConditionPathExists=!/etc/omarchy-mac/touchid-on
+After=local-fs.target systemd-modules-load.service omarchy-mac-touchid-status.service
+Before=sleep.target
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/bin/omarchy-hw-apple-silicon
+ExecStart=/usr/lib/omarchy-mac/m1-pro-sleep
+TimeoutStartSec=40s

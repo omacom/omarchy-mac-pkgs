@@ -70,6 +70,17 @@ This is the status on the reference Macs. <span class="status ok">works</span> i
 | Fourth external display after HDMI unplug | <span class="status wip">known issue</span> | A stale DisplayPort link on the M2 Max after unplugging HDMI; replug or reboot |
 | Text console between Plymouth and the greeter | <span class="status wip">known issue</span> | Cosmetic, a few seconds |
 
+### Deep sleep on M1 Pro MacBooks
+
+On 14-inch and 16-inch M1 Pro MacBooks, entering deep sleep without the Secure Enclave driver can restart the Mac. When the driver is missing, Omarchy uses suspend-to-idle, which uses more battery. To allow Omarchy to load the driver read-only for deep sleep, run these commands and restart the Mac.
+
+```bash
+sudo install -d /etc/omarchy-mac
+sudo touch /etc/omarchy-mac/m1-pro-deep-sleep
+```
+
+This leaves Touch ID off. If the driver cannot start safely, the Mac stays on suspend-to-idle. Check the selected mode with `cat /sys/power/mem_sleep`. The brackets mark the current mode. To withdraw permission, remove `/etc/omarchy-mac/m1-pro-deep-sleep` and restart.
+
 ## What Asahi supports on your chip
 
 Everything below the desktop is the Asahi Linux project's work, and the authoritative, current list of what each Apple chip supports is theirs:

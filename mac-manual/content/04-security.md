@@ -32,7 +32,9 @@ A Mac set up before Omarchy dropped the recovery passphrase keeps it as a second
 
 Touch ID on Linux is experimental and can be unstable. It shares the Secure Enclave with macOS, so back up any data on your macOS partition before you turn it on. Fingerprint setup under _Setup > Security > Fingerprint_ asks first, and saying no leaves Touch ID off. The choice applies to every user on the Mac and needs an administrator.
 
-Turning it on loads the Secure Enclave driver and creates a key store for Linux, or uses the one an earlier setup created. In normal use the enclave advances its anti-replay state, which only moves forward. Linux and macOS share that state: it is one file in the Mac's iBoot System Container, and both systems update it.
+On an M1 Pro MacBook, you can separately opt into [deep sleep]({{page:hardware}}) with the Secure Enclave driver in read-only mode. This keeps Touch ID off and leaves the shared anti-replay records read-only.
+
+Turning Touch ID on loads the Secure Enclave driver and creates a key store for Linux, or uses the one an earlier setup created. In normal use the enclave advances its anti-replay state, which only moves forward. Linux and macOS share that state: it is one file in the Mac's iBoot System Container, and both systems update it.
 
 If a bug ever writes that shared state wrongly, the enclave stops accepting it and macOS can lose data:
 
@@ -43,7 +45,7 @@ On a MacBook Neo or a 16-inch MacBook Pro with M4 Pro, setup also reads the sens
 
 After five fingerprints that don't match, Touch ID locks, and it stays locked after a restart, as on macOS. Your password at the login screen, a console login, a `sudo` prompt or an administrator dialog unlocks it again. The lock screen's password doesn't yet, so use one of those once if Touch ID keeps refusing your finger.
 
-Turning Touch ID off later removes your fingerprints and stops the driver loading. The key store stays.
+Turning Touch ID off later removes your fingerprints and stops the driver loading for fingerprint use. The key store stays.
 
 ## Resetting the Mac for a new owner
 

@@ -1,0 +1,81 @@
+#!/bin/bash
+# T6000 can reset at deep sleep entry if no driver has put the Secure Enclave
+# to sleep. Keep suspend-to-idle available while the read-only driver starts.
+set -euo pipefail
+
+root=${OMARCHY_MAC_SLEEP_ROOT:-}
+tree=$root/proc/device-tree
+mode=$root/sys/power/mem_sleep
+module=$root/sys/module/apple_sep
+driver=$root/sys/bus/platform/drivers/apple_sep
+consent=$root/etc/omarchy-mac/m1-pro-deep-sleep
+
+compatible() {
+  [[ -r $1/compatible ]] && tr '\0' '\n' <"$1/compatible" | grep -Fxq "$2"
+}
+
+omarchy-hw-apple-silicon || exit 0
+compatible "$tree" apple,t6000 || exit 0
+compatible "$tree" apple,j314s || compatible "$tree" apple,j316s || exit 0
+[[ -r $mode && $(<"$mode") == *"[deep]"* && -r $tree/chosen/aurora,s2r-mailbox ]] || exit 0
+[[ ! -e $root/etc/omarchy-mac/touchid-on ]] || exit 0
+
+# Leave an existing binding alone, including one managed outside Omarchy.
+for device in "$driver"/*.sep; do
+  [[ ! -e $device ]] || exit 0
+done
+
+printf 's2idle\n' >"$mode"
+if [[ ! -f $consent ]]; then
+  echo "Using s2idle on this M1 Pro. Read-only Secure Enclave loading for deep sleep is off."
+  exit 0
+fi
+
+fallback() {
+  echo "Keeping s2idle on this M1 Pro: $1" >&2
+  exit 1
+}
+
+[[ ! -d $module ]] || fallback "apple_sep is loaded without a bound device"
+enclave=""
+for node in "$tree"/soc/sep@*; do
+  if compatible "$node" apple,sep && [[ ! -e $node/status || $(tr -d '\0' <"$node/status") == "okay" ]]; then
+    enclave=$node
+    break
+  fi
+done
+[[ -n $enclave ]] || fallback "no enabled Secure Enclave device"
+
+# An earlier '--' in modprobe.d or on the kernel command line can discard
+# keystore_only, leaving the store writable. Respect custom module policy.
+parameters=$(modinfo -F parm apple-sep) || fallback "cannot check apple-sep parameters"
+for parameter in keystore_only xart_guard trusted_keys filevault_api; do
+  grep -q "^$parameter:" <<<"$parameters" || fallback "apple-sep lacks $parameter"
+done
+udevadm wait --timeout=20 "$root/dev/disk/by-partlabel/iBootSystemContainer" ||
+  fallback "the iBoot System Container is missing"
+config=$(modprobe -c) || fallback "cannot check the module configuration"
+if grep -Eq '^(options|install|blacklist|softdep|alias)[[:space:]]+apple[_-]sep([[:space:]]|$)' <<<"$config"; then
+  fallback "apple-sep has custom module settings"
+fi
+
+modprobe --first-time --ignore-install apple-sep keystore_only=1 trusted_keys=0 filevault_api=0 xart_guard=2 ||
+  fallback "the read-only driver did not load"
+[[ -r $module/parameters/keystore_only && $(<"$module/parameters/keystore_only") == "1" ]] ||
+  fallback "cannot confirm the read-only load"
+
+# Probe completes before the asynchronous enclave handshake. A successful
+# modprobe alone doesn't show that the driver can take a sleep request.
+for ((attempt = 0; attempt < 100; attempt++)); do
+  for device in "$driver"/*.sep; do
+    diag=$device/diag
+    [[ -r $diag/keystore && $(<"$diag/keystore") == "open" ]] || continue
+    [[ -r $diag/xart && $(<"$diag/xart") == "disabled" ]] || fallback "cannot confirm writes are off"
+    [[ -r $diag/sleep && $(<"$diag/sleep") == "awake" ]] || fallback "the enclave is unavailable"
+    printf 'deep\n' >"$mode"
+    echo "M1 Pro deep sleep ready with the Secure Enclave driver in read-only mode."
+    exit 0
+  done
+  sleep 0.1
+done
+fallback "the Secure Enclave did not become ready"
