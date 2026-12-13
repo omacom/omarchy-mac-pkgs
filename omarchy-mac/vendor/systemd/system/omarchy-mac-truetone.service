@@ -2,7 +2,6 @@
 # Runs as root because panel_adaptation is root-only; toggle via omarchy-mac-truetone off|on.
 [Unit]
 Description=Match the built-in display's white to the room light (True Tone)
-After=local-fs.target
 
 [Service]
 Type=simple

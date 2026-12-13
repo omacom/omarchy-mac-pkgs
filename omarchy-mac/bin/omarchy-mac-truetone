@@ -56,19 +56,9 @@ is_external_dcp() {
   return 1
 }
 
-# Bind to the internal eDP's DCP device, skipping external dcpext instances.
+# Select the internal DCP's panel_adaptation, skipping external dcpext devices.
 adapt_file() {
-  local c dir f fallback=""
-  for c in $panel_glob; do
-    [[ -e $c ]] || continue
-    dir=${c%/*}
-    for f in "$dir/device/panel_adaptation" "$dir"/backlight/*/device/panel_adaptation; do
-      [[ -e $f ]] || continue
-      is_external_dcp "${f%/*}" && continue
-      echo "$f"
-      return 0
-    done
-  done
+  local dir f fallback=""
   for f in $adapt_glob; do
     [[ -e $f ]] || continue
     dir=${f%/*}
@@ -231,9 +221,11 @@ case ${1:-run} in
     IFS= read -r cur_adapt <"$out" 2>/dev/null || cur_adapt=""
     if [[ -e $off_file ]]; then
       echo "True Tone: off, white x y $(read_white)"
-    elif [[ -z ${OMARCHY_MAC_PANEL_ADAPTATION:-} || -n ${OMARCHY_MAC_TRUETONE_CHECK_SERVICE:-} ]] && command -v systemctl >/dev/null 2>&1; then
+    elif command -v systemctl >/dev/null 2>&1; then
       if systemctl is-active --quiet omarchy-mac-truetone.service 2>/dev/null; then
         echo "True Tone: active, white x y $(read_white)"
+      elif [[ $(systemctl is-enabled omarchy-mac-truetone.service 2>/dev/null || true) == masked* ]]; then
+        echo "True Tone: masked, white x y $(read_white)"
       else
         echo "True Tone: enabled (service inactive), white x y $(read_white)"
       fi
@@ -299,7 +291,10 @@ while :; do
   [[ -n $dir ]] || dir=$(sensor) || dir=""
   [[ -n $out ]] || out=$(adapt_file) || out=""
   [[ -n $dir && -n $out ]] && break
-  (( SECONDS >= wait_deadline )) && exit 0
+  if (( SECONDS >= wait_deadline )); then
+    (( wait_seconds > 0 )) && echo "omarchy-mac-truetone: timed out waiting for ambient light colour sensor or internal panel_adaptation" >&2
+    exit 0
+  fi
   read -r -t "$wait_poll" -u "$nap_fd" || :
 done
 
