@@ -48,6 +48,38 @@ speakers
 [[ ! -e $wants ]] || fail 'an administrator preset outranks the package preset'
 pass 'masks and administrator presets keep speakersafetyd disabled'
 
+# fstrim.timer is enabled by this package's preset once, respecting owner choices.
+fstrim_root="$work/fstrim"
+"$ROOT"/install "$fstrim_root"
+fstrim_setup="$fstrim_root/usr/bin/omarchy-mac-setup-system"
+fstrim_wants="$fstrim_root/etc/systemd/system/timers.target.wants/fstrim.timer"
+fstrim_marker="$fstrim_root/var/lib/omarchy-mac/fstrim-configured"
+mkdir -p "$fstrim_root/usr/lib/systemd/system"
+echo 'disable *' >"$fstrim_root/usr/lib/systemd/system-preset/99-default.preset"
+fstrim_run() { PATH="$work/bin:$PATH" "$fstrim_setup" "$fstrim_root" >/dev/null 2>&1; }
+fstrim_run
+[[ ! -e $fstrim_wants && ! -e $fstrim_marker ]] || fail 'setup waits for fstrim.timer to be installed'
+printf '[Timer]\nOnCalendar=weekly\n[Install]\nWantedBy=timers.target\n' >"$fstrim_root/usr/lib/systemd/system/fstrim.timer"
+fstrim_run
+[[ $(readlink "$fstrim_wants") == /usr/lib/systemd/system/fstrim.timer && -f $fstrim_marker ]] ||
+  fail 'the package preset enables fstrim.timer'
+systemctl --root="$fstrim_root" disable fstrim.timer >/dev/null 2>&1
+fstrim_run
+[[ ! -e $fstrim_wants ]] || fail 'an explicit fstrim.timer disable after setup survives'
+pass 'the package preset enables fstrim.timer once it is installed, and disables survive'
+
+rm "$fstrim_marker"
+ln -s /dev/null "$fstrim_root/etc/systemd/system/fstrim.timer"
+fstrim_run || fail 'a masked fstrim.timer does not fail setup'
+[[ $(readlink "$fstrim_root/etc/systemd/system/fstrim.timer") == /dev/null && ! -e $fstrim_wants && ! -e $fstrim_marker ]] ||
+  fail 'a masked fstrim.timer stays masked'
+rm "$fstrim_root/etc/systemd/system/fstrim.timer"
+mkdir -p "$fstrim_root/etc/systemd/system-preset"
+echo 'disable fstrim.timer' >"$fstrim_root/etc/systemd/system-preset/10-local.preset"
+fstrim_run
+[[ ! -e $fstrim_wants ]] || fail 'an administrator preset outranks the fstrim package preset'
+pass 'masks and administrator presets keep fstrim.timer disabled'
+
 # A fresh BCM4388 Mac gets the vendor unit enabled for every sleep target.
 "$ROOT"/install "$work/fresh"
 WIFI_ID=4434 PATH="$work/bin:$PATH" "$work/fresh/usr/bin/omarchy-mac-setup-system" "$work/fresh"
