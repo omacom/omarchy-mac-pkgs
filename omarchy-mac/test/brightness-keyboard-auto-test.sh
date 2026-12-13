@@ -110,7 +110,7 @@ chmod +x "$t/bin/"*
 export OMARCHY_LEDS_DIR="$t/leds"
 
 eval "$(grep -E '^(DARK_LUX|BRIGHT_LUX|DEADBAND_PERCENT|OVERRIDE_LUX_DELTA|OVERRIDE_LUX_RATIO|EFFECTIVELY_OFF_PERCENT|DARK_DEFAULT_PERCENT|STATE_FILE)=' "$auto")"
-for fn in lux_to_percent load_state save_state read_lux read_level session_locked lid_closed apply_percent remember_hand_level adopt_start_level left_off tick; do
+for fn in lux_to_percent load_state save_state read_lux read_level session_locked lid_closed write_level apply_percent remember_hand_level adopt_start_level left_off tick; do
   eval "$(sed -n "/^$fn()/,/^}/p" "$auto")"
 done
 als_path="$t/iio/iio:device0/in_illuminance_input"; kbd_path="$t/leds/kbd_backlight"; device=kbd_backlight
@@ -211,6 +211,32 @@ lux 180; tick
 : >"$CALLS"; tick
 [[ ! -s $CALLS ]] || fail "off in bright light is steady state" "$(tr '\n' ' ' <"$CALLS")"
 pass "bright light turns keys off even inside the deadband"
+
+# A dim hand level (e.g. 10/255 -> 4 % dark end) must still relight from off in the dark
+# instead of being suppressed by the 4 % deadband.
+rm -f "$state"; dark_percent=$DARK_DEFAULT_PERCENT; auto_level=""; last_set=""; paused=0; pending_restore=""
+echo 0 >"$t/leds/kbd_backlight/brightness"; lux 0; tick
+echo 10 >"$t/leds/kbd_backlight/brightness"
+tick; (( $(led) == 10 && paused == 1 && dark_percent == 4 )) || fail "dim hand level 10 is learned as 4 % dark end" "led=$(led) paused=$paused dark=$dark_percent"
+lux 400; tick; (( $(led) == 0 && paused == 0 )) || fail "bright room turns dim hand level off" "led=$(led) paused=$paused"
+lux 0; tick; (( $(led) == 10 )) || fail "dark room relights learned dim hand level 10 from off" "got $(led)"
+: >"$CALLS"; tick
+[[ ! -s $CALLS ]] || fail "relit dim hand level 10 is steady state" "$(tr '\n' ' ' <"$CALLS")"
+pass "a dim hand level below the deadband still relights from off in the dark"
+
+# Locking and unlocking while a hand hold is active must preserve the hold even when
+# a tick runs between unlock and stock restore, and still release once room light shifts.
+rm -f "$state"; dark_percent=$DARK_DEFAULT_PERCENT; auto_level=""; last_set=""; paused=0; pending_restore=""
+echo 0 >"$t/leds/kbd_backlight/brightness"; lux 94; tick; (( $(led) == 30 )) || fail "dim room starts at curve level" "got $(led)"
+echo 128 >"$t/leds/kbd_backlight/brightness"
+tick; (( $(led) == 128 && paused == 1 && pause_lux == 94 )) || fail "hand hold 128 in dim room" "led=$(led) paused=$paused"
+stock-keyboard off
+LOCKED=1 tick; (( $(led) == 0 && paused == 1 )) || fail "locked blank keeps hand hold paused" "led=$(led) paused=$paused"
+tick; (( $(led) == 128 && paused == 1 )) || fail "unlocked tick before restore relights hand hold 128" "led=$(led) paused=$paused"
+stock-keyboard restore
+tick; tick; (( $(led) == 128 && paused == 1 )) || fail "hand hold 128 survives restore in steady light" "led=$(led) paused=$paused"
+lux 400; tick; (( $(led) == 0 && paused == 0 )) || fail "hand hold still releases when room brightens" "led=$(led) paused=$paused"
+pass "lock and unlock preserve an active hand hold until room light shifts"
 
 # A pending restore whose saved level was 0 (room darkened while locked, unlocked tick lit keys before
 # restore ran) is not learned as a manual off; once consumed, a real manual off still pauses.

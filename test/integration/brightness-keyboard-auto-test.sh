@@ -15,17 +15,17 @@ trap 'rm -rf "$tmp"' EXIT
 "$MAC/install" "$tmp/pkg" >/dev/null
 auto="$tmp/pkg/usr/bin/omarchy-brightness-keyboard-auto"
 
-# Single-owner check: the runtime no longer ships the loop or its unit.
-[[ ! -e $ROOT/bin/omarchy-brightness-keyboard-auto ]] ||
-  fail "the runtime must not ship omarchy-brightness-keyboard-auto"
-[[ ! -e $ROOT/config/systemd/user/omarchy-brightness-keyboard-auto.service ]] ||
-  fail "the runtime must not ship omarchy-brightness-keyboard-auto.service"
+# Single-owner check: the runtime no longer ships the loop or its unit anywhere.
+[[ -z $(find "$ROOT" -name 'omarchy-brightness-keyboard-auto*' -not -path '*/.git/*') ]] ||
+  fail "the runtime must not ship omarchy-brightness-keyboard-auto or its unit"
 
 # Runtime contract: Ctrl + display brightness keys drive the keyboard backlight,
 # and only lock (never unlocked idle) calls omarchy-brightness-keyboard off.
 grep -Fq '"CTRL + XF86MonBrightnessUp"' "$ROOT/default/hypr/bindings/media.lua" &&
   grep -Fq '"CTRL + XF86MonBrightnessDown"' "$ROOT/default/hypr/bindings/media.lua" ||
   fail "the runtime binds Ctrl plus the display brightness keys to the keyboard backlight"
+[[ -f $ROOT/shell/plugins/services/idle/Service.qml ]] ||
+  fail "the runtime idle service file exists"
 ! grep -Fq 'omarchy-brightness-keyboard off' "$ROOT/shell/plugins/services/idle/Service.qml" ||
   fail "the runtime idle service does not blank the keyboard while unlocked"
 grep -Fq 'omarchy-brightness-keyboard off' "$ROOT/shell/plugins/lock/Service.qml" ||
@@ -79,8 +79,20 @@ rc=0; HYPR_LOCK_MODE=undetermined "$tmp/bin/omarchy-hyprland-session-locked" || 
 pass "pinned runtime lock helper reports locked (0), unlocked (1), and undetermined (2)"
 
 # Real runtime off/restore stash + lock contract with the loop's tick().
+# Pin stock's lock filename in a fresh XDG_RUNTIME_DIR before any tick runs.
+mkdir -p "$tmp/run-lock"
+echo 63 >"$tmp/leds/kbd_backlight/brightness"
+XDG_RUNTIME_DIR="$tmp/run-lock" "$tmp/bin/omarchy-brightness-keyboard" off
+[[ -e $tmp/run-lock/omarchy-brightness-keyboard-kbd_backlight.lock ]] ||
+  fail "runtime off creates the expected lock file in a fresh runtime dir"
+[[ -s $tmp/run-lock/omarchy-brightness-keyboard-kbd_backlight ]] ||
+  fail "runtime off creates the expected stash file in a fresh runtime dir"
+XDG_RUNTIME_DIR="$tmp/run-lock" "$tmp/bin/omarchy-brightness-keyboard" restore
+echo 0 >"$tmp/leds/kbd_backlight/brightness"
+: >"$CALLS"
+
 eval "$(grep -E '^(DARK_LUX|BRIGHT_LUX|DEADBAND_PERCENT|OVERRIDE_LUX_DELTA|OVERRIDE_LUX_RATIO|EFFECTIVELY_OFF_PERCENT|DARK_DEFAULT_PERCENT|STATE_FILE)=' "$auto")"
-for fn in lux_to_percent load_state save_state read_lux read_level session_locked lid_closed apply_percent remember_hand_level adopt_start_level left_off tick; do
+for fn in lux_to_percent load_state save_state read_lux read_level session_locked lid_closed write_level apply_percent remember_hand_level adopt_start_level left_off tick; do
   eval "$(sed -n "/^$fn()/,/^}/p" "$auto")"
 done
 als_path="$tmp/iio/iio:device0/in_illuminance_input"

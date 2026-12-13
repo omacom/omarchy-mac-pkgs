@@ -217,18 +217,9 @@ read_level() {
   level=$(( 10#$raw ))
 }
 
-apply_percent() {
-  local percent=$1 current=$2
-  local target delta lock_fd wrote=0
-  (( percent < 0 )) && percent=0
-  (( percent > 100 )) && percent=100
-  target=$(( max * percent / 100 ))
-  delta=$(( current - target ))
-  (( delta < 0 )) && delta=$(( -delta ))
-  if (( current == target || (target != 0 && delta * 100 < max * DEADBAND_PERCENT) )); then
-    last_set=$current
-    return 0
-  fi
+write_level() {
+  local target=$1 record_auto=${2:-1}
+  local lock_fd wrote=0
 
   # A change is due: only now ask about the lock and the lid.
   if session_locked || lid_closed; then
@@ -240,7 +231,7 @@ apply_percent() {
   exec {lock_fd}>"${XDG_RUNTIME_DIR:-/tmp}/omarchy-brightness-keyboard-$device.lock" || return 0
   if flock "$lock_fd"; then
     if ! session_locked && ! lid_closed; then
-      if brightnessctl -d "$device" set "$target" >/dev/null 2>&1; then
+      if brightnessctl -d "$device" set "$target" >/dev/null; then
         wrote=1
       fi
     fi
@@ -252,8 +243,26 @@ apply_percent() {
   else
     last_set=$target
   fi
-  auto_level=$last_set
-  save_state
+  if (( record_auto )); then
+    auto_level=$last_set
+    save_state
+  fi
+}
+
+apply_percent() {
+  local percent=$1 current=$2
+  local target delta
+  (( percent < 0 )) && percent=0
+  (( percent > 100 )) && percent=100
+  target=$(( max * percent / 100 ))
+  delta=$(( current - target ))
+  (( delta < 0 )) && delta=$(( -delta ))
+  if (( current == target || (target != 0 && current * 100 > max * EFFECTIVELY_OFF_PERCENT && delta * 100 < max * DEADBAND_PERCENT) )); then
+    last_set=$current
+    return 0
+  fi
+
+  write_level "$target" 1
 }
 
 # A lit level set by hand becomes the dark end of the line; off by hand is a pause, not a new dark end.
@@ -291,7 +300,7 @@ left_off() {
 # Steady state reads sysfs with no helpers; lock, lid and brightnessctl run only
 # when the level changed or a write is due.
 tick() {
-  local current delta threshold blank_present=0 saved_blank=""
+  local current delta threshold blank_present=0 relight_paused=0 saved_blank=""
   local blank_file="${XDG_RUNTIME_DIR:-/tmp}/omarchy-brightness-keyboard-$device"
   read_lux || return 0
   # Read the lock blank stash before the LED so a mid-tick restore cannot leave
@@ -314,12 +323,8 @@ tick() {
       if [[ $blank_present == 0 || ! -s $blank_file ]]; then
         pending_restore=""
       fi
-      paused=0
     elif left_off "$current" "$blank_present"; then
-      if [[ $blank_present == 0 ]]; then
-        pending_restore=""
-      fi
-      paused=0
+      relight_paused=1
     else
       if [[ $blank_present == 0 ]]; then
         pending_restore=""
@@ -341,6 +346,9 @@ tick() {
       threshold=$(( pause_lux * OVERRIDE_LUX_RATIO / 100 ))
     fi
     if (( delta < threshold )); then
+      if (( relight_paused )) && [[ -n $pending_restore ]] && (( pending_restore > 0 )); then
+        write_level "$pending_restore" 0
+      fi
       return 0
     fi
     paused=0
