@@ -157,7 +157,7 @@ When the running kernel has these options, Omarchy adds both to `GRUB_CMDLINE_LI
 
 On the 14-inch M4 MacBook Pro (`apple,j604`), Touch ID is offered through the experimental consent flow once both the booted device tree and the running kernel's `t8132-j604.dtb` mark its R3 sensor (`apple,mesa-r3-fingerprint`), carving `apple/mesacal-j604.bin` from the iBoot System Container without a sealed sensor root key.
 
-On a 14-inch M4 MacBook Pro (`apple,j604`) running an Aurora kernel with DCP `panel_adaptation` support (`aurora-silicon/linux#4297`), `omarchy-mac-truetone.service` matches the built-in panel's white point to room light while keeping compositor night light independent. Use `omarchy mac truetone status`, `omarchy mac truetone off` and `omarchy mac truetone on` to check or toggle it. Because the unit is enabled through a vendor wants link, disable it permanently with `sudo systemctl mask --now omarchy-mac-truetone.service`, which restores the panel's native white.
+On a 14-inch M4 MacBook Pro (`apple,j604`) running an Aurora kernel with DCP `panel_adaptation` (`aurora-silicon/linux#4297`) and internal CRTC colour-matrix support (`aurora-silicon/linux#3262`), `omarchy-mac-truetone.service` matches the built-in panel's white point to room light while keeping compositor night light independent. Use `omarchy mac truetone status`, `omarchy mac truetone off` and `omarchy mac truetone on` to check or toggle it. Because the unit is enabled through a vendor wants link, disable it permanently with `sudo systemctl mask --now omarchy-mac-truetone.service`, which restores the panel's native white.
 
 ### M5 Macs (edge testers)
 
