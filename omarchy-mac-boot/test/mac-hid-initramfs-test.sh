@@ -629,6 +629,22 @@ grep -Fq "dev=/dev/disk/by-partuuid/$esp_partuuid" /run/omarchy-vendorfw-initrd.
 rm -f /dev/disk/by-uuid/4F4D-5801 "/dev/disk/by-partuuid/$esp_partuuid"
 echo 'ok - the device tree ESP wins over a second image ESP'
 
+# The device tree names an ESP that never comes up: the image ESP serial may be
+# another install's ESP beside this one, so it is never mounted instead.
+reset_helper
+touch /dev/disk/by-uuid/4F4D-5801
+printf '#!/bin/sh\nexit 0\n' >"$tmp/helper-bin/sleep"
+chmod +x "$tmp/helper-bin/sleep"
+OMARCHY_VENDORFW_DEVICE_TREE_ESP=$tmp/device-tree-esp PATH="$tmp/helper-bin:$PATH" \
+  /usr/lib/omarchy/initcpio/omarchy-vendorfw-initrd.sh >"$tmp/dtonly.out" 2>"$tmp/dtonly.err" ||
+  fail "a device tree ESP that never appears must not fail the helper" "$(cat "$tmp/dtonly.err")"
+[[ ! -e /run/omarchy-vendorfw-initrd.staged ]] && ! grep -q '^mount ' "$calls" ||
+  fail "the image ESP serial is never mounted when the device tree names another ESP" "$(cat "$calls")"
+[[ $(cat /run/omarchy-vendorfw-initrd.status 2>/dev/null) == missing ]] && grep -Fq "$esp_partuuid" "$tmp/dtonly.err" ||
+  fail "the device tree's missing ESP is recorded and named" "$(cat "$tmp/dtonly.err")"
+rm -f /dev/disk/by-uuid/4F4D-5801 "$tmp/helper-bin/sleep"
+echo 'ok - the image ESP serial is used only when the device tree names no ESP'
+
 reset_helper
 printf '%s\n' "$esp_partuuid" >"$tmp/blkid-partuuid"
 OMARCHY_VENDORFW_DEVICE_TREE_ESP=$tmp/device-tree-esp PATH="$tmp/helper-bin:$PATH" \
