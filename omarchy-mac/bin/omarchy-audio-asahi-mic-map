@@ -20,17 +20,16 @@ import tempfile
 import time
 import uuid
 
-# The mapping is a typed stereo source: pipewire-pulse's remap source, a
-# loopback whose capture stream records asahi-audio's mono DSP microphone and
-# whose other side is an Audio/Source with front-left and front-right, like a
-# stock microphone. The desktop shell drives such a source's volume, mute and
-# level meter as it does any other; it gives an Audio/Source/Virtual (the
-# null sink 0.1.2 mapped into) no level meter, and its peak monitor drops
-# every buffer of the mono DSP source. WirePlumber links the mono port to one
-# side only, so the mapper links it to the other.
-# Earlier still the mapping was a null sink whose monitor was the default
-# input, but pipewire-pulse clients that name no device (most apps) were then
-# linked to the default sink's monitor instead: silence (#99).
+# The mapping is a typed stereo source: a PipeWire loopback records
+# asahi-audio's mono DSP microphone onto an Audio/Source with front-left and
+# front-right, like a stock microphone. Other clients do not see the mono DSP
+# while that source is the microphone apps use. The desktop shell drives its
+# volume, mute and level meter as it does any other; an Audio/Source/Virtual
+# (the null sink 0.1.2 mapped into) gets no level meter, and the shell's peak
+# monitor drops every buffer of the mono DSP. WirePlumber links the mono port
+# to one side only, so the mapper links the other. A null-sink monitor used to
+# be the default input, but clients that name no device were linked to the
+# default sink's monitor instead: silence (#99).
 MAPPING = 'omarchy_asahi_mic'
 CAPTURE = 'input.' + MAPPING
 LEGACY = MAPPING + '.monitor'
@@ -102,6 +101,19 @@ class Audio:
                                   env=dict(os.environ, LC_ALL='C')).stdout.strip()
         except subprocess.CalledProcessError as error:
             raise RuntimeError(' '.join(args[:2]) + ': ' + error.stderr.strip()) from error
+
+    def spawn(self, args):
+        # Own session, so a signal to this process group leaves the loopback
+        # running for the next pass. The service cgroup still stops it.
+        process = subprocess.Popen(list(args), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, start_new_session=True)
+        return process.pid
+
+    def stop(self, pid):
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            return
 
     def objects(self, kind):
         result = json.loads(self.run('pactl', '--format=json', 'list', kind))
@@ -539,8 +551,54 @@ def description():
     return ('MacBook' if 'MacBook' in model else 'Built-in') + ' Microphone'
 
 
-def find_dsp(sources):
-    return next((obj['name'] for obj in sources if DSP.fullmatch(obj['name'])), None)
+def show_dsp(audio, show):
+    # The hide script reads this. A missing metadata object must not fail
+    # the mapping: until the script is loaded the DSP simply stays listed.
+    try:
+        audio.run('pw-metadata', '-n', 'omarchy.asahi-mic', '0', 'export-dsp', '1' if show else '0')
+    except (RuntimeError, OSError):
+        return
+
+
+def loopback_command(dsp, owner):
+    playback = ' '.join(('media.class=Audio/Source', 'node.name=' + MAPPING,
+                         'node.description="%s"' % description(), 'node.passive=true',
+                         'priority.session=1', OWNER + '=' + owner))
+    capture = ' '.join(('node.passive=true', 'node.name=' + CAPTURE, 'target.object=' + dsp))
+    return ('pw-loopback', '-n', MAPPING, '-C', dsp, '-c', '2', '-m', '[ FL, FR ]', '-i', capture, '-o', playback)
+
+
+def mapping_owner(audio):
+    for obj in audio.graph():
+        props = obj.get('info', {}).get('props', {})
+        if obj.get('type', '').endswith(':Node') and props.get('node.name') == MAPPING:
+            return props.get(OWNER)
+    return None
+
+
+def retire_remap(audio, dsp):
+    # module-remap-source needs the DSP to stay a Pulse source, so an owned
+    # one left by an older mapper is replaced by the loopback.
+    modules = [module for module in audio.modules() if owned(module)]
+    if not modules:
+        return
+    selected = audio.run('pactl', 'get-default-source') == MAPPING
+    for module in modules:
+        audio.run('pactl', 'unload-module', module['index'])
+    if selected:
+        audio.run('pactl', 'set-default-source', dsp)
+
+
+def find_dsp(audio, sources):
+    found = next((obj['name'] for obj in sources if DSP.fullmatch(obj['name'])), None)
+    if found:
+        return found
+    # Hidden from Pulse while the loopback is the microphone apps use.
+    for obj in audio.graph():
+        name = obj.get('info', {}).get('props', {}).get('node.name')
+        if obj.get('type', '').endswith(':Node') and name and DSP.fullmatch(name):
+            return name
+    return None
 
 
 def reconcile(audio, state, save_only=False, checked=None):
@@ -548,10 +606,11 @@ def reconcile(audio, state, save_only=False, checked=None):
         save_state(audio, state)
         return
     sources = audio.objects('sources')
-    dsp = find_dsp(sources)
+    dsp = find_dsp(audio, sources)
     if dsp:
         retire_legacy(audio, state, dsp)
         retire_virtual(audio, state, dsp)
+        retire_remap(audio, dsp)
         sources = audio.objects('sources')
     original_input = audio.run('pactl', 'get-default-source')
     if not dsp:
@@ -614,24 +673,32 @@ def reconcile(audio, state, save_only=False, checked=None):
     muted_claim = claimed == original_input and any(obj['name'] == original_input and obj.get('mute') is not False for obj in sources)
     returning = claimed is not None and not muted_claim and (claimed == original_input or original_input not in real_inputs(sources))
     owner = uuid.uuid4().hex
-    module = None
+    loopback = None
     changed_input = False
     problem = None
     def restore_input():
-        if original_input and audio.run('pactl', 'get-default-source') == MAPPING:
-            if original_input in {obj['name'] for obj in audio.objects('sources')}:
-                if audio.run('pactl', 'get-default-source') == MAPPING:
-                    audio.run('pactl', 'set-default-source', original_input)
+        if not original_input or audio.run('pactl', 'get-default-source') != MAPPING:
+            return
+        names = {obj['name'] for obj in audio.objects('sources')}
+        # The DSP is absent from Pulse while it is hidden, and is still the
+        # input this invocation replaced.
+        if original_input not in names and original_input != dsp:
+            return
+        if original_input == dsp:
+            show_dsp(audio, True)
+        if audio.run('pactl', 'get-default-source') == MAPPING:
+            audio.run('pactl', 'set-default-source', original_input)
     try:
         if any(obj['name'] == MAPPING for obj in sources):
-            if not any(owned(module) for module in audio.modules()):
+            # Links this pass creates carry a new owner, so a rollback does
+            # not remove links an earlier pass already made.
+            if not mapping_owner(audio):
                 raise RuntimeError(MAPPING + ' is a source this service does not own; not mapping into it')
         else:
-            module = audio.run('pactl', 'load-module', 'module-remap-source', 'source_name=' + MAPPING, 'master=' + dsp,
-                               'channels=2', 'channel_map=front-left,front-right',
-                               "source_properties='device.description=\"" + description() + "\" priority.session=1 " + OWNER + '=' + owner + "'")
-            if not module.isdecimal():
-                raise RuntimeError('PulseAudio did not return a module identity')
+            # Keep the DSP exported until the default has moved, or hiding it
+            # drops the default onto the unplugged headset.
+            show_dsp(audio, True)
+            loopback = audio.spawn(loopback_command(dsp, owner))
             # A new mapping may reuse the port IDs of one sampled before an
             # audio restart; it has not been sampled yet.
             if checked is not None:
@@ -648,15 +715,15 @@ def reconcile(audio, state, save_only=False, checked=None):
             audio.pause()
         else:
             raise RuntimeError('The Asahi DSP microphone port and the mapping capture ports must be ready')
-        if module is not None:
+        if loopback is not None:
             restore_gain(audio, state)
         def validate_endpoints(graph):
             if dsp_port(graph, dsp) != output or capture_inputs(graph) != inputs:
                 raise RuntimeError('Asahi microphone endpoints changed during mapping')
         # WirePlumber links the mono port to the left (or negotiated MONO)
-        # side as the remap source's target: wait for that link rather than
-        # race it, and link the right side, which WirePlumber never does.
-        if module is not None:
+        # side as the loopback's target: wait for that link rather than race
+        # it, and link the right side, which WirePlumber never does.
+        if loopback is not None:
             for attempt in range(20):
                 if links(audio.graph(), output, inputs[0]):
                     break
@@ -719,6 +786,7 @@ def reconcile(audio, state, save_only=False, checked=None):
                 changed_input = True
                 audio.run('pactl', 'set-default-source', MAPPING)
             elif current_input == MAPPING and sampled is False and audible_now():
+                show_dsp(audio, True)
                 audio.run('pactl', 'set-default-source', dsp)
         # Keep the claim only while the fallback is still the default and the
         # returning mapping could not be confirmed live yet.
@@ -737,10 +805,12 @@ def reconcile(audio, state, save_only=False, checked=None):
             if feeds is not None and feeds != {MAPPING} and audio.run('pactl', 'get-default-source') == MAPPING:
                 if checked is not None:
                     checked.add(('misroute',) + key)
+                show_dsp(audio, True)
                 audio.run('pactl', 'set-default-source', dsp)
                 problem = 'Apps recording from the default input reach ' + ', '.join(sorted(map(str, feeds))) + ', not the Asahi microphone mapping; the default input is the DSP'
-        # Existing DSP gain/mute is never reset. Save only the owned mapping so
-        # a new module after a daemon restart can recover it.
+        # The DSP is a Pulse source only while it is the default input.
+        # Existing DSP gain/mute is never reset. Save only the owned mapping.
+        show_dsp(audio, audio.run('pactl', 'get-default-source') == dsp)
         save_state(audio, state)
     except Exception:
         def cleanup(action):
@@ -749,20 +819,18 @@ def reconcile(audio, state, save_only=False, checked=None):
             except Exception as error:
                 print('Asahi microphone rollback incomplete: ' + str(error), file=sys.stderr)
         def restore_changed_input():
-            if changed_input or module is not None:
+            if changed_input or loopback is not None:
                 restore_input()
         def remove_links():
             for obj in audio.graph():
                 if obj.get('type', '').endswith(':Link') and obj.get('info', {}).get('props', {}).get(OWNER) == owner:
                     audio.run('pw-link', '-d', str(obj['id']))
-        def remove_module():
-            if module is not None:
-                for obj in audio.modules():
-                    if str(obj['index']) == module and obj.get('name') == 'module-remap-source' and OWNER + '=' + owner in obj.get('argument', ''):
-                        audio.run('pactl', 'unload-module', module)
-        # A dead PipeWire graph must not prevent removing a module still owned
-        # by PulseAudio, or restoring a default that this invocation changed.
-        for action in (restore_changed_input, remove_links, remove_module):
+        def remove_loopback():
+            if loopback is not None:
+                audio.stop(loopback)
+        # A dead PipeWire graph must not prevent stopping a loopback this
+        # invocation started, or restoring a default that it changed.
+        for action in (restore_changed_input, remove_links, remove_loopback):
             cleanup(action)
         error = sys.exc_info()[1]
         if isinstance(error, RuntimeError) and str(error).startswith('pw-link') and 'Operation not permitted' in str(error):

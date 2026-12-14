@@ -22,7 +22,6 @@ m = importlib.util.module_from_spec(spec); loader.exec_module(m)
 # The host's model and sound cards stay out of it.
 m.MODEL = Path('/nonexistent/model'); m.ASOUND_CARDS = Path('/nonexistent/cards'); m.WIREPLUMBER_CONF = Path('/nonexistent/conf.d')
 DSP = 'effect_output.j414-mic'
-EXISTING = 'module-remap-source', 'source_name=omarchy_asahi_mic master=' + DSP + ' channels=2 source_properties=' + m.OWNER + '=existing'
 # The virtual source 0.1.2 mapped into, under the same name.
 VIRTUAL_MODULE = dict(index='39', name='module-null-sink', argument='media.class=Audio/Source/Virtual sink_name=omarchy_asahi_mic channels=2 sink_properties=' + m.OWNER + '=virtual')
 LEGACY_MODULE = dict(index='41', name='module-null-sink', argument='sink_name=omarchy_asahi_mic channels=2 sink_properties=device.description=AsahiMicrophone ' + m.OWNER + '=old')
@@ -32,7 +31,9 @@ class Audio:
     def __init__(self, existing=False, default=DSP):
         self.calls = []; self.default = default; self.existing = existing
         self.mapping = obj(m.MAPPING)
-        self.module = dict(index='40', name=EXISTING[0], argument=EXISTING[1]) if existing else None
+        self.module = None
+        self.owner = 'existing' if existing else None
+        self.loop_pid = None
         self.legacy = None
         self.linked = {}; self.missing = None; self.fail_link = None; self.fail_module = False
         self.fail_query = False; self.fail_graph = False; self.concurrent = False
@@ -64,10 +65,16 @@ class Audio:
         if (self.existing and self.wireplumber_links is not None and self.loaded_at is not None
                 and self.queries - self.loaded_at >= self.wireplumber_links and not any(input_ == 21 for input_, _ in self.linked.values())):
             self.next_id += 1; self.linked[self.next_id] = (21, None)
-        nodes = [dict(id=1, type='PipeWire:Interface:Node', info={'props': {'node.name': DSP}})]
-        ports = [(11 + index, 1, name) for index, name in enumerate(self.dsp_ports)]
+        nodes = []
+        ports = []
+        if not self.no_dsp:
+            nodes.append(dict(id=1, type='PipeWire:Interface:Node', info={'props': {'node.name': DSP}}))
+            ports += [(11 + index, 1, name) for index, name in enumerate(self.dsp_ports)]
         if self.existing:
-            nodes.append(dict(id=2, type='PipeWire:Interface:Node', info={'props': {'node.name': m.MAPPING}}))
+            props = {'node.name': m.MAPPING, 'media.class': 'Audio/Source'}
+            if self.module is None or self.module.get('name') == 'pw-loopback':
+                props[m.OWNER] = self.owner or 'existing'
+            nodes.append(dict(id=2, type='PipeWire:Interface:Node', info={'props': props}))
             nodes.append(dict(id=3, type='PipeWire:Interface:Node', info={'props': {'node.name': m.CAPTURE}}))
             ports += [(21 + index, 3, name) for index, name in enumerate(self.capture_ports)] + [(23, 2, 'capture_FL'), (24, 2, 'capture_FR')]
         for id_, node, name in ports:
@@ -87,8 +94,31 @@ class Audio:
         self.routes += 1
         if self.route_choice is not None: self.default = self.route_choice
         return self.feeds
+    def spawn(self, args):
+        self.calls.append(tuple(args))
+        if self.fail_module: raise RuntimeError('module failed')
+        assert args[0] == 'pw-loopback', args
+        playback = args[args.index('-o') + 1]
+        assert 'media.class=Audio/Source' in playback and 'Audio/Source/Virtual' not in playback, playback
+        assert 'node.name=' + m.MAPPING in playback and m.OWNER + '=' in playback and 'node.description="' in playback
+        self.owner = playback.split(m.OWNER + '=', 1)[1].split()[0]
+        self.module = None
+        self.existing = True
+        self.loaded_at = self.queries
+        self.loop_pid = 4242
+        if self.auto_input: self.default = m.MAPPING
+        self.mapping = obj(m.MAPPING, 65536, False)
+        return self.loop_pid
+    def stop(self, pid):
+        self.calls.append(('stop', pid))
+        assert pid == self.loop_pid
+        self.existing = False
+        self.loop_pid = None
+        self.linked = {}
+        if self.default == m.MAPPING: self.default = self.initial_input
     def run(self, *args):
         self.calls.append(args)
+        if args[0] == 'pw-metadata': return ''
         if args[0] == 'pw-link':
             if args[1] == '-d': self.linked.pop(int(args[2])); return ''
             input_ = int(args[-1])
@@ -101,14 +131,6 @@ class Audio:
         assert args[0] == 'pactl', args
         command = args[1]
         if command == 'get-default-source': return self.default
-        if command == 'load-module':
-            if self.fail_module: raise RuntimeError('module failed')
-            self.module = dict(index='42', name='module-remap-source', argument=' '.join(args[3:]))
-            assert args[2] == 'module-remap-source' and 'master=' + DSP in args[3:] and 'channel_map=front-left,front-right' in args[3:], args
-            self.existing = True; self.loaded_at = self.queries
-            if self.auto_input: self.default = m.MAPPING
-            self.mapping = obj(m.MAPPING, 65536, False)
-            return '42'
         if command == 'unload-module':
             if self.legacy and args[2] == LEGACY_MODULE['index']:
                 self.legacy = None
@@ -322,6 +344,28 @@ with tempfile.TemporaryDirectory() as temporary:
         except RuntimeError as error: assert 'does not own' in str(error), error
         else: raise AssertionError('a foreign source must not be mapped into or replaced')
         assert not audio.linked and not any(call[1] == 'unload-module' for call in audio.calls if call[0] == 'pactl')
+    # An owned module-remap-source still needs the DSP to be a Pulse source.
+    # It is retired and replaced by the loopback.
+    audio = Audio(True)
+    audio.module = dict(index='40', name='module-remap-source', argument='source_name=omarchy_asahi_mic master=' + DSP + ' channels=2 source_properties=' + m.OWNER + '=old')
+    audio.linked = {90: (21, 'old'), 91: (22, 'old')}
+    m.reconcile(audio, state())
+    assert ('pactl', 'unload-module', '40') in audio.calls
+    assert sum(call[0] == 'pw-loopback' for call in audio.calls) == 1 and audio.default == m.MAPPING
+    # Pulse omits the DSP while the loopback is the microphone. The graph still
+    # has it, and an existing loopback is kept rather than built again.
+    class Hidden(Audio):
+        def objects(self, kind):
+            rows = super().objects(kind)
+            if kind == 'sources': return [row for row in rows if row['name'] != DSP]
+            return rows
+    audio = Hidden(True, m.MAPPING); audio.linked = {90: (21, 'existing'), 91: (22, 'existing')}
+    m.reconcile(audio, state())
+    assert audio.default == m.MAPPING and not any(call[0] == 'pw-loopback' for call in audio.calls)
+    assert any(call[0] == 'pw-metadata' and call[-1] == '0' for call in audio.calls)
+    audio = Hidden()
+    m.reconcile(audio, state())
+    assert any(call[0] == 'pw-loopback' for call in audio.calls) and audio.default == m.MAPPING
     # 0.1.2 mapped into a virtual source of the same name, which the shell
     # gives no level meter. On upgrade it is replaced by the typed source,
     # keeping its selection and its gain.
@@ -334,11 +378,11 @@ with tempfile.TemporaryDirectory() as temporary:
         saved = state(); saved.write_text(json.dumps({'source': {'volume': [65536, 65536], 'mute': False}}))
         m.reconcile(audio, saved)
         assert ('pactl', 'unload-module', '39') in audio.calls, audio.calls
-        assert audio.module['name'] == 'module-remap-source' and m.owned(audio.module)
+        spawned = [call for call in audio.calls if call[0] == 'pw-loopback']
+        assert len(spawned) == 1 and m.OWNER + '=' in spawned[0][spawned[0].index('-o') + 1], 'one MacBook Microphone'
         assert audio.default == expected, (selected, audio.default)
         assert m.gain(audio.mapping) == {'volume': [52429, 52429], 'mute': False}, 'the 0.1.2 gain carries over'
         assert json.loads(saved.read_text()) == {'source': {'volume': [52429, 52429], 'mute': False}}
-        assert sum(1 for call in audio.calls if call[:2] == ('pactl', 'load-module')) == 1, 'one MacBook Microphone'
     # With the array missing the 0.1.2 source stays until it returns.
     audio = Audio(True, m.MAPPING); audio.module = dict(VIRTUAL_MODULE); audio.no_dsp = True
     try: m.reconcile(audio, state())
@@ -820,11 +864,12 @@ with tempfile.TemporaryDirectory() as temporary:
         with mock.patch.object(m, 'MODEL', path):
             audio = Audio()
             m.reconcile(audio, Path(temporary) / 'state.json')
-        load = next(call for call in audio.calls if call[:2] == ('pactl', 'load-module'))
-        properties = next(arg for arg in load if arg.startswith('source_properties='))
-        assert properties.startswith("source_properties='device.description=\"" + name + "\" ") and properties.endswith("'"), properties
-        assert 'AsahiMicrophone' not in properties and m.OWNER + '=' in properties and 'media.class' not in properties
-        assert m.owned(audio.module), 'the quoted name must not hide the mapping from its owner'
+        load = next(call for call in audio.calls if call[0] == 'pw-loopback')
+        playback = load[load.index('-o') + 1]
+        assert 'node.description="%s"' % name in playback, playback
+        assert 'AsahiMicrophone' not in playback and m.OWNER + '=' in playback
+        assert 'media.class=Audio/Source' in playback and 'Audio/Source/Virtual' not in playback
+        assert audio.owner, 'the quoted name must not hide the mapping from its owner'
 # WirePlumber's stale hidden ids (#1028, seen after a re-login) make pw-link
 # fail with EPERM: the mapper restarts WirePlumber so the next event relinks,
 # at most once per interval however often the links keep failing. Other link
@@ -1108,6 +1153,12 @@ unit = (root / 'vendor/systemd/user/omarchy-asahi-mic.service').read_text()
 assert '--watch' in unit and 'PartOf=graphical-session.target' in unit
 assert 'PartOf=pipewire.service' not in unit and 'After=graphical-session.target' not in unit
 print('ok - transactional Asahi mapping preserves choices/gain, rolls back failures and recovers lifecycle loss')
-print('ok - the mapping is a typed stereo remap source that replaces the 0.1.2 virtual source on upgrade')
+print('ok - the mapping is a typed stereo loopback that replaces the 0.1.2 virtual source on upgrade')
+hide = (root / 'share/wireplumber/scripts/node/omarchy-asahi-mic-hide.lua').read_text()
+assert 'effect_output%.j%d+-mic' in hide and 'pw-loopback' in hide and 'pw-dump' in hide
+assert 'omarchy_asahi_mic' in hide and 'omarchy.asahi-mic' in hide and 'export-dsp' in hide
+conf = (root / 'share/wireplumber/wireplumber.conf.d/omarchy-asahi-mic-hide.conf').read_text()
+assert 'node/omarchy-asahi-mic-hide.lua' in conf and 'custom.omarchy-asahi-mic-hide' in conf
+print('ok - the mono DSP is hidden from clients while the loopback is the microphone')
 print('ok - the watcher subscribes before each pass, so a late DSP is mapped, and runs its program once an upgrade replaced it')
 PY
