@@ -200,7 +200,7 @@ rm "$HOME/.local/state/omarchy/toggles/keyboard-light-auto-off"
 LOCKED=0 "$auto" --once; (( $(led) == 63 )) || fail "without the toggle --once lights the keys" "got $(led)"
 pass "keyboard-light-auto-off turns the loop off"
 
-# Target 0 is exempt from the 4 % deadband so bright rooms turn dim keys all the way off.
+# Target 0 is exempt from the 4 % deadband so bright rooms turn dim keys (including 2 and 5) all the way off.
 rm -f "$state"; dark_percent=$DARK_DEFAULT_PERCENT; auto_level=""; last_set=""; paused=0; pending_restore=""
 echo 0 >"$t/leds/kbd_backlight/brightness"; lux 0; tick
 (( $(led) == 63 )) || fail "dark room lights keys first" "got $(led)"
@@ -210,7 +210,23 @@ lux 180; tick
 (( $(led) == 0 )) || fail "bright room turns keys off despite deadband" "got $(led)"
 : >"$CALLS"; tick
 [[ ! -s $CALLS ]] || fail "off in bright light is steady state" "$(tr '\n' ' ' <"$CALLS")"
+for dim in 2 5; do
+  echo "$dim" >"$t/leds/kbd_backlight/brightness"; last_set=$dim; paused=0; lux 180; tick
+  (( $(led) == 0 )) || fail "bright room turns dim level $dim fully off" "got $(led)"
+done
 pass "bright light turns keys off even inside the deadband"
+
+# Near the bright end (173/174 lux), jitter from off must not flip 0 -> 2 -> 0 on alternating ticks.
+rm -f "$state"; dark_percent=$DARK_DEFAULT_PERCENT; auto_level=""; last_set=""; paused=0; pending_restore=""
+echo 0 >"$t/leds/kbd_backlight/brightness"; lux 174; tick
+(( $(led) == 0 )) || fail "174 lux keeps keys off" "got $(led)"
+: >"$CALLS"
+for j in 173 174 173 174; do
+  lux "$j"; tick
+  (( $(led) == 0 )) || fail "bright-end jitter at $j lux must keep keys off" "got $(led)"
+done
+[[ ! -s $CALLS ]] || fail "bright-end 173/174 lux jitter from off makes no helper calls" "$(tr '\n' ' ' <"$CALLS")"
+pass "bright-end 173/174 lux jitter from off stays quiet without flipping"
 
 # A dim hand level (e.g. 10/255 -> 4 % dark end) must still relight from off in the dark
 # instead of being suppressed by the 4 % deadband.
@@ -309,6 +325,25 @@ eval "$(sed -n '/^read_level()/,/^}/p' "$auto")"
 tick
 (( $(led) == 0 && paused == 0 && dark_percent == 25 )) || fail "next tick after mid-tick restore turns keys off without learning dark end" "led=$(led) paused=$paused dark=$dark_percent"
 pass "a restore running mid-tick is never learned as off by hand or a new dark end"
+
+# write_level must hold the blank lock across LED readback and state save so a concurrent
+# stock off cannot sneak in and cause auto_level 0 to be saved.
+rm -f "$state" "$XDG_RUNTIME_DIR/omarchy-brightness-keyboard-$device"
+dark_percent=$DARK_DEFAULT_PERCENT; auto_level=""; last_set=""; paused=0; pending_restore=""
+echo 0 >"$t/leds/kbd_backlight/brightness"; lux 0
+read_calls=0
+read_level() {
+  read_calls=$(( read_calls + 1 ))
+  if (( read_calls >= 2 )); then
+    flock -n "$XDG_RUNTIME_DIR/omarchy-brightness-keyboard-$device.lock" stock-keyboard off || true
+  fi
+  real_read_level
+}
+tick
+eval "$(sed -n '/^read_level()/,/^}/p' "$auto")"
+(( read_calls == 2 && $(led) == 63 && auto_level == 63 )) && [[ $(<"$state") == "25 63" ]] ||
+  fail "write_level must keep the blank lock held through readback and state save" "calls=$read_calls led=$(led) auto=$auto_level state=$(cat "$state" 2>/dev/null || echo none)"
+pass "write_level holds the blank lock through LED readback and state save"
 
 # A failed brightnessctl write must not record the unchanged level as the loop's own.
 rm -f "$state"; dark_percent=$DARK_DEFAULT_PERCENT; auto_level=""; last_set=""; paused=0; pending_restore=""

@@ -57,7 +57,10 @@ cat >"$tmp/bin/brightnessctl" <<'SH'
 [[ $1 == -d ]] && { d=$2; shift 2; }
 led="$OMARCHY_LEDS_DIR/$d"
 if [[ $1 == set ]]; then
-  flock -n "$XDG_RUNTIME_DIR/omarchy-brightness-keyboard-$d.lock" true && echo "unlocked-write" >>"$CALLS"
+  lock="$XDG_RUNTIME_DIR/omarchy-brightness-keyboard-$d.lock"
+  if [[ ! -e $lock ]] || flock -n "$lock" true; then
+    echo "unlocked-write" >>"$CALLS"
+  fi
   echo "$2" >"$led/brightness"
 fi
 case $1 in get) cat "$led/brightness" ;; max) cat "$led/max_brightness" ;; esac
