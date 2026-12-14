@@ -1,0 +1,21 @@
+[Unit]
+Description=Bind this Omarchy install's mounts to its own file systems
+DefaultDependencies=no
+# Before switch-root reads fstab: check the booted ESP belongs to this root,
+# then point fstab at the install's own file systems (omarchy-mac-identity).
+ConditionPathExists=/proc/device-tree/chosen/asahi,efi-system-partition
+After=sysroot.mount omarchy-mac-snapshot-overlay.service
+Requires=sysroot.mount
+Before=initrd-root-fs.target initrd-parse-etc.service initrd-fs.target
+OnFailure=emergency.target
+OnFailureJobMode=replace-irreversibly
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/omarchy-mac-identity initrd
+StandardOutput=kmsg
+StandardError=kmsg
+SyslogLevel=notice

@@ -19,6 +19,12 @@ An Apple Silicon Mac has no UEFI of its own. Everything up to U-Boot is Apple's 
 | Kernel and initramfs | `linux-aurora`, `omarchy-mac-boot` | A systemd initramfs built by mkinitcpio, carrying the vendor firmware and the Apple input drivers, bundled with the kernel as a unified kernel image |
 | Root | Omarchy | A btrfs root on the `@` subvolume, with snapper snapshots and, optionally, LUKS |
 
+## A second Omarchy on the same Mac
+
+Images up to now give every install the same EFI system partition serial and the same Boot and Root file system UUIDs. A Mac with two Omarchy installs needs each to find its own, so the installer gives an install from a newer image its own serial and UUIDs and records them on its EFI system partition in `omarchy/identity.conf`. The installer refuses an older image beside another Omarchy, rather than make a second install with the same UUIDs.
+
+On every boot, `omarchy-mac-identity` checks in the initramfs that the EFI system partition the Mac booted names the root that was mounted, then points `/etc/fstab` at that install's own partitions; a mismatch stops the boot instead of mounting another install. The encryption conversion reads Boot from the same record and refuses a root partition the record does not name. An install with the shared UUIDs boots and updates as before.
+
 ## Limine
 
 - U-Boot loads Limine from `EFI/BOOT/BOOTAA64.EFI` on the EFI system partition.

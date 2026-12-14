@@ -1,0 +1,259 @@
+#!/bin/bash
+
+# omarchy:summary=Bind this Mac's Omarchy install to its own ESP, Boot and Root file systems
+# omarchy:hidden=true
+
+# Binds this install to the identities the installer recorded on its ESP in
+# omarchy/identity.conf. Usage: initrd (after sysroot.mount) | check [ESP
+# [BOOT]] (refuse another install's) | boot-uuid [ESP]. Sourced: functions only.
+
+LEGACY_ROOT_UUID=4f4d5801-524f-4f54-8000-000000000001
+LEGACY_BOOT_UUID=4f4d5801-424f-4f54-8000-000000000001
+LEGACY_ESP_UUID=4F4D-5801
+IDENTITY_RECORD=omarchy/identity.conf
+IDENTITY_UUID='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+IDENTITY_SERIAL='^[0-9A-F]{4}-[0-9A-F]{4}$'
+
+identity_say() { printf 'omarchy-mac-identity: %s\n' "$*" >&2; }
+
+# identity_read FILE: set IDENTITY_* from a record, or fail on anything but
+# exactly one well-formed value for every key.
+# shellcheck disable=SC2034 # omarchy-mac-encrypt reads the PARTUUIDs.
+identity_read() {
+  local file=$1 line key value seen=""
+  IDENTITY_ESP_PARTUUID="" IDENTITY_ESP_UUID="" IDENTITY_BOOT_PARTUUID="" IDENTITY_BOOT_UUID=""
+  IDENTITY_ROOT_PARTUUID="" IDENTITY_ROOT_UUID="" IDENTITY_FORMAT=""
+  [[ -f $file && ! -L $file ]] || { identity_say "$file is not a regular file"; return 1; }
+  while IFS= read -r line || [[ -n $line ]]; do
+    [[ -n $line ]] || continue
+    [[ $line == *=* ]] || { identity_say "$file is malformed"; return 1; }
+    key=${line%%=*} value=${line#*=}
+    [[ " $seen " != *" $key "* ]] || { identity_say "$file names $key twice"; return 1; }
+    seen+=" $key"
+    case $key in
+      format) IDENTITY_FORMAT=$value ;;
+      esp_partuuid) IDENTITY_ESP_PARTUUID=$value ;;
+      esp_uuid) IDENTITY_ESP_UUID=$value ;;
+      boot_partuuid) IDENTITY_BOOT_PARTUUID=$value ;;
+      boot_uuid) IDENTITY_BOOT_UUID=$value ;;
+      root_partuuid) IDENTITY_ROOT_PARTUUID=$value ;;
+      root_uuid) IDENTITY_ROOT_UUID=$value ;;
+      *) identity_say "$file names an unknown key $key"; return 1 ;;
+    esac
+  done <"$file"
+  [[ $IDENTITY_FORMAT == 1 ]] || { identity_say "$file is not format=1"; return 1; }
+  local name
+  for name in IDENTITY_ESP_PARTUUID IDENTITY_BOOT_PARTUUID IDENTITY_ROOT_PARTUUID IDENTITY_BOOT_UUID IDENTITY_ROOT_UUID; do
+    [[ ${!name} =~ $IDENTITY_UUID ]] || { identity_say "$file has no valid ${name#IDENTITY_}"; return 1; }
+  done
+  [[ $IDENTITY_ESP_UUID =~ $IDENTITY_SERIAL ]] || { identity_say "$file has no valid ESP_UUID"; return 1; }
+  if [[ $IDENTITY_ROOT_UUID == "$LEGACY_ROOT_UUID" || $IDENTITY_BOOT_UUID == "$LEGACY_BOOT_UUID" ||
+    $IDENTITY_ESP_UUID == "$LEGACY_ESP_UUID" ]]; then
+    identity_say "$file names the identities every older image shares"
+    return 1
+  fi
+}
+
+identity_lower() { tr 'A-F' 'a-f' <<<"$1"; }
+
+# identity_rewrite_fstab FSTAB: the recorded UUIDs in the /, /boot, /boot/efi
+# rows and every row naming /'s file system or the shared root (subvolumes,
+# also when a snapshot boot neutralised /). Prints unchanged or rewritten.
+identity_rewrite_fstab() {
+  local fstab=$1 tmp root_spec
+  [[ -f $fstab && ! -L $fstab ]] || { identity_say "$fstab is not a regular file"; return 1; }
+  root_spec=$(awk '$1 !~ /^#/ && $2 == "/" { print $1; exit }' "$fstab")
+  tmp=$(mktemp "$fstab.XXXXXX") || return 1
+  if ! awk -v root_spec="$root_spec" -v shared="UUID=$LEGACY_ROOT_UUID" -v root="UUID=$IDENTITY_ROOT_UUID" \
+    -v boot="UUID=$IDENTITY_BOOT_UUID" -v esp="UUID=$IDENTITY_ESP_UUID" '
+    function swap(line, from, to) {
+      match(line, /^[[:space:]]*/)
+      return substr(line, 1, RLENGTH) to substr(line, RLENGTH + length(from) + 1)
+    }
+    $1 ~ /^#/ || $1 !~ /^UUID=/ { print; next }
+    $2 == "/boot/efi" { print swap($0, $1, esp); next }
+    $2 == "/boot" { print swap($0, $1, boot); next }
+    $2 == "/" || (root_spec ~ /^UUID=/ && $1 == root_spec) || tolower($1) == tolower(shared) {
+      print swap($0, $1, root); next
+    }
+    { print }
+  ' "$fstab" >"$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  if cmp -s "$tmp" "$fstab"; then
+    rm -f "$tmp"
+    echo unchanged
+    return 0
+  fi
+  if chmod --reference="$fstab" "$tmp" 2>/dev/null || chmod 0644 "$tmp"; then
+    if sync "$tmp" && mv -f "$tmp" "$fstab"; then
+      sync "$(dirname "$fstab")" || true
+      echo rewritten
+      return 0
+    fi
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
+# identity_device_tree_esp: the PARTUUID of the ESP the Mac booted, lower case.
+identity_device_tree_esp() {
+  local node=${OMARCHY_IDENTITY_DEVICE_TREE_ESP:-/proc/device-tree/chosen/asahi,efi-system-partition} value
+  [[ -r $node ]] || return 1
+  value=$(tr -d '\0' <"$node" | tr 'A-F' 'a-f')
+  [[ $value =~ $IDENTITY_UUID ]] || return 1
+  printf '%s\n' "$value"
+}
+
+# identity_root_uuid [MOUNTPOINT]: the UUID of the file system mounted there
+# (the btrfs inside an opened LUKS root too), else the kernel's root=UUID=.
+identity_root_uuid() {
+  local mountpoint=${1:-/} value="" source
+  if [[ -n ${OMARCHY_IDENTITY_ROOT_UUID+x} ]]; then
+    printf '%s\n' "$OMARCHY_IDENTITY_ROOT_UUID"
+    return 0
+  fi
+  value=$(findmnt -no UUID --mountpoint "$mountpoint" 2>/dev/null | awk 'NF { print; exit }') || value=""
+  if [[ -z $value ]]; then
+    source=$(findmnt -no SOURCE --mountpoint "$mountpoint" 2>/dev/null | sed 's/\[.*//' | awk 'NF { print; exit }') || source=""
+    [[ -z $source ]] || value=$(blkid -o value -s UUID "$source" 2>/dev/null) || value=""
+  fi
+  # A snapshot boot's overlay has no UUID: the root= the kernel booted.
+  if [[ -z $value ]]; then
+    value=$(grep -Eo '(^|[[:space:]])root=UUID=[^[:space:]]+' "${OMARCHY_IDENTITY_CMDLINE:-/proc/cmdline}" 2>/dev/null |
+      tail -n 1 | sed 's/.*root=UUID=//') || value=""
+  fi
+  [[ -n $value ]] || return 1
+  identity_lower "$value"
+}
+
+identity_boot_mounted_uuid() {
+  local boot=$1 value
+  if [[ -n ${OMARCHY_IDENTITY_BOOT_UUID+x} ]]; then
+    printf '%s\n' "$OMARCHY_IDENTITY_BOOT_UUID"
+    return 0
+  fi
+  value=$(findmnt -no UUID --mountpoint "$boot" 2>/dev/null | awk 'NF { print; exit }') || value=""
+  identity_lower "$value"
+}
+
+# identity_record_on_root RECORD TARGET: keep a copy on the root, so the
+# installed system knows it has its own identities even without the ESP.
+identity_record_on_root() {
+  local record=$1 target=$2
+  cmp -s "$record" "$target" && return 0
+  mkdir -p "$(dirname "$target")" && cp "$record" "$target.new" && sync "$target.new" &&
+    mv -f "$target.new" "$target"
+}
+
+# The initramfs half: after sysroot.mount, before anything reads its fstab.
+identity_initrd() {
+  local sysroot=${OMARCHY_IDENTITY_SYSROOT:-/sysroot} esp_dir=${OMARCHY_IDENTITY_ESP:-} mounted=0
+  local partuuid root_uuid result status=0 device i
+  partuuid=$(identity_device_tree_esp) || {
+    identity_say "the device tree names no ESP; fstab stays as it is"
+    return 0
+  }
+  if [[ -z $esp_dir ]]; then
+    esp_dir=/run/omarchy-mac-identity/esp
+    device=/dev/disk/by-partuuid/$partuuid
+    for ((i = 0; i < 100; i++)); do
+      [[ -b $device ]] && break
+      sleep 0.1
+    done
+    mkdir -p "$esp_dir"
+    mount -o ro -t vfat "$device" "$esp_dir" || {
+      identity_say "could not mount the ESP the Mac booted (PARTUUID $partuuid)"
+      return 1
+    }
+    mounted=1
+  fi
+  if [[ ! -e $esp_dir/$IDENTITY_RECORD ]]; then
+    (( ! mounted )) || umount "$esp_dir" || true
+    identity_say "the ESP has no $IDENTITY_RECORD (an install with the shared identities); fstab stays as it is"
+    return 0
+  fi
+  identity_read "$esp_dir/$IDENTITY_RECORD" || status=1
+  if (( status == 0 )) && [[ $IDENTITY_ESP_PARTUUID != "$partuuid" ]]; then
+    identity_say "the booted ESP's record names the ESP $IDENTITY_ESP_PARTUUID, not $partuuid"
+    status=1
+  fi
+  if (( status == 0 )); then
+    if ! root_uuid=$(identity_root_uuid "$sysroot"); then
+      identity_say "cannot tell which file system is mounted at $sysroot"
+      status=1
+    elif [[ $root_uuid != "$IDENTITY_ROOT_UUID" ]]; then
+      identity_say "the ESP belongs to the install whose root is $IDENTITY_ROOT_UUID, but $sysroot is $root_uuid; refusing to boot another install's root"
+      status=1
+    fi
+  fi
+  if (( status == 0 )); then
+    if result=$(identity_rewrite_fstab "$sysroot/etc/fstab"); then
+      identity_say "fstab names this install's file systems ($result)"
+      if ! identity_record_on_root "$esp_dir/$IDENTITY_RECORD" "$sysroot/var/lib/omarchy/identity.conf"; then
+        identity_say "could not record the identity on the root"
+        status=1
+      fi
+    else
+      identity_say "could not point $sysroot/etc/fstab at this install's file systems"
+      status=1
+    fi
+  fi
+  (( ! mounted )) || umount "$esp_dir" || true
+  return "$status"
+}
+
+# The installed half: refuse an ESP or Boot partition another install owns.
+identity_check() {
+  local esp=${1:-/boot/efi} boot=${2:-/boot}
+  local root_record=${OMARCHY_IDENTITY_ROOT_RECORD:-/var/lib/omarchy/identity.conf} root_uuid boot_uuid
+  if [[ ! -e $esp/$IDENTITY_RECORD ]]; then
+    if [[ -e $root_record ]]; then
+      identity_say "the ESP at $esp has no $IDENTITY_RECORD, but this install has its own identities ($root_record): it is another install's ESP"
+      return 1
+    fi
+    return 0
+  fi
+  identity_read "$esp/$IDENTITY_RECORD" || return 1
+  root_uuid=$(identity_root_uuid /) || {
+    identity_say "cannot tell this install's root file system; refusing to write the ESP at $esp"
+    return 1
+  }
+  if [[ $root_uuid != "$IDENTITY_ROOT_UUID" ]]; then
+    identity_say "the ESP at $esp belongs to the install whose root is $IDENTITY_ROOT_UUID, not this one ($root_uuid)"
+    return 1
+  fi
+  boot_uuid=$(identity_boot_mounted_uuid "$boot")
+  if [[ -n $boot_uuid && $boot_uuid != "$IDENTITY_BOOT_UUID" ]]; then
+    identity_say "$boot is $boot_uuid, not this install's Boot partition $IDENTITY_BOOT_UUID"
+    return 1
+  fi
+}
+
+identity_boot_uuid() {
+  local esp=${1:-/boot/efi}
+  if [[ -e $esp/$IDENTITY_RECORD ]]; then
+    identity_read "$esp/$IDENTITY_RECORD" || return 1
+    printf '%s\n' "$IDENTITY_BOOT_UUID"
+  else
+    printf '%s\n' "$LEGACY_BOOT_UUID"
+  fi
+}
+
+identity_main() {
+  case ${1:-} in
+    initrd) identity_initrd ;;
+    check) shift; identity_check "$@" ;;
+    boot-uuid) shift; identity_boot_uuid "$@" ;;
+    *)
+      echo "Usage: omarchy-mac-identity initrd | check [ESP [BOOT]] | boot-uuid [ESP]" >&2
+      return 64
+      ;;
+  esac
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  set -uo pipefail
+  identity_main "$@"
+fi

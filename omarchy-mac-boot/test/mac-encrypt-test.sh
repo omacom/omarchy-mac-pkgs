@@ -448,6 +448,46 @@ if run_drop_growfs >/dev/null 2>&1; then fail "symlink fstab must be refused"; f
 rm -rf "$growfs_tmp"
 echo 'ok - omarchy_mac_encrypt_drop_growfs removes x-systemd.growfs from / only and preserves everything else'
 
+# An install with its own identities: Boot and the root partition come from
+# the ESP's record, and a root partition it does not name is refused.
+identity_tmp=$(mktemp -d)
+mkdir -p "$identity_tmp/esp/omarchy" "$identity_tmp/bin"
+printf 'format=1\nesp_partuuid=11111111-2222-4333-8444-555555555555\nesp_uuid=1A2B-3C4D\nboot_partuuid=22222222-3333-4444-8555-666666666666\nboot_uuid=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\nroot_partuuid=33333333-4444-4555-8666-777777777777\nroot_uuid=bbbbbbbb-cccc-4ddd-8eee-ffffffffffff\n' \
+  >"$identity_tmp/esp/omarchy/identity.conf"
+cat >"$identity_tmp/bin/blkid" <<'STUB'
+#!/bin/bash
+case ${@: -1} in
+  /dev/sda2) echo 33333333-4444-4555-8666-777777777777 ;;
+  *) echo 44444444-4444-4555-8666-777777777777 ;;
+esac
+STUB
+printf '#!/bin/bash\necho part\n' >"$identity_tmp/bin/lsblk"
+chmod +x "$identity_tmp/bin"/*
+bind() {
+  PATH="$identity_tmp/bin:$PATH" OMARCHY_MAC_IDENTITY_LIB="$ROOT/bin/omarchy-mac-identity" \
+    OMARCHY_MAC_ENCRYPT_FAILED_FILE="$identity_tmp/failed" OMARCHY_MAC_ENCRYPT_CONSOLE="$identity_tmp/console" bash -c '
+    source "$1"; ESP_MNT=$2; ROOT_DEV=$3
+    omarchy_mac_encrypt_bind_identity
+    echo "boot=$BOOT_UUID"
+    omarchy_mac_encrypt_check_root_device
+  ' bash "$SCRIPT" "$identity_tmp/esp" "$1" 2>&1
+}
+out=$(bind /dev/sda2) || fail "the root partition the record names passes: $out"
+grep -Fxq 'boot=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee' <<<"$out" || fail "Boot is the one the record names: $out"
+if out=$(bind /dev/sdb2); then fail "a root partition the record does not name is refused"; fi
+grep -Fq 'refusing to touch another install' <<<"$out" || fail "the other install is named: $out"
+printf 'format=1\nroot_uuid=4f4d5801-524f-4f54-8000-000000000001\n' >"$identity_tmp/esp/omarchy/identity.conf"
+if out=$(bind /dev/sda2); then fail "an unusable record stops the conversion"; fi
+grep -Fq 'refusing to touch the disk' <<<"$out" || fail "the unusable record is named: $out"
+rm "$identity_tmp/esp/omarchy/identity.conf"
+out=$(bind /dev/sda2) || fail "an ESP without a record converts as before: $out"
+grep -Fxq "boot=$BOOT_UUID" <<<"$out" || fail "an ESP without a record keeps the shared Boot UUID: $out"
+rm -rf "$identity_tmp"
+grep -Fq 'add_file /usr/bin/omarchy-mac-identity' "$INSTALL" &&
+  grep -Fq 'initrd-root-fs.target.wants/omarchy-mac-identity.service' "$INSTALL" ||
+  fail "the initramfs carries omarchy-mac-identity and its unit"
+echo "ok - the conversion takes Boot and the root partition from the ESP's identity record"
+
 if [[ ${OMARCHY_DISPOSABLE_BOOT_TESTS:-0} != "1" && ${OMARCHY_MAC_ENCRYPT_TEST_INNER:-0} != "1" ]]; then
   echo 'ok - source checks passed; disposable initramfs/block tests not run (OMARCHY_DISPOSABLE_BOOT_TESTS=1 opts in)'
   exit 0
