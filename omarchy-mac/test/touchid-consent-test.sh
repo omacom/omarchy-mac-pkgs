@@ -18,7 +18,7 @@ grep -Fxq 'ExecStart=/usr/lib/omarchy-mac/touchid-status' "$units/omarchy-mac-to
   grep -Fxq 'Before=display-manager.service fprintd.service' "$units/omarchy-mac-touchid-status.service" ||
   fail 'the status is recorded before the greeter or fprintd look for a reader'
 load=$units/omarchy-mac-touchid-load.service
-grep -Fxq 'ConditionPathExists=/etc/omarchy-mac/touchid-on' "$load" && grep -Fxq 'ExecStart=/usr/bin/modprobe apple-sep' "$load" &&
+grep -Fxq 'ConditionPathExists=/etc/omarchy-mac/touchid-on' "$load" && grep -Fxq 'ExecStart=/usr/bin/flock -w 20 /run/omarchy-mac/touchid.lock /usr/lib/omarchy-mac/touchid-load --boot' "$load" &&
   grep -Fxq 'ExecStartPre=/usr/bin/udevadm wait --timeout=20 /dev/disk/by-partlabel/iBootSystemContainer' "$load" ||
   fail "the driver loads at boot only on the owner's record, after the iBoot System Container's link it opens"
 ! grep -Eq '^(Wants|Requires|BindsTo|After)=.*\.device' "$load" ||
@@ -33,47 +33,100 @@ pass 'the status and load units and the enable and disable entrypoints are stage
 fixture=$work/fixture
 tree=$fixture/tree
 mkdir -p "$fixture/bin" "$fixture/extractors"
+printf '#!/bin/sh\nexit "${TEST_CHROOT:-1}"\n' >"$fixture/bin/systemd-detect-virt"
 printf '#!/bin/sh\nexit 0\n' >"$fixture/bin/omarchy-hw-apple-silicon"
-# The stub keeps the driver options it was loaded with, as modprobe reads them
-# (honoring -C <dir> when touchid-enable supplies a running-kernel config dir,
-# where a 0-byte file shadows /etc/modprobe.d). Also snapshots /etc/modprobe.conf
-# at the load boundary and supports simulating a concurrent owner edit on failure.
-cat >"$fixture/bin/modprobe" <<STUB
-#!/bin/sh
-echo modprobe "\$@" >>"$fixture/calls"
-cp "$fixture/etc/modprobe.conf" "$fixture/etc-options-at-load" 2>/dev/null || rm -f "$fixture/etc-options-at-load"
-if [ "\$1" = -C ]; then
-  if [ -s "\$2/modprobe.conf" ]; then
-    cp "\$2/modprobe.conf" "$fixture/options-at-load"
-  elif [ -f "\$2/modprobe.conf" ]; then
-    rm -f "$fixture/options-at-load"
-  else
-    cp "$fixture/etc/modprobe.conf" "$fixture/options-at-load" 2>/dev/null || rm -f "$fixture/options-at-load"
-  fi
+# The stub keeps the driver options it was loaded with, as modprobe reads them.
+# With no-node or no-keybag, the driver loads but that never appears.
+cat >"$fixture/bin/modprobe" <<'SH'
+#!/bin/bash
+fixture=${OMARCHY_MAC_TOUCHID_TREE%/*}
+case $1 in
+  --showconfig)
+    if [[ -f $OMARCHY_MAC_TOUCHID_OPTIONS ]]; then cat "$OMARCHY_MAC_TOUCHID_OPTIONS"; fi
+    cat "$fixture/admin-options"
+    exit $? ;;
+  -a)
+    echo "modprobe $*" >>"$fixture/calls"
+    [[ ! -f $fixture/replace-image ]] || echo old >"$fixture/apple-sep.ko.zst"
+    exit 0 ;;
+esac
+echo "modprobe $*" >>"$fixture/calls"
+cp "$OMARCHY_MAC_TOUCHID_OPTIONS" "$fixture/etc-options-at-load" 2>/dev/null || rm -f "$fixture/etc-options-at-load"
+options=$OMARCHY_MAC_TOUCHID_OPTIONS
+if [[ $1 == -C && -f $2/modprobe.conf ]]; then options=$2/modprobe.conf; fi
+if [[ -s $options ]]; then
+  cp "$options" "$fixture/options-at-load"
 else
-  cp "$fixture/etc/modprobe.conf" "$fixture/options-at-load" 2>/dev/null || rm -f "$fixture/options-at-load"
+  rm -f "$fixture/options-at-load"
 fi
-if [ -e "$fixture/owner-edit-at-load" ]; then
-  printf 'options apple_sep xart_writes=0\n' >"$fixture/etc/modprobe.conf"
+if [[ -e $fixture/owner-edit-at-load ]]; then
+  echo 'options apple_sep xart_writes=0' >"$OMARCHY_MAC_TOUCHID_OPTIONS"
 fi
-[ -e "$fixture/modprobe-fails" ] && exit 1
+[[ ! -e $fixture/modprobe-fails ]] || exit 1
 mkdir -p "$fixture/module"
-[ -e "$fixture/no-node" ] || touch "$fixture/sep-bio"
-[ -e "$fixture/no-keybag" ] || touch "$fixture/keybag"
-STUB
-printf '#!/bin/sh\necho systemctl "$@" >>"%s"\n[ "$1" = start ] && printf "%%s\\n" "$(cat "%s")" >"%s"\nexit 0\n' \
-  "$fixture/calls" "$fixture/activation" "$fixture/run/touchid" >"$fixture/bin/systemctl"
+[[ -e $fixture/no-node ]] || touch "$fixture/sep-bio"
+[[ -e $fixture/no-keybag ]] || touch "$fixture/keybag"
+SH
+cat >"$fixture/bin/systemctl" <<'SH'
+#!/bin/bash
+fixture=${OMARCHY_MAC_TOUCHID_TREE%/*}
+echo "systemctl $*" >>"$fixture/calls"
+if [[ $1 == show ]]; then
+  [[ ! -e $fixture/fprintd-query-fails ]] || exit 1
+  cat "$fixture/fprintd-state" 2>/dev/null || echo inactive
+fi
+if [[ $1 == start ]]; then
+  if [[ -f $fixture/real-activation ]]; then
+    "$OMARCHY_MAC_TOUCHID_HELPERS/touchid-kernel-ready" activate &&
+      "$OMARCHY_MAC_TOUCHID_HELPERS/touchid-activate"
+  else
+    cat "$fixture/activation" >"$fixture/run/touchid"
+  fi
+fi
+SH
 printf '#!/bin/sh\n[ -e "%s" ] || echo /usr/lib/omarchy/mac/enable-fingerprint\n' "$fixture/no-hook" >"$fixture/bin/omarchy-lifecycle-dispatch"
 printf '#!/bin/sh\nexit 0\n' >"$fixture/bin/sleep"
+# The module in the fixture carries its own metadata. A replacement between
+# the capability check and insertion changes only the installed copy.
+cat >"$fixture/bin/modinfo" <<'SH'
+#!/bin/bash
+fixture=${OMARCHY_MAC_TOUCHID_TREE%/*}
+image=${!#}
+[[ $image != apple_sep ]] || image="$fixture/apple-sep.ko.zst"
+case $1 in
+  -n) [[ -f $image ]] && printf '%s\n' "$image" ;;
+  -p) sed -n 's/^param=//p' "$image" ;;
+  -F)
+    if [[ $2 == parm && -r ${SEP_PARMS_FILE:-} ]]; then
+      cat "$SEP_PARMS_FILE"
+    elif [[ $2 == parm ]]; then
+      sed -n 's/^param=//p' "$image"
+    else
+      sed -n "s/^$2=//p" "$image"
+    fi ;;
+  *) exit 1 ;;
+esac
+SH
+cat >"$fixture/bin/insmod" <<'SH'
+#!/bin/bash
+fixture=${OMARCHY_MAC_TOUCHID_TREE%/*}
+image=$1
+shift
+echo "insmod $*" >>"$fixture/calls"
+[[ ! -d $fixture/module && ! -e $fixture/raced-load ]] || exit 1
+cmp -s "$image" "$fixture/expected-image" || exit 1
+mkdir -p "$fixture/module/notes" "$fixture/driver/test.sep/diag"
+[[ -e $fixture/no-build-id ]] || echo guarded-build >"$fixture/module/notes/.note.gnu.build-id"
+echo enabled >"$fixture/driver/test.sep/diag/xart"
+echo 1 >"$fixture/driver/test.sep/diag/xart_guard"
+echo 1 >"$fixture/driver/test.sep/diag/xart_guard_pins"
+for attribute in touchid:ready sensor_attach:attached restore:empty matching:unverified; do
+  echo "${attribute#*:}" >"$fixture/driver/test.sep/diag/${attribute%:*}"
+done
+touch "$fixture/sep-bio"
+[[ -e $fixture/keybag ]] || touch "$fixture/keybag"
+SH
 printf '#!/bin/sh\necho calibration >>"%s"\nprintf calibration >"$2"\n' "$fixture/calls" >"$fixture/extractors/extract-mesa-calibration"
-cat >"$fixture/bin/modinfo" <<'STUB'
-#!/bin/sh
-if [ -n "${SEP_PARMS_FILE:-}" ] && [ -r "$SEP_PARMS_FILE" ]; then
-  cat "$SEP_PARMS_FILE"
-  exit 0
-fi
-printf 'xart_writes:Allow shared xART writes (u8)\nprovision_keybag:Create keybag (u8)\nxart_guard:Guard xART records (i8)\n'
-STUB
 chmod +x "$fixture/bin/"* "$fixture/extractors/"*
 
 # A Neo's factory records as asahi-installer leaves them on the ESP, an iBoot
@@ -196,8 +249,14 @@ key_copies() {
 
 # A device tree: the machine's compatible list, a sensor node, and the identity.
 machine() {
-  rm -rf "$tree" "$fixture/firmware" "$fixture/run" "$fixture/etc" "$fixture/sep-bio" "$fixture/keybag" "$fixture/calls" "$fixture/no-hook" "$fixture/no-node" "$fixture/no-keybag" "$fixture/options-at-load" "$fixture/etc-options-at-load" "$fixture/owner-edit-at-load" "$fixture/module" \
-    "$fixture/esp"
+  rm -rf "$tree" "$fixture/firmware" "$fixture/run" "$fixture/etc" "$fixture/sep-bio" "$fixture/keybag" "$fixture/calls" "$fixture/no-hook" "$fixture/no-node" "$fixture/no-keybag" "$fixture/options-at-load" "$fixture/module" \
+    "$fixture/esp" "$fixture/modinfo-params" "$fixture/guard-list" "$fixture/list-at-load" "$fixture/mv-fails" "$fixture"/aurora-sep-touchid-retry-*
+  rm -rf "$fixture/driver" "$fixture/raced-load" "$fixture/no-build-id" "$fixture/replace-image" "$fixture/eligibility" "$fixture/real-activation"
+  rm -f "$fixture/etc-options-at-load" "$fixture/owner-edit-at-load"
+  : >"$fixture/admin-options"
+  printf '%s\n' xart_guard_pins_abi=1 xart_guard_pins_j314c=1 t6000_registration=1 depends=macsmc,ecdh_generic \
+    param=xart_guard: param=xart_guard_pins: param=xart_writes: param=provision_keybag: >"$fixture/apple-sep.ko.zst"
+  cp "$fixture/apple-sep.ko.zst" "$fixture/expected-image"
   mkdir -p "$tree/soc/spi@39b108000/fingerprint@0" "$tree/chosen" "$fixture/firmware" "$fixture/run"
   printf '%s\0' "$@" >"$tree/compatible"
   printf 'apple,mesa-fingerprint\0' >"$tree/soc/spi@39b108000/fingerprint@0/compatible"
@@ -213,16 +272,19 @@ neo() {
   cp "$work/factory/all_firmware.tar.gz" "$fixture/esp/asahi/"
 }
 run() {
+  local executable=$ROOT/lib/$1
+  [[ $1 != /* ]] || executable=$1
   PATH="$fixture/bin:$PATH" OMARCHY_MAC_TOUCHID_TREE=$tree OMARCHY_MAC_TOUCHID_FIRMWARE=$fixture/firmware \
     OMARCHY_MAC_TOUCHID_EXTRACTORS=$fixture/extractors OMARCHY_MAC_TOUCHID_AGREED=$fixture/etc/touchid-on \
-    OMARCHY_MAC_TOUCHID_OPTIONS=$fixture/etc/modprobe.conf OMARCHY_MAC_TOUCHID_MODULE=$fixture/module \
+    OMARCHY_MAC_TOUCHID_OPTIONS=$fixture/etc/modprobe.conf OMARCHY_MAC_TOUCHID_MODULE=$fixture/module OMARCHY_MAC_TOUCHID_DRIVER=$fixture/driver \
     OMARCHY_MAC_TOUCHID_MODULES_DIR=${OMARCHY_MAC_TOUCHID_MODULES_DIR:-$fixture/modules} OMARCHY_MAC_TOUCHID_PACMAN_DB=$fixture/pacman-local \
     OMARCHY_MAC_TOUCHID_STATUS=$fixture/run/touchid OMARCHY_MAC_TOUCHID_HELPERS=$ROOT/lib \
     OMARCHY_MAC_TOUCHID_NODE=$fixture/sep-bio OMARCHY_MAC_TOUCHID_KEYBAG=$fixture/keybag \
+    OMARCHY_MAC_TOUCHID_GUARD_LIST=$fixture/guard-list \
     OMARCHY_MAC_TOUCHID_ESP=$fixture/esp OMARCHY_MAC_TOUCHID_CONTAINER=${container:-$work/factory/isc.img} \
     OMARCHY_MAC_TOUCHID_PYTHON=${python:-python3} OMARCHY_MAC_PAMD=$fixture/pam.d \
     OMARCHY_MAC_TOUCHID_PAM_LOCK=$fixture/run/touchid-pam.lock OMARCHY_MAC_TOUCHID_PAM_MODULE=$fixture/pam_aurora_touchid.so \
-    "$ROOT/lib/$1" "${@:2}"
+    "$executable" "${@:2}"
 }
 eligibility() {
   run touchid-eligibility
@@ -240,6 +302,73 @@ printf 'disabled\0' >"$tree/soc/spi@39b108000/fingerprint@0/status"
 [[ $(eligibility) == "none" ]] || fail 'a disabled sensor node is no Touch ID'
 machine apple,j314s apple,t6000 apple,arm-platform
 [[ $(eligibility) == "unsupported:m1-family" ]] || fail 'M1-family Macs wait for their xART guard path'
+passive_options=$'blacklist apple_sep\noptions apple_sep xart_writes=0 provision_keybag=0'
+for board in "apple,j313 apple,t8103" "apple,j314c apple,t6001" "apple,j316c apple,t6001"; do
+  read -r model chip <<<"$board"
+  machine "$model" "$chip" apple,arm-platform
+  mkdir -p "$fixture/etc"
+  touch "$fixture/etc/touchid-on"
+  [[ $(eligibility) == available ]] && run touchid-options --sync &&
+    [[ $(tail -n +2 "$fixture/etc/modprobe.conf") == "$passive_options" ]] ||
+    fail "$model requires guarded setup and keeps automatic loads read-only"
+  rm "$fixture/etc/touchid-on" "$fixture/etc/modprobe.conf"
+  for capability in param=xart_guard: param=xart_guard_pins: param=xart_writes: param=provision_keybag: xart_guard_pins_abi=1; do
+    grep -Fxv "$capability" "$fixture/expected-image" >"$fixture/apple-sep.ko.zst"
+    [[ $(eligibility) == unsupported:kernel ]] || fail "$model requires $capability"
+  done
+  grep -Fxv xart_guard_pins_j314c=1 "$fixture/expected-image" >"$fixture/apple-sep.ko.zst"
+  if [[ $model == apple,j314c ]]; then
+    [[ $(eligibility) == unsupported:kernel ]] || fail 'J314c needs its board rule before offering setup'
+  else
+    [[ $(eligibility) == available ]] || fail "$model still accepts the original board table"
+  fi
+  grep -Fxv t6000_registration=1 "$fixture/expected-image" >"$fixture/apple-sep.ko.zst"
+  if [[ $chip == apple,t6001 ]]; then
+    [[ $(eligibility) == unsupported:kernel ]] || fail "$model requires both sensor registration recoveries"
+  else
+    [[ $(eligibility) == available ]] || fail 'J313 has no T6000 registration dependency'
+  fi
+  cp "$fixture/expected-image" "$fixture/apple-sep.ko.zst"
+  diag=$fixture/driver/test.sep/diag
+  mkdir -p "$fixture/module/notes" "$diag"
+  [[ $(eligibility) == available ]] && ! run touchid-kernel-ready activate || fail 'binding may finish after the invitation'
+  echo disabled >"$diag/xart"
+  [[ $(eligibility) == available ]] && ! run touchid-kernel-ready activate || fail 'a read-only load can record consent only'
+  echo enabled >"$diag/xart"
+  echo running >"$fixture/module/notes/.note.gnu.build-id"
+  cp "$fixture/module/notes/.note.gnu.build-id" "$fixture/run/touchid-guarded-build-id"
+  echo 1 >"$diag/xart_guard_pins"
+  echo 0 >"$diag/xart_guard"
+  [[ $(eligibility) == unsupported:restart ]] || fail "$model rejects writable, unguarded preloads"
+  echo 1 >"$diag/xart_guard"
+  echo 0 >"$diag/xart_guard_pins"
+  [[ $(eligibility) == unsupported:restart ]] || fail "$model rejects writable preloads without pins"
+  echo 1 >"$diag/xart_guard_pins"
+  echo previous >"$fixture/run/touchid-guarded-build-id"
+  [[ $(eligibility) == unsupported:restart ]] && ! run touchid-kernel-ready activate || fail 'another running module cannot inherit authorization'
+  cp "$fixture/module/notes/.note.gnu.build-id" "$fixture/run/touchid-guarded-build-id"
+  [[ $(eligibility) == available ]] && run touchid-kernel-ready activate || fail 'activation verifies the running module and its effective policy'
+  mkdir -p "$fixture/etc"
+  for attribute in touchid:ready sensor_attach:attached restore:empty matching:legacy; do
+    echo "${attribute#*:}" >"$diag/${attribute%:*}"
+  done
+  ! run touchid-kernel-ready reader || fail 'writable enumeration awaits consent even with valid live evidence'
+  touch "$fixture/etc/touchid-on"
+  run touchid-kernel-ready reader || fail 'a ready historical reader with consent can enroll'
+  echo restored >"$diag/restore"
+  run touchid-kernel-ready reader || fail 'a restored historical reader with consent can verify'
+  for attribute in restore:unproven matching:blocked touchid:failed sensor_attach:not-ready; do
+    saved=$(cat "$diag/${attribute%:*}")
+    echo "${attribute#*:}" >"$diag/${attribute%:*}"
+    ! run touchid-kernel-ready reader || fail "a current $attribute stops fprintd even after an earlier ready"
+    echo "$saved" >"$diag/${attribute%:*}"
+  done
+done
+machine apple,j293 apple,t8103 apple,arm-platform
+[[ $(eligibility) == "unsupported:m1-family" ]] || fail 'other M1 machines remain out of scope'
+machine apple,j414c apple,t6021 apple,arm-platform
+: >"$fixture/modinfo-params"
+run touchid-kernel-ready || fail "the boot-time load never checks the pins on a Mac other than the M1 Air"
 machine apple,j504 apple,t8122 apple,arm-platform
 [[ $(eligibility) == "unsupported:board" ]] || fail 'a T8122 board whose wiring the driver has not read is unsupported'
 machine apple,j613 apple,t8122 apple,arm-platform
@@ -319,6 +448,173 @@ grep -Fxq 'options apple_sep xart_writes=1 provision_keybag=1' "$fixture/options
 [[ $(<"$fixture/calls") == $'calibration\nmodprobe apple-sep\nsystemctl start omarchy-mac-touchid-activate.service\nsystemctl try-restart fprintd.service' ]] ||
   fail 'it carves, loads the driver, waits for the activation, then restarts a running fprintd' "$(<"$fixture/calls")"
 [[ $out == *"Touch ID is on."* ]] || fail 'it says so' "$out"
+! grep -q xart_guard "$fixture/etc/modprobe.conf" || fail 'a Mac other than the M1 Air gets no xART guard option'
+# Build the two fixed records from the driver's little-endian formats. Its
+# refused keybag proves that no bag was created. An intent never proves that.
+recovery_records() {
+  python3 - "$fixture" "${1:-cold setup spent}" <<'PYTHON'
+import binascii, pathlib, struct, sys, zlib
+root = pathlib.Path(sys.argv[1])
+crc = binascii.crc_hqx(struct.pack("<4I", 2, 2, 0, 0) + bytes(16), 0xffff)
+(root / "keybag").write_bytes(b"APPLE-SEP-KBAG01" + struct.pack("<4I", 2, 2, 0, crc) + bytes(20))
+entry = b"AXGO" + bytes(4) + sys.argv[2].encode("ascii")
+(root / "guard-list").write_bytes(entry + struct.pack("<II", zlib.crc32(entry), 0))
+PYTHON
+}
+for board in "apple,j313 apple,t8103" "apple,j314c apple,t6001" "apple,j316c apple,t6001"; do
+  read -r model chip <<<"$board"
+  machine "$model" "$chip"
+  printf 'apple/mesacal-m1.bin\0' >"$tree/soc/spi@39b108000/fingerprint@0/firmware-name"
+  echo ready >"$fixture/activation"
+  echo 'options apple_sep xart_guard=1 os-uuid-hi="0x1234" os_uuid_lo=+0o777' >"$fixture/admin-options"
+  if [[ $model == apple,j313 ]]; then recovery_records 'first setup used'; else recovery_records; fi
+  cp "$fixture/guard-list" "$work/spent"
+  cp "$fixture/keybag" "$work/refused"
+  touch "$fixture/replace-image"
+  out=$(run touchid-enable 2>&1) || fail "$model turns on after a confirmed refusal" "$out"
+  aside=("$fixture"/aurora-sep-touchid-retry-*)
+  cmp -s "${aside[0]}/guard-list" "$work/spent" && cmp -s "$fixture/keybag" "$work/refused" &&
+    [[ ! -e $fixture/guard-list && $(<"$fixture/firmware/updates/apple/mesacal-m1.bin") == calibration ]] ||
+    fail 'only the unused guard list was archived before loading the driver'
+  grep -Fxq 'modprobe -a -- macsmc ecdh_generic' "$fixture/calls" &&
+    grep '^insmod xart_writes=1 provision_keybag=1 xart_guard=1 xart_guard_pins=1 ' "$fixture/calls" | grep -qw os_uuid_hi=0x1234 &&
+    grep '^insmod ' "$fixture/calls" | grep -Fqw os_uuid_lo=+0o777 &&
+    ! grep -Eq '(xart_writes|provision_keybag)=1' "$fixture/etc/modprobe.conf" &&
+    [[ $(<"$fixture/apple-sep.ko.zst") == old ]] ||
+    fail 'insertion uses the checked module bytes and one value for each parameter, including the existing identity' "$(<"$fixture/calls")"
+
+  for result in intent corrupt refused-with-pins unknown-record missing-with-list; do
+    machine "$model" "$chip"
+    recovery_records
+    case $result in
+      intent) printf '\0' | dd of="$fixture/keybag" bs=1 seek=20 conv=notrunc status=none ;;
+      corrupt) printf 'damaged' >>"$fixture/keybag" ;;
+      refused-with-pins) printf 'earlier pin' >>"$fixture/guard-list" ;;
+      unknown-record) dd if=/dev/zero of="$fixture/guard-list" bs=32 count=1 status=none ;;
+      missing-with-list) rm "$fixture/keybag" ;;
+    esac
+    cp "$fixture/guard-list" "$work/original-list"
+    [[ $(eligibility) == unsupported:recovery ]] && ! run touchid-enable >/dev/null 2>&1 &&
+      ! compgen -G "$fixture/aurora-sep-touchid-retry-*" >/dev/null && cmp -s "$fixture/guard-list" "$work/original-list" ||
+      fail "$model preserves indeterminate state ($result)"
+  done
+  for state in 1 3; do
+    machine "$model" "$chip"
+    recovery_records
+    printf "\\$(printf %o "$state")" | dd of="$fixture/keybag" bs=1 seek=20 conv=notrunc status=none
+    run touchid-retry-aside --recover && [[ -e $fixture/guard-list ]] || fail "committed state $state keeps its guard list"
+  done
+done
+machine apple,j316c apple,t6001
+recovery_records
+mkdir -p "$fixture/module"
+out=$(run touchid-enable 2>&1) && fail 'a binding module must wait for restart'
+[[ $out == *'Restart this Mac'* && -s $fixture/guard-list && -e $fixture/etc/touchid-on ]] &&
+  ! grep -Eq 'insmod|systemctl start' "$fixture/calls" || fail 'a preload defers activation and recovery without losing consent' "$out"
+machine apple,j316c apple,t6001
+mkdir -p "$fixture/etc"
+touch "$fixture/etc/touchid-on"
+sed -i '/^xart_guard_pins_abi=/d' "$fixture/apple-sep.ko.zst"
+echo 'alias=of:N*T*Capple,sep' >>"$fixture/apple-sep.ko.zst"
+cp "$fixture/apple-sep.ko.zst" "$fixture/expected-image"
+recovery_records
+run touchid-load --boot && grep -Fxq 'insmod xart_writes=0 provision_keybag=0' "$fixture/calls" &&
+  [[ -s $fixture/guard-list && ! -e $fixture/run/touchid-guarded-build-id ]] && ! run touchid-kernel-ready activate ||
+  fail 'an autoloading kernel without guarded setup can still boot SEP for the M1 microphones read-only'
+for control in xart_writes provision_keybag; do
+  machine apple,j316c apple,t6001
+  mkdir -p "$fixture/etc"
+  touch "$fixture/etc/touchid-on"
+  sed -i "/^param=$control:/d" "$fixture/apple-sep.ko.zst"
+  echo 'alias=of:N*T*Capple,sep' >>"$fixture/apple-sep.ko.zst"
+  cp "$fixture/apple-sep.ko.zst" "$fixture/expected-image"
+  run touchid-load --boot 2>/dev/null && ! run touchid-load && ! grep -q insmod "$fixture/calls" ||
+    fail "boot skips an unsafe passive load and setup still refuses a missing $control switch"
+done
+machine apple,j316c apple,t6001
+touch "$fixture/no-build-id"
+! out=$(run touchid-enable 2>&1) && [[ $out == *'driver loaded, but its build ID could not be recorded'* &&
+  -d $fixture/module && -e $fixture/etc/touchid-on && ! -e $fixture/run/touchid-guarded-build-id ]] &&
+  ! run touchid-kernel-ready activate && ! run touchid-kernel-ready reader &&
+  ! grep -q 'systemctl start' "$fixture/calls" || fail 'an unidentified writable load keeps consent and blocks activation' "$out"
+machine apple,j313 apple,t8103
+echo 'options apple_sep xart_writes=0' >"$fixture/admin-options"
+! out=$(run touchid-enable 2>&1) && [[ $out == *'cannot override'* ]] && ! grep -q insmod "$fixture/calls" ||
+  fail 'an explicit read-only setting cannot be overridden' "$out"
+for variant in guarded readonly; do
+  for policy in 'install apple_* /bin/false' 'softdep apple_?ep pre: dependency'; do
+    machine apple,j316c apple,t6001
+    mkdir -p "$fixture/etc"
+    touch "$fixture/etc/touchid-on"
+    if [[ $variant == readonly ]]; then
+      sed -i '/^xart_guard_pins_abi=/d' "$fixture/apple-sep.ko.zst"
+      echo 'alias=of:N*T*Capple,sep' >>"$fixture/apple-sep.ko.zst"
+      cp "$fixture/apple-sep.ko.zst" "$fixture/expected-image"
+    fi
+    echo "$policy" >"$fixture/admin-options"
+    ! out=$(run touchid-load --boot 2>&1) && [[ $out == *'cannot bypass'* ]] && ! grep -q insmod "$fixture/calls" ||
+      fail "$variant insertion respects kmod policy $policy" "$out"
+  done
+done
+# A first-enable failure must never erase a denial, or the next attempt would
+# select another OS identity and silently become writable.
+machine apple,j316c apple,t6001
+mkdir -p "$fixture/etc"
+printf '%s\n' 'options apple_sep os_uuid_hi=0x1234 xart_writes=0' >"$fixture/etc/modprobe.conf"
+for attempt in 1 2; do
+  ! out=$(run touchid-enable 2>&1) && [[ $out == *'cannot override'* && ! -e $fixture/etc/touchid-on ]] &&
+    grep -Fxq 'options apple_sep os_uuid_hi=0x1234 xart_writes=0' "$fixture/etc/modprobe.conf" &&
+    [[ $(grep -o 'xart_writes=0' "$fixture/etc/modprobe.conf" | wc -l) == 1 ]] &&
+    ! grep -q '^blacklist apple_sep$' "$fixture/etc/modprobe.conf" && ! grep -q insmod "$fixture/calls" ||
+    fail "a failed setup keeps explicit denial and OS identity on attempt $attempt" "$out"
+done
+machine apple,j316c apple,t6001
+mkdir -p "$fixture/etc"
+legacy_header="# The owner turned on Touch ID; omarchy-mac's disable-fingerprint removes this."
+printf '%s\n' "$legacy_header" 'options apple_sep xart_writes=1 provision_keybag=1 xart_guard=1 xart_guard_pins=1' >"$fixture/etc/modprobe.conf"
+echo 'options apple_sep os_uuid_hi=0x1234 os_uuid_lo=0xabcd' >>"$fixture/etc/modprobe.conf"
+touch "$fixture/etc/touchid-on"
+# A build chroot may bind the host's device tree into the target.
+printf '%s\0' apple,j314s apple,t6000 >"$tree/compatible"
+cp "$fixture/etc/modprobe.conf" "$fixture/legacy-options"
+run touchid-options --migrate && cmp -s "$fixture/legacy-options" "$fixture/etc/modprobe.conf" ||
+  fail 'a live non-target board wins over a legacy-looking options block'
+TEST_CHROOT=0 run touchid-options --migrate && ! grep -q 'writes=1' "$fixture/etc/modprobe.conf" &&
+  grep -Fxq 'blacklist apple_sep' "$fixture/etc/modprobe.conf" &&
+  grep -Fxq 'options apple_sep os_uuid_hi=0x1234 os_uuid_lo=0xabcd' "$fixture/etc/modprobe.conf" ||
+  fail 'upgrading an offline guarded installation withdraws persistent writes and preserves its identity'
+# Full owner entrypoint with real packaged helpers and activation. Fixed
+# production paths are mapped into this root. Only hardware and services are simulated.
+sed -e "s|/usr/lib/omarchy-mac/|$ROOT/lib/|g" -e "s|/run/omarchy-mac/|$fixture/run/|g" \
+  -e "s|/etc/omarchy-mac/touchid-on|$fixture/etc/touchid-on|g" "$ROOT/entrypoints/enable-fingerprint" >"$work/owner-setup"
+chmod +x "$work/owner-setup"
+for model in apple,j314c apple,j316c; do
+  machine "$model" apple,t6001
+  touch "$fixture/real-activation"
+  run touchid-status
+  out=$(run "$work/owner-setup" <<<yes 2>&1) && [[ $(<"$fixture/run/touchid") == ready && -e $fixture/etc/touchid-on ]] ||
+    fail "the $model owner can accept, load the checked driver and activate through the packaged entrypoint" "$out"
+done
+rm -rf "$fixture/module" "$fixture/driver" "$fixture/run"
+mkdir "$fixture/run"
+sed -i '/^xart_guard_pins_abi=/d' "$fixture/apple-sep.ko.zst"
+: >"$fixture/calls"
+! run touchid-load && ! run touchid-kernel-ready activate && ! grep -qE 'insmod|modprobe [^ -]' "$fixture/calls" &&
+  ! grep -q 'writes=1' "$fixture/etc/modprobe.conf" || fail 'an agreed M1 on an older kernel grants no automatic or explicit writes'
+machine apple,j316c apple,t6001
+touch "$fixture/raced-load"
+! run touchid-enable >/dev/null 2>&1 && [[ ! -e $fixture/run/touchid-guarded-build-id && ! -e $fixture/etc/touchid-on ]] &&
+  ! grep -q 'systemctl start' "$fixture/calls" || fail 'a concurrent external insertion never acquires activation permission'
+machine apple,j316c apple,t6001
+printf '#!/bin/sh\nexit 1\n' >"$fixture/bin/omarchy-hw-apple-silicon"
+! run touchid-options --write && [[ ! -e $fixture/etc/modprobe.conf ]] || fail 'off Apple Silicon no empty options file can be installed'
+printf '#!/bin/sh\nexit 0\n' >"$fixture/bin/omarchy-hw-apple-silicon"
+# A Mac other than the M1 Air never moves its list.
+machine apple,j414c apple,t6021 apple,arm-platform
+printf 'kept' >"$fixture/guard-list"
+echo ready >"$fixture/activation"
+out=$(run touchid-enable 2>&1) || fail 'an M2 Max turns on' "$out"
+[[ $(<"$fixture/guard-list") == "kept" ]] || fail "an M2 Max's guard list is never set aside" "$out"
 # A Neo's sensor key is rebuilt only now, from its factory records on the ESP,
 # byte for byte, root-only, and nowhere else.
 neo
@@ -599,17 +895,20 @@ for name in enable-fingerprint disable-fingerprint; do
     -e "s|/usr/lib/omarchy-mac/touchid-eligibility|$fixture/bin/eligibility-stub|g" \
     -e "s|/usr/lib/omarchy-mac/touchid-options|$fixture/bin/options-wrapper|g" \
     -e "s|/usr/lib/omarchy-mac/touchid-pam|$fixture/bin/pam-stub|g" \
+    -e "s|/usr/lib/omarchy-mac/touchid-status|OMARCHY_MAC_TOUCHID_TREE=$tree OMARCHY_MAC_TOUCHID_HELPERS=$ROOT/lib OMARCHY_MAC_TOUCHID_MODULE=$fixture/module OMARCHY_MAC_TOUCHID_NODE=$fixture/sep-bio OMARCHY_MAC_TOUCHID_DRIVER=$fixture/driver OMARCHY_MAC_TOUCHID_AGREED=$fixture/etc/touchid-on OMARCHY_MAC_TOUCHID_STATUS=$fixture/run/touchid $ROOT/lib/touchid-status|g" \
+    -e "s|/usr/lib/omarchy-mac/touchid-kernel-ready|OMARCHY_MAC_TOUCHID_TREE=$tree OMARCHY_MAC_TOUCHID_HELPERS=$ROOT/lib OMARCHY_MAC_TOUCHID_MODULE=$fixture/module OMARCHY_MAC_TOUCHID_NODE=$fixture/sep-bio OMARCHY_MAC_TOUCHID_DRIVER=$fixture/driver OMARCHY_MAC_TOUCHID_AGREED=$fixture/etc/touchid-on OMARCHY_MAC_TOUCHID_STATUS=$fixture/run/touchid $ROOT/lib/touchid-kernel-ready|g" \
     -e "s|/etc/modprobe.d/omarchy-mac-touchid.conf|$fixture/etc/modprobe.conf|g" -e "s|/usr/lib/firmware/updates/|$fixture/firmware/updates/|g" \
     -e "s|/proc/device-tree/compatible|$tree/compatible|g" -e "s|flock -w 300|flock -w 0|" "$ROOT/entrypoints/$name" >"$entry/$name"
   chmod +x "$entry/$name"
 done
 printf '#!/bin/sh\necho enable >>"%s"\nexit 0\n' "$fixture/calls" >"$fixture/bin/enable-stub"
-printf '#!/bin/sh\ncat "%s"\n' "$fixture/eligibility" >"$fixture/bin/eligibility-stub"
+printf '#!/bin/sh\ncat "%s" 2>/dev/null || echo available\n' "$fixture/eligibility" >"$fixture/bin/eligibility-stub"
 printf '#!/bin/sh\nif [ -e "%s" ]; then echo add >>"%s"; else echo remove >>"%s"; fi\n' \
   "$fixture/etc/touchid-on" "$fixture/pam-calls" "$fixture/pam-calls" >"$fixture/bin/pam-stub"
 cat >"$fixture/bin/options-wrapper" <<WRAP
 #!/bin/sh
 exec env PATH="$fixture/bin:\$PATH" \\
+  OMARCHY_MAC_TOUCHID_HELPERS="$ROOT/lib" \\
   OMARCHY_MAC_TOUCHID_TREE="$tree" \\
   OMARCHY_MAC_TOUCHID_AGREED="$fixture/etc/touchid-on" \\
   OMARCHY_MAC_TOUCHID_OPTIONS="$fixture/etc/modprobe.conf" \\
@@ -648,6 +947,20 @@ ask ready '' && [[ ! -s $fixture/calls && ! -s $fixture/out ]] || fail 'a Touch 
 [[ $(cat "$fixture/pam-calls" 2>/dev/null) == "add" ]] || fail 'a Touch ID turned on before the re-arm existed gets its PAM lines'
 grep -Fxq 'options apple_sep xart_writes=1 provision_keybag=1' "$fixture/etc/modprobe.conf" ||
   fail 'a Touch ID turned on before the driver options existed gets them'
+echo 'options apple_sep os_uuid_hi=99' >>"$fixture/etc/modprobe.conf"
+ask ready '' && grep -Fxq 'options apple_sep os_uuid_hi=99' "$fixture/etc/modprobe.conf" ||
+  fail 'revisiting an agreed M2 preserves its existing driver settings'
+machine apple,j313 apple,t8103 apple,arm-platform
+mkdir -p "$fixture/etc"
+touch "$fixture/etc/touchid-on"
+ask ready '' && grep -Fxq 'options apple_sep xart_writes=0 provision_keybag=0' "$fixture/etc/modprobe.conf" ||
+  fail 'an M1 Air turned on before the driver options existed gets passive boot options' "$(<"$fixture/out")"
+machine apple,j414c apple,t6021 apple,arm-platform
+mkdir -p "$fixture/etc"
+touch "$fixture/etc/touchid-on"
+[[ ! -e $fixture/etc/modprobe.conf ]] || fail "the M1 Air's options are gone before the M2 Max runs"
+ask ready '' && grep -Fxq 'options apple_sep xart_writes=1 provision_keybag=1' "$fixture/etc/modprobe.conf" ||
+  fail 'an agreed M2 Max gets its options again, with no pin' "$(<"$fixture/etc/modprobe.conf")"
 # No options yet, and none can be written.
 rm "$fixture/etc/modprobe.conf"
 printf '#!/bin/sh\nexit 1\n' >"$fixture/bin/mktemp"
@@ -690,6 +1003,203 @@ rm -f "$fixture/etc/modprobe.conf"
 ask blocked '' && grep -Fxq 'options apple_sep xart_writes=1 provision_keybag=1' "$fixture/etc/modprobe.conf" &&
   grep -q 'Restart this Mac' "$fixture/out" && [[ ! -s $fixture/calls ]] ||
   fail 'an agreed Mac that reads blocked gets its options and is told to restart' "$(<"$fixture/out")"
+# The setup hook cannot move the driver's open files, even when an old status
+# says activation failed or systemd has not started the new activation yet.
+machine apple,j316c apple,t6001
+mkdir -p "$fixture/etc"
+touch "$fixture/etc/touchid-on"
+recovery_records
+echo available >"$fixture/eligibility"
+for status in available unsupported:board not-ready failed unproven blocked; do
+  ask "$status" '' && [[ -s $fixture/guard-list && -s $fixture/keybag ]] ||
+    fail "an agreed owner hook keeps the open state files for $status"
+done
+echo unsupported:kernel >"$fixture/eligibility"
+ask blocked '' && grep -q "this kernel can't set it up" "$fixture/out" && ! grep -q 'Restart this Mac' "$fixture/out" ||
+  fail 'a kernel missing capabilities gets kernel upgrade guidance'
+echo unsupported:restart >"$fixture/eligibility"
+ask blocked '' && grep -q 'Restart this Mac' "$fixture/out" && ! grep -q 'Boot a kernel' "$fixture/out" ||
+  fail 'an unsafe preload on a compatible kernel gets reboot guidance'
+machine apple,j316c apple,t6001
+mkdir -p "$fixture/etc"
+touch "$fixture/etc/touchid-on"
+printf '%s\n' "$legacy_header" 'options apple_sep xart_writes=1 provision_keybag=1 xart_guard=1 xart_guard_pins=1' \
+  'options apple_sep os_uuid_lo=0xabc' >"$fixture/etc/modprobe.conf"
+run touchid-options --ensure && PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >"$fixture/out" 2>&1 &&
+  [[ ! -e $fixture/etc/touchid-on ]] && grep -Fxq 'options apple_sep os_uuid_lo=0xabc' "$fixture/etc/modprobe.conf" &&
+  ! grep -Eq '^blacklist |xart_writes=1|provision_keybag=1' "$fixture/etc/modprobe.conf" ||
+  fail 'opting out keeps OS identity and removes consent to write and the auto-load blacklist'
+echo ready >"$fixture/activation"
+run touchid-enable >/dev/null && grep -Fxq 'insmod xart_writes=1 provision_keybag=1 xart_guard=1 xart_guard_pins=1 os_uuid_lo=0xabc' "$fixture/calls" ||
+  fail 'opting back in loads exactly the original OS identity'
+touch "$fixture/fprintd-query-fails"
+! PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >"$fixture/out" 2>&1 &&
+  grep -q 'whether fprintd still has access' "$fixture/out" || fail 'opt-out reports an unconfirmed withdrawal'
+rm "$fixture/fprintd-query-fails"
+echo deactivating >"$fixture/fprintd-state"
+PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >/dev/null &&
+  grep -Fxq 'systemctl stop fprintd.service' "$fixture/calls" && ! run touchid-kernel-ready reader ||
+  fail 'opting out synchronously withdraws access from an already active fingerprint daemon'
+rm "$fixture/fprintd-state"
+# The dispatcher's success permits GetDefaultDevice and fprintd-enroll. Both
+# the owner hook and the fprintd ExecCondition must withhold that permission
+# for a writable/unproven device, with or without agreement or cached status.
+for consent in yes no; do
+  machine apple,j316c apple,t6001
+  mkdir -p "$fixture/etc" "$fixture/module"
+  [[ $consent == no ]] || touch "$fixture/etc/touchid-on"
+  touch "$fixture/sep-bio"
+  for status in available ready unsupported:kernel unsupported:restart; do
+    ! ask "$status" yes && ! grep -Fxq enable "$fixture/calls" &&
+      ! run touchid-kernel-ready reader || fail "an unknown driver blocks reader enumeration ($consent, $status)"
+  done
+  diag=$fixture/driver/test.sep/diag
+  mkdir -p "$diag"
+  echo enabled >"$diag/xart"
+  echo 0 >"$diag/xart_guard"
+  ! ask ready yes && ! run touchid-kernel-ready reader || fail 'a writable unsafe reader stops enrollment and D-Bus activation'
+  : >"$fixture/calls"
+  echo active >"$fixture/fprintd-state"
+  run touchid-status && grep -Fxq 'systemctl --no-block stop fprintd.service' "$fixture/calls" ||
+    fail 'a previously running fprintd is stopped on an unsafe device addition or update'
+  rm "$fixture/fprintd-state"
+  : >"$fixture/calls"
+  run touchid-status && ! grep -Fq 'stop fprintd' "$fixture/calls" || fail 'status can still run before fprintd is installed'
+  echo disabled >"$diag/xart"
+  run touchid-kernel-ready reader || fail 'positive read-only storage lets fprintd serve other readers'
+  rm -rf "$fixture/module" "$fixture/sep-bio"
+  run touchid-kernel-ready reader || fail 'a USB reader remains available when SEP is absent'
+done
+# The upgrade hooks must not infer ownership from driver parameter names.
+machine apple,j314c apple,t6001
+mkdir -p "$fixture/etc"
+manual='options apple_sep xart_writes=1 provision_keybag=1 xart_guard_pins=1'
+echo "$manual" >"$fixture/etc/modprobe.conf"
+for consent in no yes; do
+  if [[ $consent == yes ]]; then touch "$fixture/etc/touchid-on"; fi
+  run touchid-options --migrate && run touchid-options --sync &&
+    [[ $(<"$fixture/etc/modprobe.conf") == "$manual" ]] ||
+    fail "automatic sync keeps unmarked administrator options with consent $consent"
+done
+echo unsupported:kernel >"$fixture/eligibility"
+for retained in no yes; do
+  manual='options apple_sep xart_writes=0 xart_guard=1 xart_guard_pins=1'
+  if [[ $retained == yes ]]; then manual=$legacy_header$'\n'"$manual"; fi
+  echo "$manual" >"$fixture/etc/modprobe.conf"
+  run touchid-options --migrate && run touchid-options --sync && ask unsupported:kernel '' &&
+    [[ $(<"$fixture/etc/modprobe.conf") == "$manual" ]] ||
+    fail "a setup revisit preserves custom read-only pins with retained header $retained"
+done
+# A line identical to the package's passive defaults still denies writes
+# when an administrator supplied it, in this file or another drop-in.
+manual='options apple_sep xart_writes=0 provision_keybag=0'
+echo "$manual" >"$fixture/etc/modprobe.conf"
+run touchid-load --boot 2>/dev/null && ! grep -q insmod "$fixture/calls" ||
+  fail 'an unmarked two-control denial cannot be mistaken for managed defaults'
+printf '%s\n' "$legacy_header" "$passive_options" 'options apple_sep xart_guard=1 xart_guard_pins=1' >"$fixture/etc/modprobe.conf"
+cp "$fixture/etc/modprobe.conf" "$work/with-custom-pins"
+echo "$manual" >"$fixture/admin-options"
+run touchid-options --sync && ! run touchid-load --boot 2>/dev/null &&
+  cmp -s "$work/with-custom-pins" "$fixture/etc/modprobe.conf" && ! grep -q insmod "$fixture/calls" ||
+  fail 'boot keeps appended manual pins and respects a second read-only directive'
+machine apple,j314c apple,t6001
+mkdir -p "$fixture/etc"
+touch "$fixture/etc/touchid-on"
+rm "$fixture/apple-sep.ko.zst"
+run touchid-load --boot 2>/dev/null && ! run touchid-load &&
+  [[ ! -e $fixture/etc/modprobe.conf && ! -s $fixture/calls ]] ||
+  fail 'a retained agreement with no installed driver skips boot and still refuses setup'
+# A pin-only J314c installation on Aurora 11 predates the supported
+# package path. The marker alone must not convert or load that setup.
+machine apple,j314c apple,t6001
+mkdir -p "$fixture/etc"
+touch "$fixture/etc/touchid-on"
+manual='options apple_sep xart_guard=1 xart_guard_pins=1'
+echo "$manual" >"$fixture/etc/modprobe.conf"
+printf '%s\n' param=xart_guard: param=xart_guard_pins: >"$fixture/apple-sep.ko.zst"
+run touchid-options --migrate && run touchid-options --sync && run touchid-load --boot 2>/dev/null &&
+  ! run touchid-load && ! grep -Eq '^(modprobe|insmod) ' "$fixture/calls" &&
+  [[ $(<"$fixture/etc/modprobe.conf") == "$manual" && $(eligibility) == unsupported:kernel ]] ||
+  fail 'an unsupported J314c kernel keeps manual pins and skips the boot load without enabling Touch ID'
+mv "$fixture/etc/modprobe.conf" "$fixture/admin-options"
+echo unsupported:kernel >"$fixture/eligibility"
+run touchid-options --sync && ask unsupported:kernel '' && [[ ! -e $fixture/etc/modprobe.conf ]] ||
+  fail 'a marker with pins in a separate drop-in never creates options for an incompatible kernel'
+mkdir -p "$fixture/module" "$fixture/driver/test.sep/diag"
+touch "$fixture/sep-bio"
+echo enabled >"$fixture/driver/test.sep/diag/xart"
+run touchid-load --boot && ! run touchid-kernel-ready reader ||
+  fail 'a manual J314c preload leaves the service healthy and the unverified reader blocked'
+# The original combined guard and registration build had both read-only
+# controls but no J314c rule. Its microphone fallback must not adopt the
+# manual pin file, archive a refusal or attempt a writable insertion.
+machine apple,j314c apple,t6001
+mkdir -p "$fixture/etc"
+touch "$fixture/etc/touchid-on"
+echo "$manual" >"$fixture/etc/modprobe.conf"
+sed -i '/^xart_guard_pins_j314c=/d' "$fixture/apple-sep.ko.zst"
+echo 'alias=of:N*T*Capple,sep' >>"$fixture/apple-sep.ko.zst"
+cp "$fixture/apple-sep.ko.zst" "$fixture/expected-image"
+recovery_records
+! run touchid-load && run touchid-load --boot &&
+  grep -Fxq 'insmod xart_writes=0 provision_keybag=0' "$fixture/calls" &&
+  [[ $(<"$fixture/etc/modprobe.conf") == "$manual" && -s $fixture/guard-list &&
+    ! -e $fixture/run/touchid-guarded-build-id ]] ||
+  fail 'a pre-J314c guard permits only passive boot and preserves the manual setup'
+# A manual opt-in on the 14-inch M1 Pro is not a package-managed board.
+machine apple,j314s apple,t6000
+mkdir -p "$fixture/etc"
+touch "$fixture/etc/touchid-on"
+manual='options apple_sep xart_guard=1 xart_guard_pins=1'
+echo "$manual" >"$fixture/etc/modprobe.conf"
+run touchid-load --boot && ! run touchid-load && ! grep -Eq '^(modprobe|insmod) ' "$fixture/calls" ||
+  fail 'a manual marker on an unmanaged board skips the boot load without authorizing a setup load'
+run touchid-options --migrate && TEST_CHROOT=0 run touchid-options --migrate && run touchid-options --sync &&
+  ask unsupported:m1-family '' && [[ $(<"$fixture/etc/modprobe.conf") == "$manual" ]] ||
+  fail 'an upgrade preserves manual pins and a retained marker allows USB when SEP is absent'
+mkdir -p "$fixture/module" "$fixture/driver/test.sep/diag"
+touch "$fixture/sep-bio"
+echo enabled >"$fixture/driver/test.sep/diag/xart"
+! ask unsupported:m1-family '' || fail 'manual consent does not authorize a writable J314s reader'
+echo disabled >"$fixture/driver/test.sep/diag/xart"
+ask unsupported:m1-family '' && run touchid-options --remove &&
+  [[ $(<"$fixture/etc/modprobe.conf") == "$manual" ]] ||
+  fail 'read-only SEP allows USB and package opt-out preserves unmanaged pins'
+printf '%s\n' "$legacy_header" 'options apple_sep xart_writes=1 provision_keybag=1' >"$fixture/etc/modprobe.conf"
+PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >"$fixture/out" 2>&1 &&
+  [[ ! -e $fixture/etc/modprobe.conf && ! -e $fixture/etc/touchid-on ]] ||
+  fail 'opt-out on an unlisted board clears package-owned writable options before removing consent'
+machine apple,j293 apple,t8103
+mkdir -p "$fixture/module" "$fixture/driver/test.sep/diag"
+touch "$fixture/sep-bio"
+! ask unsupported:m1-family '' && ! run touchid-kernel-ready reader || fail 'the unsupported M1 cannot expose a driver that is still binding'
+echo enabled >"$fixture/driver/test.sep/diag/xart"
+! ask unsupported:m1-family '' && ! run touchid-kernel-ready reader || fail 'the unsupported M1 cannot delegate enrollment to a writable driver'
+echo disabled >"$fixture/driver/test.sep/diag/xart"
+ask unsupported:m1-family '' && run touchid-kernel-ready reader || fail 'the read-only M1 can delegate safe enumeration'
+rm "$tree/compatible"
+! run touchid-kernel-ready reader || fail 'an unidentified board with a SEP node cannot authorize reader enumeration'
+for board in "apple,j504 apple,t8122" "apple,j274 apple,t8103"; do
+  read -r model chip <<<"$board"
+  machine "$model" "$chip"
+  mkdir -p "$fixture/module"
+  rm -rf "$tree/soc"
+  ask unsupported:board '' && run touchid-kernel-ready reader || fail 'a Mac with a sensorless SEP autoload can use USB'
+  mkdir -p "$fixture/driver/test.sep/diag"
+  touch "$fixture/sep-bio"
+  diag=$fixture/driver/test.sep/diag
+  echo disabled >"$diag/xart"
+  run touchid-kernel-ready reader || fail "$model with read-only SEP can use USB"
+  echo 'xart_writes=0 provision_keybag=1' >"$diag/policy"
+  ! run touchid-kernel-ready reader || fail "$model cannot treat a provisioning driver as read-only"
+  echo 'xart_writes=0 provision_keybag=0' >"$diag/policy"
+  run touchid-kernel-ready reader || fail "$model permits a confirmed passive reader"
+  echo enabled >"$diag/xart"
+  ! run touchid-kernel-ready reader || fail "$model cannot enumerate a writable SEP"
+done
+machine apple,j414c apple,t6021 apple,arm-platform
+mkdir -p "$fixture/etc"
+touch "$fixture/etc/touchid-on" "$fixture/etc/modprobe.conf"
 # An agreed Mac whose activation hasn't answered is never asked again, so a no
 # can't claim to leave on a Touch ID that is on.
 without_status available n && ! grep -qE 'experimental|stays off' "$fixture/out" && grep -q "isn't ready yet (no status)" "$fixture/out" &&
@@ -1302,7 +1812,7 @@ pass 'touchid-options inspects installed package-owned modules and serializes un
 if command -v systemd-analyze >/dev/null; then
   stub_systemd_boot_targets "$work/root"
   mkdir -p "$work/root/usr/bin"
-  for command in omarchy-hw-apple-silicon modprobe udevadm; do
+  for command in omarchy-hw-apple-silicon flock install udevadm; do
     printf '#!/bin/sh\nexit 0\n' >"$work/root/usr/bin/$command"
     chmod +x "$work/root/usr/bin/$command"
   done
