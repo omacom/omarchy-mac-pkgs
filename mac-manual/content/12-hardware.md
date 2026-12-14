@@ -109,7 +109,7 @@ This applies to the M4 laptops: the MacBook Pro 14" and the MacBook Air 13" and 
 
 When the running kernel has these options, Omarchy adds both to `GRUB_CMDLINE_LINUX` in `/etc/default/grub` at install, which feeds Limine and GRUB alike. A kernel without them gets nothing. To keep the display with the boot loader, set `apple_dart.j713_dcp=0` in `/etc/default/grub` and run `sudo omarchy-mac-boot-update`; Omarchy then adds neither option and never changes the one you set.
 
-On a 14-inch M4 MacBook Pro (`apple,j604`) running an Aurora kernel with DCP `panel_adaptation` support (`aurora-silicon/linux#4297`), `omarchy-mac-truetone.service` matches the built-in panel's white point to room light while keeping compositor night light independent. Use `omarchy mac truetone status`, `omarchy mac truetone off` and `omarchy mac truetone on` to check or toggle it. Because the unit is enabled through a vendor wants link, disable it permanently with `sudo systemctl mask --now omarchy-mac-truetone.service`, which restores the panel's native white.
+On a 14-inch M4 MacBook Pro (`apple,j604`) running an Aurora kernel with DCP `panel_adaptation` (`aurora-silicon/linux#4297`) and internal CRTC colour-matrix support (`aurora-silicon/linux#3262`), `omarchy-mac-truetone.service` matches the built-in panel's white point to room light while keeping compositor night light independent. Use `omarchy mac truetone status`, `omarchy mac truetone off` and `omarchy mac truetone on` to check or toggle it. Because the unit is enabled through a vendor wants link, disable it permanently with `sudo systemctl mask --now omarchy-mac-truetone.service`, which restores the panel's native white.
 
 ### Experimental J514C login
 
