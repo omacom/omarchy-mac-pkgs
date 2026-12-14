@@ -54,6 +54,11 @@ if ! grep -q '^/+Omarchy' "$TEST_ESP/limine.conf"; then
   printf '/+Omarchy\n  //linux-aurora\n  protocol: efi\n  path: boot():/EFI/Linux/omarchy_linux-aurora.efi\n  cmdline: %s\n' "$cmdline" >>"$TEST_ESP/limine.conf"
 fi
 SH
+cat >"$stub_bin/omarchy-mac-identity" <<'SH'
+#!/bin/bash
+echo "omarchy-mac-identity $*" >>"$TEST_IDENTITY_REFUSE.log"
+[[ ! -e $TEST_IDENTITY_REFUSE ]]
+SH
 chmod +x "$stub_bin"/*
 for name in omarchy-mac-limine-cmdline omarchy-mac-limine-deploy omarchy-mac-limine-active; do
   ln -s "$ROOT/bin/$name" "$stub_bin/$name"
@@ -70,6 +75,7 @@ printf 'GRUB_CMDLINE_LINUX=""\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash rootflag
 printf 'UUID=root-uuid / btrfs subvol=@ 0 0\n' >"$etc/fstab"
 printf 'aaaabbbbccccddddeeeeffff00001111\n' >"$etc/machine-id"
 
+export TEST_IDENTITY_REFUSE="$test_tmp/identity.refuse"
 run() {
   TEST_CALLS="$calls" TEST_ESP="$esp" TEST_UPDATE_GRUB_DEFAULT="$etc/update-grub" TEST_LIMINE_DEFAULT="$etc/limine" \
   TEST_GRUB_DIR="$test_tmp/boot/grub" OMARCHY_GRUB_DIR="$test_tmp/boot/grub" \
@@ -122,6 +128,17 @@ if run 2>"$test_tmp/err"; then fail "linked mutable destinations are rejected be
 [[ $(cat "$test_tmp/linked-defaults") == "unmanaged defaults" && -L $etc/limine ]] || fail "refusal preserves the linked target"
 rm "$etc/limine"
 pass "activation refuses writes outside its rollback set"
+
+# Another install's ESP: nothing on it changes.
+: >"$calls"
+: >"$TEST_IDENTITY_REFUSE"
+if run 2>"$test_tmp/err"; then fail "activation on another install's ESP fails"; fi
+[[ ! -e $etc/limine && $(cat "$esp/EFI/BOOT/BOOTAA64.EFI") == "GRUB image" ]] ||
+  fail "another install's ESP keeps its loader" "$(cat "$calls")"
+grep -Fxq "omarchy-mac-identity check $esp" "$TEST_IDENTITY_REFUSE.log" || fail "the ESP is checked as this install's"
+grep -q 'another Omarchy install' "$test_tmp/err" || fail "the refusal is reported" "$(cat "$test_tmp/err")"
+rm "$TEST_IDENTITY_REFUSE"
+pass "activation never switches another install's ESP to Limine"
 
 # Installing the menu fails under the production shell flags. The scoped
 # transaction restores the previous boot files and reports the failure.

@@ -126,6 +126,15 @@ parse_install_conf() {
   [[ $encrypt == 0 || $encrypt == 1 ]] || fail "install.conf does not set encrypt=0 or encrypt=1"
 }
 
+# Beside another Omarchy, never take (and delete) another install's
+# install.conf: the ESP must be this install's (omarchy-mac-identity).
+require_own_esp() {
+  local identity=${OMARCHY_MAC_IDENTITY:-omarchy-mac-identity}
+  command -v "$identity" >/dev/null 2>&1 || return 0
+  "$identity" check "$root/boot/efi" "$root/boot" ||
+    fail "the ESP at $root/boot/efi belongs to another Omarchy install"
+}
+
 # The encrypt hook already read the ESP copy in this boot's initramfs and left
 # it in place. First boot keeps it on the root so later tooling (and a retry
 # after power loss) does not depend on the ESP file. A persisted copy always
@@ -142,6 +151,7 @@ consume_install_conf() {
     sync "$state_dir" || fail "could not persist $consumed_conf"
   elif [[ -e $esp_conf || -L $esp_conf ]]; then
     [[ -f $esp_conf && ! -L $esp_conf ]] || fail "$esp_conf is not a regular file"
+    require_own_esp
     IFS= read -r -d '' body <"$esp_conf" || true
     write_atomically "$consumed_conf" 0644 "$body"
   else

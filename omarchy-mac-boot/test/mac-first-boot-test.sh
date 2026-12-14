@@ -151,6 +151,11 @@ echo "$*" >>"$CASE/plymouth.log"
 STUB
 
 printf '#!/bin/bash\n' >"$stubs/sleep"
+cat >"$stubs/omarchy-mac-identity" <<'STUB'
+#!/bin/bash
+printf '%s\n' "$*" >>"$CASE/identity.log"
+[[ ! -e $CASE/identity.refuse ]]
+STUB
 chmod +x "$stubs"/*
 
 # omarchy-provision-hardware: runs the queue the image build deferred.
@@ -318,6 +323,16 @@ expect_handoff "consuming install.conf"
   fail "the consumed file matches the ESP copy"
 grep -Fxq deferred "$case_dir/deferred.log" || fail "deferred steps run after consume"
 echo 'ok - install.conf is consumed onto the root and deleted from the ESP'
+
+# ── another install's ESP is never consumed ──────────────────────────────────
+new_case foreign-esp
+write_esp 'format=1' 'encrypt=0'
+: >"$case_dir/identity.refuse"
+expect_stop "another install's ESP" "belongs to another Omarchy install"
+[[ -f $root/boot/efi/omarchy/install.conf ]] || fail "another install's install.conf stays on its ESP"
+[[ ! -e $root/var/lib/omarchy/mac-first-boot/install.conf ]] || fail "another install's install.conf is not taken"
+grep -Fxq "check $root/boot/efi $root/boot" "$case_dir/identity.log" || fail "the ESP and Boot are checked as this install's"
+echo "ok - first boot never takes install.conf from another install's ESP"
 
 # ── format ≠ 1 stays pending ───────────────────────────────────────────────
 new_case bad-format

@@ -26,10 +26,21 @@ KERNEL_CMDLINE[default]=""
 BOOT_ORDER="linux-aurora, *, Snapshots"
 CONF
 
+identity_log="$test_tmp/identity.log"
+identity_status=0
+identity="$test_tmp/omarchy-mac-identity"
+cat >"$identity" <<SH
+#!/bin/bash
+printf '%s\n' "\$*" >>"$identity_log"
+exit "\$(cat "$test_tmp/identity.status")"
+SH
+chmod +x "$identity"
+
 run() {
+  printf '%s\n' "$identity_status" >"$test_tmp/identity.status"
   OMARCHY_GRUB_DEFAULT="$grub" OMARCHY_LIMINE_DEFAULT="$limine" OMARCHY_FSTAB="$fstab" \
     OMARCHY_CRYPTTAB_INITRAMFS="${crypttab_initramfs:-$test_tmp/crypttab.initramfs}" \
-    OMARCHY_CRYPTTAB="${crypttab_file:-$test_tmp/crypttab}" bash "$cmdline"
+    OMARCHY_CRYPTTAB="${crypttab_file:-$test_tmp/crypttab}" OMARCHY_MAC_IDENTITY="$identity" bash "$cmdline"
 }
 
 run || fail "omarchy-mac-limine-cmdline succeeds"
@@ -41,6 +52,19 @@ grep -Fxq 'TARGET_OS_NAME="Omarchy"' "$limine" && grep -Fxq 'BOOT_ORDER="linux-a
   fail "the other Limine keys are kept in place"
 ! grep -q 'root=/dev/wrong' "$limine" || fail "a root= in GRUB's variables is dropped in favour of the filesystem UUID"
 pass "the Limine command line is derived from GRUB's defaults"
+
+grep -Fxq 'check /boot/efi /boot' "$identity_log" || fail "the ESP_PATH and /boot are checked as this install's" "$(cat "$identity_log")"
+cp "$limine" "$test_tmp/before"
+sed -i.bak 's/zswap.enabled=0/zswap.enabled=1/' "$grub"
+identity_status=1
+status=0
+run 2>"$test_tmp/err" || status=$?
+(( status == 100 )) || fail "another install's ESP aborts the rebuild with 100" "status $status"
+cmp -s "$limine" "$test_tmp/before" || fail "another install's ESP leaves Limine's command line alone"
+grep -q 'not this install' "$test_tmp/err" || fail "the refusal says why" "$(cat "$test_tmp/err")"
+identity_status=0
+sed -i.bak 's/zswap.enabled=1/zswap.enabled=0/' "$grub"
+pass "the UKI is never rebuilt onto another install's ESP"
 
 cp "$limine" "$test_tmp/before"
 run || fail "second run succeeds"

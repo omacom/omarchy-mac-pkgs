@@ -209,6 +209,17 @@ cmdline="root=UUID=$root_uuid rw"
 (( ${#rootflags[@]} == 0 )) || cmdline+=" rootflags=$(IFS=,; printf '%s' "${rootflags[*]}")"
 [[ -z ${words[*]-} ]] || cmdline+=" ${words[*]}"
 
+# Never build a UKI onto another install's ESP: beside another Omarchy, a
+# mount that went to the wrong ESP stops the rebuild (omarchy-mac-identity).
+identity=${OMARCHY_MAC_IDENTITY:-omarchy-mac-identity}
+esp=$(sed -n -E 's/^ESP_PATH="?([^"]*)"?$/\1/p' "$limine_default" | tail -n 1)
+if command -v "$identity" >/dev/null 2>&1; then
+  if ! "$identity" check "${esp:-/boot/efi}" /boot; then
+    echo "omarchy-mac-limine-cmdline: ${esp:-/boot/efi} is not this install's ESP; not rebuilding the UKI" >&2
+    exit 100
+  fi
+fi
+
 # A command line that cannot be written must stop the rebuild (100 and
 # above), or the UKI would be built with the previous one.
 write_failed() {
