@@ -98,6 +98,33 @@ printf '#UUID=%s / btrfs subvol=/@ 0 0\nUUID=%s /home btrfs subvol=/@home 0 0\n'
   fail "a snapshot boot's fstab keeps its comment and moves the shared subvolume rows" "$(cat "$fstab")"
 pass "a snapshot boot's fstab is bound too"
 
+# The snapshot overlay's own neutralised form, too.
+printf '# omarchy-mac-snapshot-overlay: UUID=%s / btrfs subvol=/@ 0 0\nUUID=%s /home btrfs subvol=/@home 0 0\n' "$shared_root" "$shared_root" >"$fstab"
+(source "$identity"; identity_read "$record" && identity_rewrite_fstab "$fstab") >/dev/null
+grep -Fxq "UUID=$own_root /home btrfs subvol=/@home 0 0" "$fstab" ||
+  fail "the overlay's neutralised / row still names the root's subvolume rows" "$(cat "$fstab")"
+pass "the snapshot overlay's neutralised / row is read"
+
+# A row the owner added for another install's root (the shared UUID, once this
+# install's fstab is bound) is not this install's and stays.
+cp "$test_tmp/want" "$fstab"
+printf 'UUID=%s /mnt/old btrfs ro,subvol=/@ 0 0\nUUID=%s /mnt/old-boot ext4 ro 0 0\n' "$shared_root" "$shared_boot" >>"$fstab"
+cp "$fstab" "$test_tmp/user-fstab"
+(source "$identity"; identity_read "$record" && identity_rewrite_fstab "$fstab") >"$test_tmp/out"
+[[ $(<"$test_tmp/out") == unchanged ]] && cmp -s "$fstab" "$test_tmp/user-fstab" ||
+  fail "a user row mounting the older install's root is never retargeted" "$(diff "$test_tmp/user-fstab" "$fstab")"
+pass "only this install's own rows are rewritten, never a row the owner added for another file system"
+
+# Compare first: a bound fstab on a read-only root is never written.
+ro_dir="$test_tmp/ro"
+mkdir -p "$ro_dir"
+cp "$test_tmp/want" "$ro_dir/fstab"
+chmod a-w "$ro_dir"
+(source "$identity"; identity_read "$record" && identity_rewrite_fstab "$ro_dir/fstab") >"$test_tmp/out" 2>"$test_tmp/err" ||
+  fail "an fstab that already names this install needs no write" "$(cat "$test_tmp/err")"
+[[ $(<"$test_tmp/out") == unchanged && -z $(find "$ro_dir" -name 'fstab.*') ]] || fail "nothing is staged beside a bound fstab"
+chmod u+w "$ro_dir"
+
 # ── initramfs ────────────────────────────────────────────────────────────
 sysroot="$test_tmp/sysroot"
 dt="$test_tmp/dt"
@@ -143,6 +170,38 @@ rm "$dt"
 initrd "$own_root" || fail "no device tree node leaves the boot alone"
 mv "$test_tmp/held" "$test_tmp/esp/omarchy/identity.conf"
 pass "an install with the shared identities boots as before"
+
+# The ESP cannot be mounted: an older install boots on, one with its own
+# identities (its root is not the shared one, or it keeps a record) stops.
+mkdir -p "$test_tmp/fast"
+printf '#!/bin/bash\nexit 0\n' >"$test_tmp/fast/sleep"
+chmod +x "$test_tmp/fast/sleep"
+esp_mount() {
+  PATH="$test_tmp/fast:$PATH" OMARCHY_IDENTITY_SYSROOT="$sysroot" OMARCHY_IDENTITY_DEVICE_TREE_ESP="$dt" \
+    OMARCHY_IDENTITY_ROOT_UUID="$1" "$identity" initrd 2>"$test_tmp/err"
+}
+printf '%s\0' "$esp_part" >"$dt"
+reset_sysroot
+esp_mount "$shared_root" || fail "an older install boots on when its ESP cannot be mounted" "$(cat "$test_tmp/err")"
+grep -q "shared identities, fstab stays" "$test_tmp/err" || fail "the warning says why" "$(cat "$test_tmp/err")"
+cmp -s "$sysroot/etc/fstab" "$test_tmp/fstab.before" || fail "an older install keeps its fstab"
+if esp_mount "$own_root"; then fail "an install with its own root stops when its ESP cannot be mounted"; fi
+grep -q "has its own identities" "$test_tmp/err" || fail "the refusal says why" "$(cat "$test_tmp/err")"
+mkdir -p "$sysroot/var/lib/omarchy"
+cp "$record" "$sysroot/var/lib/omarchy/identity.conf"
+if esp_mount "$shared_root"; then fail "an install that keeps its record stops when its ESP cannot be mounted"; fi
+rm -f "$test_tmp/calls"
+pass "an ESP that cannot be mounted stops only an install that has its own identities"
+
+# The record's root UUID, for the kernel command line.
+"$identity" root-uuid "$test_tmp/esp" >"$test_tmp/out" && [[ $(<"$test_tmp/out") == "$own_root" ]] ||
+  fail "root-uuid names the record's root"
+"$identity" root-uuid "$test_tmp/shared-none" >"$test_tmp/out" && [[ ! -s $test_tmp/out ]] ||
+  fail "root-uuid names nothing for an ESP without a record"
+mkdir -p "$test_tmp/bad-esp/omarchy"
+printf 'format=1\n' >"$test_tmp/bad-esp/omarchy/identity.conf"
+if "$identity" root-uuid "$test_tmp/bad-esp" >/dev/null 2>&1; then fail "root-uuid fails on an unusable record"; fi
+pass "root-uuid names the root the ESP's record names"
 
 # ── installed checks ─────────────────────────────────────────────────────
 check() {

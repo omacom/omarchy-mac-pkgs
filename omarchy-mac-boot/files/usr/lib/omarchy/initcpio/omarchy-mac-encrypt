@@ -293,6 +293,22 @@ omarchy_mac_encrypt_bind_identity() {
     omarchy_mac_encrypt_say "the ESP names this install's Boot $BOOT_UUID and root partition $IDENTITY_ROOT_PARTUUID"
 }
 
+# The rebuild below runs in a chroot before omarchy-mac-identity.service
+# (after sysroot.mount) has bound fstab, so the opened root's fstab still names
+# the shared UUIDs: bind it here, after checking the opened file system is the
+# root the record names, so the UKI never boots root=UUID= of another install.
+omarchy_mac_encrypt_bind_target_fstab() {
+    [[ -n $IDENTITY_ROOT_PARTUUID ]] || return 0
+    local mounted result
+    mounted=$(identity_root_uuid "$ROOT_MNT") ||
+        omarchy_mac_encrypt_fail "cannot tell which file system is mounted at $ROOT_MNT"
+    [[ $mounted == "$IDENTITY_ROOT_UUID" ]] ||
+        omarchy_mac_encrypt_fail "the opened root is $mounted, not $IDENTITY_ROOT_UUID this ESP belongs to; refusing to touch another install"
+    result=$(identity_rewrite_fstab "$ROOT_MNT/etc/fstab") ||
+        omarchy_mac_encrypt_fail "could not point the opened root's fstab at this install's file systems"
+    omarchy_mac_encrypt_say "the opened root's fstab names this install's file systems ($result)"
+}
+
 omarchy_mac_encrypt_mount_boot() {
     if [[ -n ${OMARCHY_MAC_ENCRYPT_BOOT:-} ]]; then
         [[ -d $OMARCHY_MAC_ENCRYPT_BOOT ]] || omarchy_mac_encrypt_fail "OMARCHY_MAC_ENCRYPT_BOOT is not a directory"
@@ -1088,6 +1104,7 @@ omarchy_mac_encrypt_finish() {
     omarchy_mac_encrypt_mount_opened
     omarchy_mac_encrypt_resize_btrfs
     omarchy_mac_encrypt_drop_growfs
+    omarchy_mac_encrypt_bind_target_fstab
     omarchy_mac_encrypt_progress 42
 
     # A Limine image must have its complete boot-update path before anything

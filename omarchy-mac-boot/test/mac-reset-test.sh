@@ -544,6 +544,69 @@ run reset-rollback || fail "the retried rollback completes" "$(cat "$test_tmp/er
 [[ $(boot_tree) == "$before" && ! -e $reset_dir ]] || fail "the retried rollback restores the first attempt's boot files"
 pass "restoring without staging room works, a partial restore keeps the rebuilt menu and the copies, and a retry finishes it"
 
+# ── An install with its own identities ─────────────────────────────────
+# @factory was sealed before the first boot bound fstab, so the factory root
+# names the shared UUIDs: the reset binds it to the ESP's record, so the
+# rebuilt command line boots this install's root, never the shared one.
+shared_root=4f4d5801-524f-4f54-8000-000000000001
+shared_boot=4f4d5801-424f-4f54-8000-000000000001
+own_root=bbbbbbbb-cccc-4ddd-8eee-ffffffffffff
+own_boot=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee
+own_esp=1A2B-3C4D
+identity_fixture() {
+  limine_fixture
+  mkdir -p "$root/boot/efi/omarchy"
+  printf 'format=1\nesp_partuuid=11111111-2222-4333-8444-555555555555\nesp_uuid=%s\nboot_partuuid=22222222-3333-4444-8555-666666666666\nboot_uuid=%s\nroot_partuuid=33333333-4444-4555-8666-777777777777\nroot_uuid=%s\n' \
+    "$own_esp" "$own_boot" "$own_root" >"$root/boot/efi/omarchy/identity.conf"
+  printf 'UUID=%s / btrfs rw,subvol=/@ 0 0\nUUID=%s /home btrfs rw,subvol=/@home 0 0\nUUID=%s /boot ext4 rw 0 2\nUUID=%s /boot/efi vfat rw 0 2\n' \
+    "$own_root" "$own_root" "$own_boot" "$own_esp" >"$root/etc/fstab"
+  printf 'UUID=%s / btrfs rw,subvol=/@ 0 0\nUUID=%s /home btrfs rw,subvol=/@home 0 0\nUUID=%s /boot ext4 rw 0 2\nUUID=4F4D-5801 /boot/efi vfat rw 0 2\n' \
+    "$shared_root" "$shared_root" "$shared_boot" >"$next/etc/fstab"
+}
+identity_run() {
+  TEST_BOOT_UUID=${TEST_BOOT_UUID-$own_boot} OMARCHY_IDENTITY_ROOT_UUID=${TEST_ROOT_UUID:-$own_root} \
+    OMARCHY_IDENTITY_CMDLINE=/dev/null run "$@"
+}
+identity_fixture
+identity_run reset-prepare "$next" "$root/dev/luks" || fail "an install with its own identities is reset" "$(cat "$test_tmp/err")"
+[[ $(cat "$next/etc/fstab") == $(cat "$root/etc/fstab") ]] ||
+  fail "the factory root's fstab names this install's file systems" "$(cat "$next/etc/fstab")"
+cmp -s "$root/boot/efi/omarchy/identity.conf" "$next/var/lib/omarchy/identity.conf" ||
+  fail "the factory root keeps a copy of this install's record"
+grep -Fq "rd.luks.key=$luks_uuid=/omarchy/luks-key:UUID=$own_boot" "$next/etc/default/grub" ||
+  fail "the staged unlock names this install's Boot" "$(cat "$next/etc/default/grub")"
+# The command line the rebuild derives from the factory root's fstab.
+printf 'ESP_PATH="/boot/efi"\n' >"$test_tmp/limine"
+OMARCHY_GRUB_DEFAULT="$next/etc/default/grub" OMARCHY_LIMINE_DEFAULT="$test_tmp/limine" OMARCHY_FSTAB="$next/etc/fstab" \
+  OMARCHY_MAC_IDENTITY="$test_tmp/no-identity" OMARCHY_CMDLINE=/dev/null bash "$root/usr/bin/omarchy-mac-limine-cmdline" ||
+  fail "the factory root's command line is derived"
+grep -q "^KERNEL_CMDLINE\[default\]+=\"root=UUID=$own_root rw" "$test_tmp/limine" && ! grep -q "$shared_root" "$test_tmp/limine" ||
+  fail "the factory root boots this install's root, never the shared one" "$(cat "$test_tmp/limine")"
+identity_run reset-verify "$next" || fail "the bound factory root verifies" "$(cat "$test_tmp/err")"
+identity_run reset-rollback || fail "rollback" "$(cat "$test_tmp/err")"
+pass "a reset binds the factory root to the ESP's identities, so its command line boots this install's root"
+
+# The ESP records another install's root, or this install keeps a record but
+# the ESP has none: refused before anything changes.
+identity_fixture
+before=$(boot_tree)
+if TEST_ROOT_UUID=cccccccc-dddd-4eee-8fff-000000000000 identity_run reset-prepare "$next" "$root/dev/luks"; then
+  fail "an ESP that records another install's root is refused"
+fi
+error_says "this Mac's own file systems"
+grep -q "^UUID=$shared_root / " "$next/etc/fstab" || fail "a refused reset leaves the factory root's fstab alone"
+[[ $(boot_tree) == "$before" && ! -e $reset_dir ]] && ! grep -Eq '^(mount|chroot)' "$calls" ||
+  fail "a refused reset changes nothing" "$(cat "$calls")"
+identity_fixture
+mkdir -p "$root/var/lib/omarchy"
+cp "$root/boot/efi/omarchy/identity.conf" "$root/var/lib/omarchy/identity.conf"
+rm "$root/boot/efi/omarchy/identity.conf"
+if identity_run reset-prepare "$next" "$root/dev/luks"; then fail "an install with its own identities refuses an ESP without a record"; fi
+error_says "another install's ESP"
+[[ ! -e $reset_dir ]] || fail "that refusal saves nothing"
+rm "$root/var/lib/omarchy/identity.conf"
+pass "a reset refuses an ESP that belongs to another install"
+
 # The saved menu's UKI paths are read the way Limine reads them: any key case,
 # the image_path alias, comments ignored, and a path without a hash refused.
 probe=$test_tmp/probe

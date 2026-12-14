@@ -467,6 +467,37 @@ factory_limine() {
   [[ -e $1/var/lib/omarchy/limine.enabled && -f $1/etc/default/limine ]]
 }
 
+# @factory was sealed before this install's first boot bound its fstab to
+# its own file systems, so the factory root still names the UUIDs every older
+# image shares: its rebuilt command line would boot root=UUID= of the shared
+# root (another install's, or none). Once the ESP this Mac boots is checked
+# as this install's, the factory root's fstab is bound to the identities that
+# ESP records and keeps a copy of the record. An install with the shared
+# identities (no record anywhere) is left as it is.
+bind_factory_identity() {
+  local next=$1 esp=$2 dir identity=$MAC_BOOT_ROOT/usr/bin/omarchy-mac-identity
+  local root_record=$MAC_BOOT_ROOT/var/lib/omarchy/identity.conf
+  dir=$LIVE_BOOT/${esp%/}
+  dir=${dir%/}
+  [[ -e $dir/omarchy/identity.conf || -L $dir/omarchy/identity.conf || -e $root_record ]] || return 0
+  [[ -r $identity ]] || { log_step "this install has its own identities but $identity is missing"; return 1; }
+  (
+    # shellcheck source=../bin/omarchy-mac-identity
+    source "$identity" || exit 1
+    OMARCHY_IDENTITY_ROOT_RECORD=$root_record identity_check "$dir" "$LIVE_BOOT" || exit 1
+    identity_read "$dir/$IDENTITY_RECORD" || exit 1
+    result=$(identity_rewrite_fstab "$next/etc/fstab") || {
+      log_step "could not point the factory root's fstab at this install's file systems"
+      exit 1
+    }
+    identity_record_on_root "$dir/$IDENTITY_RECORD" "$next/var/lib/omarchy/identity.conf" || {
+      log_step "could not keep this install's identity record in the factory root"
+      exit 1
+    }
+    log_step "the factory root's fstab names this install's file systems ($result)"
+  )
+}
+
 reset_prepare() {
   local next=${1:-} device=${2:-} uuid="" esp baseline
   require_apple_silicon
@@ -485,6 +516,8 @@ reset_prepare() {
     refuse "The factory system's kernel differs from the one this Mac boots. Resetting needs a coordinated boot-package restore."
   esp=$(reset_esp) ||
     refuse "The EFI partition this Mac boots from is not where its boot files are written."
+  bind_factory_identity "$next" "$(esp_prefix "$esp")" ||
+    refuse "Could not bind the factory system to this Mac's own file systems. Nothing was changed."
 
   install -d -m 700 "$RESET_DIR" && printf 'esp=%s\nluks_uuid=%s\n' "$esp" "$uuid" >"$RESET_STATE" ||
     refuse "Could not record the reset in /run/omarchy-mac-boot/reset."

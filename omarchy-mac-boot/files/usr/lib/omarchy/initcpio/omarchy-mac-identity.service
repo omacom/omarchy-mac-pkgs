@@ -3,10 +3,13 @@ Description=Bind this Omarchy install's mounts to its own file systems
 DefaultDependencies=no
 # Before switch-root reads fstab: check the booted ESP belongs to this root,
 # then point fstab at the install's own file systems (omarchy-mac-identity).
+# initrd-root-fs.target requires this unit (the initcpio hook links it in
+# .requires) and is ordered after it: a failure fails the target, so
+# initrd-parse-etc.service, initrd.target and switch-root never start.
 ConditionPathExists=/proc/device-tree/chosen/asahi,efi-system-partition
 After=sysroot.mount omarchy-mac-snapshot-overlay.service
 Requires=sysroot.mount
-Before=initrd-root-fs.target initrd-parse-etc.service initrd-fs.target
+Before=initrd-root-fs.target initrd-parse-etc.service initrd-fs.target initrd.target initrd-switch-root.target
 OnFailure=emergency.target
 OnFailureJobMode=replace-irreversibly
 Conflicts=shutdown.target

@@ -32,6 +32,11 @@ identity="$test_tmp/omarchy-mac-identity"
 cat >"$identity" <<SH
 #!/bin/bash
 printf '%s\n' "\$*" >>"$identity_log"
+if [[ \$1 == root-uuid ]]; then
+  [[ ! -e $test_tmp/identity.root-status ]] || exit "\$(cat "$test_tmp/identity.root-status")"
+  [[ ! -e $test_tmp/identity.root ]] || cat "$test_tmp/identity.root"
+  exit 0
+fi
 exit "\$(cat "$test_tmp/identity.status")"
 SH
 chmod +x "$identity"
@@ -65,6 +70,26 @@ grep -q 'not this install' "$test_tmp/err" || fail "the refusal says why" "$(cat
 identity_status=0
 sed -i.bak 's/zswap.enabled=1/zswap.enabled=0/' "$grub"
 pass "the UKI is never rebuilt onto another install's ESP"
+
+# The ESP's record names this install's root: it wins over an fstab that still
+# names the shared root (a factory root or the first-boot conversion's chroot).
+own_root=bbbbbbbb-cccc-4ddd-8eee-ffffffffffff
+echo "$own_root" >"$test_tmp/identity.root"
+cp "$limine" "$test_tmp/before"
+run || fail "a recorded root succeeds"
+grep -Fq "KERNEL_CMDLINE[default]+=\"root=UUID=$own_root rw " "$limine" && ! grep -Fq "$root_uuid" "$limine" ||
+  fail "the record's root is the command line's root=UUID=, never the shared one fstab names" "$(cat "$limine")"
+grep -Fxq 'root-uuid /boot/efi' "$identity_log" || fail "the root UUID is asked of ESP_PATH's record" "$(cat "$identity_log")"
+[[ $(grep -n . "$identity_log" | grep -E 'check|root-uuid' | tail -n 2 | cut -d: -f2 | cut -d' ' -f1 | tr '\n' ' ') == "check root-uuid " ]] ||
+  fail "the ESP is checked as this install's before its record is read" "$(cat "$identity_log")"
+echo 1 >"$test_tmp/identity.root-status"
+status=0
+run 2>"$test_tmp/err" || status=$?
+(( status == 100 )) || fail "an unusable record aborts the rebuild with 100" "status $status"
+grep -q 'unusable identity record' "$test_tmp/err" || fail "the refusal says why" "$(cat "$test_tmp/err")"
+rm -f "$test_tmp/identity.root" "$test_tmp/identity.root-status"
+cp "$test_tmp/before" "$limine"
+pass "the ESP's identity record names the root the UKI boots"
 
 cp "$limine" "$test_tmp/before"
 run || fail "second run succeeds"

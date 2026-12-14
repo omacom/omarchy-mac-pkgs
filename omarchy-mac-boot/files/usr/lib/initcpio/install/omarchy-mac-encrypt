@@ -39,14 +39,16 @@ build() {
 
     # The install's own ESP serial and Boot and Root UUIDs: the encrypt unit
     # reads the ESP's omarchy/identity.conf, and omarchy-mac-identity.service
-    # binds fstab to it after sysroot.mount (omarchy-mac-identity).
+    # binds fstab to it after sysroot.mount (omarchy-mac-identity). Required
+    # by initrd-root-fs.target, as the encrypt unit is by the root device: a
+    # failure fails the target, so initrd-parse-etc and switch-root never run.
     for binary in cmp cp dirname mktemp tr; do
         add_binary "$binary"
     done
     add_file /usr/bin/omarchy-mac-identity
     add_file /usr/lib/omarchy/initcpio/omarchy-mac-identity.service \
         /usr/lib/systemd/system/omarchy-mac-identity.service 644
-    add_symlink /usr/lib/systemd/system/initrd-root-fs.target.wants/omarchy-mac-identity.service \
+    add_symlink /usr/lib/systemd/system/initrd-root-fs.target.requires/omarchy-mac-identity.service \
         ../omarchy-mac-identity.service
 
     # Snapshot boots from the GRUB menu (grub-btrfs) mount read-only history;
