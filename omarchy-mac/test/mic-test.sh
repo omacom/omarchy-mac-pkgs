@@ -346,13 +346,18 @@ with tempfile.TemporaryDirectory() as temporary:
         assert not audio.linked and not any(call[1] == 'unload-module' for call in audio.calls if call[0] == 'pactl')
         assert any(call[0] == 'pw-metadata' and call[-1] == '1' for call in audio.calls), audio.calls
     # An owned module-remap-source still needs the DSP to be a Pulse source.
-    # It is retired and replaced by the loopback.
-    audio = Audio(True)
+    # It is retired and replaced by the loopback. The live mute wins over a
+    # saved file the debounced save has not caught up with.
+    audio = Audio(True, m.MAPPING)
     audio.module = dict(index='40', name='module-remap-source', argument='source_name=omarchy_asahi_mic master=' + DSP + ' channels=2 source_properties=' + m.OWNER + '=old')
     audio.linked = {90: (21, 'old'), 91: (22, 'old')}
-    m.reconcile(audio, state())
+    audio.mapping = obj(m.MAPPING, 32768, True)
+    saved = state(); saved.write_text(json.dumps({'source': {'volume': [65536, 65536], 'mute': False}}))
+    m.reconcile(audio, saved)
     assert ('pactl', 'unload-module', '40') in audio.calls
     assert sum(call[0] == 'pw-loopback' for call in audio.calls) == 1 and audio.default == m.MAPPING
+    assert m.gain(audio.mapping) == {'volume': [32768, 32768], 'mute': True}, 'a live mute survives the remap upgrade'
+    assert json.loads(saved.read_text()) == {'source': {'volume': [32768, 32768], 'mute': True}}
     # Pulse omits the DSP while the loopback is the microphone. The graph still
     # has it, and an existing loopback is kept rather than built again.
     class Hidden(Audio):

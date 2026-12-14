@@ -576,12 +576,16 @@ def mapping_owner(audio):
     return None
 
 
-def retire_remap(audio, dsp):
+def retire_remap(audio, state, dsp):
     # module-remap-source needs the DSP to stay a Pulse source, so an owned
-    # one left by an older mapper is replaced by the loopback.
+    # one left by an older mapper is replaced by the loopback. Keep its gain
+    # and mute first: a reload can arrive before the debounced save.
     modules = [module for module in audio.modules() if owned(module)]
     if not modules:
         return
+    sources = {obj['name']: obj for obj in audio.objects('sources')}
+    if MAPPING in sources:
+        write_state(state, gain(sources[MAPPING]))
     selected = audio.run('pactl', 'get-default-source') == MAPPING
     for module in modules:
         audio.run('pactl', 'unload-module', module['index'])
@@ -610,7 +614,7 @@ def reconcile(audio, state, save_only=False, checked=None):
     if dsp:
         retire_legacy(audio, state, dsp)
         retire_virtual(audio, state, dsp)
-        retire_remap(audio, dsp)
+        retire_remap(audio, state, dsp)
         sources = audio.objects('sources')
     original_input = audio.run('pactl', 'get-default-source')
     if not dsp:
