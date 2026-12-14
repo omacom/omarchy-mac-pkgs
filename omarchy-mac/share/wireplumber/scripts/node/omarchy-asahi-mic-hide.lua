@@ -13,7 +13,10 @@ local ALLOWED = {
   ["pw-link"] = true,
 }
 
-local export_dsp = false
+-- Shown until the mapper publishes export-dsp=0. The flag lives in this
+-- process, so a WirePlumber restart must not hide a DSP that is still the
+-- default: Pulse would drop that default onto the headset jack.
+local export_dsp = true
 
 clients_om = ObjectManager {
   Interest { type = "client" }

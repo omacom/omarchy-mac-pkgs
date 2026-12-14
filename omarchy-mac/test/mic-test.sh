@@ -344,6 +344,7 @@ with tempfile.TemporaryDirectory() as temporary:
         except RuntimeError as error: assert 'does not own' in str(error), error
         else: raise AssertionError('a foreign source must not be mapped into or replaced')
         assert not audio.linked and not any(call[1] == 'unload-module' for call in audio.calls if call[0] == 'pactl')
+        assert any(call[0] == 'pw-metadata' and call[-1] == '1' for call in audio.calls), audio.calls
     # An owned module-remap-source still needs the DSP to be a Pulse source.
     # It is retired and replaced by the loopback.
     audio = Audio(True)
@@ -1156,6 +1157,7 @@ print('ok - transactional Asahi mapping preserves choices/gain, rolls back failu
 print('ok - the mapping is a typed stereo loopback that replaces the 0.1.2 virtual source on upgrade')
 hide = (root / 'share/wireplumber/scripts/node/omarchy-asahi-mic-hide.lua').read_text()
 assert 'effect_output%.j%d+-mic' in hide and 'pw-loopback' in hide and 'pw-dump' in hide
+assert 'export_dsp = true' in hide, 'a script reload must not start by hiding the DSP'
 assert 'omarchy_asahi_mic' in hide and 'omarchy.asahi-mic' in hide and 'export-dsp' in hide
 conf = (root / 'share/wireplumber/wireplumber.conf.d/omarchy-asahi-mic-hide.conf').read_text()
 assert 'node/omarchy-asahi-mic-hide.lua' in conf and 'custom.omarchy-asahi-mic-hide' in conf

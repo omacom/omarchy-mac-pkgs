@@ -693,6 +693,9 @@ def reconcile(audio, state, save_only=False, checked=None):
             # Links this pass creates carry a new owner, so a rollback does
             # not remove links an earlier pass already made.
             if not mapping_owner(audio):
+                # Leave the DSP listed. The hide flag is not cleared on the
+                # way out, and a hidden default falls through to the headset.
+                show_dsp(audio, True)
                 raise RuntimeError(MAPPING + ' is a source this service does not own; not mapping into it')
         else:
             # Keep the DSP exported until the default has moved, or hiding it
