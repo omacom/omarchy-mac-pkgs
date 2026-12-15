@@ -143,6 +143,8 @@ require_own_esp() {
 consume_install_conf() {
   local body=""
   install -d -m 0755 "$state_dir"
+  # Before the ESP copy is read or deleted, on a retry too.
+  [[ ! -e $esp_conf && ! -L $esp_conf ]] || require_own_esp
   if [[ -e $consumed_conf || -L $consumed_conf ]]; then
     # A prior attempt may have renamed this file and then failed to fsync the
     # directory. Existence is not durability: sync the record and its directory
@@ -151,7 +153,6 @@ consume_install_conf() {
     sync "$state_dir" || fail "could not persist $consumed_conf"
   elif [[ -e $esp_conf || -L $esp_conf ]]; then
     [[ -f $esp_conf && ! -L $esp_conf ]] || fail "$esp_conf is not a regular file"
-    require_own_esp
     IFS= read -r -d '' body <"$esp_conf" || true
     write_atomically "$consumed_conf" 0644 "$body"
   else

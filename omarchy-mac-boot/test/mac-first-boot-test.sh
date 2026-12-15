@@ -334,6 +334,17 @@ expect_stop "another install's ESP" "belongs to another Omarchy install"
 grep -Fxq "check $root/boot/efi $root/boot" "$case_dir/identity.log" || fail "the ESP and Boot are checked as this install's"
 echo "ok - first boot never takes install.conf from another install's ESP"
 
+# A retry that already kept its copy still never deletes another install's.
+new_case foreign-esp-retry
+write_esp 'format=1' 'encrypt=1'
+install -d "$root/var/lib/omarchy/mac-first-boot"
+printf 'format=1\nencrypt=0\n' >"$root/var/lib/omarchy/mac-first-boot/install.conf"
+: >"$case_dir/identity.refuse"
+expect_stop "another install's ESP on a retry" "belongs to another Omarchy install"
+[[ -f $root/boot/efi/omarchy/install.conf ]] || fail "a retry deletes another install's install.conf"
+grep -Fxq "check $root/boot/efi $root/boot" "$case_dir/identity.log" || fail "a retry checks the ESP as this install's"
+echo "ok - a first-boot retry never deletes install.conf from another install's ESP"
+
 # ── format ≠ 1 stays pending ───────────────────────────────────────────────
 new_case bad-format
 write_esp 'format=2' 'encrypt=1'
