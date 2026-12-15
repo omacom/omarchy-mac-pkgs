@@ -59,6 +59,7 @@ This is the status on the reference Macs. <span class="status ok">works</span> i
 | Wi-Fi, Bluetooth | <span class="status ok">works</span> | NetworkManager with the iwd backend. Wi-Fi on BCM4378, BCM4387 and BCM4388 chips recovers after resume. Wi-Fi 6E Macs join on 2.4 and 5 GHz: a 6 GHz join passes no traffic with the current firmware. On the MacBook Neo's MT7932, NetworkManager rather than iwd reconnects, so a connect the firmware rejects is retried. |
 | Speakers, microphone, headphones | <span class="status ok">works</span> | Asahi's DSP chain with `speakersafetyd` protecting the speakers. On a Mac that neither `speakersafetyd` nor `speakerguardd` has a profile for yet, such as the M3 iMacs (`apple,j433`, `apple,j434`), `speakersafetyd` is skipped at boot instead of failing, and the speakers stay off. The MacBook Neo's speakers are protected by `speakerguardd` instead. On kernels that expose `macaudio`'s `Speaker Protection Interface` switch, `omarchy-mac` selects `Speaker Volume Unlock` before legacy `speakersafetyd` or `speakerguardd` 0.1 starts (when the legacy daemon is selected) so the daemon can lock the speaker volumes. WirePlumber hosts the microphone array's stereo loopback inside the session manager and hides the underlying mono DSP node from apps so only one built-in microphone appears in PulseAudio and PipeWire device lists (exposing the mono DSP again only if the silent-mapping fallback needs it); saved volume and mute persist across restarts without forcing the default back onto a muted stereo source, and a headset microphone takes priority when plugged in. If the microphone is still missing 30 s after the session starts, or when an update changes its DSP chain or activates the WirePlumber loopback, one restart of the audio session is attempted to bring it back without a reboot. A closed lid switches the built-in microphones off, so that restart, and the notice that the microphone is unavailable, wait until the lid is open again. |
 | Suspend and resume | <span class="status ok">works</span> | Open the lid or press the power button to wake the Mac. A key press or trackpad click does not wake it: the kernel drivers for the built-in keyboard and trackpad do not register as a wakeup source on M1 or M2 MacBooks. Closed in a bag, it stays asleep. |
+| M1 Pro deep sleep with an external display | <span class="status wip">known issue</span> | A 14-inch M1 Pro restarted on entering deep sleep with an active HDMI display. |
 | Battery, lid, power profiles | <span class="status ok">works</span> | |
 | External displays | <span class="status ok">works</span> | HDMI on models that have it, USB4 and DisplayPort alt-mode through the Aurora kernel. Five displays on the M2 Max. A third and fourth display rely on an aquamarine fix carried until Hyprland releases it. |
 | Variable refresh rate, camera (ISP), always-on processor | <span class="status ok">works</span> | Aurora kernel |
@@ -72,14 +73,18 @@ This is the status on the reference Macs. <span class="status ok">works</span> i
 
 ### Deep sleep on M1 Pro MacBooks
 
-On 14-inch and 16-inch M1 Pro MacBooks, entering deep sleep without the Secure Enclave driver can restart the Mac. When the driver is missing, Omarchy uses suspend-to-idle, which uses more battery. To allow Omarchy to load the driver read-only for deep sleep, run these commands and restart the Mac.
+On 14-inch and 16-inch M1 Pro MacBooks, entering deep sleep without the Secure Enclave driver can restart the Mac. When the driver is missing, Omarchy uses suspend-to-idle, which uses more battery.
+
+**Keep suspend-to-idle if you put the Mac to sleep with an external display connected.** Even with the driver ready, the Mac can restart and lose unsaved work. If you already opted in, remove `/etc/omarchy-mac/m1-pro-deep-sleep` and restart to return to the default.
+
+To try deep sleep with the built-in display alone, allow Omarchy to load the driver read-only. Run these commands once and restart the Mac.
 
 ```bash
 sudo install -d /etc/omarchy-mac
 sudo touch /etc/omarchy-mac/m1-pro-deep-sleep
 ```
 
-This leaves Touch ID off. If the driver cannot start safely, the Mac stays on suspend-to-idle. Check the selected mode with `cat /sys/power/mem_sleep`. The brackets mark the current mode. To withdraw permission, remove `/etc/omarchy-mac/m1-pro-deep-sleep` and restart.
+This leaves Touch ID off. If the driver cannot start safely, the Mac stays on suspend-to-idle. Check the selected mode with `cat /sys/power/mem_sleep`. The brackets mark the current mode.
 
 ## What Asahi supports on your chip
 
