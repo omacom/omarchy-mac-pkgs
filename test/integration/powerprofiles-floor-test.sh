@@ -74,18 +74,26 @@ SH
     fail "real omarchy-powerprofiles-floor release clears the clamp" "$(cat "$tmpdir/uclamp.log")"
   pass "setup and real omarchy-powerprofiles-floor enforce smallest-core balanced floor and release"
 
-  # Also check that an older runtime without supports smallest-core still defers cleanly.
-  older="$tmpdir/older"
+  # Also check that downgrading an already-enabled root (marker present) skips via the unit's ExecCondition=.
   cat >"$tmpdir/old-floor" <<'SH'
 #!/bin/bash
 echo "Usage: omarchy-powerprofiles-floor [monitor|apply|release]" >&2
 exit 1
 SH
+  cond_line=$(sed -n 's/^ExecCondition=\(\/usr\/bin\/omarchy-powerprofiles-floor .*\)/\1/p' "$live/usr/lib/systemd/system/$unit")
+  [[ -n $cond_line ]] || fail "floor unit declares omarchy-powerprofiles-floor ExecCondition="
+  install -Dm755 "$tmpdir/old-floor" "$live/usr/bin/omarchy-powerprofiles-floor"
+  rc=0
+  /usr/bin/sh -c "${cond_line/\/usr\/bin\/omarchy-powerprofiles-floor/$live/usr/bin/omarchy-powerprofiles-floor}" >/dev/null 2>&1 || rc=$?
+  (( rc >= 1 && rc <= 254 )) || fail "downgraded runtime fails unit ExecCondition= cleanly on enabled root" "rc=$rc"
+
+  # And a fresh older-runtime root still defers cleanly during setup.
+  older="$tmpdir/older"
   stage_with_floor "$older" "$tmpdir/old-floor"
   old_out=$(PATH="$tmpdir/bin:$PATH" "$older/usr/bin/omarchy-mac-setup-system" "$older" 2>&1)
   [[ ! -e $older/etc/systemd/system/graphical.target.wants/$unit && ! -e $older/var/lib/omarchy-mac/powerprofiles-floor-configured ]] ||
     fail "setup defers against an older runtime without smallest-core support" "$old_out"
-  pass "setup defers cleanly against an older runtime without smallest-core support"
+  pass "setup defers and enabled-root ExecCondition= skips against an older runtime without smallest-core support"
 else
   # Pinned runtime predates omacom/omarchy#19590: setup must defer and ExecCondition= must skip.
   rc=0
