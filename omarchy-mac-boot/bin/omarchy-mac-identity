@@ -122,13 +122,12 @@ identity_fstab_awk() {
   ' "$1"
 }
 
-# identity_device_tree_esp: the PARTUUID of the ESP the Mac booted, lower case.
+# identity_device_tree_esp: the PARTUUID of the ESP the Mac booted, lower
+# case, from omarchy-mac-device-tree-esp beside this file (also when sourced).
 identity_device_tree_esp() {
-  local node=${OMARCHY_IDENTITY_DEVICE_TREE_ESP:-/proc/device-tree/chosen/asahi,efi-system-partition} value
-  [[ -r $node ]] || return 1
-  value=$(tr -d '\0' <"$node" | tr 'A-F' 'a-f')
-  [[ $value =~ $IDENTITY_UUID ]] || return 1
-  printf '%s\n' "$value"
+  local helper=omarchy-mac-device-tree-esp
+  [[ ${BASH_SOURCE[0]} != */* ]] || helper=${BASH_SOURCE[0]%/*}/$helper
+  "$helper" 2>/dev/null
 }
 
 # identity_root_uuid [MOUNTPOINT]: the UUID of the file system mounted there
@@ -207,7 +206,12 @@ identity_initrd() {
   local sysroot=${OMARCHY_IDENTITY_SYSROOT:-/sysroot} esp_dir=${OMARCHY_IDENTITY_ESP:-} mounted=0
   local partuuid root_uuid result status=0 device i
   partuuid=$(identity_device_tree_esp) || {
-    identity_say "the device tree names no ESP; fstab stays as it is"
+    # The shared identities boot as before; this install's own cannot be checked.
+    if identity_own_install "$sysroot"; then
+      identity_say "the device tree names no ESP, and this install has its own identities; refusing to boot without checking them"
+      return 1
+    fi
+    identity_say "the device tree names no ESP; an install with the shared identities, fstab stays as it is"
     return 0
   }
   if [[ -z $esp_dir ]]; then

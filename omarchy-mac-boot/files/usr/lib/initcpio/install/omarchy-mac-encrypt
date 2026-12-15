@@ -38,7 +38,8 @@ build() {
         /usr/lib/systemd/system/systemd-cryptsetup@root.service.d/omarchy-mac-unlock-failure.conf 644
 
     # The install's own ESP serial and Boot and Root UUIDs: the encrypt unit
-    # reads the ESP's omarchy/identity.conf, and omarchy-mac-identity.service
+    # reads the ESP's omarchy/identity.conf from the ESP the device tree names
+    # (omarchy-mac-device-tree-esp), and omarchy-mac-identity.service
     # binds fstab to it after sysroot.mount (omarchy-mac-identity). Required
     # by initrd-root-fs.target, as the encrypt unit is by the root device: a
     # failure fails the target, so initrd-parse-etc and switch-root never run.
@@ -46,6 +47,7 @@ build() {
         add_binary "$binary"
     done
     add_file /usr/bin/omarchy-mac-identity
+    add_file /usr/bin/omarchy-mac-device-tree-esp
     add_file /usr/lib/omarchy/initcpio/omarchy-mac-identity.service \
         /usr/lib/systemd/system/omarchy-mac-identity.service 644
     add_symlink /usr/lib/systemd/system/initrd-root-fs.target.requires/omarchy-mac-identity.service \

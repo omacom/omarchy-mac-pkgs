@@ -127,10 +127,12 @@ chmod u+w "$ro_dir"
 
 # ── initramfs ────────────────────────────────────────────────────────────
 sysroot="$test_tmp/sysroot"
-dt="$test_tmp/dt"
+chosen="$test_tmp/chosen"
+dt="$chosen/aurora,efi-system-partition"
+mkdir -p "$chosen"
 initrd() {
   OMARCHY_IDENTITY_SYSROOT="$sysroot" OMARCHY_IDENTITY_ESP="$test_tmp/esp" \
-    OMARCHY_IDENTITY_DEVICE_TREE_ESP="$dt" OMARCHY_IDENTITY_ROOT_UUID="$1" "$identity" initrd 2>"$test_tmp/err"
+    OMARCHY_DEVICE_TREE_CHOSEN="$chosen" OMARCHY_IDENTITY_ROOT_UUID="$1" "$identity" initrd 2>"$test_tmp/err"
 }
 reset_sysroot() {
   rm -rf "$sysroot"
@@ -166,10 +168,28 @@ reset_sysroot
 mv "$test_tmp/esp/omarchy/identity.conf" "$test_tmp/held"
 initrd "$other_root" || fail "an install with the shared identities boots as before"
 cmp -s "$sysroot/etc/fstab" "$test_tmp/fstab.before" || fail "an install with the shared identities keeps its fstab"
-rm "$dt"
-initrd "$own_root" || fail "no device tree node leaves the boot alone"
 mv "$test_tmp/held" "$test_tmp/esp/omarchy/identity.conf"
 pass "an install with the shared identities boots as before"
+
+# The older loaders' name still binds; with neither name, only the shared
+# identities boot (nothing could check an install's own).
+reset_sysroot
+rm "$dt"
+printf '%s\0' "$esp_part" >"$chosen/asahi,efi-system-partition"
+initrd "$own_root" || fail "asahi,efi-system-partition still names the booted ESP" "$(cat "$test_tmp/err")"
+grep -q "^UUID=$own_root / " "$sysroot/etc/fstab" || fail "the asahi name binds fstab" "$(cat "$sysroot/etc/fstab")"
+rm "$chosen/asahi,efi-system-partition"
+reset_sysroot
+initrd "$shared_root" || fail "no device tree node leaves an install with the shared identities alone" "$(cat "$test_tmp/err")"
+cmp -s "$sysroot/etc/fstab" "$test_tmp/fstab.before" || fail "no device tree node keeps the shared fstab"
+if initrd "$own_root"; then fail "no device tree node stops an install whose root is its own"; fi
+grep -q "names no ESP, and this install has its own identities" "$test_tmp/err" || fail "the refusal says why" "$(cat "$test_tmp/err")"
+mkdir -p "$sysroot/var/lib/omarchy"
+cp "$record" "$sysroot/var/lib/omarchy/identity.conf"
+if initrd "$shared_root"; then fail "no device tree node stops an install that keeps its record"; fi
+cmp -s "$sysroot/etc/fstab" "$test_tmp/fstab.before" || fail "a refusal leaves fstab alone"
+printf '%s\0' "$esp_part" >"$dt"
+pass "either device tree name binds, and without one only the shared identities boot"
 
 # A root that keeps its own record, booted from an ESP without one: only the
 # ESP that record names (it lost its copy) boots on.
@@ -195,7 +215,7 @@ mkdir -p "$test_tmp/fast"
 printf '#!/bin/bash\nexit 0\n' >"$test_tmp/fast/sleep"
 chmod +x "$test_tmp/fast/sleep"
 esp_mount() {
-  PATH="$test_tmp/fast:$PATH" OMARCHY_IDENTITY_SYSROOT="$sysroot" OMARCHY_IDENTITY_DEVICE_TREE_ESP="$dt" \
+  PATH="$test_tmp/fast:$PATH" OMARCHY_IDENTITY_SYSROOT="$sysroot" OMARCHY_DEVICE_TREE_CHOSEN="$chosen" \
     OMARCHY_IDENTITY_ROOT_UUID="$1" "$identity" initrd 2>"$test_tmp/err"
 }
 printf '%s\0' "$esp_part" >"$dt"

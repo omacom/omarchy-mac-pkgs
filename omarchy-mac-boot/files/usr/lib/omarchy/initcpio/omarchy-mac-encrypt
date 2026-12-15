@@ -13,8 +13,12 @@
 # identities names its Boot UUID in the ESP's omarchy/identity.conf.
 ESP_UUID=4F4D-5801
 BOOT_UUID=4f4d5801-424f-4f54-8000-000000000001
+SHARED_ROOT_UUID=4f4d5801-524f-4f54-8000-000000000001
 IDENTITY_LIB=${OMARCHY_MAC_IDENTITY_LIB:-/usr/bin/omarchy-mac-identity}
 IDENTITY_ROOT_PARTUUID=""
+# Installed beside omarchy-mac-identity; the ESP the Mac booted, when named.
+DEVICE_TREE_ESP_HELPER=${IDENTITY_LIB%/*}/omarchy-mac-device-tree-esp
+DEVICE_TREE_ESP_PARTUUID=""
 ROOT_PARTLABEL=OMARCHY_ROOT
 REDUCE=32M
 REDUCE_BYTES=$((32 * 1024 * 1024))
@@ -256,21 +260,42 @@ omarchy_mac_encrypt_write_state() {
     STATE_PHASE=$phase
 }
 
+# The root=UUID= the kernel booted, lower case; nothing for another root=.
+omarchy_mac_encrypt_cmdline_root_uuid() {
+    local arg value="" cmdline=${OMARCHY_MAC_ENCRYPT_CMDLINE:-/proc/cmdline}
+    [[ -r $cmdline ]] || return 0
+    # shellcheck disable=SC2013
+    for arg in $(cat "$cmdline"); do
+        case $arg in
+            root=UUID=*) value=${arg#root=UUID=} ;;
+            root=*) value="" ;;
+        esac
+    done
+    printf '%s\n' "${value,,}"
+}
+
 omarchy_mac_encrypt_mount_esp() {
+    DEVICE_TREE_ESP_PARTUUID=$("$DEVICE_TREE_ESP_HELPER" 2>/dev/null) || DEVICE_TREE_ESP_PARTUUID=""
     if [[ -n ${OMARCHY_MAC_ENCRYPT_ESP:-} ]]; then
         [[ -d $OMARCHY_MAC_ENCRYPT_ESP ]] || omarchy_mac_encrypt_fail "OMARCHY_MAC_ENCRYPT_ESP is not a directory"
         ESP_MNT=$OMARCHY_MAC_ENCRYPT_ESP
         ESP_MOUNTED=0
         return
     fi
+    # The ESP this boot came from, never another install's with the same serial.
+    # Without the device tree's, only a root that is the shared one takes it.
+    local spec="UUID=$ESP_UUID" root_uuid
+    if [[ -n $DEVICE_TREE_ESP_PARTUUID ]]; then
+        spec="PARTUUID=$DEVICE_TREE_ESP_PARTUUID"
+    else
+        root_uuid=$(omarchy_mac_encrypt_cmdline_root_uuid)
+        if [[ -n $root_uuid && $root_uuid != "$SHARED_ROOT_UUID" ]]; then
+            omarchy_mac_encrypt_say "the device tree names no ESP and root=UUID=$root_uuid is not the shared root; not mounting the shared ESP $ESP_UUID"
+            return 1
+        fi
+    fi
     ESP_MNT=/run/omarchy-mac-encrypt/esp
     mkdir -p "$ESP_MNT"
-    # The ESP this boot came from, never another install's with the same serial.
-    local spec="UUID=$ESP_UUID" node=${OMARCHY_MAC_ENCRYPT_DEVICE_TREE_ESP:-/proc/device-tree/chosen/asahi,efi-system-partition} partuuid
-    if [[ -r $node ]]; then
-        partuuid=$(tr -d '\0' <"$node" | tr 'A-F' 'a-f')
-        [[ ! $partuuid =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || spec="PARTUUID=$partuuid"
-    fi
     mount -o ro -t vfat "$spec" "$ESP_MNT" || {
         omarchy_mac_encrypt_say "could not mount ESP $spec read-only"
         return 1

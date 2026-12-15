@@ -28,11 +28,7 @@ log_missing() {
     exit 0
 }
 
-esp=
-dt=${OMARCHY_VENDORFW_DEVICE_TREE_ESP:-/proc/device-tree/chosen/asahi,efi-system-partition}
-if [ -e "$dt" ]; then
-    esp=$(tr -d '\0' <"$dt")
-fi
+esp=$(omarchy-mac-device-tree-esp 2>/dev/null) || esp=
 
 dev=
 i=0

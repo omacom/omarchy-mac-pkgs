@@ -1,0 +1,19 @@
+#!/bin/sh
+
+# omarchy:summary=Print the PARTUUID of the ESP this Apple Silicon Mac booted
+# omarchy:hidden=true
+
+# aura names it aurora,efi-system-partition; older loaders, and aura's alias
+# until 2027-02-28, asahi,efi-system-partition. POSIX sh, for the initramfs.
+# Usage: [CHOSEN_DIR]. Prints the PARTUUID in lower case, or exits 1.
+
+chosen=${1:-${OMARCHY_DEVICE_TREE_CHOSEN:-/proc/device-tree/chosen}}
+for name in aurora asahi; do
+  node=$chosen/$name,efi-system-partition
+  [ -e "$node" ] || continue
+  value=$(tr -d '\0' <"$node" | tr 'A-F' 'a-f') || exit 1
+  printf '%s\n' "$value" | grep -Eqx '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' || exit 1
+  printf '%s\n' "$value"
+  exit 0
+done
+exit 1

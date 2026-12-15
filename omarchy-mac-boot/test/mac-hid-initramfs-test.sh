@@ -318,6 +318,7 @@ modinfo -k "$kver" -F filename hid_apple | grep -q '^/' ||
 modinfo -k "$kver" -F filename dockchannel-hid | grep -q '^/' ||
   fail "fake dockchannel-hid is visible to modinfo"
 
+install -Dm755 "$ROOT/bin/omarchy-mac-device-tree-esp" /usr/bin/omarchy-mac-device-tree-esp
 install -Dm755 "$late_sh" /usr/lib/omarchy/initcpio/omarchy-vendorfw.sh
 install -Dm755 "$early_sh" /usr/lib/omarchy/initcpio/omarchy-vendorfw-initrd.sh
 install -Dm644 "$late_unit" /usr/lib/omarchy/initcpio/omarchy-vendorfw.service
@@ -376,6 +377,7 @@ grep -Eq '(^|/)thunderbolt\.ko' "$list" || fail "lsinitcpio lists thunderbolt (d
 grep -Eq '(^|/)thunderbolt[-_]apple\.ko' "$list" || fail "lsinitcpio lists thunderbolt_apple, the Apple Silicon USB4 host router" "$(cat "$list")"
 grep -Fq 'omarchy-vendorfw.sh' "$list" || fail "lsinitcpio lists the late vendorfw script"
 grep -Fq 'omarchy-vendorfw-initrd.sh' "$list" || fail "lsinitcpio lists the early vendorfw helper"
+grep -Fq 'usr/bin/omarchy-mac-device-tree-esp' "$list" || fail "lsinitcpio lists the device tree ESP helper"
 grep -Fq 'omarchy-vendorfw.service' "$list" || fail "lsinitcpio lists the late vendorfw unit"
 grep -Fq 'omarchy-vendorfw-initrd.service' "$list" || fail "lsinitcpio lists the early vendorfw unit"
 grep -Eq '(^|/)usr/lib/systemd/system/cryptsetup-pre\.target$' "$list" ||
@@ -554,7 +556,7 @@ SH
 chmod +x "$tmp/helper-bin"/{mount,umount,cpio,blkid,udevadm}
 
 # The host's device tree must not leak in; the partuuid case sets its own.
-export OMARCHY_VENDORFW_DEVICE_TREE_ESP=$tmp/no-device-tree
+export OMARCHY_DEVICE_TREE_CHOSEN=$tmp/no-device-tree
 mkdir -p /dev/disk/by-uuid /lib/firmware /vendorfw/keep
 printf 'sentinel\n' >/vendorfw/keep/already-there.bin
 ln -sfn /vendorfw /lib/firmware/vendor
@@ -605,10 +607,11 @@ echo 'ok - delayed ESP appearance still stages vendor firmware'
 reset_helper
 rm -f /dev/disk/by-uuid/4F4D-5801
 esp_partuuid=5e1f0c2a-0d6b-4c3e-9a7f-1b2c3d4e5f60
-printf '%s\0' "$esp_partuuid" >"$tmp/device-tree-esp"
+mkdir -p "$tmp/chosen"
+printf '%s\0' "$esp_partuuid" >"$tmp/chosen/aurora,efi-system-partition"
 mkdir -p /dev/disk/by-partuuid
 touch "/dev/disk/by-partuuid/$esp_partuuid"
-OMARCHY_VENDORFW_DEVICE_TREE_ESP=$tmp/device-tree-esp PATH="$tmp/helper-bin:$PATH" \
+OMARCHY_DEVICE_TREE_CHOSEN=$tmp/chosen PATH="$tmp/helper-bin:$PATH" \
   /usr/lib/omarchy/initcpio/omarchy-vendorfw-initrd.sh >"$tmp/partuuid.out" 2>"$tmp/partuuid.err" ||
   fail "an ESP named only by the device tree must not fail the helper" "$(cat "$tmp/partuuid.err")"
 grep -Fq "dev=/dev/disk/by-partuuid/$esp_partuuid" /run/omarchy-vendorfw-initrd.staged ||
@@ -620,7 +623,7 @@ echo 'ok - a migrated ESP that is not the image ESP is found through the device 
 
 reset_helper
 touch /dev/disk/by-uuid/4F4D-5801 "/dev/disk/by-partuuid/$esp_partuuid"
-OMARCHY_VENDORFW_DEVICE_TREE_ESP=$tmp/device-tree-esp PATH="$tmp/helper-bin:$PATH" \
+OMARCHY_DEVICE_TREE_CHOSEN=$tmp/chosen PATH="$tmp/helper-bin:$PATH" \
   /usr/lib/omarchy/initcpio/omarchy-vendorfw-initrd.sh >"$tmp/twoesp.out" 2>"$tmp/twoesp.err" ||
   fail "two ESPs must not fail the helper" "$(cat "$tmp/twoesp.err")"
 grep -Fq "dev=/dev/disk/by-partuuid/$esp_partuuid" /run/omarchy-vendorfw-initrd.staged ||
@@ -635,7 +638,7 @@ reset_helper
 touch /dev/disk/by-uuid/4F4D-5801
 printf '#!/bin/sh\nexit 0\n' >"$tmp/helper-bin/sleep"
 chmod +x "$tmp/helper-bin/sleep"
-OMARCHY_VENDORFW_DEVICE_TREE_ESP=$tmp/device-tree-esp PATH="$tmp/helper-bin:$PATH" \
+OMARCHY_DEVICE_TREE_CHOSEN=$tmp/chosen PATH="$tmp/helper-bin:$PATH" \
   /usr/lib/omarchy/initcpio/omarchy-vendorfw-initrd.sh >"$tmp/dtonly.out" 2>"$tmp/dtonly.err" ||
   fail "a device tree ESP that never appears must not fail the helper" "$(cat "$tmp/dtonly.err")"
 [[ ! -e /run/omarchy-vendorfw-initrd.staged ]] && ! grep -q '^mount ' "$calls" ||
@@ -647,7 +650,7 @@ echo 'ok - the image ESP serial is used only when the device tree names no ESP'
 
 reset_helper
 printf '%s\n' "$esp_partuuid" >"$tmp/blkid-partuuid"
-OMARCHY_VENDORFW_DEVICE_TREE_ESP=$tmp/device-tree-esp PATH="$tmp/helper-bin:$PATH" \
+OMARCHY_DEVICE_TREE_CHOSEN=$tmp/chosen PATH="$tmp/helper-bin:$PATH" \
   /usr/lib/omarchy/initcpio/omarchy-vendorfw-initrd.sh >"$tmp/blkid.out" 2>"$tmp/blkid.err" ||
   fail "an ESP blkid finds by PARTUUID must not fail the helper" "$(cat "$tmp/blkid.err")"
 grep -Fq 'dev=/dev/fixture-esp' /run/omarchy-vendorfw-initrd.staged ||
@@ -665,7 +668,7 @@ printf '%s\\n' "\$count" >"$tmp/sleep-count"
 exit 0
 SH
 chmod +x "$tmp/helper-bin/sleep"
-OMARCHY_VENDORFW_DEVICE_TREE_ESP=$tmp/device-tree-esp PATH="$tmp/helper-bin:$PATH" \
+OMARCHY_DEVICE_TREE_CHOSEN=$tmp/chosen PATH="$tmp/helper-bin:$PATH" \
   /usr/lib/omarchy/initcpio/omarchy-vendorfw-initrd.sh >"$tmp/slow.out" 2>"$tmp/slow.err" ||
   fail "a slow ESP must not fail the helper" "$(cat "$tmp/slow.err")"
 grep -Fq "dev=/dev/disk/by-partuuid/$esp_partuuid" /run/omarchy-vendorfw-initrd.staged 2>/dev/null ||
@@ -699,7 +702,7 @@ PATH="$tmp/helper-bin:$PATH" /usr/lib/omarchy/initcpio/omarchy-vendorfw-initrd.s
   fail "a missing ESP records status=missing" "$(cat "$tmp/noesp.err")"
 grep -Fq '4F4D-5801' "$tmp/noesp.err" ||
   fail "a missing ESP logs a specific error" "$(cat "$tmp/noesp.err")"
-OMARCHY_VENDORFW_DEVICE_TREE_ESP=$tmp/device-tree-esp PATH="$tmp/helper-bin:$PATH" \
+OMARCHY_DEVICE_TREE_CHOSEN=$tmp/chosen PATH="$tmp/helper-bin:$PATH" \
   /usr/lib/omarchy/initcpio/omarchy-vendorfw-initrd.sh >"$tmp/noesp-dt.out" 2>"$tmp/noesp-dt.err" ||
   fail "a missing device tree ESP must still exit 0" "$(cat "$tmp/noesp-dt.err")"
 grep -Fq "$esp_partuuid" "$tmp/noesp-dt.err" ||

@@ -5,8 +5,8 @@ DefaultDependencies=no
 # then point fstab at the install's own file systems (omarchy-mac-identity).
 # initrd-root-fs.target requires this unit (the initcpio hook links it in
 # .requires) and is ordered after it: a failure fails the target, so
-# initrd-parse-etc.service, initrd.target and switch-root never start.
-ConditionPathExists=/proc/device-tree/chosen/asahi,efi-system-partition
+# initrd-parse-etc.service, initrd.target and switch-root never start. It
+# runs without a device-tree ESP too: then only the shared identities boot.
 After=sysroot.mount omarchy-mac-snapshot-overlay.service
 Requires=sysroot.mount
 Before=initrd-root-fs.target initrd-parse-etc.service initrd-fs.target initrd.target initrd-switch-root.target

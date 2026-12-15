@@ -12,6 +12,8 @@ RUNTIME_HOOK=$FILES/usr/lib/initcpio/hooks/omarchy-mac-encrypt
 ESP_UUID=4F4D-5801
 BOOT_UUID=4f4d5801-424f-4f54-8000-000000000001
 REDUCE_BYTES=$((32 * 1024 * 1024))
+# The host's device tree never leaks in; a case names its own.
+export OMARCHY_DEVICE_TREE_CHOSEN=/nonexistent/omarchy-test/chosen
 
 fail() {
   echo "not ok - $1" >&2
@@ -482,6 +484,38 @@ grep -Fq 'refusing to touch the disk' <<<"$out" || fail "the unusable record is 
 rm "$identity_tmp/esp/omarchy/identity.conf"
 out=$(bind /dev/sda2) || fail "an ESP without a record converts as before: $out"
 grep -Fxq "boot=$BOOT_UUID" <<<"$out" || fail "an ESP without a record keeps the shared Boot UUID: $out"
+
+# The ESP the device tree names (either name, through the helper beside
+# omarchy-mac-identity); without one, only the shared root takes the shared
+# ESP serial, so an install with its own root never reads another's ESP.
+mkdir -p "$identity_tmp/chosen" "$identity_tmp/mount-bin"
+printf '#!/bin/bash\necho "mount $*"\nexit 1\n' >"$identity_tmp/mount-bin/mount"
+printf '#!/bin/bash\nexit 0\n' >"$identity_tmp/mount-bin/mkdir"
+chmod +x "$identity_tmp/mount-bin"/*
+mount_esp() {
+  printf '%s\n' "$1" >"$identity_tmp/cmdline"
+  PATH="$identity_tmp/mount-bin:$identity_tmp/bin:$PATH" OMARCHY_MAC_IDENTITY_LIB="$ROOT/bin/omarchy-mac-identity" \
+    OMARCHY_DEVICE_TREE_CHOSEN="$identity_tmp/chosen" OMARCHY_MAC_ENCRYPT_CMDLINE="$identity_tmp/cmdline" \
+    OMARCHY_MAC_ENCRYPT_ESP=${2:-} OMARCHY_MAC_ENCRYPT_FAILED_FILE="$identity_tmp/failed" \
+    OMARCHY_MAC_ENCRYPT_CONSOLE="$identity_tmp/console" bash -c '
+    source "$1"
+    omarchy_mac_encrypt_mount_esp
+    echo "status=$? device-tree=$DEVICE_TREE_ESP_PARTUUID"
+  ' bash "$SCRIPT" 2>&1
+}
+printf '11111111-2222-4333-8444-555555555555\0' >"$identity_tmp/chosen/aurora,efi-system-partition"
+out=$(mount_esp 'root=UUID=bbbbbbbb-cccc-4ddd-8eee-ffffffffffff rw' "$identity_tmp/esp")
+grep -Fxq 'status=0 device-tree=11111111-2222-4333-8444-555555555555' <<<"$out" || fail "aurora,efi-system-partition names the booted ESP: $out"
+out=$(mount_esp 'root=UUID=bbbbbbbb-cccc-4ddd-8eee-ffffffffffff rw')
+grep -Fxq 'mount -o ro -t vfat PARTUUID=11111111-2222-4333-8444-555555555555 /run/omarchy-mac-encrypt/esp' <<<"$out" ||
+  fail "the ESP is mounted by the device tree's PARTUUID: $out"
+rm "$identity_tmp/chosen/aurora,efi-system-partition"
+out=$(mount_esp 'root=UUID=bbbbbbbb-cccc-4ddd-8eee-ffffffffffff rw')
+grep -Fxq 'status=1 device-tree=' <<<"$out" && grep -Fq 'not mounting the shared ESP' <<<"$out" && ! grep -q '^mount ' <<<"$out" ||
+  fail "without a device tree ESP an install with its own root never mounts the shared serial: $out"
+out=$(mount_esp 'root=UUID=4f4d5801-524f-4f54-8000-000000000001 rw')
+grep -Fxq 'mount -o ro -t vfat UUID=4F4D-5801 /run/omarchy-mac-encrypt/esp' <<<"$out" ||
+  fail "without a device tree ESP the shared root mounts the shared serial as before: $out"
 
 # The finish step rebuilds the UKI in a chroot before omarchy-mac-identity
 # binds fstab: the opened root's fstab is bound first, once it is the root the

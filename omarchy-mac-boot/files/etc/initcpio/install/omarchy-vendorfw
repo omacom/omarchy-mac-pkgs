@@ -20,6 +20,7 @@ build() {
     elif [[ -f /usr/lib/systemd/system/cryptsetup-pre.target ]]; then
         add_file /usr/lib/systemd/system/cryptsetup-pre.target
     fi
+    add_file /usr/bin/omarchy-mac-device-tree-esp
     add_file /usr/lib/omarchy/initcpio/omarchy-vendorfw.sh
     add_file /usr/lib/omarchy/initcpio/omarchy-vendorfw-initrd.sh
     add_file /usr/lib/omarchy/initcpio/omarchy-vendorfw.service \
