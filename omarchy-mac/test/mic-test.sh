@@ -1453,7 +1453,8 @@ with tempfile.TemporaryDirectory() as temporary:
     else: raise AssertionError('unlinked WP loopback must fail')
     assert audio.wp_exposed and audio.default == DSP and audio.restarts == 1
     assert m.mapping_index['value'] is None, 'unrestored loopback must not register mapping_index'
-    # Unlinked loopback with saved mute: save-only must NOT clobber saved mute/volume, DSP stays hidden, default must not unmute onto DSP.
+    # Unlinked loopback with saved mute: applies saved mute immediately without waiting for full linking,
+    # save-only must NOT clobber saved mute/volume, DSP stays hidden, default must not unmute onto DSP.
     reset(); m.restored['record'] = directory / 'wp-unlinked-mute.restored'
     saved = wp_state_path('wp-unlinked-mute')
     saved.write_text(json.dumps({'source': {'volume': [27525, 27525], 'mute': True}}))
@@ -1461,6 +1462,7 @@ with tempfile.TemporaryDirectory() as temporary:
     try: m.reconcile(audio, saved)
     except RuntimeError as error: assert 'did not become ready' in str(error), error
     else: raise AssertionError('unlinked WP loopback must fail')
+    assert audio.wp_mapping['mute'] is True, 'unlinked/partially-linked WP source with saved mute must be muted immediately'
     assert audio.default == m.MAPPING and not audio.wp_exposed and m.mapping_index['value'] is None
     m.reconcile(audio, saved, save_only=True)
     assert json.loads(saved.read_text()) == {'source': {'volume': [27525, 27525], 'mute': True}}, 'unrestored loopback must not overwrite saved mute'

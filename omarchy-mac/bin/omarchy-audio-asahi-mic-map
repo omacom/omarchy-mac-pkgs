@@ -1081,6 +1081,7 @@ def reconcile(audio, state, save_only=False, checked=None):
             wp_state['exposed'] = False
         try:
             wp_source = None
+            premuted_instance = None
             for _ in range(30):
                 current_sources = audio.objects('sources')
                 matches = [obj for obj in current_sources if obj.get('name') == MAPPING]
@@ -1091,6 +1092,12 @@ def reconcile(audio, state, save_only=False, checked=None):
                 persist_observed_mute(state, wp_source)
                 if wp_source is not None and wp_state.get('linked'):
                     break
+                if wp_source is not None:
+                    instance = wp_source_instance(wp_source)
+                    if (restored_instance() != instance and premuted_instance != instance
+                            and wp_source.get('mute') is not True and saved_muted(state)):
+                        audio.run('pactl', 'set-source-mute', MAPPING, '1')
+                        premuted_instance = instance
                 audio.pause()
                 next_wp = wp_dsp_state(audio.graph())
                 if not next_wp or not next_wp.get('loopback') or next_wp['name'] != dsp:
