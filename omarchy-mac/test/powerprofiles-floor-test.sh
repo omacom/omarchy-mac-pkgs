@@ -21,6 +21,19 @@ echo 'disable *' >"$root/usr/lib/systemd/system-preset/99-default.preset"
 floor() { PATH="$work/bin:$PATH" "$setup" "$root" 2>&1; }
 
 [[ -f $root/usr/lib/systemd/system/$unit ]] || fail 'the package ships the floor unit'
+[[ -f $root/usr/lib/systemd/system-preset/80-omarchy-mac-powerprofiles-floor.preset ]] ||
+  fail 'the package ships the floor vendor preset'
+grep -qx "enable $unit" "$root/usr/lib/systemd/system-preset/80-omarchy-mac-powerprofiles-floor.preset" ||
+  fail 'the vendor preset enables the floor unit'
+hook="$root/usr/share/libalpm/hooks/85-omarchy-mac-powerprofiles-floor-remove.hook"
+[[ -f $hook ]] || fail 'the package ships the floor removal hook'
+grep -qx 'Operation = Remove' "$hook" && grep -qx 'When = PreTransaction' "$hook" &&
+  grep -qx 'Target = omarchy-mac' "$hook" &&
+  ! grep -Fq 'systemd-detect-virt' "$hook" &&
+  grep -Fq '/usr/lib/omarchy-mac/powerprofiles-floor-remove || true' "$hook" ||
+  fail 'the removal hook cleans up in PreTransaction including chroots without failing'
+[[ -x $root/usr/lib/omarchy-mac/powerprofiles-floor-remove ]] ||
+  fail 'the package ships the executable floor removal helper'
 grep -qx 'ExecStart=/usr/bin/omarchy-powerprofiles-floor monitor' "$root/usr/lib/systemd/system/$unit" ||
   fail 'the unit runs the runtime command'
 grep -qx 'ConditionPathExists=/usr/bin/omarchy-powerprofiles-floor' "$root/usr/lib/systemd/system/$unit" ||
@@ -64,8 +77,12 @@ floor >/dev/null
 [[ $(readlink "$wants") == "/usr/lib/systemd/system/$unit" && -f $marker ]] || fail 'setup enables the floor and records it'
 pass 'setup enables the floor once the runtime supports smallest-core'
 
-# If the runtime is later downgraded (with the marker already present), the unit's
-# ExecCondition= skips the start rather than falling back to a 768 balanced floor.
+# Transition test: on an already-enabled root with the marker, swap in an older
+# runtime command and run the unit's own ExecCondition= line (as systemd does).
+cond_line=$(sed -n 's/^ExecCondition=\(\/usr\/bin\/omarchy-powerprofiles-floor .*\)/\1/p' "$root/usr/lib/systemd/system/$unit")
+[[ -n $cond_line ]] || fail 'the unit declares an omarchy-powerprofiles-floor ExecCondition='
+cond_cmd=${cond_line/\/usr\/bin\/omarchy-powerprofiles-floor/$root/usr/bin/omarchy-powerprofiles-floor}
+[[ -L $wants && -f $marker ]] || fail 'downgrade test starts from an enabled root with the marker'
 cat >"$root/usr/bin/omarchy-powerprofiles-floor" <<'SH'
 #!/bin/bash
 echo "Usage: omarchy-powerprofiles-floor [monitor|apply|release]" >&2
@@ -73,16 +90,17 @@ exit 1
 SH
 chmod 755 "$root/usr/bin/omarchy-powerprofiles-floor"
 rc=0
-"$root/usr/bin/omarchy-powerprofiles-floor" supports smallest-core >/dev/null 2>&1 || rc=$?
-(( rc >= 1 && rc <= 254 )) || fail 'a downgraded runtime fails the ExecCondition check cleanly' "rc=$rc"
-pass 'a downgraded runtime fails the unit ExecCondition without tripping Restart=on-failure'
+/usr/bin/sh -c "$cond_cmd" >/dev/null 2>&1 || rc=$?
+(( rc >= 1 && rc <= 254 )) || fail 'a downgraded runtime fails the unit ExecCondition= line cleanly' "rc=$rc"
+pass 'a downgraded runtime on an enabled root skips cleanly via the unit ExecCondition='
 
-# Restore the capable stub for the remaining setup tests.
+# Restore the capable stub and verify the unit's ExecCondition= passes again.
 cat >"$root/usr/bin/omarchy-powerprofiles-floor" <<'SH'
 #!/bin/bash
 [[ ${1:-} == "supports" && ${2:-} == "smallest-core" ]]
 SH
 chmod 755 "$root/usr/bin/omarchy-powerprofiles-floor"
+/usr/bin/sh -c "$cond_cmd" >/dev/null 2>&1 || fail 'a capable runtime passes the unit ExecCondition= line'
 
 # ExecStopPost= must skip release when ExecCondition= skips the start (SERVICE_RESULT=exec-condition),
 # and run release when the service actually ran.
@@ -104,16 +122,16 @@ SERVICE_RESULT=success /usr/bin/sh -c "$stop_cmd"
 [[ $(<"$release_log") == "release" ]] || fail 'ExecStopPost= runs release after a normal stop' "$(cat "$release_log")"
 pass 'ExecStopPost= skips release on ExecCondition= skips and runs it after a start'
 
-# A failed enable leaves no marker, so the next run enables it.
+# A failed preset leaves no marker, so the next run presets it.
 rm "$wants" "$marker"
-printf '#!/bin/bash\nfor argument in "$@"; do [[ $argument == "enable" ]] && exit 1; done\nexec /usr/bin/systemctl "$@"\n' >"$work/bin/systemctl"
+printf '#!/bin/bash\nfor argument in "$@"; do [[ $argument == "preset" ]] && exit 1; done\nexec /usr/bin/systemctl "$@"\n' >"$work/bin/systemctl"
 chmod +x "$work/bin/systemctl"
-floor >/dev/null 2>&1 || fail 'a failed enable does not abort setup'
-[[ ! -e $marker ]] || fail 'a failed enable records nothing'
+floor >/dev/null 2>&1 || fail 'a failed preset does not abort setup'
+[[ ! -e $marker ]] || fail 'a failed preset records nothing'
 rm "$work/bin/systemctl"
 floor >/dev/null
-[[ $(readlink "$wants") == "/usr/lib/systemd/system/$unit" && -f $marker ]] || fail 'a rerun after a failed enable enables the floor'
-pass 'a rerun after a failed enable enables the floor'
+[[ $(readlink "$wants") == "/usr/lib/systemd/system/$unit" && -f $marker ]] || fail 'a rerun after a failed preset enables the floor'
+pass 'a rerun after a failed preset enables the floor'
 
 systemctl --root="$root" disable "$unit" >/dev/null 2>&1
 floor >/dev/null
@@ -124,7 +142,74 @@ rm "$marker"
 ln -s /dev/null "$root/etc/systemd/system/$unit"
 floor >/dev/null || fail 'a masked floor unit does not fail setup'
 [[ $(readlink "$root/etc/systemd/system/$unit") == /dev/null && ! -e $wants && ! -e $marker ]] || fail 'a masked floor unit stays masked'
-pass 'a masked floor unit stays masked'
+rm "$root/etc/systemd/system/$unit"
+mkdir -p "$root/etc/systemd/system-preset"
+echo "disable $unit" >"$root/etc/systemd/system-preset/10-local.preset"
+floor >/dev/null
+[[ ! -e $wants && -f $marker ]] || fail 'an administrator preset outranks the package preset'
+rm -f "$root/etc/systemd/system-preset/10-local.preset" "$marker"
+pass 'masks and administrator presets keep the floor unit disabled'
+
+# Removal cleanup: in a staged/chroot root it removes the vendor wants link and
+# marker, while leaving administrator-owned links and unit masks untouched.
+floor >/dev/null
+[[ $(readlink "$wants") == "/usr/lib/systemd/system/$unit" && -f $marker ]] || fail 'setup re-enables before removal check'
+PATH="$work/bin:$PATH" "$root/usr/lib/omarchy-mac/powerprofiles-floor-remove" "$root"
+[[ ! -L $wants && ! -e $wants && ! -e $marker ]] || fail 'removal removes vendor wants link and setup marker'
+mkdir -p "${wants%/*}"
+ln -s "/etc/systemd/system/$unit" "$wants"
+ln -s /dev/null "$root/etc/systemd/system/$unit"
+touch "$marker"
+PATH="$work/bin:$PATH" "$root/usr/lib/omarchy-mac/powerprofiles-floor-remove" "$root"
+[[ $(readlink "$wants") == "/etc/systemd/system/$unit" ]] || fail 'removal leaves administrator-owned wants links untouched'
+[[ $(readlink "$root/etc/systemd/system/$unit") == /dev/null ]] || fail 'removal leaves unit masks untouched'
+[[ ! -e $marker ]] || fail 'removal still clears the setup marker'
+rm -f "$wants" "$root/etc/systemd/system/$unit"
+pass 'removal cleans package-managed state while keeping custom links and masks'
+
+# Live removal stops the unit on a booted system (so release runs), skips stop
+# in a chroot or unbooted root, and never fails even if systemctl stop fails.
+live_rm_root="$work/live-remove-root"
+"$ROOT"/install "$live_rm_root"
+mkdir -p "$work/live-rm-run" "$work/live-rm-bin" "$live_rm_root/etc/systemd/system/graphical.target.wants" "$live_rm_root/var/lib/omarchy-mac"
+sed -e "s|\$root/|$live_rm_root/|g" -e "s|-d /run/systemd/system|-d $work/live-rm-run|" \
+  "$live_rm_root/usr/lib/omarchy-mac/powerprofiles-floor-remove" >"$work/live-floor-remove"
+chmod +x "$work/live-floor-remove"
+rm_calls="$work/rm-calls"
+printf '#!/bin/bash\necho "${PLATFORM:-aarch64-apple}"\n' >"$work/live-rm-bin/omarchy-hw-platform"
+stub_apple_predicate "$work/live-rm-bin"
+cat >"$work/live-rm-bin/systemctl" <<'STUB'
+#!/bin/bash
+printf '%s\n' "$*" >>"$RM_CALLS"
+exit "${STOP_RC:-0}"
+STUB
+printf '#!/bin/bash\nexit "${CHROOT_RC:-1}"\n' >"$work/live-rm-bin/systemd-detect-virt"
+printf '#!/bin/bash\nexit "${BOOTED_RC:-0}"\n' >"$work/live-rm-bin/systemd-notify"
+chmod +x "$work/live-rm-bin/"*
+ln -s "/usr/lib/systemd/system/$unit" "$live_rm_root/etc/systemd/system/graphical.target.wants/$unit"
+touch "$live_rm_root/var/lib/omarchy-mac/powerprofiles-floor-configured"
+: >"$rm_calls"
+RM_CALLS="$rm_calls" PATH="$work/live-rm-bin:$PATH" "$work/live-floor-remove"
+grep -Fxq "stop $unit" "$rm_calls" &&
+  [[ ! -e $live_rm_root/etc/systemd/system/graphical.target.wants/$unit && ! -e $live_rm_root/var/lib/omarchy-mac/powerprofiles-floor-configured ]] ||
+  fail 'live removal stops the floor unit and removes vendor link and marker' "$(cat "$rm_calls")"
+mkdir -p "$live_rm_root/etc/systemd/system/graphical.target.wants"
+ln -s "/usr/lib/systemd/system/$unit" "$live_rm_root/etc/systemd/system/graphical.target.wants/$unit"
+touch "$live_rm_root/var/lib/omarchy-mac/powerprofiles-floor-configured"
+: >"$rm_calls"
+CHROOT_RC=0 RM_CALLS="$rm_calls" PATH="$work/live-rm-bin:$PATH" "$work/live-floor-remove"
+[[ ! -s $rm_calls && ! -e $live_rm_root/etc/systemd/system/graphical.target.wants/$unit && ! -e $live_rm_root/var/lib/omarchy-mac/powerprofiles-floor-configured ]] ||
+  fail 'chroot removal skips systemctl stop while still cleaning link and marker' "$(cat "$rm_calls")"
+mkdir -p "$live_rm_root/etc/systemd/system/graphical.target.wants"
+ln -s "/usr/lib/systemd/system/$unit" "$live_rm_root/etc/systemd/system/graphical.target.wants/$unit"
+touch "$live_rm_root/var/lib/omarchy-mac/powerprofiles-floor-configured"
+: >"$rm_calls"
+BOOTED_RC=1 RM_CALLS="$rm_calls" PATH="$work/live-rm-bin:$PATH" "$work/live-floor-remove"
+[[ ! -s $rm_calls && ! -e $live_rm_root/etc/systemd/system/graphical.target.wants/$unit && ! -e $live_rm_root/var/lib/omarchy-mac/powerprofiles-floor-configured ]] ||
+  fail 'unbooted removal skips systemctl stop while still cleaning link and marker' "$(cat "$rm_calls")"
+STOP_RC=1 RM_CALLS="$rm_calls" PATH="$work/live-rm-bin:$PATH" "$work/live-floor-remove" ||
+  fail 'a failed systemctl stop never fails removal'
+pass 'live removal stops the monitor only on a booted system and never fails the transaction'
 
 other="$work/other"
 "$ROOT"/install "$other"

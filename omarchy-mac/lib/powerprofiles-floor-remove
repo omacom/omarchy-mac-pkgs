@@ -1,0 +1,45 @@
+#!/bin/bash
+# Stop the CPU frequency floor monitor on a booted live system and clean up
+# the package-managed enablement link and marker when omarchy-mac is removed.
+set -euo pipefail
+
+if (( $# > 1 )); then
+  echo "Usage: powerprofiles-floor-remove [ROOT]" >&2
+  exit 2
+fi
+
+root=${1:-}
+if [[ -n $root ]]; then
+  [[ $root == /* ]] || { echo "Use an absolute root directory" >&2; exit 2; }
+  root=${root%/}
+fi
+
+omarchy-hw-apple-silicon || exit 0
+
+unit=omarchy-mac-powerprofiles-floor.service
+vendor_unit="/usr/lib/systemd/system/$unit"
+wants="$root/etc/systemd/system/graphical.target.wants/$unit"
+marker="$root/var/lib/omarchy-mac/powerprofiles-floor-configured"
+
+# Stop the monitor on a booted live system so ExecStopPost= runs release.
+if [[ -z $root && -d /run/systemd/system ]]; then
+  if command -v systemd-detect-virt >/dev/null 2>&1 &&
+    ! systemd-detect-virt --quiet --chroot &&
+    command -v systemd-notify >/dev/null 2>&1 &&
+    systemd-notify --booted; then
+    systemctl stop "$unit" || true
+  fi
+fi
+
+# Remove only a wants link pointing at this package's vendor unit; leave
+# administrator-owned links and unit masks untouched.
+if [[ -L $wants && $(readlink "$wants") == "$vendor_unit" ]]; then
+  rm -f -- "$wants"
+  rmdir "${wants%/*}" 2>/dev/null || true
+fi
+
+if [[ -f $marker && ! -L $marker ]]; then
+  rm -f -- "$marker"
+fi
+
+exit 0
