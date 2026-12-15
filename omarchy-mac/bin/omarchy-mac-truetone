@@ -106,12 +106,13 @@ restore_identity() {
   local target=$1 cur=""
   [[ -n $target && -e $target ]] || return 0
   IFS= read -r cur <"$target" 2>/dev/null || cur=""
-  if [[ $cur != "$identity" ]]; then
-    printf '%s\n' "$identity" >"$target" 2>/dev/null || true
-  fi
-  if [[ -n ${REFERENCE_X:-} && -n ${REFERENCE_Y:-} ]]; then
-    mkdir -p "$(dirname "$white_file")" 2>/dev/null || true
-    printf '%s %s\n' "$REFERENCE_X" "$REFERENCE_Y" >"$white_file" 2>/dev/null || true
+  if [[ $cur == "$identity" ]] || { printf '%s\n' "$identity" >"$target"; } 2>/dev/null; then
+    if [[ -n ${REFERENCE_X:-} && -n ${REFERENCE_Y:-} ]]; then
+      mkdir -p "$(dirname "$white_file")" 2>/dev/null || true
+      { printf '%s %s\n' "$REFERENCE_X" "$REFERENCE_Y" >"$white_file"; } 2>/dev/null || true
+    fi
+  else
+    rm -f "$white_file" 2>/dev/null || true
   fi
 }
 
