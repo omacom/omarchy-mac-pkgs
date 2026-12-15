@@ -212,9 +212,26 @@ else
   report FAIL vendor-firmware "omarchy-vendor-firmware.service is $firmware_state"
 fi
 
-speaker_state=$(systemctl is-active speakersafetyd.service 2>/dev/null)
+# Speaker protection: speakersafetyd, speakerguardd-v2 (in-graph protection,
+# confirmed supervising), or speakerguardd (feed-forward protection on Neo).
+speaker_state=$(systemctl is-active speakersafetyd.service 2>/dev/null || true)
+guard_v2_state=$(systemctl is-active speakerguardd-v2.service 2>/dev/null || true)
+guard_state=$(systemctl is-active speakerguardd.service 2>/dev/null || true)
 if [[ $speaker_state == "active" ]]; then
   report PASS speakersafetyd "speakersafetyd is active"
+elif [[ $guard_v2_state == "active" ]]; then
+  guard_v2_status=$(unit_property speakerguardd-v2.service StatusText)
+  if [[ $guard_v2_status == "supervising" ]]; then
+    report PASS speakersafetyd "speakerguardd-v2 is active (in-graph speaker protection)"
+  else
+    report FAIL speakersafetyd "speakerguardd-v2 is active but status is ${guard_v2_status:-unknown} (expected supervising)"
+  fi
+elif [[ $guard_state == "active" ]]; then
+  report PASS speakersafetyd "speakerguardd is active (feed-forward speaker protection)"
+elif [[ $guard_v2_state == "failed" ]]; then
+  report FAIL speakersafetyd "speakerguardd-v2 is failed"
+elif [[ $guard_state == "failed" ]]; then
+  report FAIL speakersafetyd "speakerguardd is failed"
 elif [[ $speaker_state == "inactive" && $(unit_property speakersafetyd.service LoadState) == "loaded" &&
   $(unit_property speakersafetyd.service Result) == "exec-condition" ]]; then
   report SKIP speakersafetyd "speakersafetyd was skipped: it has no profile for this Mac"

@@ -108,6 +108,9 @@ case "$*" in
   "show -p ActiveState --value omarchy-vendor-firmware.service") echo active ;;
   "show -p Result --value omarchy-vendor-firmware.service") echo success ;;
   "is-active speakersafetyd.service") echo "${TEST_SPEAKER_STATE:-active}" ;;
+  "is-active speakerguardd-v2.service") echo "${TEST_GUARD_V2_STATE:-inactive}" ;;
+  "show -p StatusText --value speakerguardd-v2.service") echo "${TEST_GUARD_V2_STATUS:-}" ;;
+  "is-active speakerguardd.service") echo "${TEST_GUARD_STATE:-inactive}" ;;
   "show -p LoadState --value speakersafetyd.service") echo "${TEST_SPEAKER_LOAD:-loaded}" ;;
   "show -p Result --value speakersafetyd.service") echo "${TEST_SPEAKER_RESULT:-success}" ;;
   *) exit 1 ;;
@@ -268,6 +271,28 @@ done
 TEST_SPEAKER_STATE=failed TEST_SPEAKER_RESULT=exit-code run_check && fail "a failed speakersafetyd fails"
 grep -Fxq "FAIL  speakersafetyd   speakersafetyd is failed" "$test_tmp/out" || fail "a failed speakersafetyd is named" "$(cat "$test_tmp/out")"
 pass "a speakersafetyd skipped for want of a profile is skipped, and a stopped, masked, missing or failed one fails"
+
+TEST_SPEAKER_STATE=inactive TEST_SPEAKER_RESULT=exec-condition TEST_GUARD_V2_STATE=active TEST_GUARD_V2_STATUS=supervising run_check ||
+  fail "a supervising speakerguardd-v2 passes" "$(cat "$test_tmp/out")"
+grep -Fxq "PASS  speakersafetyd   speakerguardd-v2 is active (in-graph speaker protection)" "$test_tmp/out" ||
+  fail "a supervising speakerguardd-v2 is reported" "$(cat "$test_tmp/out")"
+TEST_SPEAKER_STATE=inactive TEST_SPEAKER_RESULT=exec-condition TEST_GUARD_V2_STATE=active TEST_GUARD_V2_STATUS=degraded run_check &&
+  fail "a non-supervising speakerguardd-v2 fails"
+grep -Fxq "FAIL  speakersafetyd   speakerguardd-v2 is active but status is degraded (expected supervising)" "$test_tmp/out" ||
+  fail "a non-supervising speakerguardd-v2 status is named" "$(cat "$test_tmp/out")"
+TEST_SPEAKER_STATE=inactive TEST_SPEAKER_RESULT=exec-condition TEST_GUARD_V2_STATE=failed run_check &&
+  fail "a failed speakerguardd-v2 fails even when speakersafetyd was skipped"
+grep -Fxq "FAIL  speakersafetyd   speakerguardd-v2 is failed" "$test_tmp/out" ||
+  fail "a failed speakerguardd-v2 is named" "$(cat "$test_tmp/out")"
+TEST_SPEAKER_STATE=inactive TEST_SPEAKER_RESULT=exec-condition TEST_GUARD_STATE=active run_check ||
+  fail "an active speakerguardd passes" "$(cat "$test_tmp/out")"
+grep -Fxq "PASS  speakersafetyd   speakerguardd is active (feed-forward speaker protection)" "$test_tmp/out" ||
+  fail "an active speakerguardd is reported" "$(cat "$test_tmp/out")"
+TEST_SPEAKER_STATE=inactive TEST_SPEAKER_RESULT=exec-condition TEST_GUARD_STATE=failed run_check &&
+  fail "a failed speakerguardd fails even when speakersafetyd was skipped"
+grep -Fxq "FAIL  speakersafetyd   speakerguardd is failed" "$test_tmp/out" ||
+  fail "a failed speakerguardd is named" "$(cat "$test_tmp/out")"
+pass "speakerguardd-v2 (supervising) and speakerguardd pass, while degraded or failed ones fail"
 
 TEST_USER_MANAGER_DOWN=1 run_check && fail "a user manager that does not answer fails"
 grep -Fxq "FAIL  units            failed: user manager did not answer" "$test_tmp/out" || fail "an unanswered user manager is named" "$(cat "$test_tmp/out")"
