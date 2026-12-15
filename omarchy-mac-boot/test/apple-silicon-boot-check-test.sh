@@ -292,7 +292,7 @@ write_boot_bin() {
   mkdir -p "$esp/m1n1"
   {
     cat "$root/usr/lib/asahi-boot/m1n1.bin" "${paths[@]}"
-    gzip -c "$root/usr/lib/asahi-boot/u-boot-nodtb.bin"
+    gzip "${boot_bin_gzip:--c}" "$root/usr/lib/asahi-boot/u-boot-nodtb.bin"
     printf 'chosen.asahi,efi-system-partition=1234\ndisplay=2560x1600\nmitigations=off\n'
   } >"$esp/m1n1/boot.bin"
 }
@@ -769,6 +769,18 @@ sed -i 's|^gzip -c "$U_BOOT"|xz -c "$U_BOOT"|' "$root/usr/bin/update-m1n1"
 run_check
 expect_fail "an update-m1n1 that builds its image differently" "does not build m1n1/boot.bin the way this check rebuilds it"
 pass "an update-m1n1 whose defaults or assembly are not recognised fails closed"
+
+# asahi-scripts 20261212 gzips U-Boot without its name and timestamp.
+healthy_update_m1n1
+sed -i 's|^gzip -c "$U_BOOT"|gzip -nc "$U_BOOT"|' "$root/usr/bin/update-m1n1"
+run_check
+expect_fail "an image with U-Boot's gzip name and timestamp under an update-m1n1 that leaves them out" "m1n1/boot.bin on the system ESP (/boot/efi) is not m1n1"
+boot_bin_gzip=-nc write_boot_bin "${dtbs[@]}"
+run_check
+expect_pass "an image update-m1n1 built with gzip -nc"
+run_check --boot-chain
+expect_pass "an image update-m1n1 built with gzip -nc, checked for the next boot"
+pass "an update-m1n1 that gzips U-Boot with -n is rebuilt the same way"
 
 # Running-kernel identity is bound to installed packages, independently of
 # Marcelo's channel descriptors and mutable switch journals.
