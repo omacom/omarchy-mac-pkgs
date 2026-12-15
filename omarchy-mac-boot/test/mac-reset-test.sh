@@ -53,6 +53,12 @@ if [[ " $* " == *" --mountpoint "* && " $* " == *" UUID "* && ${*: -1} == */boot
   echo "${TEST_BOOT_UUID-4f4d5801-424f-4f54-8000-000000000001}"
   exit 0
 fi
+# In the chroot, / is a mountpoint only when the factory root was bound on itself.
+if [[ -n ${TEST_IN_CHROOT:-} && " $* " == *" --mountpoint "* && ${*: -1} == / ]]; then
+  [[ -n ${TEST_CHROOT_ROOT_UUID:-} ]] || exit 1
+  [[ " $* " != *" UUID "* ]] || echo "$TEST_CHROOT_ROOT_UUID"
+  exit 0
+fi
 exec /usr/bin/findmnt "$@"
 SH
 cat >"$stub_bin/lsinitcpio" <<'SH'
@@ -84,6 +90,10 @@ cat >"$stub_bin/chroot" <<SH
 echo "chroot \$*" >>"$calls"
 factory=\$1
 shift
+# The live root's file system, seen at / only through a bind of the factory root.
+export TEST_IN_CHROOT=1 TEST_CHROOT_ROOT_UUID=""
+if grep -Fxq "mount --bind \$factory \$factory" "$calls"; then TEST_CHROOT_ROOT_UUID=\${OMARCHY_IDENTITY_ROOT_UUID:-}; fi
+unset OMARCHY_IDENTITY_ROOT_UUID
 [[ \$1 != /* ]] || set -- "\$factory\$1" "\${@:2}"
 exec "\$@"
 SH
@@ -131,6 +141,10 @@ factory_boot_update() {
 cmdline=\$(sed -n 's/^GRUB_CMDLINE_LINUX="\(.*\)"/\1/p' "$next/etc/default/grub")
 echo "omarchy-mac-boot-update \$cmdline" >>"$calls"
 [[ ! -e $test_tmp/fail-boot-update ]] || exit 1
+# The real check limine-cmdline makes before it writes the ESP.
+if [[ -e $root/boot/efi/omarchy/identity.conf ]]; then
+  OMARCHY_IDENTITY_ROOT_RECORD=$next/var/lib/omarchy/identity.conf "$root/usr/bin/omarchy-mac-identity" check "$root/boot/efi" "$root/boot" || exit 1
+fi
 esp=$root\${TEST_ESP-/boot/efi}
 if [[ -e $next/var/lib/omarchy/limine.enabled ]]; then
   printf 'ESP_PATH="%s"\nKERNEL_CMDLINE[default]+="%s"\n' "\${TEST_ESP-/boot/efi}" "\$cmdline" >"$next/etc/default/limine"
@@ -576,9 +590,10 @@ cmp -s "$root/boot/efi/omarchy/identity.conf" "$next/var/lib/omarchy/identity.co
 grep -Fq "rd.luks.key=$luks_uuid=/omarchy/luks-key:UUID=$own_boot" "$next/etc/default/grub" ||
   fail "the staged unlock names this install's Boot" "$(cat "$next/etc/default/grub")"
 # The command line the rebuild derives from the factory root's fstab.
-printf 'ESP_PATH="/boot/efi"\n' >"$test_tmp/limine"
+printf 'ESP_PATH="%s"\n' "$root/boot/efi" >"$test_tmp/limine"
 OMARCHY_GRUB_DEFAULT="$next/etc/default/grub" OMARCHY_LIMINE_DEFAULT="$test_tmp/limine" OMARCHY_FSTAB="$next/etc/fstab" \
-  OMARCHY_MAC_IDENTITY="$test_tmp/no-identity" OMARCHY_CMDLINE=/dev/null bash "$root/usr/bin/omarchy-mac-limine-cmdline" ||
+  OMARCHY_MAC_IDENTITY="$root/usr/bin/omarchy-mac-identity" OMARCHY_IDENTITY_ROOT_UUID=$own_root OMARCHY_IDENTITY_BOOT_UUID=$own_boot \
+  OMARCHY_IDENTITY_ROOT_RECORD="$next/var/lib/omarchy/identity.conf" OMARCHY_CMDLINE=/dev/null bash "$root/usr/bin/omarchy-mac-limine-cmdline" ||
   fail "the factory root's command line is derived"
 grep -q "^KERNEL_CMDLINE\[default\]+=\"root=UUID=$own_root rw" "$test_tmp/limine" && ! grep -q "$shared_root" "$test_tmp/limine" ||
   fail "the factory root boots this install's root, never the shared one" "$(cat "$test_tmp/limine")"

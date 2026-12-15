@@ -243,6 +243,11 @@ unbind_factory_root() {
 rebuild_factory_boot() {
   local next=$1 dir update=""
   trap unbind_factory_root EXIT
+  # A mountpoint of its own, so findmnt in the chroot sees the factory root
+  # (omarchy-mac-identity check) rather than falling back to /proc/cmdline.
+  mount --bind "$next" "$next" || return 1
+  FACTORY_ROOT_BOUND=("$next")
+  mount --make-rslave "$next" || return 1
   for dir in proc sys dev run boot; do
     mkdir -p "$next/$dir" || return 1
     if [[ -d $MAC_BOOT_ROOT/$dir ]]; then
