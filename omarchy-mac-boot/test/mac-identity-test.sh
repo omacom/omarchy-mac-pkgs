@@ -171,6 +171,24 @@ initrd "$own_root" || fail "no device tree node leaves the boot alone"
 mv "$test_tmp/held" "$test_tmp/esp/omarchy/identity.conf"
 pass "an install with the shared identities boots as before"
 
+# A root that keeps its own record, booted from an ESP without one: only the
+# ESP that record names (it lost its copy) boots on.
+reset_sysroot
+mkdir -p "$sysroot/var/lib/omarchy"
+cp "$record" "$sysroot/var/lib/omarchy/identity.conf"
+mv "$test_tmp/esp/omarchy/identity.conf" "$test_tmp/held"
+printf '%s\0' "$esp_part" >"$dt"
+initrd "$own_root" || fail "this install's own ESP without its record boots" "$(cat "$test_tmp/err")"
+cmp -s "$sysroot/etc/fstab" "$test_tmp/fstab.before" || fail "an ESP without a record leaves fstab alone"
+printf '%s\0' 99999999-2222-4333-8444-555555555555 >"$dt"
+if initrd "$own_root"; then fail "a root with its own record refuses another ESP without a record"; fi
+grep -q "refusing to boot from another install's ESP" "$test_tmp/err" || fail "the refusal says why" "$(cat "$test_tmp/err")"
+printf 'format=1\n' >"$sysroot/var/lib/omarchy/identity.conf"
+if initrd "$own_root"; then fail "an unusable root record is refused"; fi
+printf '%s\0' "$esp_part" >"$dt"
+mv "$test_tmp/held" "$test_tmp/esp/omarchy/identity.conf"
+pass "a root with its own record boots only from the ESP that record names"
+
 # The ESP cannot be mounted: an older install boots on, one with its own
 # identities (its root is not the shared one, or it keeps a record) stops.
 mkdir -p "$test_tmp/fast"

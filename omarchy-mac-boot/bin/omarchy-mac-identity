@@ -182,6 +182,26 @@ identity_own_install() {
   [[ -n $uuid && $uuid != "$LEGACY_ROOT_UUID" ]]
 }
 
+# identity_initrd_without_record SYSROOT PARTUUID: the booted ESP has no
+# record. A root that keeps its own boots only from the ESP that record names
+# (that ESP may have lost its copy); an older install boots as it always did.
+identity_initrd_without_record() {
+  local sysroot=$1 partuuid=$2 root_record=$1/var/lib/omarchy/identity.conf
+  if [[ ! -e $root_record && ! -L $root_record ]]; then
+    identity_say "the ESP has no $IDENTITY_RECORD (an install with the shared identities); fstab stays as it is"
+    return 0
+  fi
+  identity_read "$root_record" || {
+    identity_say "the ESP has no $IDENTITY_RECORD and this root's own record is unusable; refusing to boot"
+    return 1
+  }
+  if [[ $IDENTITY_ESP_PARTUUID != "$partuuid" ]]; then
+    identity_say "this root's record names the ESP $IDENTITY_ESP_PARTUUID, but the Mac booted $partuuid, which has no $IDENTITY_RECORD; refusing to boot from another install's ESP"
+    return 1
+  fi
+  identity_say "the ESP has no $IDENTITY_RECORD, but it is the ESP this root records; fstab stays as it is"
+}
+
 # The initramfs half: after sysroot.mount, before anything reads its fstab.
 identity_initrd() {
   local sysroot=${OMARCHY_IDENTITY_SYSROOT:-/sysroot} esp_dir=${OMARCHY_IDENTITY_ESP:-} mounted=0
@@ -212,8 +232,8 @@ identity_initrd() {
   fi
   if [[ ! -e $esp_dir/$IDENTITY_RECORD ]]; then
     (( ! mounted )) || umount "$esp_dir" || true
-    identity_say "the ESP has no $IDENTITY_RECORD (an install with the shared identities); fstab stays as it is"
-    return 0
+    identity_initrd_without_record "$sysroot" "$partuuid"
+    return
   fi
   identity_read "$esp_dir/$IDENTITY_RECORD" || status=1
   if (( status == 0 )) && [[ $IDENTITY_ESP_PARTUUID != "$partuuid" ]]; then
