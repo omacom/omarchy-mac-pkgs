@@ -325,6 +325,70 @@ TEST_COREDUMPS=1 run_check || fail "coredumps are not a failure" "$(cat "$test_t
 grep -Fq "INFO  coredumps        this boot: Hyprland (uid 958)" "$test_tmp/out" || fail "coredumps are listed" "$(cat "$test_tmp/out")"
 pass "this boot's coredumps are listed for comparison"
 
+# Aurora Macs ship aurora-boot's update-verify and Omarchy's Limine gate files
+# instead of omarchy-mac-boot's commands.
+aurora_bin="$test_tmp/bin-aurora"
+mkdir -p "$aurora_bin"
+for cmd in "$stub_bin"/*; do
+  name=${cmd##*/}
+  [[ $name == omarchy-apple-silicon-boot-check || $name == omarchy-mac-limine-active ]] && continue
+  ln -sf "$cmd" "$aurora_bin/$name"
+done
+run_aurora_check() {
+  TEST_LOG="$test_tmp/calls.log" OMARCHY_HARDWARE_ROOT="$fixture" PATH="$aurora_bin:$PATH" \
+    bash "$TOOLS/mac-check" >"$test_tmp/out" 2>"$test_tmp/err"
+}
+mkdir -p "$fixture/boot/grub"
+printf 'vmlinuz\n' >"$fixture/boot/vmlinuz-linux-aurora"
+printf 'grub\n' >"$fixture/boot/grub/grub.cfg"
+run_aurora_check && fail "missing both boot checks fails"
+grep -Fxq "FAIL  boot-check       omarchy-apple-silicon-boot-check is not installed" "$test_tmp/out" ||
+  fail "missing both boot checks reports missing boot-check" "$(cat "$test_tmp/out")"
+grep -Fxq "INFO  boot-loader      GRUB, ESP $fixture/boot/efi" "$test_tmp/out" ||
+  fail "without limine gate files Aurora defaults to GRUB" "$(cat "$test_tmp/out")"
+
+mkdir -p "$fixture/usr/lib/omarchy/aurora-boot" "$fixture/etc/default"
+cat >"$fixture/usr/lib/omarchy/aurora-boot/update-verify" <<'SH'
+#!/bin/bash
+echo aurora-update-verify >>"$TEST_LOG"
+if (( ${TEST_AURORA_VERIFY_STATUS:-0} )); then
+  if [[ -n ${TEST_AURORA_VERIFY_MSG:-} ]]; then
+    echo "$TEST_AURORA_VERIFY_MSG" >&2
+  fi
+  exit 1
+fi
+if [[ -n ${TEST_AURORA_VERIFY_MSG:-} ]]; then
+  echo "$TEST_AURORA_VERIFY_MSG"
+fi
+exit 0
+SH
+chmod +x "$fixture/usr/lib/omarchy/aurora-boot/update-verify"
+: >"$fixture/var/lib/omarchy/limine.enabled"
+printf 'KERNEL_CMDLINE[default]="root=UUID=test rw rootflags=subvol=root"\n' >"$fixture/etc/default/limine"
+: >"$test_tmp/calls.log"
+run_aurora_check || fail "aurora-boot update-verify pass succeeds" "$(cat "$test_tmp/out")"
+grep -Fxq "PASS  boot-check       aurora-boot update-verify passed" "$test_tmp/out" ||
+  fail "silent aurora-boot update-verify reports pass" "$(cat "$test_tmp/out")"
+grep -Fxq "INFO  boot-loader      Limine, ESP $fixture/boot/efi" "$test_tmp/out" ||
+  fail "Aurora Limine gate files select Limine" "$(cat "$test_tmp/out")"
+grep -Fxq "aurora-update-verify" "$test_tmp/calls.log" || fail "aurora-boot update-verify was invoked"
+
+: >"$test_tmp/calls.log"
+TEST_SUDO=0 run_aurora_check || fail "aurora-boot update-verify skips without sudo" "$(cat "$test_tmp/out")"
+grep -Fxq "SKIP  boot-check       needs passwordless sudo" "$test_tmp/out" ||
+  fail "aurora-boot update-verify skips without passwordless sudo" "$(cat "$test_tmp/out")"
+! grep -q "aurora-update-verify" "$test_tmp/calls.log" || fail "aurora-boot update-verify does not run without sudo"
+
+TEST_AURORA_VERIFY_STATUS=1 TEST_AURORA_VERIFY_MSG="missing boot-ctxr.bin" run_aurora_check &&
+  fail "failing aurora-boot update-verify fails"
+grep -Fxq "FAIL  boot-check       missing boot-ctxr.bin" "$test_tmp/out" ||
+  fail "failing aurora-boot update-verify surfaces its last line" "$(cat "$test_tmp/out")"
+TEST_AURORA_VERIFY_STATUS=1 run_aurora_check && fail "silent failing aurora-boot update-verify fails"
+grep -Fxq "FAIL  boot-check       aurora-boot update-verify failed" "$test_tmp/out" ||
+  fail "silent failing aurora-boot update-verify has fallback message" "$(cat "$test_tmp/out")"
+pass "aurora-boot update-verify and Aurora Limine gate files work when omarchy-mac-boot is absent"
+make_fixture
+
 printf 'qcom,x1e80100\0' >"$fixture/proc/device-tree/compatible"
 status=0
 run_check || status=$?
