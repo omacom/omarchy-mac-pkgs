@@ -459,16 +459,22 @@ printf 'format=1\nesp_partuuid=11111111-2222-4333-8444-555555555555\nesp_uuid=1A
 cat >"$identity_tmp/bin/blkid" <<'STUB'
 #!/bin/bash
 case ${@: -1} in
+  /dev/sda1) echo 11111111-2222-4333-8444-555555555555 ;;
   /dev/sda2) echo 33333333-4444-4555-8666-777777777777 ;;
   *) echo 44444444-4444-4555-8666-777777777777 ;;
 esac
 STUB
 printf '#!/bin/bash\necho part\n' >"$identity_tmp/bin/lsblk"
+# The device the ESP is mounted from, when a case mounts one.
+printf '#!/bin/bash\n[[ -n ${TEST_ESP_SOURCE:-} && " $* " == *" SOURCE "* ]] || exit 1\necho "$TEST_ESP_SOURCE"\n' >"$identity_tmp/bin/findmnt"
 chmod +x "$identity_tmp/bin"/*
+mkdir -p "$identity_tmp/chosen"
 bind() {
   PATH="$identity_tmp/bin:$PATH" OMARCHY_MAC_IDENTITY_LIB="$ROOT/bin/omarchy-mac-identity" \
+    OMARCHY_DEVICE_TREE_CHOSEN="$identity_tmp/chosen" \
     OMARCHY_MAC_ENCRYPT_FAILED_FILE="$identity_tmp/failed" OMARCHY_MAC_ENCRYPT_CONSOLE="$identity_tmp/console" bash -c '
-    source "$1"; ESP_MNT=$2; ROOT_DEV=$3
+    source "$1"; OMARCHY_MAC_ENCRYPT_ESP=$2 omarchy_mac_encrypt_mount_esp; ROOT_DEV=$3
+    [[ -z ${TEST_ESP_SOURCE:-} ]] || ESP_MOUNTED=1
     omarchy_mac_encrypt_bind_identity
     echo "boot=$BOOT_UUID"
     omarchy_mac_encrypt_check_root_device
@@ -478,6 +484,17 @@ out=$(bind /dev/sda2) || fail "the root partition the record names passes: $out"
 grep -Fxq 'boot=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee' <<<"$out" || fail "Boot is the one the record names: $out"
 if out=$(bind /dev/sdb2); then fail "a root partition the record does not name is refused"; fi
 grep -Fq 'refusing to touch another install' <<<"$out" || fail "the other install is named: $out"
+# The record is the booted ESP's own: the device tree's, and the one mounted.
+printf '11111111-2222-4333-8444-555555555555\0' >"$identity_tmp/chosen/aurora,efi-system-partition"
+out=$(bind /dev/sda2) || fail "a record of the ESP the device tree names passes: $out"
+printf '99999999-2222-4333-8444-555555555555\0' >"$identity_tmp/chosen/aurora,efi-system-partition"
+if out=$(bind /dev/sda2); then fail "a record of an ESP the Mac did not boot is refused"; fi
+grep -Fq 'but the Mac booted 99999999-2222-4333-8444-555555555555' <<<"$out" || fail "the booted ESP is named: $out"
+rm "$identity_tmp/chosen/aurora,efi-system-partition"
+out=$(TEST_ESP_SOURCE=/dev/sda1 bind /dev/sda2) || fail "a record on the mounted ESP it names passes: $out"
+if out=$(TEST_ESP_SOURCE=/dev/sdb1 bind /dev/sda2); then fail "a record on a mounted ESP it does not name is refused"; fi
+grep -Fq 'the mounted ESP /dev/sdb1 (PARTUUID 44444444-4444-4555-8666-777777777777) is not the ESP' <<<"$out" ||
+  fail "the mounted ESP is named: $out"
 printf 'format=1\nroot_uuid=4f4d5801-524f-4f54-8000-000000000001\n' >"$identity_tmp/esp/omarchy/identity.conf"
 if out=$(bind /dev/sda2); then fail "an unusable record stops the conversion"; fi
 grep -Fq 'refusing to touch the disk' <<<"$out" || fail "the unusable record is named: $out"

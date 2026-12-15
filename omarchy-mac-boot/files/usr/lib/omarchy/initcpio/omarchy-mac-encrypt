@@ -314,6 +314,19 @@ omarchy_mac_encrypt_bind_identity() {
     source "$IDENTITY_LIB"
     identity_read "$record" ||
         omarchy_mac_encrypt_fail "the ESP's omarchy/identity.conf is unusable; refusing to touch the disk"
+    # The record must be the booted ESP's own: the one the device tree names,
+    # and the one mounted (the shared-serial fallback mount too).
+    if [[ -n $DEVICE_TREE_ESP_PARTUUID && $IDENTITY_ESP_PARTUUID != "$DEVICE_TREE_ESP_PARTUUID" ]]; then
+        omarchy_mac_encrypt_fail "the ESP's record names the ESP $IDENTITY_ESP_PARTUUID, but the Mac booted $DEVICE_TREE_ESP_PARTUUID; refusing to touch another install"
+    fi
+    if [[ ${ESP_MOUNTED:-0} == 1 ]]; then
+        local esp_dev esp_part
+        esp_dev=$(findmnt -no SOURCE "$ESP_MNT" 2>/dev/null | awk 'NF { print; exit }' || true)
+        esp_part=unknown
+        [[ -z $esp_dev ]] || esp_part=$(omarchy_mac_encrypt_partuuid "$esp_dev")
+        [[ ${esp_part,,} == "$IDENTITY_ESP_PARTUUID" ]] ||
+            omarchy_mac_encrypt_fail "the mounted ESP ${esp_dev:-<unknown>} (PARTUUID $esp_part) is not the ESP $IDENTITY_ESP_PARTUUID its record names; refusing to touch another install"
+    fi
     BOOT_UUID=$IDENTITY_BOOT_UUID
     omarchy_mac_encrypt_say "the ESP names this install's Boot $BOOT_UUID and root partition $IDENTITY_ROOT_PARTUUID"
 }
