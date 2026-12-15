@@ -34,6 +34,8 @@ Touch ID on Linux is experimental and can be unstable. It shares the Secure Encl
 
 On an M1 Pro MacBook, you can separately opt into [deep sleep]({{page:hardware}}) with the Secure Enclave driver in read-only mode. This keeps Touch ID off and leaves the shared anti-replay records read-only.
 
+On Macs that support Touch ID, setup saves your choice and asks you to restart if the driver is already running in read-only mode. After restarting, open _Setup > Security > Fingerprint_ again to enrol your finger.
+
 Turning Touch ID on loads the Secure Enclave driver and creates a key store for Linux, or uses the one an earlier setup created. In normal use the enclave advances its anti-replay state, which only moves forward. Linux and macOS share that state: it is one file in the Mac's iBoot System Container, and both systems update it.
 
 If a bug ever writes that shared state wrongly, the enclave stops accepting it and macOS can lose data:
