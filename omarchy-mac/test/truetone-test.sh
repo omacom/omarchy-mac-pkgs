@@ -238,6 +238,39 @@ run 150 3000 reset
 [[ $(m) == "$id" ]] || fail "reset subcommand did not restore identity: $(m)"
 [[ $(cat "$t/white") == "0.3127 0.3290" ]] || fail "reset subcommand did not reset white_file: $(cat "$t/white")"
 
+# Failed identity write on stop/reset drops white_file so a restart in a ~6500 K room corrects the warm matrix.
+if (( EUID != 0 )); then
+  echo "$id" >"$t/dcp/panel_adaptation"
+  rm -f "$t/white" "$t/etc/truetone-off"
+  echo 150 >"$t/iio/iio:device0/in_illuminance_input"
+  echo 3000 >"$t/iio/iio:device0/in_colortemp_input"
+  : >"$t/tt-failreset-xtrace"
+  exec 9>"$t/tt-failreset-xtrace"
+  PATH="$t/bin:$PATH" BASH_XTRACEFD=9 OMARCHY_MAC_TRUETONE_FRAME_SLEEP=0 \
+    OMARCHY_MAC_TRUETONE_DIR="$t/ttfast" OMARCHY_MAC_IIO_ROOT="$t/iio" \
+    OMARCHY_MAC_DT_COMPATIBLE="$t/compatible" OMARCHY_MAC_PANEL_ADAPTATION="$t/dcp/panel_adaptation" \
+    OMARCHY_MAC_TRUETONE_OFF="$t/etc/truetone-off" OMARCHY_MAC_TRUETONE_WHITE="$t/white" \
+    OMARCHY_MAC_PANEL_CONNECTOR="$t/eDP-1-enabled" \
+    bash -x "$root/bin/omarchy-mac-truetone" &
+  spid=$!
+  wait_grep "$t/tt-failreset-xtrace" 'last_room=3000$' 1 80 || { kill "$spid" 2>/dev/null || true; fail "failed-reset test did not settle warm"; }
+  warm_fail_mat=$(m)
+  warm_fail_white=$(cat "$t/white")
+  chmod 0444 "$t/dcp/panel_adaptation"
+  kill -TERM "$spid"
+  wait "$spid" || { chmod 0644 "$t/dcp/panel_adaptation"; fail "TERM handler exited non-zero on write failure"; }
+  exec 9>&-
+  [[ $(m) == "$warm_fail_mat" ]] || { chmod 0644 "$t/dcp/panel_adaptation"; fail "read-only panel_adaptation unexpectedly changed"; }
+  [[ ! -e $t/white ]] || { chmod 0644 "$t/dcp/panel_adaptation"; fail "failed TERM identity write still left white_file: $(cat "$t/white")"; }
+  echo "$warm_fail_white" >"$t/white"
+  run 150 3000 reset
+  [[ ! -e $t/white ]] || { chmod 0644 "$t/dcp/panel_adaptation"; fail "failed reset identity write still left white_file: $(cat "$t/white")"; }
+  chmod 0644 "$t/dcp/panel_adaptation"
+  run 800 6504
+  w=$(diff9 "1 0 0 0 1 0 0 0 1"); awk -v w="$w" 'BEGIN { exit !(w < 0.01) }' ||
+    fail "restart in 6504 K room after failed reset left stale warm matrix: $w"
+fi
+
 # Same-room lid reopen (panel disabled -> enabled with existing white_file) rewrites matrix.
 echo "$id" >"$t/dcp/panel_adaptation"
 rm -f "$t/white" "$t/etc/truetone-off"
