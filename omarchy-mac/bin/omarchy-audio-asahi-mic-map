@@ -20,29 +20,25 @@ import tempfile
 import time
 import uuid
 
-# The mapping is a typed stereo source: pipewire-pulse's remap source, a
-# loopback whose capture stream records asahi-audio's mono DSP microphone and
-# whose other side is an Audio/Source with front-left and front-right, like a
-# stock microphone. The desktop shell drives such a source's volume, mute and
-# level meter as it does any other; it gives an Audio/Source/Virtual (the
-# null sink 0.1.2 mapped into) no level meter, and its peak monitor drops
-# every buffer of the mono DSP source. WirePlumber links the mono port to one
-# side only, so the mapper links it to the other.
-# Earlier still the mapping was a null sink whose monitor was the default
-# input, but pipewire-pulse clients that name no device (most apps) were then
-# linked to the default sink's monitor instead: silence (#99).
+# WirePlumber's omarchy-asahi-mic.lua hosts an in-daemon stereo loopback over
+# asahi-audio's mono DSP while hiding that DSP from clients; this supervisor
+# handles gain/mute, #505/#99 fallback exposure, and transitional live upgrades.
 MAPPING = 'omarchy_asahi_mic'
 CAPTURE = 'input.' + MAPPING
 LEGACY = MAPPING + '.monitor'
 VIRTUAL = 'media.class=Audio/Source/Virtual'
 OWNER = 'omarchy.asahi-mic.owner'
+WP_OWNER = 'wireplumber'
+DSP_META = 'omarchy.asahi-mic.dsp'
+EXPOSE_META = 'omarchy.asahi-mic.expose'
+WP_CONF_NAME = 'asahi-mic-map.conf'
 ROUTE_CLIENT = 'omarchy-asahi-mic-route'
 DSP = re.compile(r'effect_output\.j[0-9]+-mic')
 # asahi-audio's mono DSP output: AUX0, or MONO since asahi-audio ab1b469.
 DSP_PORTS = ('capture_AUX0', 'capture_MONO')
 # The microphone array's ALSA card, present even when its DSP graph is not,
 # and asahi-audio's WirePlumber rules, which name the cards it builds one for.
-ARRAY = re.compile(r'\[(AppleJ[0-9]+(?:HPAI|AOP)) *\]')
+ARRAY = re.compile(r'\[(Apple[JK][0-9]+[a-z]?(?:Mic|HPAI|AOP)) *\]')
 ASOUND_CARDS = Path('/proc/asound/cards')
 WIREPLUMBER_CONF = Path('/usr/share/wireplumber/wireplumber.conf.d')
 # What the DSP graph is built from. An update that changes them (a plugin the
@@ -71,6 +67,17 @@ lid = dict(closed=False)
 installed = dict(pending=False, retry_at=None, record=None, signature=None)
 # The mapping's Pulse index, so a change of its own gain or mute is saved.
 mapping_index = dict(value=None)
+# Whether a WirePlumber-managed DSP has been seen this session, so an outage
+# after WirePlumber unloads its loopback still triggers repair and notice.
+seen_dsp = dict(wp=False, was_default_audible=False)
+# The WirePlumber loopback instance whose saved gain/mute has been restored,
+# kept in XDG_RUNTIME_DIR so in-place watcher reloads do not re-apply it.
+restored = dict(instance=None, record=None)
+# Independent runtime record for the one-time WirePlumber restart that activates
+# asahi-mic-map.conf after a live upgrade from a pre-loopback package.
+wp_upgrade = dict(record=None, loaded=False, done=False, retry_at=None, signature=None)
+# Set when a muted mapping skipped its signal probe so unmuting triggers a pass.
+probed = dict(pending=False)
 # A package upgrade replaces this file under a running watcher, and pacman
 # restarts no user service: the watcher runs the new file itself.
 PACMAN_LOCK = Path('/var/lib/pacman/db.lck')
@@ -127,6 +134,12 @@ class Audio:
         if not isinstance(result, list):
             raise ValueError('Invalid PipeWire graph')
         return result
+
+    def set_dsp_exposed(self, expose):
+        if expose:
+            self.run('pw-metadata', '-n', 'default', '0', EXPOSE_META, 'true')
+        else:
+            self.run('pw-metadata', '-n', 'default', '-d', '0', EXPOSE_META)
 
     def pause(self):
         time.sleep(0.1)
@@ -310,13 +323,261 @@ def record_installed(pending, signature=None, retry_at=None):
         os.replace(temporary.name, record)
 
 
+def configured_default_source(graph):
+    for obj in graph:
+        if not obj.get('type', '').endswith(':Metadata'):
+            continue
+        props = obj.get('props') or obj.get('info', {}).get('props') or {}
+        if props.get('metadata.name') != 'default':
+            continue
+        for entry in obj.get('metadata') or ():
+            if entry.get('subject') != 0 or entry.get('key') != 'default.configured.audio.source':
+                continue
+            value = entry.get('value')
+            if isinstance(value, str):
+                try:
+                    value = json.loads(value)
+                except ValueError:
+                    return None
+            if isinstance(value, dict) and isinstance(value.get('name'), str):
+                return value['name']
+    return None
+
+
+def wp_dsp_state(graph):
+    # State published by WirePlumber's omarchy-asahi-mic.lua on default
+    # metadata while it owns the in-daemon loopback for a DSP microphone.
+    for obj in graph:
+        if not obj.get('type', '').endswith(':Metadata'):
+            continue
+        props = obj.get('props') or obj.get('info', {}).get('props') or {}
+        if props.get('metadata.name') != 'default':
+            continue
+        for entry in obj.get('metadata') or ():
+            if entry.get('subject') != 0 or entry.get('key') != DSP_META:
+                continue
+            value = entry.get('value')
+            if isinstance(value, str):
+                try:
+                    value = json.loads(value)
+                except ValueError:
+                    return None
+            if not isinstance(value, dict):
+                return None
+            name = value.get('name')
+            if not isinstance(name, str) or not DSP.fullmatch(name):
+                return None
+            return dict(
+                name=name,
+                exposed=bool(value.get('exposed')),
+                loopback=bool(value.get('loopback')),
+                linked=bool(value.get('linked')),
+                generation=value.get('generation'),
+            )
+    return None
+
+
+def owned_wp_source(source, dsp=None, generation=None):
+    props = source.get('properties') or {}
+    if source.get('name') != MAPPING or props.get(OWNER) != WP_OWNER:
+        return False
+    if dsp is not None and props.get('omarchy.asahi-mic.master') != dsp:
+        return False
+    if generation is not None and str(props.get('omarchy.asahi-mic.generation', '')) != str(generation):
+        return False
+    return True
+
+
+def wp_source_instance(source):
+    props = source.get('properties') or {}
+    return json.dumps(dict(
+        dsp=props.get('omarchy.asahi-mic.master'),
+        generation=str(props.get('omarchy.asahi-mic.generation', '')),
+        group=props.get('node.group'),
+        index=str(source.get('index', '')),
+        serial=str(props.get('object.serial', '')),
+    ), sort_keys=True)
+
+
+def wp_conf_signature():
+    path = WIREPLUMBER_CONF / WP_CONF_NAME
+    try:
+        status = os.stat(path)
+    except OSError:
+        return None
+    return '%d %d %d' % (status.st_dev, status.st_ino, status.st_mtime_ns)
+
+
+def load_wp_upgrade(signature):
+    if not wp_upgrade['loaded']:
+        record = wp_upgrade['record']
+        if record is not None:
+            with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+                saved = json.loads(record.read_text())
+                if isinstance(saved.get('signature'), str) and type(saved.get('done')) is bool:
+                    retry_at = saved.get('retry_at')
+                    if retry_at is None or isinstance(retry_at, (int, float)):
+                        wp_upgrade.update(
+                            done=saved['done'],
+                            signature=saved['signature'],
+                            retry_at=float(retry_at) if retry_at is not None else None,
+                        )
+        wp_upgrade['loaded'] = True
+    if signature is not None and wp_upgrade['signature'] != signature:
+        wp_upgrade.update(done=False, retry_at=None, signature=signature)
+
+
+def record_wp_upgrade(done, signature=None, retry_at=None):
+    wp_upgrade.update(loaded=True, done=done, retry_at=None if done else retry_at)
+    if signature is not None:
+        wp_upgrade['signature'] = signature
+    record = wp_upgrade['record']
+    if record is None:
+        return
+    with contextlib.suppress(OSError):
+        record.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode='w', dir=record.parent, delete=False) as temporary:
+            json.dump(dict(signature=wp_upgrade['signature'], done=done, retry_at=wp_upgrade['retry_at']), temporary)
+        os.replace(temporary.name, record)
+
+
+def restored_instance():
+    if restored['instance'] is not None:
+        return restored['instance']
+    record = restored['record']
+    if record is None:
+        return None
+    with contextlib.suppress(OSError):
+        value = record.read_text().strip()
+        if value:
+            restored['instance'] = value
+            return value
+    return None
+
+
+def record_restored(instance):
+    restored['instance'] = instance
+    record = restored['record']
+    if record is None:
+        return
+    with contextlib.suppress(OSError):
+        record.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode='w', dir=record.parent, delete=False) as temporary:
+            temporary.write(instance)
+        os.replace(temporary.name, record)
+
+
+def clear_restored():
+    restored['instance'] = None
+    record = restored['record']
+    if record is not None:
+        with contextlib.suppress(OSError):
+            record.unlink(missing_ok=True)
+
+
+def load_saved_state(path):
+    if not path.exists():
+        return None
+    try:
+        saved = json.loads(path.read_text())
+        return validated(saved['source']) if 'source' in saved else legacy_gain(validated(saved['sink']), validated(saved['monitor']))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def saved_muted(path):
+    state = load_saved_state(path)
+    return bool(state and state['mute'])
+
+
+def persist_observed_mute(path, source):
+    # Preserve an explicit user mute before repair or restoration without
+    # turning zero volume into mute or clobbering saved volume.
+    if source is None:
+        return
+    if not audible(source):
+        seen_dsp['was_default_audible'] = False
+    if source.get('mute') is not True:
+        return
+    if not owned_wp_source(source) or wp_source_instance(source) == restored_instance():
+        write_state(path, gain(source))
+        return
+    existing = load_saved_state(path)
+    volume = existing['volume'] if existing is not None else gain(source)['volume']
+    write_state(path, dict(volume=volume, mute=True))
+
+
+def expose_and_wait_dsp(audio, dsp, state):
+    # Ask WirePlumber to re-export the hidden DSP node so PulseAudio and
+    # PipeWire clients can use it while fallback (#505 / #99) is active.
+    audio.set_dsp_exposed(True)
+    for _ in range(20):
+        sources_now = audio.objects('sources')
+        source = next((obj for obj in sources_now if obj.get('name') == MAPPING and owned_wp_source(obj, dsp)), None)
+        persist_observed_mute(state, source)
+        if any(obj.get('name') == dsp for obj in sources_now):
+            return True
+        audio.pause()
+    return False
+
+
+def wp_matching_source(sources_now, dsp, generation, instance=None):
+    matches = [obj for obj in sources_now if obj.get('name') == MAPPING]
+    if len(matches) != 1 or not owned_wp_source(matches[0], dsp, generation):
+        return None
+    if instance is not None and wp_source_instance(matches[0]) != instance:
+        return None
+    return matches[0]
+
+
+def wp_ready_now(audio, dsp):
+    fresh_wp = wp_dsp_state(audio.graph())
+    if not fresh_wp or not fresh_wp.get('loopback') or fresh_wp['name'] != dsp or not fresh_wp.get('linked'):
+        return None
+    if wp_matching_source(audio.objects('sources'), dsp, fresh_wp.get('generation')) is None:
+        return None
+    return fresh_wp
+
+
+def wp_instance_current(audio, dsp, wp_state, instance):
+    next_wp = wp_dsp_state(audio.graph())
+    if (not next_wp or not next_wp.get('loopback') or next_wp['name'] != dsp
+            or not next_wp.get('linked') or str(next_wp.get('generation')) != str(wp_state.get('generation'))):
+        return None
+    if wp_matching_source(audio.objects('sources'), dsp, next_wp.get('generation'), instance) is None:
+        return None
+    return next_wp
+
+
+def schedule_at(target):
+    now = time.monotonic()
+    if recheck['at'] is None or recheck['at'] <= now:
+        recheck['at'] = target
+    else:
+        recheck['at'] = min(recheck['at'], target)
+
+
+def schedule_soon(delay):
+    schedule_at(time.monotonic() + delay)
+
+
 def save_state(audio, path):
     sources = {obj['name']: obj for obj in audio.objects('sources')}
     if MAPPING not in sources:
         mapping_index['value'] = None
         return
-    mapping_index['value'] = str(sources[MAPPING].get('index'))
-    write_state(path, gain(sources[MAPPING]))
+    source = sources[MAPPING]
+    if owned_wp_source(source) and wp_source_instance(source) != restored_instance():
+        persist_observed_mute(path, source)
+        mapping_index['value'] = None
+        schedule_soon(0.1)
+        return
+    mapping_index['value'] = str(source.get('index'))
+    write_state(path, gain(source))
+    if not audible(source):
+        seen_dsp['was_default_audible'] = False
+    elif probed['pending']:
+        schedule_soon(0.1)
 
 
 def write_state(path, value):
@@ -344,10 +605,20 @@ def restore_gain(audio, path):
     if not path.exists():
         return
     saved = json.loads(path.read_text())
-    # Validate persisted values before using them as pactl arguments.
+    # Apply mute before volume so a partial failure never leaves a muted mic unmuted.
     state = validated(saved['source']) if 'source' in saved else legacy_gain(validated(saved['sink']), validated(saved['monitor']))
-    audio.run('pactl', 'set-source-volume', MAPPING, *(str(value) for value in state['volume']))
     audio.run('pactl', 'set-source-mute', MAPPING, '1' if state['mute'] else '0')
+    audio.run('pactl', 'set-source-volume', MAPPING, *(str(value) for value in state['volume']))
+
+
+def migrate_path(state):
+    return state.with_suffix('.migrate')
+
+
+def set_migrating(state):
+    path = migrate_path(state)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(MAPPING)
 
 
 def owned(module, kind='module-remap-source'):
@@ -360,46 +631,87 @@ def virtual(module):
     return owned(module, 'module-null-sink') and VIRTUAL in module.get('argument', '')
 
 
-def retire_legacy(audio, state, dsp):
-    # An earlier version mapped into a null sink. Keep its gain and mute, then
-    # remove it: its sink could become the default output and its monitor fails
-    # untargeted captures. A selected one hands the default to the DSP, which
-    # the new mapping then takes over like any first mapping.
+def park_retired_selection(audio, state, dsp, wp_managed):
+    # Persist migration before fallible post-unload queries, clearing it only
+    # if a real input won or an unmuted DSP safely takes temporary capture.
+    set_migrating(state)
+    if wp_managed:
+        return
+    default_now = audio.run('pactl', 'get-default-source')
+    live_sources = audio.objects('sources')
+    if default_now != '' and default_now != MAPPING and default_now in real_inputs(live_sources):
+        migrate_path(state).unlink(missing_ok=True)
+        return
+    if not saved_muted(state) and any(obj.get('name') == dsp and obj.get('mute') is False for obj in live_sources):
+        audio.run('pactl', 'set-default-source', dsp)
+        if audio.run('pactl', 'get-default-source') == dsp:
+            migrate_path(state).unlink(missing_ok=True)
+
+
+def retire_legacy(audio, state, dsp, wp_managed=False):
+    # Replace the old null-sink mapping while carrying over its gain, mute, and
+    # selection through the unified migration and fallback guards.
     sinks = {obj['name']: obj for obj in audio.objects('sinks')}
     if MAPPING not in sinks:
-        return
+        return False
     modules = [module for module in audio.modules() if owned(module, 'module-null-sink') and not virtual(module)]
     if len(modules) != 1:
         raise RuntimeError(MAPPING + ' is a sink this service does not own; not replacing it')
     sources = {obj['name']: obj for obj in audio.objects('sources')}
     if LEGACY in sources:
         write_state(state, legacy_gain(gain(sinks[MAPPING]), gain(sources[LEGACY])))
+        if wp_managed:
+            clear_restored()
     selected = audio.run('pactl', 'get-default-source') == LEGACY
     audio.run('pactl', 'unload-module', modules[0]['index'])
     if selected:
-        audio.run('pactl', 'set-default-source', dsp)
+        park_retired_selection(audio, state, dsp, wp_managed)
+    return selected
 
 
-def retire_virtual(audio, state, dsp):
-    # 0.1.2 mapped into a virtual source of the same name, which the shell
-    # leaves without a level meter. Keep its gain and mute, then remove it; a
-    # selected one hands the default to the DSP, which the typed mapping then
-    # takes over like any first mapping, under the same name. Until then the
-    # DSP is the default, as at every login before the mapping is selected;
-    # a saved mute is restored on the typed source before it is selected.
-    # Only a mapper restarted within a session meets a 0.1.2 source: a new
-    # session's pipewire-pulse starts without modules.
+def retire_virtual(audio, state, dsp, wp_managed=False):
+    # Replace 0.1.2's virtual source (no shell level meter) while keeping its
+    # gain, mute, and selection through the unified migration guards.
     modules = [module for module in audio.modules() if virtual(module)]
     if not modules:
-        return
-    sources = {obj['name']: obj for obj in audio.objects('sources')}
-    if MAPPING in sources:
-        write_state(state, gain(sources[MAPPING]))
+        return False
+    all_sources = audio.objects('sources')
+    legacy_source = next((obj for obj in all_sources if obj.get('name') == MAPPING and not owned_wp_source(obj)), None)
+    if legacy_source is not None:
+        write_state(state, gain(legacy_source))
+        if wp_managed:
+            clear_restored()
     selected = audio.run('pactl', 'get-default-source') == MAPPING
     for module in modules:
         audio.run('pactl', 'unload-module', module['index'])
     if selected:
-        audio.run('pactl', 'set-default-source', dsp)
+        park_retired_selection(audio, state, dsp, wp_managed)
+    return selected
+
+
+def retire_remap(audio, state, dsp):
+    # Retire 0.2.x module-remap-source and its mapper-owned links once
+    # WirePlumber hosts the loopback, deferring selection until ready/restored.
+    modules = [module for module in audio.modules() if owned(module, 'module-remap-source')]
+    if not modules:
+        return False
+    all_sources = audio.objects('sources')
+    remap_source = next((obj for obj in all_sources if obj.get('name') == MAPPING and not owned_wp_source(obj)), None)
+    if remap_source is not None:
+        write_state(state, gain(remap_source))
+        clear_restored()
+    selected = audio.run('pactl', 'get-default-source') == MAPPING
+    for module in modules:
+        audio.run('pactl', 'unload-module', module['index'])
+    if selected:
+        set_migrating(state)
+    for obj in audio.graph():
+        if obj.get('type', '').endswith(':Link'):
+            link_owner = obj.get('info', {}).get('props', {}).get(OWNER)
+            if link_owner and link_owner != WP_OWNER:
+                with contextlib.suppress(RuntimeError):
+                    audio.run('pw-link', '-d', str(obj['id']))
+    return selected
 
 
 def session_priority(obj):
@@ -442,21 +754,25 @@ def mapping_audible(sources):
     return any(obj['name'] == MAPPING and audible(obj) for obj in sources)
 
 
-def leave_mapping(audio, state, sources, original_input):
-    # The array's DSP is gone (#99: WirePlumber left its filter half-built), so
-    # the mapping carries silence and must not stay the default input.
-    # WirePlumber would fall back to a monitor, so hand capture to a plugged-in
-    # real input, and claim that choice so the mapping is selected again when
-    # the array returns. Choosing another real input ends the claim; losing the
-    # claimed one (unplugged) hands over again. A muted mapping is the user's
-    # mute: never hand it to an unmuted microphone.
+def leave_mapping(audio, state, original_input, wp_lost_audible=False):
+    # Hand capture from a silent or unloaded mapping to a plugged-in real input
+    # and claim it for return, never unmuting a muted microphone.
     claimed = claim(state)
-    inputs = real_inputs(sources)
+    if audio.run('pactl', 'get-default-source') != original_input:
+        return
+    live_sources = audio.objects('sources')
+    inputs = real_inputs(live_sources)
     if claimed and original_input != claimed and original_input in inputs:
         fallback_path(state).unlink()
         claimed = None
     if original_input == MAPPING:
-        eligible = mapping_audible(sources)
+        source = next((obj for obj in live_sources if obj.get('name') == MAPPING), None)
+        unrestored_wp_muted = (source is not None and owned_wp_source(source)
+                               and wp_source_instance(source) != restored_instance()
+                               and saved_muted(state))
+        eligible = mapping_audible(live_sources) and not unrestored_wp_muted
+    elif wp_lost_audible and original_input not in inputs:
+        eligible = True
     else:
         eligible = claimed is not None and original_input not in inputs
     if eligible and inputs and audio.run('pactl', 'get-default-source') == original_input:
@@ -549,15 +865,45 @@ def reconcile(audio, state, save_only=False, checked=None):
         return
     sources = audio.objects('sources')
     dsp = find_dsp(sources)
+    wp_state = None
+    config_signature = wp_conf_signature()
+    if not dsp or any(owned_wp_source(obj) for obj in sources) or config_signature is not None:
+        wp_state = wp_dsp_state(audio.graph())
+    wp_managed = bool(wp_state and wp_state.get('loopback'))
+    if wp_state and not dsp:
+        dsp = wp_state['name']
+    retired_selected = False
     if dsp:
-        retire_legacy(audio, state, dsp)
-        retire_virtual(audio, state, dsp)
+        if wp_managed:
+            seen_dsp['wp'] = True
+        retired_selected = retire_legacy(audio, state, dsp, wp_managed=wp_managed)
+        retired_selected = retire_virtual(audio, state, dsp, wp_managed=wp_managed) or retired_selected
+        if wp_managed:
+            retire_remap(audio, state, dsp)
         sources = audio.objects('sources')
     original_input = audio.run('pactl', 'get-default-source')
+    migrating = migrate_path(state).exists()
+    if migrating and original_input != '' and original_input != MAPPING:
+        if original_input in real_inputs(audio.objects('sources')):
+            migrate_path(state).unlink(missing_ok=True)
+            migrating = False
     if not dsp:
+        if any(owned_wp_source(obj) for obj in sources):
+            persist_observed_mute(state, next((obj for obj in sources if obj.get('name') == MAPPING), None))
+            mapping_index['value'] = None
+            schedule_soon(0.5)
+            raise Deferred('WirePlumber Asahi microphone metadata is not ready yet')
         mapped = any(obj['name'] == MAPPING for obj in sources)
-        if mapped or claim(state):
-            leave_mapping(audio, state, sources, original_input)
+        if not mapped:
+            mapping_index['value'] = None
+        had_mapping = mapped or seen_dsp['wp']
+        wp_lost_audible = seen_dsp['wp'] and not mapped and (
+            bool(seen_dsp.get('was_default_audible')) or (migrating and not saved_muted(state)))
+        if mapped or wp_lost_audible or claim(state):
+            leave_mapping(audio, state, original_input, wp_lost_audible=wp_lost_audible)
+            if migrating and claim(state) is not None and audio.run('pactl', 'get-default-source') == claim(state):
+                migrate_path(state).unlink(missing_ok=True)
+        seen_dsp['was_default_audible'] = False
         # A closed lid cuts the microphones off; they return a moment after it
         # opens, so repairs wait for a pass that finds it open twice.
         was_closed, lid['closed'] = lid['closed'], audio.lid_closed()
@@ -578,7 +924,7 @@ def reconcile(audio, state, save_only=False, checked=None):
                     record_installed(False)
             if installed['pending']:
                 recheck['at'] = installed['retry_at']
-        if not mapped:
+        if not had_mapping:
             outage.update(since=None, notified=False, repaired=False)
         elif updated is True:
             outage.update(since=time.monotonic(), notified=False, repaired=True)
@@ -605,14 +951,428 @@ def reconcile(audio, state, save_only=False, checked=None):
     outage.update(since=None, notified=False, repaired=False)
     if installed['pending']:
         record_installed(False)
+    if wp_state is not None:
+        lid['closed'] = False
+        if config_signature is not None:
+            record_wp_upgrade(True, config_signature)
+    elif config_signature is not None:
+        # Live upgrade from a pre-loopback package: the old watcher may have
+        # already consumed Installed.changed() before reloading into this file,
+        # so track WirePlumber loopback activation independently per session.
+        load_wp_upgrade(config_signature)
+        if not wp_upgrade['done']:
+            was_closed, lid['closed'] = lid['closed'], audio.lid_closed()
+            lid_shut = was_closed or lid['closed']
+            if lid_shut or wp_upgrade['retry_at'] is None or time.monotonic() >= wp_upgrade['retry_at']:
+                if lid_shut:
+                    record_wp_upgrade(False, config_signature, retry_at=time.monotonic() + 30.0)
+                elif audio.updating():
+                    record_wp_upgrade(False, config_signature, retry_at=time.monotonic() + 5.0)
+                else:
+                    if any(obj['name'] == MAPPING for obj in sources):
+                        save_state(audio, state)
+                    upgraded = not card_disabled(audio) and repair_graph(audio, 'WirePlumber needs to load the Asahi microphone loopback', force=True)
+                    if upgraded == DEFERRED:
+                        record_wp_upgrade(False, config_signature, retry_at=time.monotonic() + 30.0)
+                    else:
+                        record_wp_upgrade(True, config_signature)
+                        if upgraded is True:
+                            return
+            if not wp_upgrade['done'] and wp_upgrade['retry_at'] is not None:
+                schedule_at(wp_upgrade['retry_at'])
+        else:
+            lid['closed'] = False
+    else:
+        lid['closed'] = False
     fallback = fallback_path(state)
     claimed = claim(state)
+    def source_audible(sources_now):
+        source = next((obj for obj in sources_now if obj.get('name') == MAPPING), None)
+        if source is not None and (not wp_managed or owned_wp_source(source, dsp)):
+            persist_observed_mute(state, source)
+        return source is not None and audible(source)
+    def source_muted(sources_now, name):
+        return any(obj.get('name') == name and obj.get('mute') is not False for obj in sources_now)
+    def dsp_fallback_status(sources_now):
+        # Return ('usable', None) when the DSP can take fallback capture, or
+        # (status, message) so muted/missing DSP never traps capture.
+        dsp_source = next((obj for obj in sources_now if obj.get('name') == dsp), None)
+        if dsp_source is None:
+            return 'waiting', 'waiting for the DSP fallback to become available'
+        if dsp_source.get('mute') is True:
+            return 'muted', 'the DSP fallback is muted'
+        if dsp_source.get('mute') is not False:
+            return 'unknown', 'the DSP fallback mute state is unknown'
+        return 'usable', None
+    def real_input_in(sources_now, name):
+        return bool(name) and name != MAPPING and name in real_inputs(sources_now)
+    def audible_now():
+        return source_audible(audio.objects('sources'))
+    def dsp_muted_now():
+        return source_muted(audio.objects('sources'), dsp)
+    def claim_muted_now(active):
+        return claimed is not None and claimed == active and source_muted(audio.objects('sources'), active)
+    def is_real_input(name):
+        return real_input_in(audio.objects('sources'), name)
+    def clear_muted_probe(sampled):
+        if sampled is not True and not audible_now():
+            probed['pending'] = True
+            return True
+        return sampled
+    def probe_signal(should_probe, is_audible, key):
+        if not should_probe:
+            return True
+        if not is_audible:
+            probed['pending'] = True
+            return True
+        sampled = audio.signal(MAPPING)
+        if sampled is True and checked is not None:
+            checked.add(key)
+            return True
+        return clear_muted_probe(sampled)
+    def selection_snapshot(sources_now, default_after, migrating_select):
+        claimed_muted = claimed is not None and claimed == default_after and source_muted(sources_now, default_after)
+        migrate_ok = not migrating_select or not real_input_in(sources_now, default_after)
+        returning_ok = not returning or (
+            not claimed_muted if default_after == claimed else not real_input_in(sources_now, default_after))
+        mapping_audible_now = source_audible(sources_now)
+        dsp_muted = original_input == dsp and source_muted(sources_now, dsp)
+        return claimed_muted, migrate_ok, returning_ok, mapping_audible_now, dsp_muted
+    def finish_markers(default_after, current_input, claimed_muted_now, keep_return, changed_input, misrouted):
+        keep_claim = (muted_claim and default_after == claimed) or (
+            default_after == current_input and (default_after == claimed or not is_real_input(default_after)) and (
+                claimed_muted_now or keep_return
+            )
+        )
+        if not keep_claim:
+            fallback.unlink(missing_ok=True)
+        keep_migrate = migrating and not changed_input and default_after != MAPPING and not is_real_input(default_after)
+        if not keep_migrate:
+            migrate_path(state).unlink(missing_ok=True)
+        elif not misrouted:
+            schedule_soon(2.0)
+        return keep_migrate
     # A muted fallback keeps its claim: the array never unmutes capture. The
     # unmute itself is not watched; the next device event (or the backstop)
     # restores the array, and the fallback is a working input meanwhile. A
     # claimed fallback that went away (default fell to a monitor) returns too.
-    muted_claim = claimed == original_input and any(obj['name'] == original_input and obj.get('mute') is not False for obj in sources)
-    returning = claimed is not None and not muted_claim and (claimed == original_input or original_input not in real_inputs(sources))
+    muted_claim = claimed == original_input and claim_muted_now(original_input)
+    muted_dsp = original_input == dsp and dsp_muted_now()
+    returning = claimed is not None and not muted_claim and (claimed == original_input or not is_real_input(original_input))
+    if wp_managed:
+        exposed_requested = False
+        dsp_confirmed = False
+        waiting_dsp_handover = False
+        problem = None
+        def request_expose():
+            nonlocal exposed_requested
+            exposed_requested = True
+            wp_state['exposed'] = True
+            return expose_and_wait_dsp(audio, dsp, state)
+        def clear_expose():
+            nonlocal exposed_requested
+            try:
+                audio.set_dsp_exposed(False)
+            except Exception:
+                exposed_requested = False
+                schedule_soon(2.0)
+                raise
+            exposed_requested = False
+            wp_state['exposed'] = False
+        try:
+            wp_source = None
+            premuted_instance = None
+            for _ in range(30):
+                current_sources = audio.objects('sources')
+                matches = [obj for obj in current_sources if obj.get('name') == MAPPING]
+                foreign = [obj for obj in matches if not owned_wp_source(obj, dsp, wp_state.get('generation'))]
+                if foreign:
+                    raise RuntimeError(MAPPING + ' is a source this service does not own; not mapping into it')
+                wp_source = matches[0] if len(matches) == 1 else None
+                persist_observed_mute(state, wp_source)
+                if wp_source is not None and wp_state.get('linked'):
+                    break
+                if wp_source is not None:
+                    instance = wp_source_instance(wp_source)
+                    if (restored_instance() != instance and premuted_instance != instance
+                            and wp_source.get('mute') is not True and saved_muted(state)):
+                        audio.run('pactl', 'set-source-mute', MAPPING, '1')
+                        premuted_instance = instance
+                audio.pause()
+                next_wp = wp_dsp_state(audio.graph())
+                if not next_wp or not next_wp.get('loopback') or next_wp['name'] != dsp:
+                    raise RuntimeError('WirePlumber Asahi microphone loopback changed during setup')
+                wp_state = next_wp
+            else:
+                mapping_index['value'] = None
+                def wp_unlinked_muted(live_sources):
+                    live = next((obj for obj in live_sources if obj.get('name') == MAPPING), None)
+                    if live is not None and not audible(live):
+                        return True
+                    is_restored = (live is not None and owned_wp_source(live, dsp)
+                                   and wp_source_instance(live) == restored_instance())
+                    return not is_restored and saved_muted(state)
+                def refresh_unlinked_state():
+                    nonlocal migrating
+                    default_now = audio.run('pactl', 'get-default-source')
+                    live_sources = audio.objects('sources')
+                    live_source = next((obj for obj in live_sources if obj.get('name') == MAPPING), None)
+                    persist_observed_mute(state, live_source)
+                    if migrating and default_now != '' and default_now != MAPPING and default_now in real_inputs(live_sources):
+                        migrate_path(state).unlink(missing_ok=True)
+                        migrating = False
+                    needs = default_now == MAPPING or (migrating and default_now != MAPPING)
+                    return default_now, live_sources, live_source, needs
+                default_now, live_sources, _, needs_dsp_handover = refresh_unlinked_state()
+                if needs_dsp_handover and not wp_unlinked_muted(live_sources):
+                    if request_expose():
+                        fresh_wp = wp_dsp_state(audio.graph())
+                        if (not fresh_wp or not fresh_wp.get('loopback') or fresh_wp['name'] != dsp
+                                or fresh_wp.get('linked') or fresh_wp.get('generation') != wp_state.get('generation')):
+                            if audio.run('pactl', 'get-default-source') != dsp:
+                                clear_expose()
+                            schedule_soon(0.1)
+                            raise RuntimeError('WirePlumber Asahi microphone loopback changed during setup')
+                        default_now, live_sources, live_source, still_needs = refresh_unlinked_state()
+                        if live_source is not None and not owned_wp_source(live_source, dsp, wp_state.get('generation')):
+                            if default_now != dsp:
+                                clear_expose()
+                            schedule_soon(0.1)
+                            raise RuntimeError('WirePlumber Asahi microphone loopback changed during setup')
+                        if still_needs and not wp_unlinked_muted(live_sources) and dsp_fallback_status(live_sources)[0] == 'usable':
+                            audio.run('pactl', 'set-default-source', dsp)
+                            if audio.run('pactl', 'get-default-source') == dsp:
+                                dsp_confirmed = True
+                                migrate_path(state).unlink(missing_ok=True)
+                                migrating = False
+                        else:
+                            if default_now != dsp:
+                                clear_expose()
+                            if still_needs and not wp_unlinked_muted(live_sources):
+                                schedule_soon(2.0)
+                    else:
+                        default_now, live_sources, _, still_needs = refresh_unlinked_state()
+                        if not still_needs or wp_unlinked_muted(live_sources):
+                            if default_now != dsp:
+                                clear_expose()
+                        else:
+                            schedule_soon(2.0)
+                elif wp_state.get('exposed') and default_now != dsp:
+                    clear_expose()
+                live_sources = audio.objects('sources')
+                persist_observed_mute(state, next((obj for obj in live_sources if obj.get('name') == MAPPING), None))
+                if wp_ready_now(audio, dsp) is not None:
+                    if wp_state.get('exposed') and audio.run('pactl', 'get-default-source') != dsp:
+                        clear_expose()
+                    schedule_soon(0.1)
+                    raise RuntimeError('WirePlumber Asahi microphone loopback changed during setup')
+                if not audio.lid_closed() and not card_disabled(audio):
+                    repaired = repair_graph(audio, 'the WirePlumber microphone loopback did not link')
+                    if repaired == DEFERRED or repaired is False:
+                        schedule_soon(30.0)
+                exposed_requested = False
+                raise RuntimeError('WirePlumber Asahi microphone loopback did not become ready')
+            instance = wp_source_instance(wp_source)
+            if restored_instance() != instance:
+                persist_observed_mute(state, wp_source)
+                if checked is not None:
+                    checked.clear()
+                restore_gain(audio, state)
+                if wp_instance_current(audio, dsp, wp_state, instance) is None:
+                    schedule_soon(0.1)
+                    raise RuntimeError('WirePlumber Asahi microphone loopback changed during gain restoration')
+                record_restored(instance)
+            mapping_index['value'] = str(wp_source.get('index'))
+            current_input = audio.run('pactl', 'get-default-source')
+            if migrating and current_input != '' and current_input != MAPPING:
+                if current_input in real_inputs(audio.objects('sources')):
+                    migrate_path(state).unlink(missing_ok=True)
+                    migrating = False
+            migrating_select = migrating and current_input != MAPPING
+            key = ('wp', instance)
+            misrouted = ('misroute',) + key in (checked or ())
+            is_audible = audible_now()
+            # Keep muted stereo from displacing active DSP (#316) and never unmute a
+            # muted DSP fallback; empty default or pending migration still selects it.
+            wants_select = (
+                ((original_input == '' or (original_input == dsp and not muted_dsp) or returning) and current_input == original_input)
+                or migrating_select
+            ) and not misrouted
+            select_mapping = wants_select and (is_audible or original_input == '' or migrating_select)
+            probed['pending'] = False
+            if wants_select and not select_mapping:
+                probed['pending'] = True
+            sampled = probe_signal(select_mapping or (current_input == MAPPING and key not in (checked or ())), is_audible, key)
+            next_wp = wp_instance_current(audio, dsp, wp_state, instance)
+            if next_wp is None:
+                schedule_soon(0.1)
+                raise RuntimeError('WirePlumber Asahi microphone loopback changed before selecting input')
+            def verify_wp_snapshot(sources_now, message):
+                source_audible(sources_now)
+                if wp_matching_source(sources_now, dsp, wp_state.get('generation'), instance) is None:
+                    if wp_state.get('exposed') and audio.run('pactl', 'get-default-source') != dsp:
+                        clear_expose()
+                    schedule_soon(0.1)
+                    raise RuntimeError(message)
+            wp_state = next_wp
+            sampled = clear_muted_probe(sampled)
+            changed_input = False
+            dsp_fallback_result = None
+            default_after = audio.run('pactl', 'get-default-source')
+            sources_now = audio.objects('sources')
+            verify_wp_snapshot(sources_now, 'WirePlumber Asahi microphone loopback changed before selecting input')
+            claimed_muted_now, migrate_ok, returning_ok, mapping_audible_now, dsp_muted = selection_snapshot(
+                sources_now, default_after, migrating_select)
+            if sampled is not True and not mapping_audible_now:
+                sampled = True
+                probed['pending'] = True
+            if default_after == current_input:
+                if (select_mapping and sampled and not claimed_muted_now and migrate_ok and returning_ok
+                        and (original_input == '' or migrating_select or (mapping_audible_now and not dsp_muted))):
+                    audio.run('pactl', 'set-default-source', MAPPING)
+                    default_after = audio.run('pactl', 'get-default-source')
+                    changed_input = default_after == MAPPING
+                elif select_mapping and sampled is True and not mapping_audible_now and not claimed_muted_now and migrate_ok and returning_ok:
+                    probed['pending'] = True
+                elif (current_input == MAPPING or (migrating_select and migrate_ok)) and sampled is False:
+                    if request_expose():
+                        if wp_instance_current(audio, dsp, wp_state, instance) is None:
+                            if audio.run('pactl', 'get-default-source') != dsp:
+                                clear_expose()
+                            schedule_soon(0.1)
+                            raise RuntimeError('WirePlumber Asahi microphone loopback changed before fallback handover')
+                        default_after = audio.run('pactl', 'get-default-source')
+                        sources_now = audio.objects('sources')
+                        verify_wp_snapshot(sources_now, 'WirePlumber Asahi microphone loopback changed before fallback handover')
+                        still_migrate_ok = not migrating_select or not real_input_in(sources_now, default_after)
+                        if default_after == current_input and still_migrate_ok:
+                            if source_audible(sources_now):
+                                fallback_status, fallback_message = dsp_fallback_status(sources_now)
+                                if fallback_status == 'usable':
+                                    audio.run('pactl', 'set-default-source', dsp)
+                                    default_after = audio.run('pactl', 'get-default-source')
+                                    if default_after == dsp:
+                                        dsp_confirmed = True
+                                    elif default_after == current_input:
+                                        schedule_soon(2.0)
+                                else:
+                                    dsp_fallback_result = (fallback_status, fallback_message)
+                                    if fallback_status != 'waiting':
+                                        clear_expose()
+                                    schedule_soon(2.0)
+                            else:
+                                sampled = True
+                                probed['pending'] = True
+                    else:
+                        default_after = audio.run('pactl', 'get-default-source')
+                        if not audible_now():
+                            sampled = True
+                            probed['pending'] = True
+                        elif default_after == current_input:
+                            schedule_soon(2.0)
+            if sampled is None:
+                schedule_soon(2.0)
+                problem = 'Could not sample the Asahi microphone stereo mapping; the default input is unchanged'
+            elif sampled is False:
+                if dsp_fallback_result is not None:
+                    if dsp_fallback_result[0] == 'waiting':
+                        waiting_dsp_handover = True
+                    problem = 'Asahi microphone stereo mapping carries no signal; ' + dsp_fallback_result[1]
+                elif (current_input == MAPPING or migrating_select) and audio.run('pactl', 'get-default-source') == current_input:
+                    waiting_dsp_handover = True
+                    problem = 'Asahi microphone stereo mapping carries no signal; waiting for the DSP fallback to become available'
+                else:
+                    problem = 'Asahi microphone stereo mapping carries no signal; it is not the default input'
+            elif changed_input or (current_input == MAPPING and ('route',) + key not in (checked or ())):
+                if not audible_now():
+                    probed['pending'] = True
+                else:
+                    feeds = audio.route()
+                    if feeds == {MAPPING}:
+                        if checked is not None:
+                            checked.add(('route',) + key)
+                    elif feeds is not None:
+                        if wp_instance_current(audio, dsp, wp_state, instance) is None:
+                            schedule_soon(0.1)
+                            raise RuntimeError('WirePlumber Asahi microphone loopback changed before fallback handover')
+                        if not audible_now():
+                            probed['pending'] = True
+                        elif audio.run('pactl', 'get-default-source') == MAPPING:
+                            handed_over = False
+                            route_fallback_result = None
+                            if request_expose():
+                                if wp_instance_current(audio, dsp, wp_state, instance) is None:
+                                    if audio.run('pactl', 'get-default-source') != dsp:
+                                        clear_expose()
+                                    schedule_soon(0.1)
+                                    raise RuntimeError('WirePlumber Asahi microphone loopback changed before fallback handover')
+                                if audio.run('pactl', 'get-default-source') == MAPPING:
+                                    sources_now = audio.objects('sources')
+                                    verify_wp_snapshot(sources_now, 'WirePlumber Asahi microphone loopback changed before fallback handover')
+                                    if source_audible(sources_now):
+                                        fallback_status, fallback_message = dsp_fallback_status(sources_now)
+                                        if fallback_status == 'usable':
+                                            audio.run('pactl', 'set-default-source', dsp)
+                                            handed_over = audio.run('pactl', 'get-default-source') == dsp
+                                            if handed_over:
+                                                dsp_confirmed = True
+                                        else:
+                                            route_fallback_result = (fallback_status, fallback_message)
+                                            if fallback_status != 'waiting':
+                                                clear_expose()
+                                    else:
+                                        probed['pending'] = True
+                            elif not audible_now():
+                                probed['pending'] = True
+                            if not probed['pending']:
+                                if handed_over:
+                                    if checked is not None:
+                                        checked.add(('route',) + key)
+                                        checked.add(('misroute',) + key)
+                                    problem = 'Apps recording from the default input reach ' + ', '.join(sorted(map(str, feeds))) + ', not the Asahi microphone mapping; the default input is the DSP'
+                                elif route_fallback_result is not None:
+                                    if route_fallback_result[0] == 'waiting':
+                                        waiting_dsp_handover = True
+                                    schedule_soon(2.0)
+                                    problem = 'Apps recording from the default input reach ' + ', '.join(sorted(map(str, feeds))) + ', not the Asahi microphone mapping; ' + route_fallback_result[1]
+                                else:
+                                    waiting_dsp_handover = True
+                                    schedule_soon(2.0)
+                                    problem = 'Apps recording from the default input reach ' + ', '.join(sorted(map(str, feeds))) + ', not the Asahi microphone mapping; waiting for the DSP fallback to become available'
+            next_wp = wp_instance_current(audio, dsp, wp_state, instance)
+            if next_wp is None:
+                if wp_state.get('exposed') and audio.run('pactl', 'get-default-source') != dsp:
+                    clear_expose()
+                schedule_soon(0.1)
+                raise RuntimeError('WirePlumber Asahi microphone loopback changed before saving state')
+            keep_return = wants_select and returning and (not is_audible or sampled is not True or not changed_input)
+            keep_migrate = finish_markers(default_after, current_input, claimed_muted_now, keep_return, changed_input, misrouted)
+            wp_state['exposed'] = wp_state.get('exposed') or next_wp.get('exposed')
+            active_default = audio.run('pactl', 'get-default-source')
+            waiting_dsp_fallback = waiting_dsp_handover and (active_default == MAPPING or keep_migrate)
+            if wp_state.get('exposed') and active_default != dsp and not waiting_dsp_fallback:
+                clear_expose()
+            seen_dsp['was_default_audible'] = active_default == MAPPING and audible_now()
+            save_state(audio, state)
+        except Exception:
+            if exposed_requested:
+                # Revoke unconfirmed DSP exposure on transient failures; keep a
+                # confirmed fallback exposed if Pulse is unreachable and retry.
+                active_on_error = None
+                try:
+                    active_on_error = audio.run('pactl', 'get-default-source')
+                except Exception:
+                    if dsp_confirmed:
+                        schedule_soon(2.0)
+                        raise
+                if active_on_error != dsp:
+                    with contextlib.suppress(Exception):
+                        clear_expose()
+                    schedule_soon(2.0)
+            raise
+        if problem:
+            raise RuntimeError(problem)
+        return
     owner = uuid.uuid4().hex
     module = None
     changed_input = False
@@ -623,9 +1383,11 @@ def reconcile(audio, state, save_only=False, checked=None):
                 if audio.run('pactl', 'get-default-source') == MAPPING:
                     audio.run('pactl', 'set-default-source', original_input)
     try:
-        if any(obj['name'] == MAPPING for obj in sources):
+        existing_mapping = next((obj for obj in sources if obj['name'] == MAPPING), None)
+        if existing_mapping is not None:
             if not any(owned(module) for module in audio.modules()):
                 raise RuntimeError(MAPPING + ' is a source this service does not own; not mapping into it')
+            mapping_index['value'] = str(existing_mapping.get('index'))
         else:
             module = audio.run('pactl', 'load-module', 'module-remap-source', 'source_name=' + MAPPING, 'master=' + dsp,
                                'channels=2', 'channel_map=front-left,front-right',
@@ -650,6 +1412,9 @@ def reconcile(audio, state, save_only=False, checked=None):
             raise RuntimeError('The Asahi DSP microphone port and the mapping capture ports must be ready')
         if module is not None:
             restore_gain(audio, state)
+            created_mapping = next((obj for obj in audio.objects('sources') if obj['name'] == MAPPING), None)
+            if created_mapping is not None:
+                mapping_index['value'] = str(created_mapping.get('index'))
         def validate_endpoints(graph):
             if dsp_port(graph, dsp) != output or capture_inputs(graph) != inputs:
                 raise RuntimeError('Asahi microphone endpoints changed during mapping')
@@ -688,57 +1453,105 @@ def reconcile(audio, state, save_only=False, checked=None):
         else:
             raise RuntimeError('Asahi microphone stereo links did not become ready')
         current_input = audio.run('pactl', 'get-default-source')
+        if migrating and is_real_input(current_input):
+            migrate_path(state).unlink(missing_ok=True)
+            migrating = False
+        migrating_select = migrating and current_input != MAPPING
         key = (output, *inputs)
         # A mapping the default route was seen to bypass is not selected again,
         # or the default would flip between it and the DSP on every event.
         misrouted = ('misroute',) + key in (checked or ())
-        select_mapping = (original_input in ('', dsp) or returning) and current_input == original_input and not misrouted
-        # Only a mapping that carries the microphone may be the default input: a
-        # linked one can still carry digital silence (#505). A muted mapping is
-        # the user's microphone mute (the mute key mutes the default source),
-        # even one muted while it is sampled: it is never sampled or swapped
-        # for the unmuted DSP, and stays selectable. A default mapping is
-        # sampled once, not on every event.
-        def audible_now():
-            return mapping_audible(audio.objects('sources'))
-        sampled = True
-        if (select_mapping or (current_input == MAPPING and key not in (checked or ()))) and audible_now():
-            sampled = audio.signal(MAPPING)
-            if sampled is True and checked is not None:
-                checked.add(key)
-            elif sampled is not True and not audible_now():
-                sampled = True
+        is_audible = audible_now()
+        explicit_dsp = configured_default_source(graph) == dsp and not retired_selected
+        wants_select = (
+            ((original_input == '' or (original_input == dsp and not muted_dsp) or returning) and current_input == original_input)
+            or migrating_select
+        ) and not misrouted
+        allow_muted_select = original_input == '' or migrating_select or (module is not None and original_input == dsp and not explicit_dsp)
+        select_mapping = wants_select and (is_audible or allow_muted_select)
+        probed['pending'] = False
+        if wants_select and not select_mapping:
+            probed['pending'] = True
+        # Sample audible mappings for #505 silence; never swap a muted mapping
+        # for the unmuted DSP or let a muted mapping displace an active DSP (#316).
+        sampled = probe_signal(select_mapping or (current_input == MAPPING and key not in (checked or ())), is_audible, key)
         graph = audio.graph()
         validate_endpoints(graph)
         if not all(links(graph, output, input_) for input_ in inputs):
             raise RuntimeError('Asahi microphone links changed before selecting input')
+        explicit_dsp = configured_default_source(graph) == dsp and not retired_selected
+        allow_muted_select = original_input == '' or migrating_select or (module is not None and original_input == dsp and not explicit_dsp)
+        sampled = clear_muted_probe(sampled)
         # Read the user's choice after the final graph query so a device change
         # during that query is not overwritten. Pulse has no atomic compare/set.
-        if audio.run('pactl', 'get-default-source') == current_input:
-            if select_mapping and sampled:
-                changed_input = True
+        default_after = audio.run('pactl', 'get-default-source')
+        sources_now = audio.objects('sources')
+        claimed_muted_now, migrate_ok, returning_ok, mapping_audible_now, dsp_muted = selection_snapshot(
+            sources_now, default_after, migrating_select)
+        if sampled is not True and not mapping_audible_now:
+            sampled = True
+            probed['pending'] = True
+        dsp_fallback_problem = None
+        if default_after == current_input:
+            if (select_mapping and sampled and not claimed_muted_now and migrate_ok and returning_ok
+                    and (allow_muted_select or mapping_audible_now)
+                    and not (mapping_audible_now and dsp_muted)):
                 audio.run('pactl', 'set-default-source', MAPPING)
-            elif current_input == MAPPING and sampled is False and audible_now():
-                audio.run('pactl', 'set-default-source', dsp)
-        # Keep the claim only while the fallback is still the default and the
-        # returning mapping could not be confirmed live yet.
-        if not muted_claim and not (select_mapping and returning and sampled is not True):
-            fallback.unlink(missing_ok=True)
+                default_after = audio.run('pactl', 'get-default-source')
+                changed_input = default_after == MAPPING
+            elif select_mapping and sampled is True and not mapping_audible_now and not allow_muted_select and not claimed_muted_now and migrate_ok and returning_ok:
+                probed['pending'] = True
+            elif (current_input == MAPPING or (migrating_select and migrate_ok)) and sampled is False:
+                fallback_status, fallback_message = dsp_fallback_status(sources_now)
+                if fallback_status == 'usable':
+                    audio.run('pactl', 'set-default-source', dsp)
+                    default_after = audio.run('pactl', 'get-default-source')
+                    if default_after == current_input:
+                        schedule_soon(2.0)
+                else:
+                    dsp_fallback_problem = fallback_message
+                    schedule_soon(2.0)
         if sampled is None:
             problem = 'Could not sample the Asahi microphone stereo mapping; the default input is unchanged'
         elif sampled is False:
-            problem = 'Asahi microphone stereo mapping carries no signal; it is not the default input'
+            if dsp_fallback_problem is not None:
+                problem = 'Asahi microphone stereo mapping carries no signal; ' + dsp_fallback_problem
+            elif (current_input == MAPPING or migrating_select) and audio.run('pactl', 'get-default-source') == current_input:
+                problem = 'Asahi microphone stereo mapping carries no signal; waiting for the DSP fallback to become available'
+            else:
+                problem = 'Asahi microphone stereo mapping carries no signal; it is not the default input'
         elif changed_input or (current_input == MAPPING and ('route',) + key not in (checked or ())):
-            # The explicit sample above cannot show where apps that name no
-            # device are linked (#99). Check that route once per mapping.
-            feeds = audio.route()
-            if feeds is not None and checked is not None:
-                checked.add(('route',) + key)
-            if feeds is not None and feeds != {MAPPING} and audio.run('pactl', 'get-default-source') == MAPPING:
-                if checked is not None:
-                    checked.add(('misroute',) + key)
-                audio.run('pactl', 'set-default-source', dsp)
-                problem = 'Apps recording from the default input reach ' + ', '.join(sorted(map(str, feeds))) + ', not the Asahi microphone mapping; the default input is the DSP'
+            if not audible_now():
+                probed['pending'] = True
+            else:
+                # The explicit sample above cannot show where apps that name no
+                # device are linked (#99). Check that route once per mapping.
+                feeds = audio.route()
+                if feeds == {MAPPING}:
+                    if checked is not None:
+                        checked.add(('route',) + key)
+                elif feeds is not None:
+                    if not audible_now():
+                        probed['pending'] = True
+                    elif audio.run('pactl', 'get-default-source') == MAPPING:
+                        sources_now = audio.objects('sources')
+                        if not source_audible(sources_now):
+                            probed['pending'] = True
+                        else:
+                            fallback_status, fallback_message = dsp_fallback_status(sources_now)
+                            if fallback_status == 'usable':
+                                audio.run('pactl', 'set-default-source', dsp)
+                                if audio.run('pactl', 'get-default-source') == dsp:
+                                    if checked is not None:
+                                        checked.add(('route',) + key)
+                                        checked.add(('misroute',) + key)
+                                    problem = 'Apps recording from the default input reach ' + ', '.join(sorted(map(str, feeds))) + ', not the Asahi microphone mapping; the default input is the DSP'
+                                else:
+                                    schedule_soon(2.0)
+                                    problem = 'Apps recording from the default input reach ' + ', '.join(sorted(map(str, feeds))) + ', not the Asahi microphone mapping; waiting for the DSP fallback to become available'
+                            else:
+                                schedule_soon(2.0)
+                                problem = 'Apps recording from the default input reach ' + ', '.join(sorted(map(str, feeds))) + ', not the Asahi microphone mapping; ' + fallback_message
         # Existing DSP gain/mute is never reset. Save only the owned mapping so
         # a new module after a daemon restart can recover it.
         save_state(audio, state)
@@ -768,6 +1581,10 @@ def reconcile(audio, state, save_only=False, checked=None):
         if isinstance(error, RuntimeError) and str(error).startswith('pw-link') and 'Operation not permitted' in str(error):
             repair_graph(audio, 'it refused the microphone mapping links')
         raise
+    # Commit marker cleanup only after the try block succeeds so any rollback
+    # preserves a pending fallback claim or migration.
+    keep_return = wants_select and returning and (not is_audible or sampled is not True or not changed_input)
+    finish_markers(default_after, current_input, claimed_muted_now, keep_return, changed_input, misrouted)
     if problem:
         # The mapping stays so it is not rebuilt on every event; only the
         # default input avoids it.
@@ -1079,6 +1896,8 @@ def main():
     state = Path(os.environ.get('XDG_STATE_HOME', str(Path.home() / '.local/state'))) / 'omarchy/asahi-mic-gain.json'
     checked = set()
     Audio.stamp = runtime / 'omarchy-asahi-mic.repaired'
+    restored['record'] = runtime / 'omarchy-asahi-mic.restored'
+    wp_upgrade['record'] = runtime / 'omarchy-asahi-mic.wp-upgrade'
     operation = lambda save=False: run_once(Audio(), runtime, state, args.save_state or save, checked)
     if args.watch:
         # Let a service stop unwind through supervise so the subscriber exits too.
