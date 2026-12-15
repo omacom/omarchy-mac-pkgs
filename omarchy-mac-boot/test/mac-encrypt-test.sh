@@ -514,8 +514,15 @@ grep -Fq 'refusing to touch another install' <<<"$out" || fail "the other root i
 grep -q '^UUID=4f4d5801-524f-4f54-8000-000000000001 / ' "$identity_tmp/root/etc/fstab" || fail "a refused root's fstab stays"
 out=$(target_fstab unbound cccccccc-dddd-4eee-8fff-000000000000) || fail "an ESP without a record leaves the fstab: $out"
 grep -q '^UUID=4f4d5801-524f-4f54-8000-000000000001 / ' "$identity_tmp/root/etc/fstab" || fail "an older install's fstab stays"
-grep -Fq 'omarchy_mac_encrypt_mount_opened
-    omarchy_mac_encrypt_bind_target_fstab' "$SCRIPT" || fail "the finish step binds the opened root's fstab before the rebuild"
+# In the finish step: opened, then bound, then the first chroot rebuilds.
+awk '
+  /^omarchy_mac_encrypt_finish\(\) \{/ { inside = 1; next }
+  inside && /^}/ { exit }
+  inside && $1 == "omarchy_mac_encrypt_mount_opened" && !opened { opened = NR }
+  inside && $1 == "omarchy_mac_encrypt_bind_target_fstab" && !bound { bound = NR }
+  inside && /chroot / && !rebuilt { rebuilt = NR }
+  END { exit !(opened && bound > opened && rebuilt > bound) }
+' "$SCRIPT" || fail "the finish step binds the opened root's fstab after opening it and before the rebuild"
 rm -rf "$identity_tmp"
 IDENTITY_UNIT=$FILES/usr/lib/omarchy/initcpio/omarchy-mac-identity.service
 grep -Fq 'add_file /usr/bin/omarchy-mac-identity' "$INSTALL" &&
