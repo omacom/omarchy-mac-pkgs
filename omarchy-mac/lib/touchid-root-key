@@ -35,7 +35,8 @@ RECORDS = ("MSRk-", "FSC2-", "seal-", "trustobject-")
 CONTAINER_MAXIMUM = 1 << 30
 # The SoCs whose sensors load sealed factory data, as their seal records name
 # them, and what a refusal calls the Mac. The Neo's is the default.
-CHIPS = {"00008140": "a MacBook Neo", "00006040": "an M4 Pro MacBook Pro",
+CHIPS = {"00008140": "a MacBook Neo", "00008132": "an M4 MacBook Air",
+         "00006040": "an M4 Pro MacBook Pro",
          "00006041": "an M4 Max MacBook Pro"}
 CHIP = "00008140"
 # What each record kind is called in a refusal.
