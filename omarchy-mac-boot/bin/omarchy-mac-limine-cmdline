@@ -14,11 +14,9 @@
 # drop-ins add after it; GRUB, the fallback loader, boots without those. Linked
 # as /etc/boot/hooks/pre.d/20-omarchy-mac-cmdline it runs before every UKI
 # rebuild; omarchy-mac-boot-update runs it too.
-# It keeps one KERNEL_CMDLINE[default] line in /etc/default/limine, its own. A
-# line there that is empty or names root= is Omarchy's and is replaced; any
-# other is the owner's and moves once to the drop-in 90-owner-cmdline.conf,
-# with = turned into += and without words that choose the root filesystem,
-# before this file is rewritten.
+# /etc/default/limine keeps only its own KERNEL_CMDLINE[default] line: an empty
+# one or one naming root= is replaced, any other is the owner's and moves to the
+# drop-in 90-owner-cmdline.conf, without words that choose or unlock the root.
 
 set -uo pipefail
 set -f
@@ -227,18 +225,27 @@ while [[ -L $owner_dropin || (-e $owner_dropin && ! -f $owner_dropin) ]]; do
   suffix=$((suffix + 1))
   owner_dropin=$limine_dropins/90-owner-cmdline-$suffix.conf
 done
-existing=""
-[[ ! -f $owner_dropin ]] || existing=$owner_dropin
 
-tmp="" moved="" staged=""
-trap 'rm -f ${tmp:+"$tmp"} ${moved:+"$moved"} ${staged:+"$staged"}' EXIT
+tmp="" moved="" staged="" snapshot=""
+trap 'rm -f ${tmp:+"$tmp"} ${moved:+"$moved"} ${staged:+"$staged"} ${snapshot:+"$snapshot"}' EXIT
 tmp=$(mktemp) || write_failed "no temporary file"
 moved=$(mktemp) || write_failed "no temporary file"
-awk -v line="KERNEL_CMDLINE[default]+=\"$cmdline\"" -v cmdline="$cmdline" -v moved="$moved" -v existing="$existing" \
+# The drop-in is read once: the dedupe and the new file both use this copy, so
+# a run overlapping this one cannot get its lines appended twice.
+snapshot=$(mktemp) || write_failed "no temporary file"
+if [[ -f $owner_dropin ]]; then
+  cat "$owner_dropin" >"$snapshot" || write_failed "could not read $owner_dropin"
+fi
+awk -v line="KERNEL_CMDLINE[default]+=\"$cmdline\"" -v cmdline="$cmdline" -v moved="$moved" -v existing="$snapshot" \
   -v defaults="$limine_default" -v grub="$grub_default" -v dropins="$limine_dropins" '
-  # Words that choose the root filesystem come only from GRUB defaults: moved
-  # last, they would win on every boot.
-  function root_word(word) { return word ~ /^(root|rootflags|rootfstype|cryptdevice)=/ || word ~ /^(rd\.)?luks\.name=.*=root$/ }
+  # Words that choose or unlock the root filesystem come only from GRUB defaults:
+  # moved last, they would win on every boot, the LUKS ones over tries=0 for the
+  # root. The kernel and systemd unquote words, so quotes are ignored here.
+  function bare(word) { gsub(/["\047]/, "", word); return word }
+  function root_word(word) {
+    word = bare(word)
+    return word ~ /^(root|rootflags|rootfstype|cryptdevice)=/ || word ~ /^(rd\.)?luks(\.[a-z]+)?=/
+  }
   # Words as the kernel splits them: on spaces outside double quotes.
   function split_words(text, out,    count, i, char, word, quoted) {
     count = 0; word = ""; quoted = 0
@@ -250,14 +257,12 @@ awk -v line="KERNEL_CMDLINE[default]+=\"$cmdline\"" -v cmdline="$cmdline" -v mov
     if (word != "") out[++count] = word
     return count
   }
-  function report(word) { if (!(word in derived) && !(word in lost)) { lost[word] = 1; lost_words = lost_words " " word } }
+  function report(word) { if (!(bare(word) in derived) && !(word in lost)) { lost[word] = 1; lost_words = lost_words " " word } }
   # A line already in the drop-in is not added again.
   BEGIN {
-    if (existing != "") {
-      while ((got = (getline kept_line < existing)) > 0) kept[kept_line] = 1
-      if (got < 0) { unreadable = 1; exit 1 }
-      close(existing)
-    }
+    while ((got = (getline kept_line < existing)) > 0) kept[kept_line] = 1
+    if (got < 0) { unreadable = 1; exit 1 }
+    close(existing)
     count = split(cmdline, words); for (i = 1; i <= count; i++) derived[words[i]] = 1
   }
   # Limine trims leading space, so an indented line counts as one too.
@@ -267,14 +272,6 @@ awk -v line="KERNEL_CMDLINE[default]+=\"$cmdline\"" -v cmdline="$cmdline" -v mov
     sub(/^[[:space:]]*KERNEL_CMDLINE\[default\][[:space:]]*\+?=/, "", value)
     gsub(/["\047]/, " ", value)
     if (value ~ /^[[:space:]]*$/) next
-    # The first line naming root= is the Mac line; a later one, such as an owner
-    # copy of it, says which of its words leave the command line.
-    if (value ~ /(^|[[:space:]])root=/) {
-      if (!root_lines++) next
-      count = split(value, words)
-      for (i = 1; i <= count; i++) if (words[i] !~ /^root=/) report(words[i])
-      next
-    }
     # limine-entry-tool drops only the outer double quotes.
     raw = $0
     sub(/^[[:space:]]*KERNEL_CMDLINE\[default\][[:space:]]*\+?=[[:space:]]*/, "", raw)
@@ -282,6 +279,13 @@ awk -v line="KERNEL_CMDLINE[default]+=\"$cmdline\"" -v cmdline="$cmdline" -v mov
     if (raw ~ /^".*"$/) raw = substr(raw, 2, length(raw) - 2)
     delete words
     count = split_words(raw, words)
+    # The first line naming root= is the Mac line; a later one, such as an owner
+    # copy of it, says which of its words leave the command line.
+    if (value ~ /(^|[[:space:]])root=/) {
+      if (!root_lines++) next
+      for (i = 1; i <= count; i++) if (bare(words[i]) !~ /^root=/) report(words[i])
+      next
+    }
     rest = ""
     stripped = 0
     for (i = 1; i <= count; i++) if (root_word(words[i])) { report(words[i]); stripped = 1 } else rest = rest " " words[i]
@@ -291,7 +295,7 @@ awk -v line="KERNEL_CMDLINE[default]+=\"$cmdline\"" -v cmdline="$cmdline" -v mov
     note = ""
     if (stripped) {
       owner = "KERNEL_CMDLINE[default]+=\"" substr(rest, 2) "\""
-      note = "# Left out of this line: the words choosing the root filesystem, set in " grub ".\n"
+      note = "# Left out of this line: the words choosing or unlocking the root filesystem, set in " grub ".\n"
     } else if (sub(/^KERNEL_CMDLINE\[default\][[:space:]]*=/, "KERNEL_CMDLINE[default]+=", owner))
       note = "# Was = in " defaults "; += here keeps what earlier drop-ins add.\n"
     if (!(owner in kept)) { printf "%s%s\n", note, owner > moved; kept[owner] = 1 }
@@ -311,17 +315,18 @@ if [[ -s $moved ]]; then
   mkdir -p "$limine_dropins" || write_failed "could not create $limine_dropins"
   staged=$(mktemp "$limine_dropins/.90-owner-cmdline.XXXXXX") || write_failed "could not stage $owner_dropin"
   {
-    if [[ -n $existing ]]; then
-      cat "$existing" || write_failed "could not read $existing"
-      echo
+    if [[ -s $snapshot ]]; then
+      cat "$snapshot" || write_failed "could not stage $owner_dropin"
+      [[ -z $(tail -c 1 "$snapshot") ]] || echo
+    else
+      printf '# Moved here from %s by omarchy-mac-limine-cmdline, which\n' "$limine_default"
+      printf "# keeps only the Mac's own KERNEL_CMDLINE[default] line there. Edit them here,\n"
+      printf '# then run sudo omarchy-mac-boot-update.\n'
     fi
-    printf '# Moved here from %s by omarchy-mac-limine-cmdline, which\n' "$limine_default"
-    printf "# keeps only the Mac's own KERNEL_CMDLINE[default] line there. Edit them here,\n"
-    printf '# then run sudo omarchy-mac-boot-update.\n'
     cat "$moved"
   } >"$staged" || write_failed "could not stage $owner_dropin"
-  if [[ -n $existing ]]; then
-    chmod --reference="$existing" "$staged" || write_failed "could not stage $owner_dropin"
+  if [[ -f $owner_dropin ]]; then
+    chmod --reference="$owner_dropin" "$staged" || write_failed "could not stage $owner_dropin"
   else
     chmod 644 "$staged" || write_failed "could not stage $owner_dropin"
   fi

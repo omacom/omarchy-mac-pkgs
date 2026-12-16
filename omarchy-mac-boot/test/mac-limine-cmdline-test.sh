@@ -329,7 +329,28 @@ cmp -s "$limine" "$test_tmp/before" || fail "the later line leaves the defaults"
 [[ $(tail -n 1 "$owner_dropin") == 'KERNEL_CMDLINE[default]+=" later=1"' ]] &&
   (( $(grep -c 'custom=1' "$owner_dropin") == 1 )) ||
   fail "only the new line is appended" "$(cat "$owner_dropin")"
+(( $(grep -c '^# Moved here from' "$owner_dropin") == 1 )) && ! grep -q '^$' "$owner_dropin" ||
+  fail "an append adds no second header and no blank line" "$(cat "$owner_dropin")"
 pass "later owner lines are appended once"
+
+# Another run that appends between this run's read of the drop-in and its
+# write, as an overlapping pacman rebuild can, does not get its line repeated:
+# the new drop-in is built from the copy the dedupe read.
+cp "$owner_dropin" "$test_tmp/dropin-before"
+real_mktemp=$(command -v mktemp)
+cat >"$stub_bin/mktemp" <<SH
+#!/bin/bash
+[[ \$* != *.90-owner-cmdline.* ]] || printf 'KERNEL_CMDLINE[default]+=" raced=1"\n' >>"$owner_dropin"
+exec "$real_mktemp" "\$@"
+SH
+chmod +x "$stub_bin/mktemp"
+printf '%s\nKERNEL_CMDLINE[default]+=" raced=1"\n' "$(cat "$test_tmp/before")" >"$limine"
+PATH="$stub_bin:$PATH" run 2>/dev/null || fail "the run racing another succeeds"
+rm "$stub_bin/mktemp"
+(( $(grep -c 'raced=1' "$owner_dropin") == 1 )) && cmp -s "$limine" "$test_tmp/before" ||
+  fail "a line another run appended meanwhile is not appended twice" "$(cat "$owner_dropin")"
+cp "$test_tmp/dropin-before" "$owner_dropin"
+pass "an overlapping run does not repeat a moved line"
 
 # Words choosing the root filesystem never move: last on the line, a
 # rootflags= would replace the subvolume and the Mac would not boot. They are
@@ -347,6 +368,53 @@ grep -q 'leave the command line: rootflags=compress=zstd rootfstype=xfs rd.luks.
   fail "the root filesystem words left out are reported" "$(cat "$test_tmp/err")"
 cp "$owner_dropin" "$test_tmp/dropin-before"
 pass "words choosing the root filesystem are left out and reported"
+
+# The kernel drops the double quotes around a word or its value, and systemd
+# unquotes too, so a quoted root word is left out, and reported as written.
+printf '%s\nKERNEL_CMDLINE[default]+=" quoted_kept=1 "rootfstype=xfs" rootflags="subvol=@x""\n' "$(cat "$test_tmp/before")" >"$limine"
+run 2>"$test_tmp/err" || fail "the run over quoted root words succeeds"
+cmp -s "$limine" "$test_tmp/before" || fail "a line with quoted root words leaves the defaults" "$(cat "$limine")"
+[[ $(tail -n 1 "$owner_dropin") == 'KERNEL_CMDLINE[default]+="quoted_kept=1"' ]] &&
+  ! grep -Eq 'rootfstype=|subvol=@x' "$owner_dropin" ||
+  fail "quoted root words do not move" "$(cat "$owner_dropin")"
+grep -Fq 'leave the command line: "rootfstype=xfs" rootflags="subvol=@x".' "$test_tmp/err" ||
+  fail "quoted root words are reported as written" "$(cat "$test_tmp/err")"
+cp "$test_tmp/dropin-before" "$owner_dropin"
+pass "quoted root words are left out and reported"
+
+# A second root= line names a quoted value it loses whole, and not its own
+# root= or a derived word, quoted or not.
+printf '%s\nKERNEL_CMDLINE[default]+=" "root=/dev/sda2" "quiet" dyndbg="file foo.c +p""\n' "$(cat "$test_tmp/before")" >"$limine"
+run 2>"$test_tmp/err" || fail "the run over a second root= line with a quoted value succeeds"
+grep -Fq 'leave the command line: dyndbg="file foo.c +p". ' "$test_tmp/err" ||
+  fail "a quoted value on a second root= line is reported whole" "$(cat "$test_tmp/err")"
+cmp -s "$owner_dropin" "$test_tmp/dropin-before" || fail "a second root= line moves nothing" "$(cat "$owner_dropin")"
+pass "a second root= line's quoted value is reported whole"
+
+# On an encrypted root, the LUKS words unlock the root: moved after the derived
+# rd.luks.options=<root>=...,tries=0 they would replace it, and a renamed
+# mapping misses the units keyed on root. They stay in GRUB's defaults.
+encrypted_limine=$test_tmp/encrypted-limine
+printf 'GRUB_CMDLINE_LINUX="rd.luks.name=%s=root rootflags=x-systemd.device-timeout=0"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet"\n' "$luks" >"$test_tmp/encrypted-grub"
+printf 'UUID=%s / btrfs subvol=@ 0 0\n' "$root_uuid" >"$test_tmp/encrypted-fstab"
+cat >"$encrypted_limine" <<CONF
+ESP_PATH="/boot/efi"
+KERNEL_CMDLINE[default]+=" rd.luks.options=$luks=discard enc_kept=1"
+KERNEL_CMDLINE[default]+=" luks.options=discard "rd.luks.options=$luks=tries=3" 'rd.luks.options=$luks=tries=4'"
+KERNEL_CMDLINE[default]+=" rd.luks.name=$luks=cryptroot enc_kept=2"
+KERNEL_CMDLINE[default]+=" rd.luks.options=discard rd.luks.key=$luks=/other-key rd.luks=0"
+CONF
+encrypted_dropins=$test_tmp/encrypted-dropins
+grub="$test_tmp/encrypted-grub" limine="$encrypted_limine" fstab="$test_tmp/encrypted-fstab" dropins="$encrypted_dropins" \
+  run 2>"$test_tmp/err" || fail "the run over owner LUKS words succeeds"
+[[ $(cat "$encrypted_limine") == 'ESP_PATH="/boot/efi"'$'\n'"KERNEL_CMDLINE[default]+=\"root=UUID=$root_uuid rw rootflags=subvol=@,x-systemd.device-timeout=0 rd.luks.name=$luks=root quiet rd.luks.options=$luks=tries=0\"" ]] ||
+  fail "the defaults keep the root's tries=0 and none of the owner's LUKS words" "$(cat "$encrypted_limine")"
+grep -v '^#' "$encrypted_dropins/90-owner-cmdline.conf" >"$test_tmp/moved-lines"
+[[ $(cat "$test_tmp/moved-lines") == 'KERNEL_CMDLINE[default]+="enc_kept=1"'$'\n''KERNEL_CMDLINE[default]+="enc_kept=2"' ]] ||
+  fail "only the words not unlocking the root move" "$(cat "$encrypted_dropins/90-owner-cmdline.conf")"
+grep -Fq "leave the command line: rd.luks.options=$luks=discard luks.options=discard \"rd.luks.options=$luks=tries=3\" 'rd.luks.options=$luks=tries=4' rd.luks.name=$luks=cryptroot rd.luks.options=discard rd.luks.key=$luks=/other-key rd.luks=0. Root filesystem words belong in $test_tmp/encrypted-grub" "$test_tmp/err" ||
+  fail "the LUKS words left out are reported, pointing at GRUB's defaults" "$(cat "$test_tmp/err")"
+pass "LUKS words on an encrypted root are left out and reported"
 
 # A drop-in of that name the owner wrote is kept, and appended to with its mode.
 rm -rf "$dropins"
