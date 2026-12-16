@@ -11,6 +11,7 @@ trap 'rm -rf "$test_tmp"' EXIT
 grub="$test_tmp/grub"
 limine="$test_tmp/limine"
 fstab="$test_tmp/fstab"
+dropins="$test_tmp/limine-entry-tool.d"
 root_uuid=4f4d5801-524f-4f54-8000-000000000001
 luks=1111aaaa-2222-bbbb-3333-cccc4444dddd
 
@@ -27,7 +28,7 @@ BOOT_ORDER="linux-aurora, *, Snapshots"
 CONF
 
 run() {
-  OMARCHY_GRUB_DEFAULT="$grub" OMARCHY_LIMINE_DEFAULT="$limine" OMARCHY_FSTAB="$fstab" \
+  OMARCHY_GRUB_DEFAULT="$grub" OMARCHY_LIMINE_DEFAULT="$limine" OMARCHY_FSTAB="$fstab" OMARCHY_LIMINE_DROPINS="$dropins" \
     OMARCHY_CRYPTTAB_INITRAMFS="${crypttab_initramfs:-$test_tmp/crypttab.initramfs}" \
     OMARCHY_CRYPTTAB="${crypttab_file:-$test_tmp/crypttab}" bash "$cmdline"
 }
@@ -93,7 +94,7 @@ pass "no UUID, no change, a failure"
 
 # Nothing to derive from: the file is left alone.
 cp "$limine" "$test_tmp/before"
-OMARCHY_GRUB_DEFAULT="$test_tmp/missing" OMARCHY_LIMINE_DEFAULT="$limine" OMARCHY_FSTAB="$fstab" bash "$cmdline" ||
+OMARCHY_GRUB_DEFAULT="$test_tmp/missing" OMARCHY_LIMINE_DEFAULT="$limine" OMARCHY_FSTAB="$fstab" OMARCHY_LIMINE_DROPINS="$dropins" bash "$cmdline" ||
   fail "a missing GRUB default file is not an error"
 cmp -s "$limine" "$test_tmp/before" || fail "a missing GRUB default file changes nothing"
 pass "no GRUB defaults, no change"
@@ -262,14 +263,160 @@ printf 'ESP_PATH="/boot/efi"\n  KERNEL_CMDLINE[default]="root=UUID=old rw quiet"
 run || fail "the run over an indented = line succeeds"
 [[ $(grep -c 'KERNEL_CMDLINE\[default\]' "$limine") == 1 ]] && ! grep -q 'root=UUID=old' "$limine" ||
   fail "an indented = line is replaced, not left beside the new one" "$(cat "$limine")"
-# The helper owns the file's command lines, so an owner's own += line goes too;
-# customisations belong in /etc/limine-entry-tool.d/.
-printf 'ESP_PATH="/boot/efi"\nKERNEL_CMDLINE[default]+="root=UUID=old rw quiet"\n  KERNEL_CMDLINE[default]+=" custom=1"\n' >"$limine"
-run || fail "the run over an indented += line succeeds"
-[[ $(grep -c 'KERNEL_CMDLINE\[default\]' "$limine") == 1 ]] && ! grep -q 'custom=1' "$limine" &&
+# Every line naming root= is Omarchy's, an older Mac line or a duplicate, so
+# none moves: a moved root= would override the derived one on every boot.
+printf 'ESP_PATH="/boot/efi"\nKERNEL_CMDLINE[default]+="root=UUID=old rw quiet"\nKERNEL_CMDLINE[default]+=" root=/dev/sda2 extra=1"\nKERNEL_CMDLINE[default]+=""\n' >"$limine"
+run 2>"$test_tmp/err" || fail "the run over several Omarchy lines succeeds"
+[[ $(grep -c 'KERNEL_CMDLINE\[default\]' "$limine") == 1 ]] && ! grep -q 'extra=1' "$limine" &&
   grep -Fxq "KERNEL_CMDLINE[default]+=\"root=UUID=$root_uuid rw quiet\"" "$limine" ||
-  fail "an indented += line is removed with the rest" "$(cat "$limine")"
+  fail "lines naming root= and empty lines are replaced by the helper's one line" "$(cat "$limine")"
+[[ ! -e $dropins ]] || fail "nothing moves when every line is Omarchy's" "$(ls -A "$dropins")"
+# The words such a line loses are named; its own root= and the derived words are not.
+grep -q 'leave the command line: extra=1\.' "$test_tmp/err" ||
+  fail "the words a replaced root= line loses are reported" "$(cat "$test_tmp/err")"
+# The Mac's own line changes with GRUB's defaults, as after a re-key, silently.
+sed -i 's|quiet"$|quiet rd.luks.key=gone"|' "$limine"
+run 2>"$test_tmp/err" || fail "the run over the helper's own line succeeds"
+! grep -q 'rd.luks.key=gone' "$limine" && [[ ! -s $test_tmp/err ]] ||
+  fail "replacing the helper's own line drops its old words and reports nothing" "$(cat "$limine" "$test_tmp/err")"
 pass "an existing = line is rewritten with +=, and the helper's line is the only one"
+
+# An owner's own lines move once to a drop-in, in order and as written, before
+# the defaults are rewritten; = becomes +=, which in a drop-in keeps what
+# earlier drop-ins add. Comments and other keys stay where they were.
+owner_dropin=$dropins/90-owner-cmdline.conf
+cat >"$limine" <<'CONF'
+ESP_PATH="/boot/efi"
+# the owner's note
+KERNEL_CMDLINE[default]="root=UUID=old rw quiet"
+KERNEL_CMDLINE[default]+=" custom=1"
+  KERNEL_CMDLINE[default]="assigned=1 two=2"
+KERNEL_CMDLINE[default] += "spaced=1"
+BOOT_ORDER="linux-aurora, *"
+CONF
+run 2>"$test_tmp/err" || fail "the run over owner lines succeeds" "$(cat "$test_tmp/err")"
+want="KERNEL_CMDLINE[default]+=\"root=UUID=$root_uuid rw quiet\""
+[[ $(cat "$limine") == "ESP_PATH=\"/boot/efi\""$'\n'"# the owner's note"$'\n'"$want"$'\n'"BOOT_ORDER=\"linux-aurora, *\"" ]] ||
+  fail "the defaults keep their other lines in place and one command line" "$(cat "$limine")"
+[[ -f $owner_dropin ]] || fail "the owner's lines move to 90-owner-cmdline.conf" "$(ls -A "$dropins" 2>&1)"
+[[ $(stat -c %a "$owner_dropin") == 644 ]] || fail "the drop-in is readable like the others"
+grep -v '^#' "$owner_dropin" >"$test_tmp/moved-lines"
+[[ $(cat "$test_tmp/moved-lines") == 'KERNEL_CMDLINE[default]+=" custom=1"'$'\n''KERNEL_CMDLINE[default]+="assigned=1 two=2"'$'\n''KERNEL_CMDLINE[default] += "spaced=1"' ]] ||
+  fail "the owner's lines move in order, unindented, with = turned into +=" "$(cat "$owner_dropin")"
+grep -B1 -Fx 'KERNEL_CMDLINE[default]+="assigned=1 two=2"' "$owner_dropin" | head -n 1 | grep -q '^# Was = in ' ||
+  fail "a line that was = says so" "$(cat "$owner_dropin")"
+head -n 1 "$owner_dropin" | grep -Fq "# Moved here from $limine by omarchy-mac-limine-cmdline" ||
+  fail "the drop-in says where its lines came from" "$(cat "$owner_dropin")"
+grep -Fq "$owner_dropin" "$test_tmp/err" || fail "the move is reported" "$(cat "$test_tmp/err")"
+pass "the owner's lines move to a drop-in, with = turned into +="
+
+cp "$limine" "$test_tmp/before"
+cp "$owner_dropin" "$test_tmp/dropin-before"
+run || fail "the run after the move succeeds"
+cmp -s "$limine" "$test_tmp/before" && cmp -s "$owner_dropin" "$test_tmp/dropin-before" ||
+  fail "a second run moves nothing" "$(cat "$limine" "$owner_dropin")"
+[[ $(ls -A "$dropins") == 90-owner-cmdline.conf ]] || fail "no staging file is left behind" "$(ls -A "$dropins")"
+pass "moving the owner's lines is idempotent"
+
+# A line added later joins the drop-in after what it holds; a line the drop-in
+# already has, as after a run that stopped between the two writes, is not
+# added again.
+printf '%s\nKERNEL_CMDLINE[default]+=" later=1"\nKERNEL_CMDLINE[default]+=" custom=1"\n' "$(cat "$test_tmp/before")" >"$limine"
+run 2>/dev/null || fail "the run over a later owner line succeeds"
+cmp -s "$limine" "$test_tmp/before" || fail "the later line leaves the defaults" "$(cat "$limine")"
+[[ $(head -c "$(stat -c %s "$test_tmp/dropin-before")" "$owner_dropin") == "$(cat "$test_tmp/dropin-before")" ]] ||
+  fail "the drop-in keeps what it held" "$(cat "$owner_dropin")"
+[[ $(tail -n 1 "$owner_dropin") == 'KERNEL_CMDLINE[default]+=" later=1"' ]] &&
+  (( $(grep -c 'custom=1' "$owner_dropin") == 1 )) ||
+  fail "only the new line is appended" "$(cat "$owner_dropin")"
+pass "later owner lines are appended once"
+
+# Words choosing the root filesystem never move: last on the line, a
+# rootflags= would replace the subvolume and the Mac would not boot. They are
+# reported, and the rest of the line moves.
+printf '%s\nKERNEL_CMDLINE[default]+=" rootflags=compress=zstd kept=2 rootfstype=xfs quiet"\nKERNEL_CMDLINE[default]="rd.luks.name=other=root"\nKERNEL_CMDLINE[default]+=" rootflags=compress=zstd dyndbg="file  foo.c +p" foo=1"\n' "$(cat "$test_tmp/before")" >"$limine"
+run 2>"$test_tmp/err" || fail "the run over owner root filesystem words succeeds"
+cmp -s "$limine" "$test_tmp/before" || fail "lines with root filesystem words leave the defaults" "$(cat "$limine")"
+[[ $(tail -n 1 "$owner_dropin") == 'KERNEL_CMDLINE[default]+="dyndbg="file  foo.c +p" foo=1"' ]] &&
+  grep -Fxq 'KERNEL_CMDLINE[default]+="kept=2 quiet"' "$owner_dropin" &&
+  ! grep -Eq 'rootflags=compress|rootfstype=|luks\.name=' "$owner_dropin" ||
+  fail "only the words not choosing the root filesystem move" "$(cat "$owner_dropin")"
+grep -B1 -Fx 'KERNEL_CMDLINE[default]+="kept=2 quiet"' "$owner_dropin" | head -n 1 | grep -q '^# Left out of this line' ||
+  fail "a shortened line says so" "$(cat "$owner_dropin")"
+grep -q 'leave the command line: rootflags=compress=zstd rootfstype=xfs rd.luks.name=other=root\.' "$test_tmp/err" ||
+  fail "the root filesystem words left out are reported" "$(cat "$test_tmp/err")"
+cp "$owner_dropin" "$test_tmp/dropin-before"
+pass "words choosing the root filesystem are left out and reported"
+
+# A drop-in of that name the owner wrote is kept, and appended to with its mode.
+rm -rf "$dropins"
+mkdir -p "$dropins"
+printf '# mine\nKERNEL_CMDLINE[default]+=" mine=1"' >"$owner_dropin"
+chmod 600 "$owner_dropin"
+printf '%s\nKERNEL_CMDLINE[default]+=" moved=1"\n' "$(cat "$test_tmp/before")" >"$limine"
+run 2>/dev/null || fail "the run with the owner's own drop-in succeeds"
+[[ $(head -n 2 "$owner_dropin") == '# mine'$'\n''KERNEL_CMDLINE[default]+=" mine=1"' ]] &&
+  [[ $(tail -n 1 "$owner_dropin") == 'KERNEL_CMDLINE[default]+=" moved=1"' ]] &&
+  [[ $(stat -c %a "$owner_dropin") == 600 ]] ||
+  fail "the owner's drop-in keeps its lines and mode, and gains the moved one" "$(cat "$owner_dropin")"
+# A link or directory under that name is left alone; the lines go beside it.
+rm -rf "$dropins"
+mkdir -p "$dropins/90-owner-cmdline.conf"
+ln -s /dev/null "$dropins/90-owner-cmdline-1.conf"
+printf '%s\nKERNEL_CMDLINE[default]+=" beside=1"\n' "$(cat "$test_tmp/before")" >"$limine"
+run 2>/dev/null || fail "the run beside a directory and a link succeeds"
+[[ -d $dropins/90-owner-cmdline.conf && -L $dropins/90-owner-cmdline-1.conf ]] ||
+  fail "the directory and link are left alone"
+grep -Fxq 'KERNEL_CMDLINE[default]+=" beside=1"' "$dropins/90-owner-cmdline-2.conf" ||
+  fail "the lines go to the next free name" "$(ls -A "$dropins")"
+pass "an existing drop-in is appended to, never replaced"
+
+# A drop-in that cannot be read is never replaced by one without its lines.
+if (( $(id -u) != 0 )); then
+  rm -rf "$dropins"
+  mkdir -p "$dropins"
+  printf 'KERNEL_CMDLINE[default]+=" mine=1"\n' >"$owner_dropin"
+  chmod 000 "$owner_dropin"
+  printf '%s\nKERNEL_CMDLINE[default]+=" unread=1"\n' "$(cat "$test_tmp/before")" >"$limine"
+  cp "$limine" "$test_tmp/with-owner-line"
+  status=0
+  run 2>/dev/null || status=$?
+  chmod 644 "$owner_dropin"
+  (( status >= 100 )) || fail "an unreadable drop-in aborts the rebuild (status $status)"
+  [[ $(cat "$owner_dropin") == 'KERNEL_CMDLINE[default]+=" mine=1"' ]] && cmp -s "$limine" "$test_tmp/with-owner-line" ||
+    fail "an unreadable drop-in and the defaults stay as they were" "$(cat "$owner_dropin" "$limine")"
+  pass "an unreadable drop-in stops the move"
+else
+  printf 'skip - %s\n' "running as root, a drop-in cannot be made unreadable"
+fi
+
+# A drop-in that cannot be written stops the rebuild with the defaults intact;
+# a defaults file that cannot be written after the move keeps the lines in the
+# drop-in, and the next run finishes without repeating them.
+rm -rf "$dropins"
+printf '%s\nKERNEL_CMDLINE[default]+=" kept=1"\n' "$(cat "$test_tmp/before")" >"$limine"
+cp "$limine" "$test_tmp/with-owner-line"
+printf '#!/bin/bash\nexit 1\n' >"$stub_bin/mv"
+chmod +x "$stub_bin/mv"
+status=0
+PATH="$stub_bin:$PATH" run 2>/dev/null || status=$?
+rm "$stub_bin/mv"
+(( status >= 100 )) || fail "a drop-in that cannot be written aborts the rebuild (status $status)"
+cmp -s "$limine" "$test_tmp/with-owner-line" || fail "a drop-in that cannot be written leaves the defaults unchanged" "$(cat "$limine")"
+[[ ! -e $owner_dropin && -z $(ls -A "$dropins") ]] || fail "a failed drop-in leaves nothing behind" "$(ls -A "$dropins")"
+printf '#!/bin/bash\nexit 1\n' >"$stub_bin/install"
+chmod +x "$stub_bin/install"
+status=0
+PATH="$stub_bin:$PATH" run 2>/dev/null || status=$?
+rm "$stub_bin/install"
+(( status >= 100 )) || fail "defaults that cannot be written abort the rebuild (status $status)"
+cmp -s "$limine" "$test_tmp/with-owner-line" || fail "defaults that cannot be written stay unchanged"
+grep -Fxq 'KERNEL_CMDLINE[default]+=" kept=1"' "$owner_dropin" || fail "the owner's line is in the drop-in before the defaults change"
+run 2>/dev/null || fail "the run after the failure succeeds"
+cmp -s "$limine" "$test_tmp/before" && (( $(grep -c 'kept=1' "$owner_dropin") == 1 )) ||
+  fail "the next run finishes the move without repeating the line" "$(cat "$limine" "$owner_dropin")"
+pass "the owner's lines are never lost when a write fails"
+rm -rf "$dropins"
 
 # limine-entry-tool loads /etc/limine-entry-tool.d/*.conf before
 # /etc/default/limine, so only += keeps what a drop-in appended. Runs the real
@@ -281,8 +428,10 @@ if command -v limine-entry-tool >/dev/null && unshare -rm true 2>/dev/null &&
   : >"$stand_in/empty-file"
   printf 'KERNEL_CMDLINE[default]+=" initramfs_async=0"\nKERNEL_CMDLINE[default]+=" systemd.tty.term.console=dumb"\n' \
     >"$stand_in/d/10-defaults.conf"
-  printf 'ESP_PATH="%s"\n' "$stand_in/esp" >"$limine"
-  run || fail "the run for the entry tool succeeds"
+  # An owner's = line moved into a drop-in that loads after 10-defaults.conf.
+  printf 'ESP_PATH="%s"\nKERNEL_CMDLINE[default]="owner_assigned=1"\n' "$stand_in/esp" >"$limine"
+  dropins=$stand_in/d run 2>/dev/null || fail "the run for the entry tool succeeds"
+  [[ -f $stand_in/d/90-owner-cmdline.conf ]] || fail "the owner's line moves beside the other drop-ins"
   # shellcheck disable=SC2016 # expanded by the namespace's shell
   result=$(unshare -rm bash -c '
     mount --bind "$1/d" /etc/limine-entry-tool.d && mount --bind "$2" /etc/default/limine || exit 1
@@ -291,9 +440,9 @@ if command -v limine-entry-tool >/dev/null && unshare -rm true 2>/dev/null &&
     limine-entry-tool --get-cmdline linux-aurora --no-mutex --no-hooks | tail -n 1' _ "$stand_in" "$limine") ||
     fail "limine-entry-tool reads the command line"
   [[ $result == "root=UUID=$root_uuid rw quiet "* && " $result " == *" initramfs_async=0 "* &&
-    " $result " == *" systemd.tty.term.console=dumb "* ]] ||
-    fail "the drop-in's words follow the derived line in limine-entry-tool's command line" "$result"
-  pass "limine-entry-tool appends the drop-ins' words to the derived command line"
+    " $result " == *" systemd.tty.term.console=dumb "* && " $result " == *" owner_assigned=1 "* ]] ||
+    fail "the drop-ins' words, the owner's moved line too, follow the derived line in limine-entry-tool's command line" "$result"
+  pass "limine-entry-tool appends the drop-ins' words, the owner's moved line too, to the derived command line"
 else
   printf 'skip - %s\n' "limine-entry-tool, a user namespace or its config paths are unavailable; its command line is not checked here"
 fi
