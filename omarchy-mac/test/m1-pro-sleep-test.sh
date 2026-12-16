@@ -29,6 +29,28 @@ grep -Fxq 'Target = usr/lib/omarchy-mac/m1-pro-sleep' "$hook" && grep -Fxq 'When
   fail 'the hook runs after an install or upgrade that brings the helper'
 grep -Fq "systemd-detect-virt --quiet --chroot || ! systemd-notify --booted || systemctl --quiet start $unit; true'" "$hook" ||
   fail 'the hook starts the unit only on a booted system and never fails the transaction'
+exec_line=$(sed -n 's/^Exec = //p' "$hook")
+hook_bin=$work/hook-bin
+mkdir -p "$hook_bin"
+for command in systemd-detect-virt systemd-notify; do
+  printf '#!/bin/bash\nexit "${%s:-1}"\n' "$(tr a-z- A-Z_ <<<"$command")" >"$hook_bin/$command"
+done
+printf '#!/bin/bash\necho "systemctl $*" >>"$HOOK_CALLS"\nexit "${SYSTEMCTL_STATUS:-0}"\n' >"$hook_bin/systemctl"
+chmod +x "$hook_bin/"*
+# The Exec line is /usr/bin/sh -c '<script>': run that script as pacman would.
+eval "hook_args=(${exec_line#/usr/bin/sh -c })"
+hook_run() {
+  : >"$work/hook-calls"
+  env PATH="$hook_bin:/usr/bin:/bin" HOOK_CALLS="$work/hook-calls" "$@" sh -c "${hook_args[0]}" ||
+    fail 'the hook never fails the transaction' "$*"
+}
+hook_run SYSTEMD_DETECT_VIRT=0
+[[ ! -s $work/hook-calls ]] || fail 'the hook does nothing in a chroot' "$(cat "$work/hook-calls")"
+hook_run SYSTEMD_DETECT_VIRT=1 SYSTEMD_NOTIFY=1
+[[ ! -s $work/hook-calls ]] || fail 'the hook does nothing on an unbooted root' "$(cat "$work/hook-calls")"
+hook_run SYSTEMD_DETECT_VIRT=1 SYSTEMD_NOTIFY=0
+[[ $(<"$work/hook-calls") == "systemctl --quiet start $unit" ]] || fail 'the hook starts the unit on a booted system' "$(cat "$work/hook-calls")"
+hook_run SYSTEMD_DETECT_VIRT=1 SYSTEMD_NOTIFY=0 SYSTEMCTL_STATUS=1
 pass 'an install or upgrade applies the default without a reboot'
 
 export OMARCHY_MAC_SLEEP_ROOT=$work/fixture
@@ -116,6 +138,14 @@ for scenario in idle idle-only deep-only none; do
   run "$scenario"
   [[ $(cat "$mode" 2>/dev/null || true) == "$original" && ! -s $work/err ]] || fail "$scenario must stay as it is" "$(cat "$mode" "$work/err")"
 done
+for bound in yes no; do
+  fixture j314s t6000 10 13.5
+  echo '[s2idle] deep' >"$mode"
+  touch "$opt_in"
+  [[ $bound == no ]] || mkdir "$driver/396400000.sep"
+  run "opted in, s2idle current, driver bound: $bound"
+  [[ $(<"$mode") == '[s2idle] deep' && ! -s $work/err ]] || fail "an opt-in leaves an s2idle already chosen alone (bound: $bound)" "$(cat "$mode" "$work/err")"
+done
 pass 'an s2idle already chosen, a kernel without s2idle and a missing mem_sleep are left alone'
 
 # Opt-in with a bound Secure Enclave: the kernel's mode stays, with warnings
@@ -157,7 +187,7 @@ fixture j316s t6000 10 13.5
 mkdir "$driver/396400000.sep"
 echo 'root=UUID=1 rw mem_sleep_default=deep quiet' >"$root/proc/cmdline"
 check_opt_in 'mem_sleep_default on the command line' 'stub'
-pass "with a bound Secure Enclave, the opt-in file or mem_sleep_default= keeps deep sleep, warning on 10-core Macs"
+pass "with a bound Secure Enclave, the opt-in file or mem_sleep_default=deep keeps deep sleep, warning on 10-core Macs"
 
 # An opt-in without a bound Secure Enclave is refused: that resets every M1 Pro.
 for scenario in file cmdline loaded touchid; do
@@ -180,4 +210,11 @@ mkdir "$driver/396400000.sep"
 echo 'root=UUID=1 rw nomem_sleep_default=deep quiet' >"$root/proc/cmdline"
 run 'a lookalike parameter'
 [[ $(<"$mode") == "s2idle" ]] || fail 'only mem_sleep_default= itself opts in' "$(<"$mode")"
+for value in s2idle s2dle; do
+  fixture j314s t6000 10 13.5
+  mkdir "$driver/396400000.sep"
+  echo "root=UUID=1 rw mem_sleep_default=$value quiet" >"$root/proc/cmdline"
+  run "mem_sleep_default=$value"
+  [[ $(<"$mode") == "s2idle" ]] || fail "only mem_sleep_default=deep opts in, not $value" "$(<"$mode")"
+done
 pass 'without an opt-in the opt-in paths never hide the s2idle default'

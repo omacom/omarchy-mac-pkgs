@@ -1,7 +1,7 @@
 #!/bin/bash
 # Entering deep sleep can reset an M1 Pro (T6000) MacBook, so default it to
-# s2idle. An owner's opt-in (the file or mem_sleep_default=) keeps the kernel's
-# mode only while a Secure Enclave device is bound, warning on 10-core Macs.
+# s2idle. An owner's opt-in (the file or mem_sleep_default=deep) keeps the
+# kernel's mode only while a Secure Enclave device is bound.
 set -euo pipefail
 
 root=${OMARCHY_MAC_SLEEP_ROOT:-}
@@ -16,7 +16,7 @@ warn() {
 }
 
 opted_in() {
-  [[ -e $opt_in ]] || { [[ -r $cmdline ]] && grep -Eq '(^|[[:space:]])mem_sleep_default=' "$cmdline"; }
+  [[ -e $opt_in ]] || { [[ -r $cmdline ]] && grep -Eq '(^|[[:space:]])mem_sleep_default=deep([[:space:]]|$)' "$cmdline"; }
 }
 
 enclave_bound() {
@@ -49,7 +49,7 @@ if [[ $modes == *" [s2idle] "* ]]; then
 elif [[ $modes != *" s2idle "* ]]; then
   echo "This kernel offers no s2idle, so the sleep mode stays$modes"
 elif opted_in && enclave_bound; then
-  echo "Keeping the kernel's sleep mode on this M1 Pro, as the owner chose (${opt_in#"$root"} or mem_sleep_default=)."
+  echo "Keeping the kernel's sleep mode on this M1 Pro, as the owner chose (${opt_in#"$root"} or mem_sleep_default=deep)."
   deep_sleep_warnings
 else
   if opted_in; then
