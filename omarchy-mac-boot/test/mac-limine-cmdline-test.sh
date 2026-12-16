@@ -382,6 +382,40 @@ grep -Fq 'leave the command line: "rootfstype=xfs" rootflags="subvol=@x".' "$tes
 cp "$test_tmp/dropin-before" "$owner_dropin"
 pass "quoted root words are left out and reported"
 
+# systemd also quotes with single quotes and escapes with backslashes, so a
+# word the kernel reads as one can hide root words that systemd reads on their
+# own. Such a line cannot be split safely, as a leftover quote would hide every
+# later word from systemd, so it stays out whole, every word reported. A
+# trailing comment does not shield a quoted root word.
+printf '%s\n%s\n%s\n%s\n' "$(cat "$test_tmp/before")" \
+  "KERNEL_CMDLINE[default]+=\" mixed_kept=1 'a \"b' rd.luks.options=$luks=tries=3 rootflags=subvol=@x \"c'\"" \
+  'KERNEL_CMDLINE[default]+=" escaped_kept=1 x=\"a rootfstype=xfs\""' \
+  'KERNEL_CMDLINE[default]+="rootfstype=ext4" # note' >"$limine"
+run 2>"$test_tmp/err" || fail "the run over mixed quotes succeeds"
+cmp -s "$limine" "$test_tmp/before" || fail "lines with hidden root words leave the defaults" "$(cat "$limine")"
+tail -n 2 "$owner_dropin" | grep -v '^#' >"$test_tmp/moved-lines"
+[[ $(cat "$test_tmp/moved-lines") == 'KERNEL_CMDLINE[default]+="# note"' ]] &&
+  ! grep -Eq "mixed_kept|'a|escaped_kept|tries=3|subvol=@x|rootfstype=" "$owner_dropin" ||
+  fail "lines with words hiding root words from the kernel stay out whole" "$(cat "$owner_dropin")"
+grep -Fq "leave the command line: mixed_kept=1 'a \"b' rd.luks.options=$luks=tries=3 rootflags=subvol=@x \"c' escaped_kept=1 x=\\\"a rootfstype=xfs\\\" \"rootfstype=ext4\"." "$test_tmp/err" ||
+  fail "every word of those lines is reported as written" "$(cat "$test_tmp/err")"
+cp "$test_tmp/dropin-before" "$owner_dropin"
+pass "root words hidden by single quotes, backslashes or a trailing comment are left out"
+
+# A root= inside a double-quoted value is part of that word, for the kernel
+# and systemd alike: the line is the owner's and moves whole, even before the
+# Mac's line.
+printf 'ESP_PATH="/boot/efi"\nKERNEL_CMDLINE[default]+=" some_param=\"a root=b\" keep=1"\n%s\n' "$(grep '^KERNEL_CMDLINE' "$test_tmp/before")" >"$limine"
+run 2>"$test_tmp/err" || fail "the run over a quoted root= value succeeds"
+[[ $(grep -c '^KERNEL_CMDLINE' "$limine") == 1 ]] && grep -Fxq "$(grep '^KERNEL_CMDLINE' "$test_tmp/before")" "$limine" ||
+  fail "the Mac's line stays the defaults' one line" "$(cat "$limine")"
+[[ $(tail -n 1 "$owner_dropin") == 'KERNEL_CMDLINE[default]+=" some_param="a root=b" keep=1"' ]] ||
+  fail "a line with root= inside a quoted value moves whole" "$(cat "$owner_dropin")"
+[[ ! -s $test_tmp/err ]] || ! grep -q 'leave the command line' "$test_tmp/err" ||
+  fail "nothing is reported for a quoted root= value" "$(cat "$test_tmp/err")"
+cp "$test_tmp/dropin-before" "$owner_dropin"
+pass "root= inside a quoted value is not a root word"
+
 # A second root= line names a quoted value it loses whole, and not its own
 # root= or a derived word, quoted or not.
 printf '%s\nKERNEL_CMDLINE[default]+=" "root=/dev/sda2" "quiet" dyndbg="file foo.c +p""\n' "$(cat "$test_tmp/before")" >"$limine"
