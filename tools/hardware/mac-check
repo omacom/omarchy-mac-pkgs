@@ -251,7 +251,7 @@ elif [[ $guard_state == "failed" ]]; then
   report FAIL speakersafetyd "speakerguardd is failed"
 elif [[ $speaker_state == "inactive" && $(unit_property speakersafetyd.service LoadState) == "loaded" &&
   $(unit_property speakersafetyd.service Result) == "exec-condition" ]]; then
-  report SKIP speakersafetyd "speakersafetyd was skipped: it has no profile for this Mac"
+  report SKIP speakersafetyd "speakersafetyd was skipped: it has no usable profile for this Mac"
 else
   report FAIL speakersafetyd "speakersafetyd is ${speaker_state:-unknown}"
 fi
