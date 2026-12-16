@@ -148,13 +148,14 @@ pass "subvolid= and the top-level subvolume are kept"
 # hook runner aborts only on 100 and above.
 cp "$limine" "$test_tmp/before"
 printf 'GRUB_CMDLINE_LINUX_DEFAULT="quiet splash changed"\n' >"$grub"
-printf '#!/bin/bash\nexit 1\n' >"$stub_bin/install"
-chmod +x "$stub_bin/install"
+printf '#!/bin/bash\nexit 1\n' >"$stub_bin/mv"
+chmod +x "$stub_bin/mv"
 status=0
 PATH="$stub_bin:$PATH" run 2>/dev/null || status=$?
 (( status >= 100 )) || fail "a failed write aborts the rebuild (status $status)"
 cmp -s "$limine" "$test_tmp/before" || fail "a failed write leaves the defaults unchanged"
-rm "$stub_bin/install"
+[[ -z $(find "$test_tmp" -maxdepth 1 -name '.limine.*') ]] || fail "a failed write leaves no staging file beside the defaults"
+rm "$stub_bin/mv"
 printf '#!/bin/bash\nexit 1\n' >"$stub_bin/mktemp"
 chmod +x "$stub_bin/mktemp"
 status=0
@@ -162,6 +163,27 @@ PATH="$stub_bin:$PATH" run 2>/dev/null || status=$?
 (( status >= 100 )) || fail "a failed staging file aborts the rebuild (status $status)"
 rm "$stub_bin/mktemp"
 pass "write failures abort the UKI rebuild"
+
+# The defaults are replaced by a rename, never rewritten in place, and keep
+# their mode; a link to them stays a link.
+printf 'GRUB_CMDLINE_LINUX_DEFAULT="quiet splash renamed"\n' >"$grub"
+chmod 640 "$limine"
+ln "$limine" "$test_tmp/old-inode"
+PATH="$stub_bin:$PATH" run || fail "the run replacing the defaults succeeds"
+grep -q ' renamed"$' "$limine" && ! grep -q ' renamed"$' "$test_tmp/old-inode" ||
+  fail "the new defaults replace the file by a rename" "$(cat "$limine")"
+[[ $(stat -c %a "$limine") == 640 ]] || fail "the defaults keep their mode" "$(stat -c %a "$limine")"
+rm "$test_tmp/old-inode"
+mv "$limine" "$test_tmp/limine-real"
+ln -s limine-real "$limine"
+printf 'GRUB_CMDLINE_LINUX_DEFAULT="quiet splash linked"\n' >"$grub"
+PATH="$stub_bin:$PATH" run || fail "the run through a linked defaults file succeeds"
+[[ -L $limine ]] && grep -q ' linked"$' "$test_tmp/limine-real" || fail "a linked defaults file stays a link to the new contents"
+rm "$limine"
+mv "$test_tmp/limine-real" "$limine"
+chmod 644 "$limine"
+[[ -z $(find "$test_tmp" -maxdepth 1 -name '.limine.*') ]] || fail "no staging file is left beside the defaults"
+pass "the defaults are replaced atomically, keeping their mode"
 
 # Encrypted roots get tries=0 unless tries= is already set, preserving owner options.
 other=2222bbbb-3333-cccc-4444-dddd5555eeee
@@ -506,11 +528,16 @@ rm "$stub_bin/mv"
 (( status >= 100 )) || fail "a drop-in that cannot be written aborts the rebuild (status $status)"
 cmp -s "$limine" "$test_tmp/with-owner-line" || fail "a drop-in that cannot be written leaves the defaults unchanged" "$(cat "$limine")"
 [[ ! -e $owner_dropin && -z $(ls -A "$dropins") ]] || fail "a failed drop-in leaves nothing behind" "$(ls -A "$dropins")"
-printf '#!/bin/bash\nexit 1\n' >"$stub_bin/install"
-chmod +x "$stub_bin/install"
+real_mv=$(command -v mv)
+cat >"$stub_bin/mv" <<SH
+#!/bin/bash
+[[ \${!#} != "$(readlink -f "$limine")" ]] || exit 1
+exec "$real_mv" "\$@"
+SH
+chmod +x "$stub_bin/mv"
 status=0
 PATH="$stub_bin:$PATH" run 2>/dev/null || status=$?
-rm "$stub_bin/install"
+rm "$stub_bin/mv"
 (( status >= 100 )) || fail "defaults that cannot be written abort the rebuild (status $status)"
 cmp -s "$limine" "$test_tmp/with-owner-line" || fail "defaults that cannot be written stay unchanged"
 grep -Fxq 'KERNEL_CMDLINE[default]+=" kept=1"' "$owner_dropin" || fail "the owner's line is in the drop-in before the defaults change"

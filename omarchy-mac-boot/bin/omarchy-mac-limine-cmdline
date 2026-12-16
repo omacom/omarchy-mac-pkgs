@@ -350,6 +350,13 @@ if [[ -s $moved ]]; then
   staged=""
   echo "omarchy-mac-limine-cmdline: moved the owner's KERNEL_CMDLINE[default] lines from $limine_default to $owner_dropin" >&2
 fi
+# Staged beside the defaults and renamed over them, keeping their mode and owner,
+# so a rebuild that stops midway never leaves a half-written file.
 if ! cmp -s "$tmp" "$limine_default"; then
-  install -m644 "$tmp" "$limine_default" || write_failed "could not install the new command line"
+  target=$(readlink -f -- "$limine_default") || write_failed "could not resolve $limine_default"
+  staged=$(mktemp "${target%/*}/.limine.XXXXXX") || write_failed "could not stage the new command line"
+  cat "$tmp" >"$staged" && chmod --reference="$target" "$staged" && chown --reference="$target" "$staged" ||
+    write_failed "could not stage the new command line"
+  mv -f "$staged" "$target" || write_failed "could not install the new command line"
+  staged=""
 fi
