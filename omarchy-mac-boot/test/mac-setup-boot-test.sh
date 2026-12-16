@@ -195,3 +195,39 @@ grep -Fxq limine-update "$mac/calls" || fail 'the Limine leaf builds the change'
 grep -Fq 'arm64.nosme' "$esp/EFI/Linux/omarchy_linux-aurora.efi" || fail 'the Limine leaf builds the UKI with the change' "$(cat "$esp/EFI/Linux/omarchy_linux-aurora.efi")"
 [[ ! -e $pending ]] || fail 'the whole setup-boot clears the journal for the Limine leaf to build'
 pass 'the whole setup-boot on that Mac clears the journal and leaves the build to the Limine leaf'
+
+# A detector that cannot tell the kernel (an unreadable package database, or not exactly one
+# of linux-asahi and linux-aurora): kernel-cmdline, whose caller takes exit 0 as done, fails
+# before changing anything. First on the Limine Mac, with a change already pending.
+printf '#!/bin/bash\necho "Expected exactly one installed Apple Silicon kernel package" >&2\nexit 1\n' >"$stubs/omarchy-mac-kernel"
+printf 'GRUB_CMDLINE_LINUX=""\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n' >"$etc/grub"
+cp "$etc/grub" "$mac/grub-before"
+mkdir -p "$(dirname "$pending")"
+touch "$pending"
+[[ -e $mac/limine.enabled && -f $etc/limine ]] || fail 'the Limine Mac is still active for the detector case'
+status=0
+mac_run kernel-cmdline >/dev/null 2>"$mac/err" || status=$?
+(( status != 0 )) || fail 'kernel-cmdline on a Limine Mac fails when the kernel detector fails'
+grep -Fq 'cannot tell the installed Apple Silicon kernel' "$mac/err" || fail 'kernel-cmdline on a Limine Mac says it cannot tell the kernel' "$(cat "$mac/err")"
+cmp -s "$mac/grub-before" "$etc/grub" || fail 'kernel-cmdline on a Limine Mac leaves the GRUB defaults alone when it cannot tell the kernel' "$(cat "$etc/grub")"
+[[ -e $pending ]] || fail 'kernel-cmdline keeps the pending change when it cannot tell the kernel'
+[[ ! -e $mac/calls ]] || fail 'kernel-cmdline on a Limine Mac runs no boot update when it cannot tell the kernel' "$(cat "$mac/calls")"
+pass 'kernel-cmdline on a Limine Mac fails when it cannot tell the kernel, keeping the pending change and running no boot update'
+
+# Then on a GRUB Mac with nothing pending: kernel-cmdline fails and writes no journal; the
+# whole setup-boot's console leaf carries on as before, quietly, without Aurora's options.
+rm "$mac/limine.enabled" "$pending"
+status=0
+mac_run kernel-cmdline >/dev/null 2>"$mac/err" || status=$?
+(( status != 0 )) || fail 'kernel-cmdline on a GRUB Mac fails when the kernel detector fails'
+grep -Fq 'cannot tell the installed Apple Silicon kernel' "$mac/err" || fail 'kernel-cmdline on a GRUB Mac says it cannot tell the kernel' "$(cat "$mac/err")"
+cmp -s "$mac/grub-before" "$etc/grub" || fail 'kernel-cmdline on a GRUB Mac leaves the GRUB defaults alone when it cannot tell the kernel' "$(cat "$etc/grub")"
+[[ ! -e $pending ]] || fail 'kernel-cmdline writes no journal when it cannot tell the kernel'
+[[ ! -e $mac/calls ]] || fail 'kernel-cmdline on a GRUB Mac rebuilds nothing when it cannot tell the kernel' "$(cat "$mac/calls")"
+mac_run >/dev/null 2>"$mac/err" || fail 'the whole setup-boot still succeeds on a GRUB Mac when the kernel detector fails' "$(cat "$mac/err")"
+! grep -Fq 'Expected exactly one' "$mac/err" || fail "the whole setup-boot keeps the detector's message to itself" "$(cat "$mac/err")"
+grep -Fxq 'GRUB_VIDEO_BACKEND="efi_gop"' "$etc/grub" || fail 'the whole setup-boot still writes the console settings' "$(cat "$etc/grub")"
+! grep -Eq 'arm64\.nosme|user4k=' "$etc/grub" || fail 'the whole setup-boot adds no Aurora option for a kernel it cannot tell' "$(cat "$etc/grub")"
+grep -q '^update-grub' "$mac/calls" || fail 'the whole setup-boot rebuilds GRUB with the console settings' "$(cat "$mac/calls")"
+[[ ! -e $pending ]] || fail 'the whole setup-boot clears the journal once GRUB is rebuilt'
+pass 'kernel-cmdline on a GRUB Mac fails and changes nothing when it cannot tell the kernel; the whole setup-boot carries on quietly without Aurora options'

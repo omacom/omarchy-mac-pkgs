@@ -59,6 +59,15 @@ omarchy-hw-apple-silicon || return 0
     changed=1
   }
 
+  # omarchy-mac-kernel fails on an unreadable package database or unless exactly one of
+  # linux-asahi and linux-aurora is installed. kernel-cmdline's caller takes exit 0 as done,
+  # so that mode fails before changing anything; the whole setup-boot's leaf carries on.
+  kernel=$(omarchy-mac-kernel 2>/dev/null) || kernel=""
+  if [[ -z $kernel && ${OMARCHY_SETUP_BOOT_KERNEL_CMDLINE:-} == "1" ]]; then
+    echo "setup-boot kernel-cmdline: cannot tell the installed Apple Silicon kernel (omarchy-mac-kernel found an unreadable package database, or not exactly one of linux-asahi and linux-aurora); $grub_default is left as it was" >&2
+    exit 1
+  fi
+
   # Unnamed backends also load efi_uga, absent from the arm64 GRUB package.
   grub_console_set GRUB_VIDEO_BACKEND efi_gop || exit 1
 
@@ -320,7 +329,7 @@ omarchy-hw-apple-silicon || return 0
   # Aurora's kernel keeps 4K user pages off until user4k=on, which its native
   # Steam needs. GRUB defaults feed Limine too. Any user4k= of the owner's,
   # in either variable, wins, user4k=off included.
-  if [[ $(omarchy-mac-kernel 2>/dev/null) == "linux-aurora" ]]; then
+  if [[ $kernel == "linux-aurora" ]]; then
     read -ra default_words <<<"$wanted_default"
     has_user4k=0
     has_sme_policy=0
@@ -354,11 +363,11 @@ omarchy-hw-apple-silicon || return 0
   # menu entry as it was. Fails unless that entry boots every word of the
   # command line omarchy-mac-limine-cmdline derived into the Limine defaults.
   grub_console_limine_entry_built() {
-    local limine_default=${OMARCHY_LIMINE_DEFAULT:-/etc/default/limine} esp kernel derived entry word
+    local limine_default=${OMARCHY_LIMINE_DEFAULT:-/etc/default/limine} esp derived entry word
     local -a derived_words=() missing=()
     derived=$(sed -n -E 's/^[[:space:]]*KERNEL_CMDLINE\[default\][[:space:]]*\+?="(.*)"[[:space:]]*$/\1/p' "$limine_default" 2>/dev/null | tail -n 1)
     esp=$(sed -n -E 's/^[[:space:]]*ESP_PATH=("([^"]*)"|'\''([^'\'']*)'\''|([^[:space:]#"'\'']*)).*/\2\3\4/p' "$limine_default" 2>/dev/null | tail -n 1)
-    kernel=$(omarchy-mac-kernel 2>/dev/null) || kernel=""
+    # An undetected kernel already failed this mode; -z $kernel is a backstop.
     if [[ -z $derived || $esp != /* || -z $kernel ]]; then
       echo "setup-boot kernel-cmdline: cannot read the kernel, the derived command line or ESP_PATH from $limine_default to check the rebuilt Limine entry; the change stays pending for the next setup-boot" >&2
       return 1
