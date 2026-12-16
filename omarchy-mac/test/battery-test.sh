@@ -52,8 +52,7 @@ cat >"$stage/usr/lib/systemd/system/upower.service" <<'UNIT'
 Description=Daemon for power management
 
 [Service]
-Type=dbus
-BusName=org.freedesktop.UPower
+Type=simple
 ExecStart=sh -c true
 UNIT
 bind_path=$(systemd-analyze --root="$stage" cat-config systemd/system/upower.service |
