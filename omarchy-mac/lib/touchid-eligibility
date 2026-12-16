@@ -47,11 +47,12 @@ elif [[ -z $sensor ]]; then
   exit 0
 fi
 
-# The 16-inch M4 Pro and M4 Max: on each, Touch ID has enrolled, matched, and
-# matched again after a restart. Their sensor loads a calibration and a root key that are both
+# The 14- and 16-inch M4 Pro and the 16-inch M4 Max: on each, Touch ID has enrolled, matched,
+# and matched again after a restart. Their sensor loads a calibration and a root key that are both
 # rebuilt from sealed factory records.
 sealed_board() {
-  { compatible apple,t6040 && compatible apple,j616s; } || { compatible apple,t6041 && compatible apple,j616c; }
+  { compatible apple,t6040 && { compatible apple,j616s || compatible apple,j614s; }; } ||
+    { compatible apple,t6041 && compatible apple,j616c; }
 }
 
 # The boards the aurora driver has a profile for. M1-family Macs cold-boot
@@ -87,7 +88,7 @@ can_reseal() {
   [[ -r $esp/asahi/all_firmware.tar.gz ]] && command -v "$python" >/dev/null
 }
 # The Neo's calibration must be the sealed form its installer writes, and the
-# 16-inch M4 Pro's and M4 Max's is rebuilt from their factory records like
+# 14- and 16-inch M4 Pro's and M4 Max's is rebuilt from their factory records like
 # their root key; the other boards' can be carved from the iBoot System
 # Container at enable time.
 if sealed_board; then
@@ -99,7 +100,7 @@ elif ! installed "$calibration" && { compatible apple,t8140 || ! can_extract ext
   echo unsupported:no-calibration
   exit 0
 fi
-# The Neo's and the 16-inch M4 Pro's and M4 Max's sensor root key is rebuilt
+# The Neo's and the 14- and 16-inch M4 Pro's and M4 Max's sensor root key is rebuilt
 # the same way.
 if { compatible apple,t8140 || sealed_board; } && ! installed "$root_key" && ! can_reseal; then
   echo unsupported:no-root-key
