@@ -10,6 +10,7 @@ mode=$root/sys/power/mem_sleep
 cmdline=$root/proc/cmdline
 opt_in=$root/etc/omarchy-mac/m1-pro-deep-sleep
 driver=$root/sys/bus/platform/drivers/apple_sep
+present=$root/sys/devices/system/cpu/present
 
 warn() {
   echo "Warning: $1" >&2
@@ -23,9 +24,25 @@ enclave_bound() {
   compgen -G "$driver/*.sep" >/dev/null
 }
 
+# The boot loader drops absent cores from the device tree, so the kernel's
+# present CPUs ("0-9", "0-7") count the cores this Mac has.
+core_count() {
+  local list="" range ranges count=0
+  [[ ! -r $present ]] || list=$(<"$present")
+  IFS=, read -ra ranges <<<"$list"
+  for range in "${ranges[@]}"; do
+    if [[ $range =~ ^([0-9]+)-([0-9]+)$ ]]; then
+      count=$((count + BASH_REMATCH[2] - BASH_REMATCH[1] + 1))
+    elif [[ $range =~ ^[0-9]+$ ]]; then
+      count=$((count + 1))
+    fi
+  done
+  echo "$count"
+}
+
 deep_sleep_warnings() {
   local cores os_firmware
-  cores=$({ compgen -G "$tree/cpus/cpu@*" || true; } | wc -l)
+  cores=$(core_count)
   os_firmware=$(tr -d '\0' <"$tree/chosen/asahi,os-fw-version" 2>/dev/null) || os_firmware=""
   if (( cores == 10 )) && [[ $os_firmware == 13.5* ]]; then
     warn "this 10-core M1 Pro boots the macOS 13.5 stub. 10-core M1 Pros on that stub have restarted entering deep sleep even with the Secure Enclave driver bound, and none has passed."
@@ -43,8 +60,13 @@ elif [[ ! -r $mode ]]; then
   exit 0
 fi
 
+# T6000's deep sleep comes from the built-in Apple SoC sleep driver
+# (drivers/soc/apple/sleep.c), registered before userspace. If it ever
+# becomes a module, this must also run after it loads.
 modes=" $(<"$mode") "
-if [[ $modes == *" [s2idle] "* ]]; then
+if [[ $modes == *" [s2idle] "* && $modes != *" deep "* ]]; then
+  echo "This kernel offers this M1 Pro no deep sleep, so it uses s2idle."
+elif [[ $modes == *" [s2idle] "* ]]; then
   echo "This M1 Pro already uses s2idle."
 elif [[ $modes != *" s2idle "* ]]; then
   echo "This kernel offers no s2idle, so the sleep mode stays$modes"

@@ -72,14 +72,15 @@ done
 chmod +x "$work/bin/"*
 export PATH="$work/bin:$PATH"
 
-# A J314s or J316s as m1n1 hands it over: absent cores pruned from /cpus.
+# A J314s or J316s whose boot loader dropped absent cores, so the kernel's
+# present CPUs count the real ones.
 fixture() {
   local board=${1:-j314s} chip=${2:-t6000} cores=${3:-10} firmware=${4-13.5}
   rm -rf "$root"
-  mkdir -p "$root/sys/power" "$tree/chosen" "$tree/cpus" "$root/etc/omarchy-mac" "$driver"
+  mkdir -p "$root/sys/power" "$root/sys/devices/system/cpu" "$tree/chosen" "$root/etc/omarchy-mac" "$driver"
   touch "$driver/bind" "$driver/unbind" "$driver/uevent"
   printf 'apple,%s\0apple,%s\0apple,arm-platform\0' "$board" "$chip" >"$tree/compatible"
-  for ((core = 0; core < cores; core++)); do mkdir "$tree/cpus/cpu@$core"; done
+  echo "0-$((cores - 1))" >"$root/sys/devices/system/cpu/present"
   [[ -z $firmware ]] || printf '%s\0' "$firmware" >"$tree/chosen/asahi,os-fw-version"
   echo 'root=UUID=1 rw quiet' >"$root/proc/cmdline"
   echo 's2idle [deep]' >"$mode"
@@ -138,6 +139,11 @@ for scenario in idle idle-only deep-only none; do
   run "$scenario"
   [[ $(cat "$mode" 2>/dev/null || true) == "$original" && ! -s $work/err ]] || fail "$scenario must stay as it is" "$(cat "$mode" "$work/err")"
 done
+fixture
+echo '[s2idle]' >"$mode"
+run 'no deep offered'
+grep -qx 'This kernel offers this M1 Pro no deep sleep, so it uses s2idle.' "$work/out" ||
+  fail 'a kernel that offers no deep sleep yet says so' "$(cat "$work/out")"
 for bound in yes no; do
   fixture j314s t6000 10 13.5
   echo '[s2idle] deep' >"$mode"
@@ -179,6 +185,17 @@ grep -q "this Mac's OS firmware: 27.2" "$work/err" || fail 'the warning names th
 
 opt_in_bound j314s t6000 10 ''
 check_opt_in '10-core, OS firmware unknown' 'untested'
+
+for list in '0,1-9' '0-5,6,7-9'; do
+  opt_in_bound j314s t6000 10 13.5
+  echo "$list" >"$root/sys/devices/system/cpu/present"
+  check_opt_in "present CPUs $list" 'stub'
+done
+for list in '0-7' '' 'garbage'; do
+  opt_in_bound j314s t6000 10 13.5
+  if [[ -n $list ]]; then echo "$list" >"$root/sys/devices/system/cpu/present"; else rm "$root/sys/devices/system/cpu/present"; fi
+  check_opt_in "present CPUs '$list'" ''
+done
 
 opt_in_bound j314s t6000 8 13.5
 check_opt_in '8-core on 13.5' ''
