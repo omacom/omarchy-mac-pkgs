@@ -219,6 +219,10 @@ cp "$tmp/approved-manifest" "$manifest"
 owner_refused "a manifest entry with a parent segment" "Missing, duplicate or invalid owner boot file"
 cp "$tmp/approved-manifest" "$manifest"
 
+printf '5f1a9c2e-0002-4b7d-9e3a-1c2d3e4f5a6b\n' >"$mac_state/esp-partuuid"
+owner_refused "a copy of the ESP from another disk" "is not the one mounted at /boot/efi"
+rm "$mac_state/esp-partuuid"
+
 printf 'armed\n' >"$mac_esp/aura-try"
 owner_refused "a pending trial" "An Aura one-boot trial marker is still present"
 rm "$mac_esp/aura-try"

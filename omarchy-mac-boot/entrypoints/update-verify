@@ -77,8 +77,9 @@ verify_owner_chain() {
   done
   [[ -n $tree ]] || { echo "The owner boot manifest must cover the pinned device tree." >&2; return 1; }
 
-  if [[ -z ${OMARCHY_BOOT_CHECK_ROOT:-} ]] && ! findmnt -rn -M "/$esp" >/dev/null; then
-    echo "The ESP named by the owner boot manifest is not mounted." >&2
+  # Another disk's copy of the ESP could hold every approved file.
+  if [[ $(omarchy-mac-esp) != "/$esp" ]]; then
+    echo "The system ESP this Mac boots is not the one mounted at /$esp, which the owner boot manifest names." >&2
     return 1
   fi
 
