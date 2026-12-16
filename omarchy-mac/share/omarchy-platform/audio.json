@@ -4,7 +4,11 @@
     "audio_effect\\.j[0-9]+-mic",
     "input\\.omarchy_asahi_mic",
     "alsa_output\\.platform-sound\\.RawSpeakers",
-    "alsa_input\\.platform-sound\\.RawMics"
+    "alsa_input\\.platform-sound\\.RawMics",
+    "sgv2\\.(voicing|spatial|protect)\\.[a-z0-9]+\\.out",
+    "sgv2\\.mic\\.[a-z0-9]+\\.in",
+    "sgv2\\.mic\\.raw\\.[a-z0-9]+",
+    "sgv2\\.(speaker|sense|hold)\\.[a-z0-9]+"
   ],
   "replaced": [
     { "node": "effect_output\\.j[0-9]+-mic", "by": "omarchy_asahi_mic" }
