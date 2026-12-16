@@ -203,13 +203,27 @@ fi
 unit_property() {
   systemctl show -p "$2" --value "$1" 2>/dev/null
 }
-firmware_state="$(unit_property omarchy-vendor-firmware.service ActiveState)/$(unit_property omarchy-vendor-firmware.service Result)"
-if [[ $(unit_property omarchy-vendor-firmware.service LoadState) != "loaded" ]]; then
-  report FAIL vendor-firmware "omarchy-vendor-firmware.service is not installed"
-elif [[ $firmware_state == "active/success" ]]; then
-  report PASS vendor-firmware "omarchy-vendor-firmware.service finished in this boot"
+if [[ $(unit_property omarchy-vendor-firmware.service LoadState) == "loaded" ]]; then
+  firmware_state="$(unit_property omarchy-vendor-firmware.service ActiveState)/$(unit_property omarchy-vendor-firmware.service Result)"
+  if [[ $firmware_state == "active/success" ]]; then
+    report PASS vendor-firmware "omarchy-vendor-firmware.service finished in this boot"
+  else
+    report FAIL vendor-firmware "omarchy-vendor-firmware.service is $firmware_state"
+  fi
+elif [[ $(unit_property aurora-peripherals.service LoadState) == "loaded" ]]; then
+  # aurora-peripherals.service exits 0 even without firmware.cpio on the ESP, so
+  # require a non-empty manifest alongside active/success.
+  aurora_firmware_state="$(unit_property aurora-peripherals.service ActiveState)/$(unit_property aurora-peripherals.service Result)"
+  aurora_firmware_manifest="$root/run/aurora-firmware/vendorfw/.vendorfw.manifest"
+  if [[ $aurora_firmware_state == "active/success" && -f $aurora_firmware_manifest && -s $aurora_firmware_manifest ]]; then
+    report PASS vendor-firmware "aurora-peripherals.service finished in this boot"
+  elif [[ $aurora_firmware_state == "active/success" ]]; then
+    report FAIL vendor-firmware "aurora-peripherals.service ran but vendor firmware manifest is missing"
+  else
+    report FAIL vendor-firmware "aurora-peripherals.service is $aurora_firmware_state"
+  fi
 else
-  report FAIL vendor-firmware "omarchy-vendor-firmware.service is $firmware_state"
+  report FAIL vendor-firmware "omarchy-vendor-firmware.service is not installed"
 fi
 
 speaker_state=$(systemctl is-active speakersafetyd.service 2>/dev/null)
