@@ -22,6 +22,9 @@ m = importlib.util.module_from_spec(spec); loader.exec_module(m)
 # The host's model and sound cards stay out of it.
 m.MODEL = Path('/nonexistent/model'); m.ASOUND_CARDS = Path('/nonexistent/cards'); m.WIREPLUMBER_CONF = Path('/nonexistent/conf.d')
 DSP = 'effect_output.j414-mic'
+# The M5 MacBook Pros are K boards: their mono DSP source is effect_output.k114-mic or k116-mic.
+assert all(m.DSP.fullmatch(n) for n in (DSP, 'effect_output.k114-mic', 'effect_output.k116-mic'))
+assert not any(m.DSP.fullmatch(n) for n in ('effect_output.x114-mic', 'audio_effect.k114-mic', 'effect_output.k114-mic.monitor'))
 EXISTING = 'module-remap-source', 'source_name=omarchy_asahi_mic master=' + DSP + ' channels=2 source_properties=' + m.OWNER + '=existing'
 # The virtual source 0.1.2 mapped into, under the same name.
 VIRTUAL_MODULE = dict(index='39', name='module-null-sink', argument='media.class=Audio/Source/Virtual sink_name=omarchy_asahi_mic channels=2 sink_properties=' + m.OWNER + '=virtual')
@@ -945,12 +948,14 @@ print('ok - the DSP microphone is mapped from its AUX0 or MONO port, onto stereo
 # is none, nor is an array card the rules do not name, or unreadable files.
 with tempfile.TemporaryDirectory() as temporary:
     cards = Path(temporary) / 'cards'; conf = Path(temporary) / 'conf.d'; conf.mkdir()
-    (conf / '99-asahi.conf').write_text('{ api.alsa.path = "hw:AppleJ416HPAI,0" }\n{ api.alsa.path = "hw:AppleJ416Mic,0" }\n{ api.alsa.path = "hw:AppleJ700AOP,1" }\n')
+    (conf / '99-asahi.conf').write_text('{ api.alsa.path = "hw:AppleJ416HPAI,0" }\n{ api.alsa.path = "hw:AppleJ416Mic,0" }\n{ api.alsa.path = "hw:AppleJ700AOP,1" }\n{ api.alsa.path = "hw:AppleK114HPAI,0" }\n')
     with mock.patch.object(m, 'ASOUND_CARDS', cards), mock.patch.object(m, 'WIREPLUMBER_CONF', conf):
         assert not m.Audio().array(), 'a missing cards file is no array'
         for text, expected in ((' 0 [AppleJ416HPAI  ]: aop_audio - MacBook Pro J416 HPAI\n 1 [AppleJ416      ]: macaudio - MacBook Pro J416\n', True),
                                (' 0 [AppleJ416Mic   ]: macaudio - MacBook Pro J416 Mic\n', True),
                                (' 0 [AppleJ700AOP   ]: t8140_aop_audio - MacBook Neo J700 AOP\n', True),
+                               (' 0 [AppleK114HPAI  ]: aop_audio - MacBook Pro K114 HPAI\n 1 [AppleK114      ]: macaudio - MacBook Pro K114\n', True),
+                               (' 0 [AppleK116HPAI  ]: aop_audio - MacBook Pro K116 HPAI\n', False),
                                (' 0 [AppleJ274HPAI  ]: aop_audio - Mac mini J274 HPAI\n', False),
                                (' 0 [AppleJ274      ]: macaudio - Mac mini J274\n 1 [Device         ]: USB-Audio - USB Audio Device\n', False)):
             cards.write_text(text)
@@ -3048,4 +3053,31 @@ assert(pulse.perms[801] == "all" and late_client2.perms[801] == "all", "re-adopt
 fire("node/omarchy-asahi-mic-node-removed", simple_ev({ id = 801 }))
 assert(metadata["0:omarchy.asahi-mic.dsp"] == nil)
 print("ok - WirePlumber Lua policy passes permission ordering, sandbox bounds, stale proxy, AUX0 retry, and capture-loss recovery")
+
+-- 9. K-board DSP sources get the same hidden mono input and stereo loopback as J boards.
+for index, case in ipairs({
+  { "effect_output.k114-mic", "Audio/Source", true },
+  { "effect_output.k116-mic", "Audio/Source", true },
+  { "effect_output.x114-mic", "Audio/Source", false },
+  { "audio_effect.k114-mic", "Audio/Source", false },
+  { "effect_output.k114-mic.monitor", "Audio/Source", false },
+  { "effect_output.k114-mic", "Audio/Sink", false },
+}) do
+  local name, class, expected = table.unpack(case)
+  local id, before = 810 + index, #loaded_modules
+  local node = { id = id, ["bound-id"] = id, properties = {
+    ["node.name"] = name, ["media.class"] = class, ["client.id"] = "11",
+  }}
+  fire("node/omarchy-asahi-mic-node-added", simple_ev(node))
+  if expected then
+    assert(#loaded_modules == before + 1 and pulse.perms[id] == "-", name)
+    local args = loaded_modules[#loaded_modules].args
+    assert(args["capture.props"]["target.object"] == name, name)
+    assert(args["playback.props"]["node.name"] == "omarchy_asahi_mic" and args["audio.channels"] == 2, name)
+  else
+    assert(#loaded_modules == before and pulse.perms[id] == nil, name .. " " .. class)
+  end
+  fire("node/omarchy-asahi-mic-node-removed", simple_ev(node))
+end
+print("ok - WirePlumber maps K114 and K116 microphones and leaves unrelated nodes alone")
 LUA
