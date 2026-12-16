@@ -326,16 +326,21 @@ grep -Fq "INFO  coredumps        this boot: Hyprland (uid 958)" "$test_tmp/out" 
 pass "this boot's coredumps are listed for comparison"
 
 # Aurora Macs ship aurora-boot's update-verify and Omarchy's Limine gate files
-# instead of omarchy-mac-boot's commands.
+# instead of omarchy-mac-boot's commands. Use a test-only PATH (no host PATH)
+# so installed host omarchy-mac-boot helpers can never leak into the fallback.
 aurora_bin="$test_tmp/bin-aurora"
 mkdir -p "$aurora_bin"
+for tool in awk basename bash cat env find grep head id jq sed sha256sum sort stat tail tr true; do
+  target=$(type -P "$tool") || fail "missing utility $tool"
+  ln -sf "$target" "$aurora_bin/$tool"
+done
 for cmd in "$stub_bin"/*; do
   name=${cmd##*/}
   [[ $name == omarchy-apple-silicon-boot-check || $name == omarchy-mac-limine-active ]] && continue
   ln -sf "$cmd" "$aurora_bin/$name"
 done
 run_aurora_check() {
-  TEST_LOG="$test_tmp/calls.log" OMARCHY_HARDWARE_ROOT="$fixture" PATH="$aurora_bin:$PATH" \
+  TEST_LOG="$test_tmp/calls.log" OMARCHY_HARDWARE_ROOT="$fixture" PATH="$aurora_bin" \
     bash "$TOOLS/mac-check" >"$test_tmp/out" 2>"$test_tmp/err"
 }
 mkdir -p "$fixture/boot/grub"
@@ -386,7 +391,28 @@ grep -Fxq "FAIL  boot-check       missing boot-ctxr.bin" "$test_tmp/out" ||
 TEST_AURORA_VERIFY_STATUS=1 run_aurora_check && fail "silent failing aurora-boot update-verify fails"
 grep -Fxq "FAIL  boot-check       aurora-boot update-verify failed" "$test_tmp/out" ||
   fail "silent failing aurora-boot update-verify has fallback message" "$(cat "$test_tmp/out")"
-pass "aurora-boot update-verify and Aurora Limine gate files work when omarchy-mac-boot is absent"
+
+# Installed omarchy-mac-boot helpers take precedence over Aurora fallbacks.
+prio_bin="$test_tmp/bin-prio"
+mkdir -p "$prio_bin"
+ln -sf "$aurora_bin"/* "$prio_bin/"
+ln -sf "$stub_bin/omarchy-apple-silicon-boot-check" "$prio_bin/omarchy-apple-silicon-boot-check"
+cat >"$prio_bin/omarchy-mac-limine-active" <<'SH'
+#!/bin/bash
+exit 1
+SH
+chmod +x "$prio_bin/omarchy-mac-limine-active"
+: >"$test_tmp/calls.log"
+TEST_LOG="$test_tmp/calls.log" OMARCHY_HARDWARE_ROOT="$fixture" PATH="$prio_bin" \
+  bash "$TOOLS/mac-check" >"$test_tmp/out" 2>"$test_tmp/err" ||
+  fail "installed helpers take precedence over Aurora fallbacks" "$(cat "$test_tmp/out" "$test_tmp/err")"
+grep -Fxq "PASS  boot-check       running linux-aurora 7.1.12-2-7-ARCH from aurora-packages-3caea46 (lane=rc)" "$test_tmp/out" ||
+  fail "omarchy-apple-silicon-boot-check takes precedence over aurora-boot" "$(cat "$test_tmp/out")"
+! grep -q "aurora-update-verify" "$test_tmp/calls.log" ||
+  fail "aurora-boot update-verify does not run when omarchy-apple-silicon-boot-check is installed"
+grep -Fxq "INFO  boot-loader      GRUB, ESP $fixture/boot/efi" "$test_tmp/out" ||
+  fail "omarchy-mac-limine-active nonzero overrides Limine gate files" "$(cat "$test_tmp/out")"
+pass "aurora-boot update-verify and Aurora Limine gate files work when omarchy-mac-boot is absent, while installed helpers take precedence"
 make_fixture
 
 printf 'qcom,x1e80100\0' >"$fixture/proc/device-tree/compatible"
