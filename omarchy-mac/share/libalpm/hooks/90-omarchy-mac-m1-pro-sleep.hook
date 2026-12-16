@@ -1,0 +1,15 @@
+# Choose the M1 Pro sleep mode when an install or update brings it, so the
+# next lid close doesn't wait for a reboot to stop entering deep sleep. The
+# unit's ConditionFirmware skips every other Mac.
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Target = usr/lib/omarchy-mac/m1-pro-sleep
+
+[Action]
+Description = Choosing the M1 Pro sleep mode...
+When = PostTransaction
+# Skipped in a chroot or an unbooted root, like 90-omarchy-mac-touchid.hook.
+# Never fails the transaction: a unit that fails says why in its journal.
+Exec = /usr/bin/sh -c 'systemd-detect-virt --quiet --chroot || ! systemd-notify --booted || systemctl --quiet start omarchy-mac-m1-pro-sleep.service; true'
