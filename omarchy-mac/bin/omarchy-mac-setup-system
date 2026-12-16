@@ -94,6 +94,22 @@ if [[ ! -f $safety_marker ]]; then
   fi
 fi
 
+# Weekly TRIM keeps Apple Silicon NVMe free space reclaimed once discards pass
+# through. Apply the vendor preset once so masks, administrator presets and
+# later explicit disables stay the administrator's choice.
+fstrim=fstrim.timer
+fstrim_marker="$root/var/lib/omarchy-mac/fstrim-configured"
+if [[ ! -f $fstrim_marker ]]; then
+  if [[ ! -f $root/usr/lib/systemd/system/$fstrim ]]; then
+    echo "Deferring weekly TRIM: $fstrim is not installed"
+  elif [[ $(systemctl --root="${root:-/}" is-enabled "$fstrim" 2>/dev/null) == masked* ]]; then
+    echo "Preserving masked TRIM timer: $fstrim"
+  else
+    systemctl --root="${root:-/}" preset "$fstrim"
+    install -Dm644 /dev/null "$fstrim_marker"
+  fi
+fi
+
 if [[ -z $root && -d /run/systemd/system ]]; then
   systemctl daemon-reload
   # cat exits nonzero for an intentional mask; report it without failing setup.
@@ -107,6 +123,9 @@ if [[ -z $root && -d /run/systemd/system ]]; then
   if systemctl is-enabled --quiet "$safety" && ! systemctl is-active --quiet "$safety"; then
     systemctl reset-failed "$safety" || true
     systemctl start "$safety" || echo "Warning: speakersafetyd did not start; the speakers stay muted." >&2
+  fi
+  if [[ -f /usr/lib/systemd/system/$fstrim ]] && systemctl is-enabled --quiet "$fstrim" && ! systemctl is-active --quiet "$fstrim"; then
+    systemctl start "$fstrim" || true
   fi
 fi
 
