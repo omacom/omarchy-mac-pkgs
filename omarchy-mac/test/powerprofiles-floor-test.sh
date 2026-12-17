@@ -25,8 +25,10 @@ floor() { PATH="$work/bin:$PATH" "$setup" "$root" 2>&1; }
   fail 'the package ships the floor vendor preset'
 grep -qx "enable $unit" "$root/usr/lib/systemd/system-preset/80-omarchy-mac-powerprofiles-floor.preset" ||
   fail 'the vendor preset enables the floor unit'
-hook="$root/usr/share/libalpm/hooks/85-omarchy-mac-powerprofiles-floor-remove.hook"
+hook="$root/usr/share/libalpm/hooks/92-omarchy-mac-powerprofiles-floor-remove.hook"
 [[ -f $hook ]] || fail 'the package ships the floor removal hook'
+[[ "${hook##*/}" > "91-omarchy-mac-touchid-pam-remove.hook" ]] ||
+  fail 'the floor removal hook sorts after aborting removal hooks'
 grep -qx 'Operation = Remove' "$hook" && grep -qx 'When = PreTransaction' "$hook" &&
   grep -qx 'Target = omarchy-mac' "$hook" &&
   ! grep -Fq 'systemd-detect-virt' "$hook" &&
@@ -151,11 +153,26 @@ rm -f "$root/etc/systemd/system-preset/10-local.preset" "$marker"
 pass 'masks and administrator presets keep the floor unit disabled'
 
 # Removal cleanup: in a staged/chroot root it removes the vendor wants link and
-# marker, while leaving administrator-owned links and unit masks untouched.
+# marker, while leaving administrator-owned links, unit masks, and explicit disables untouched.
 floor >/dev/null
 [[ $(readlink "$wants") == "/usr/lib/systemd/system/$unit" && -f $marker ]] || fail 'setup re-enables before removal check'
 PATH="$work/bin:$PATH" "$root/usr/lib/omarchy-mac/powerprofiles-floor-remove" "$root"
 [[ ! -L $wants && ! -e $wants && ! -e $marker ]] || fail 'removal removes vendor wants link and setup marker'
+# Cross-arch repair (e.g. arch-chroot from x86_64) still cleans up the vendor wants link.
+floor >/dev/null
+[[ $(readlink "$wants") == "/usr/lib/systemd/system/$unit" && -f $marker ]] || fail 'setup re-enables before cross-arch removal check'
+PLATFORM=x86_64 PATH="$work/bin:$PATH" "$root/usr/lib/omarchy-mac/powerprofiles-floor-remove" "$root"
+[[ ! -L $wants && ! -e $wants && ! -e $marker ]] || fail 'cross-arch removal still cleans up vendor wants link and marker'
+# Explicit disable survives remove, reinstall, and setup because the marker is kept when no vendor link was removed.
+floor >/dev/null
+systemctl --root="$root" disable "$unit" >/dev/null 2>&1
+[[ ! -e $wants && -f $marker ]] || fail 'disable removes wants link while keeping marker'
+PATH="$work/bin:$PATH" "$root/usr/lib/omarchy-mac/powerprofiles-floor-remove" "$root"
+[[ ! -e $wants && -f $marker ]] || fail 'removal keeps setup marker when the floor was already disabled'
+"$ROOT"/install "$root"
+floor >/dev/null
+[[ ! -e $wants && -f $marker ]] || fail 'an explicit disable survives remove, reinstall, and setup'
+rm -f "$marker"
 mkdir -p "${wants%/*}"
 ln -s "/etc/systemd/system/$unit" "$wants"
 ln -s /dev/null "$root/etc/systemd/system/$unit"
@@ -163,18 +180,17 @@ touch "$marker"
 PATH="$work/bin:$PATH" "$root/usr/lib/omarchy-mac/powerprofiles-floor-remove" "$root"
 [[ $(readlink "$wants") == "/etc/systemd/system/$unit" ]] || fail 'removal leaves administrator-owned wants links untouched'
 [[ $(readlink "$root/etc/systemd/system/$unit") == /dev/null ]] || fail 'removal leaves unit masks untouched'
-[[ ! -e $marker ]] || fail 'removal still clears the setup marker'
-rm -f "$wants" "$root/etc/systemd/system/$unit"
-pass 'removal cleans package-managed state while keeping custom links and masks'
+[[ -f $marker ]] || fail 'removal keeps setup marker when no vendor wants link was removed'
+rm -f "$wants" "$root/etc/systemd/system/$unit" "$marker"
+pass 'removal cleans package-managed state while keeping disables, custom links and masks'
 
-# Live removal stops the unit on a booted system (so release runs), skips stop
-# in a chroot or unbooted root, and never fails even if systemctl stop fails.
+# Live removal runs the shipped helper directly, stops the unit only on a booted
+# Apple Silicon system (so release runs), skips stop in a chroot/unbooted/non-Apple
+# environment, and never fails even if systemctl stop fails.
 live_rm_root="$work/live-remove-root"
 "$ROOT"/install "$live_rm_root"
 mkdir -p "$work/live-rm-run" "$work/live-rm-bin" "$live_rm_root/etc/systemd/system/graphical.target.wants" "$live_rm_root/var/lib/omarchy-mac"
-sed -e "s|\$root/|$live_rm_root/|g" -e "s|-d /run/systemd/system|-d $work/live-rm-run|" \
-  "$live_rm_root/usr/lib/omarchy-mac/powerprofiles-floor-remove" >"$work/live-floor-remove"
-chmod +x "$work/live-floor-remove"
+live_rm_helper="$live_rm_root/usr/lib/omarchy-mac/powerprofiles-floor-remove"
 rm_calls="$work/rm-calls"
 printf '#!/bin/bash\necho "${PLATFORM:-aarch64-apple}"\n' >"$work/live-rm-bin/omarchy-hw-platform"
 stub_apple_predicate "$work/live-rm-bin"
@@ -186,10 +202,14 @@ STUB
 printf '#!/bin/bash\nexit "${CHROOT_RC:-1}"\n' >"$work/live-rm-bin/systemd-detect-virt"
 printf '#!/bin/bash\nexit "${BOOTED_RC:-0}"\n' >"$work/live-rm-bin/systemd-notify"
 chmod +x "$work/live-rm-bin/"*
+run_live_rm() {
+  OMARCHY_MAC_ROOT="$live_rm_root" OMARCHY_MAC_RUN_SYSTEMD="$work/live-rm-run" \
+    RM_CALLS="$rm_calls" PATH="$work/live-rm-bin:$PATH" "$live_rm_helper"
+}
 ln -s "/usr/lib/systemd/system/$unit" "$live_rm_root/etc/systemd/system/graphical.target.wants/$unit"
 touch "$live_rm_root/var/lib/omarchy-mac/powerprofiles-floor-configured"
 : >"$rm_calls"
-RM_CALLS="$rm_calls" PATH="$work/live-rm-bin:$PATH" "$work/live-floor-remove"
+run_live_rm
 grep -Fxq "stop $unit" "$rm_calls" &&
   [[ ! -e $live_rm_root/etc/systemd/system/graphical.target.wants/$unit && ! -e $live_rm_root/var/lib/omarchy-mac/powerprofiles-floor-configured ]] ||
   fail 'live removal stops the floor unit and removes vendor link and marker' "$(cat "$rm_calls")"
@@ -197,19 +217,26 @@ mkdir -p "$live_rm_root/etc/systemd/system/graphical.target.wants"
 ln -s "/usr/lib/systemd/system/$unit" "$live_rm_root/etc/systemd/system/graphical.target.wants/$unit"
 touch "$live_rm_root/var/lib/omarchy-mac/powerprofiles-floor-configured"
 : >"$rm_calls"
-CHROOT_RC=0 RM_CALLS="$rm_calls" PATH="$work/live-rm-bin:$PATH" "$work/live-floor-remove"
+CHROOT_RC=0 run_live_rm
 [[ ! -s $rm_calls && ! -e $live_rm_root/etc/systemd/system/graphical.target.wants/$unit && ! -e $live_rm_root/var/lib/omarchy-mac/powerprofiles-floor-configured ]] ||
   fail 'chroot removal skips systemctl stop while still cleaning link and marker' "$(cat "$rm_calls")"
 mkdir -p "$live_rm_root/etc/systemd/system/graphical.target.wants"
 ln -s "/usr/lib/systemd/system/$unit" "$live_rm_root/etc/systemd/system/graphical.target.wants/$unit"
 touch "$live_rm_root/var/lib/omarchy-mac/powerprofiles-floor-configured"
 : >"$rm_calls"
-BOOTED_RC=1 RM_CALLS="$rm_calls" PATH="$work/live-rm-bin:$PATH" "$work/live-floor-remove"
+BOOTED_RC=1 run_live_rm
 [[ ! -s $rm_calls && ! -e $live_rm_root/etc/systemd/system/graphical.target.wants/$unit && ! -e $live_rm_root/var/lib/omarchy-mac/powerprofiles-floor-configured ]] ||
   fail 'unbooted removal skips systemctl stop while still cleaning link and marker' "$(cat "$rm_calls")"
-STOP_RC=1 RM_CALLS="$rm_calls" PATH="$work/live-rm-bin:$PATH" "$work/live-floor-remove" ||
+mkdir -p "$live_rm_root/etc/systemd/system/graphical.target.wants"
+ln -s "/usr/lib/systemd/system/$unit" "$live_rm_root/etc/systemd/system/graphical.target.wants/$unit"
+touch "$live_rm_root/var/lib/omarchy-mac/powerprofiles-floor-configured"
+: >"$rm_calls"
+PLATFORM=x86_64 run_live_rm
+[[ ! -s $rm_calls && ! -e $live_rm_root/etc/systemd/system/graphical.target.wants/$unit && ! -e $live_rm_root/var/lib/omarchy-mac/powerprofiles-floor-configured ]] ||
+  fail 'non-Apple removal skips systemctl stop while still cleaning link and marker' "$(cat "$rm_calls")"
+STOP_RC=1 run_live_rm ||
   fail 'a failed systemctl stop never fails removal'
-pass 'live removal stops the monitor only on a booted system and never fails the transaction'
+pass 'live removal stops the monitor only on a booted Apple Silicon system and never fails the transaction'
 
 other="$work/other"
 "$ROOT"/install "$other"
