@@ -219,6 +219,14 @@ grep -Fxq 'After=omarchy-mac-touchid-load.service' "$wait_unit" ||
 grep -Fxq 'Type=oneshot' "$wait_unit" && grep -Fxq 'TimeoutStartSec=20s' "$wait_unit" &&
   ! grep -q '^RemainAfterExit=' "$wait_unit" && ! grep -q '^\[Install\]' "$wait_unit" ||
   fail 'the wait runs again before each fprintd start, bounded, and needs no enabling'
+condition=$(sed -n "s|^ExecCondition=/usr/bin/sh -c '\(.*\)'$|\1|p" "$wait_unit")
+[[ -n $condition ]] || fail 'the wait checks for a read-only driver'
+condition=${condition//\/sys\/module\/apple_sep\/parameters\/keystore_only/$fixture/keystore_only}
+sh -c "$condition" || fail 'the wait still runs on a kernel without the parameter'
+echo 1 >"$fixture/keystore_only"
+if sh -c "$condition"; then fail 'a read-only driver never delays a USB reader'; fi
+echo 0 >"$fixture/keystore_only"
+sh -c "$condition" || fail 'the wait still runs for a full Touch ID attach'
 wait_command=$(sed -n "s|^ExecStart=/usr/bin/sh -c '\(.*\)'$|\1|p" "$wait_unit")
 wait_command=${wait_command//\/dev\/sep-bio/$fixture/sep-bio}
 wait_command=${wait_command//\/sys\/bus\/platform\/drivers\/apple_sep/$fixture/wait_sep}
