@@ -1,6 +1,7 @@
 #!/bin/bash
 # Stop the CPU frequency floor monitor on a booted live system and clean up
-# the package-managed enablement link and marker when omarchy-mac is removed.
+# the package-managed enablement link (and its marker only when that link was
+# removed) when omarchy-mac is removed.
 set -euo pipefail
 
 if (( $# > 1 )); then
@@ -8,21 +9,23 @@ if (( $# > 1 )); then
   exit 2
 fi
 
-root=${1:-}
-if [[ -n $root ]]; then
-  [[ $root == /* ]] || { echo "Use an absolute root directory" >&2; exit 2; }
+arg_root=${1:-}
+if [[ -n $arg_root ]]; then
+  [[ $arg_root == /* ]] || { echo "Use an absolute root directory" >&2; exit 2; }
+  root=${arg_root%/}
+else
+  root=${OMARCHY_MAC_ROOT:-}
   root=${root%/}
 fi
 
-omarchy-hw-apple-silicon || exit 0
-
+run_systemd=${OMARCHY_MAC_RUN_SYSTEMD:-/run/systemd/system}
 unit=omarchy-mac-powerprofiles-floor.service
 vendor_unit="/usr/lib/systemd/system/$unit"
 wants="$root/etc/systemd/system/graphical.target.wants/$unit"
 marker="$root/var/lib/omarchy-mac/powerprofiles-floor-configured"
 
-# Stop the monitor on a booted live system so ExecStopPost= runs release.
-if [[ -z $root && -d /run/systemd/system ]]; then
+# Stop the monitor on a booted live Apple Silicon system so ExecStopPost= runs release.
+if [[ -z $arg_root ]] && omarchy-hw-apple-silicon 2>/dev/null && [[ -d $run_systemd ]]; then
   if command -v systemd-detect-virt >/dev/null 2>&1 &&
     ! systemd-detect-virt --quiet --chroot &&
     command -v systemd-notify >/dev/null 2>&1 &&
@@ -32,14 +35,13 @@ if [[ -z $root && -d /run/systemd/system ]]; then
 fi
 
 # Remove only a wants link pointing at this package's vendor unit; leave
-# administrator-owned links and unit masks untouched.
+# administrator-owned links, unit masks, and explicit-disable markers untouched.
 if [[ -L $wants && $(readlink "$wants") == "$vendor_unit" ]]; then
   rm -f -- "$wants"
   rmdir "${wants%/*}" 2>/dev/null || true
-fi
-
-if [[ -f $marker && ! -L $marker ]]; then
-  rm -f -- "$marker"
+  if [[ -f $marker && ! -L $marker ]]; then
+    rm -f -- "$marker"
+  fi
 fi
 
 exit 0
