@@ -774,7 +774,10 @@ pass "an update-m1n1 whose defaults or assembly are not recognised fails closed"
 healthy_update_m1n1
 sed -i 's|^gzip -c "$U_BOOT"|gzip -nc "$U_BOOT"|' "$root/usr/bin/update-m1n1"
 run_check
-expect_fail "an image with U-Boot's gzip name and timestamp under an update-m1n1 that leaves them out" "m1n1/boot.bin on the system ESP (/boot/efi) is not m1n1"
+expect_pass "upgrading asahi-scripts alone leaves the previous gzip -c image installed"
+printf 'extra' >>"$esp/m1n1/boot.bin"
+run_check
+expect_fail "extra bytes on a previous gzip -c image" "m1n1/boot.bin on the system ESP (/boot/efi) is not m1n1"
 boot_bin_gzip=-nc write_boot_bin "${dtbs[@]}"
 run_check
 expect_pass "an image update-m1n1 built with gzip -nc"

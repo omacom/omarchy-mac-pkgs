@@ -881,19 +881,19 @@ m1n1_options() {
 }
 
 build_image() {
-  local image=$1 dtb paths=()
-  shift
+  local image=$1 gzip_flags=$2 dtb paths=()
+  shift 2
   for dtb; do
     paths+=("${dtb_file[$dtb]}")
   done
   {
     cat "$root$M1N1" "${paths[@]}"
-    gzip "$u_boot_gzip" "$root$U_BOOT"
+    gzip "$gzip_flags" "$root$U_BOOT"
     m1n1_options
   } >"$image"
 }
 
-build_image "$workdir/boot.bin" "${dtbs[@]}"
+build_image "$workdir/boot.bin" "$u_boot_gzip" "${dtbs[@]}"
 
 # The device trees in IMAGE from byte OFFSET on, one per flattened device tree
 # header (magic, then its big-endian total size), named by the expected device
@@ -941,9 +941,16 @@ esp_image_matches() {
       fail "cannot read $relative on the system ESP ($esp)"
     if esp_order=$(dtb_order "$workdir/esp-$name" "$(stat -L -c %s "$root$M1N1")") && [[ -n $esp_order ]]; then
       mapfile -t esp_dtbs <<<"$esp_order"
-      build_image "$workdir/esp-order-$name" "${esp_dtbs[@]}"
+      build_image "$workdir/esp-order-$name" "$u_boot_gzip" "${esp_dtbs[@]}"
       if cmp -s "$workdir/esp-order-$name" "$workdir/esp-$name"; then
         image_matches=1
+      elif [[ $u_boot_gzip == -nc ]]; then
+        # Upgrading asahi-scripts alone does not rebuild the installed image.
+        # Require an exact match with the previous writer, including its gzip header.
+        build_image "$workdir/esp-order-$name" -c "${esp_dtbs[@]}"
+        if cmp -s "$workdir/esp-order-$name" "$workdir/esp-$name"; then
+          image_matches=1
+        fi
       fi
     fi
   fi
