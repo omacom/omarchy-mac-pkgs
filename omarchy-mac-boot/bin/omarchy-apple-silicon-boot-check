@@ -373,6 +373,19 @@ has_crypttab_root=0
 if [[ -f $crypttab ]] && sudo grep -Eq '^[[:space:]]*root[[:space:]]' "$crypttab"; then
   has_crypttab_root=1
 fi
+passwordless_login_active=0
+passwordless_login_slot=""
+unexpected_rd_luks_key() {
+  local arg
+  while read -r arg; do
+    [[ -n $arg ]] || continue
+    if (( passwordless_login_active )) && [[ $arg == "rd.luks.key=${crypttab_uuid}=/crypto_keyfile.bin" ]]; then
+      continue
+    fi
+    return 0
+  done < <(grep -Eo '[^[:space:]]*rd\.luks\.key=[^[:space:]]*' <<<"$1" || true)
+  return 1
+}
 if (( busybox_luks )); then
   : # Unlocked by cryptdevice= above; Omarchy's sd-encrypt provisioning is not this Mac's.
 elif (( has_crypttab_root )); then
@@ -411,7 +424,27 @@ elif (( has_crypttab_root )); then
   # owner provisioning finishes (v3 item 1e). After that both must be gone,
   # the throwaway keyslot retired, and encrypt.state phase=finished.
   if (( ! boot_chain )) && [[ ! -f $(path /var/lib/omarchy/provisioning/luks-key) && ! -f $(path /var/lib/omarchy/mac-first-boot/pending) ]]; then
-    (( limine_mac )) || ! sudo grep -q 'rd.luks.key=' "$grub_cfg" ||
+    # Active passwordless login (omarchy-security-passwordless-login) keeps one
+    # enrolled LUKS keyslot and rd.luks.key=<uuid>=/crypto_keyfile.bin.
+    pwl_state=$(path /var/lib/omarchy/passwordless-login)
+    if [[ -f $pwl_state && ! -L $pwl_state ]] && [[ -n $root || $(stat -c '%u' -- "$pwl_state" 2>/dev/null) == 0 ]]; then
+      pwl_mode="" pwl_remaining="" pwl_uuid="" pwl_slot=""
+      while IFS='=' read -r pwl_key pwl_val; do
+        case $pwl_key in
+          MODE) pwl_mode=$pwl_val ;;
+          REMAINING) pwl_remaining=$pwl_val ;;
+          DEVICE_UUID) pwl_uuid=$pwl_val ;;
+          KEY_SLOT) pwl_slot=$pwl_val ;;
+        esac
+      done <"$pwl_state"
+      if [[ $pwl_mode == always || ($pwl_mode == count && $pwl_remaining =~ ^[0-9]+$) ]] &&
+         [[ $pwl_uuid == "$crypttab_uuid" && $pwl_slot =~ ^[0-9]+$ ]]; then
+        passwordless_login_active=1
+        passwordless_login_slot=$pwl_slot
+      fi
+    fi
+
+    (( limine_mac )) || ! unexpected_rd_luks_key "$(sudo cat "$grub_cfg")" ||
       fail "/boot/grub/grub.cfg still has rd.luks.key= after provisioning"
     [[ ! -e $(path /boot/omarchy/luks-key) ]] ||
       fail "/boot/omarchy/luks-key still exists after provisioning"
@@ -440,9 +473,15 @@ elif (( has_crypttab_root )); then
       fail "/boot/omarchy/encrypt.state records the same slot for owner and recovery"
 
     # Setup keeps the owner's slot alone; a Mac set up with a recovery key
-    # records that slot too and keeps it.
+    # records that slot too and keeps it. Active passwordless login enrolls one
+    # additional keyslot recorded in /var/lib/omarchy/passwordless-login.
     kept_slots=("$owner_slot")
     [[ -z $recovery_slot ]] || kept_slots+=("$recovery_slot")
+    if (( passwordless_login_active )); then
+      [[ " ${kept_slots[*]} " != *" $passwordless_login_slot "* ]] ||
+        fail "/var/lib/omarchy/passwordless-login records a key slot ($passwordless_login_slot) already used by owner or recovery"
+      kept_slots+=("$passwordless_login_slot")
+    fi
 
     # Only the keyslot section: a luks2-keyring token under "Tokens:" looks the same.
     mapfile -t luks_slots < <(awk '
@@ -546,7 +585,7 @@ if (( limine_mac )); then
     [[ -z $mapper_uuid || ${limine_root#root=UUID=} == "$mapper_uuid" ]] ||
       fail "the Limine $kernel entry root=UUID= does not name the filesystem on /dev/mapper/root"
     if (( ! boot_chain )) && [[ ! -f $(path /var/lib/omarchy/provisioning/luks-key) && ! -f $(path /var/lib/omarchy/mac-first-boot/pending) ]]; then
-      grep -q 'rd.luks.key=' <<<"$limine_cmdline" &&
+      ! unexpected_rd_luks_key "$limine_cmdline" ||
         fail "the Limine $kernel entry still has rd.luks.key= after provisioning"
     fi
   fi

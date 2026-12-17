@@ -1,0 +1,14 @@
+# Defaults M1 Pro MacBooks to s2idle (lib/m1-pro-sleep), at boot and from
+# 90-omarchy-mac-m1-pro-sleep.hook. Deep sleep comes from the built-in Apple SoC
+# sleep driver (APPLE_SOC_SLEEP=y); if it becomes a module, run this after it.
+[Unit]
+Description=Choose the sleep mode on M1 Pro MacBooks
+ConditionFirmware=device-tree-compatible(apple,t6000)
+After=local-fs.target omarchy-mac-touchid-load.service
+Before=sleep.target
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/bin/omarchy-hw-apple-silicon
+ExecStart=/usr/lib/omarchy-mac/m1-pro-sleep
+TimeoutStartSec=30s

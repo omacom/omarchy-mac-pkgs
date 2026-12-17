@@ -17,7 +17,9 @@ mkdir -p "$work/bin" "$work/tree" "$work/profiles/apple"
 printf '#!/bin/bash\necho "${PLATFORM:-aarch64-apple}"\n' >"$work/bin/omarchy-hw-platform"
 stub_apple_predicate "$work/bin"
 chmod +x "$work/bin/"*
-touch "$work/profiles/apple/j616.conf" "$work/profiles/apple/j180.conf" "$work/profiles/apple/j123.conf"
+for model in j616 j180 j123; do
+  printf '[Globals]\nvisense_pcm = 2\n' >"$work/profiles/apple/$model.conf"
+done
 helper_run="$helper"
 if (( EUID == 0 )); then
   helper_run="$work/speaker-safety-profile"
@@ -47,6 +49,84 @@ rm "$work/profile-usr/libexec/speakerguardd/speakerguardd-gate"
 rm "$work/tree/compatible"
 ! gate || fail 'a Mac the daemon cannot name skips speakersafetyd'
 pass 'speakersafetyd runs only where it has a profile and speakerguardd v2 is absent'
+
+# Incomplete profiles (e.g. M1 iMac j456/j457 lacking [Globals]/visense_pcm) skip cleanly
+# with one clear stderr line instead of letting speakersafetyd 3.0.0 crash-loop.
+for imac in j456 j457; do
+  cat >"$work/profiles/apple/$imac.conf" <<'EOF'
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright The Asahi Linux Contributors
+
+[Globals]
+# NO VISENSE! TODO
+t_ambient = 50.0
+t_hysteresis = 5.0
+t_window = 20.0
+channels = 8
+period = 4096
+link_gains = True
+uclamp_max = 64
+
+[Controls]
+# vsense =
+EOF
+  if mac "apple,$imac" 2>"$work/err"; then
+    fail "$imac profile without visense_pcm skips speakersafetyd"
+  fi
+  grep -q 'missing \[Globals\]/visense_pcm' "$work/err" ||
+    fail "$imac reports missing [Globals]/visense_pcm on stderr" "$(cat "$work/err")"
+  grep -q 'locked' "$work/err" ||
+    fail "$imac notes speakers remain locked on stderr" "$(cat "$work/err")"
+  [[ $(wc -l <"$work/err") -eq 1 ]] ||
+    fail "$imac logs a single stderr line" "$(cat "$work/err")"
+done
+
+# Parser edge cases: rejected inputs (matching speakersafetyd's case-sensitive Ini::new_cs + usize parse_int).
+printf '[Globals]\n# visense_pcm = 2\n' >"$work/profiles/apple/j901.conf"
+printf '[Globals]\n; visense_pcm = 2\n' >"$work/profiles/apple/j902.conf"
+printf '[Controls]\nvisense_pcm = 2\n[Globals]\nt_ambient = 50.0\n' >"$work/profiles/apple/j903.conf"
+printf 'visense_pcm = 2\n[Globals]\nt_ambient = 50.0\n' >"$work/profiles/apple/j904.conf"
+printf '[Globals]\nvisense_pcm =   \n' >"$work/profiles/apple/j905.conf"
+printf '[Globals]\nvisense_pcm =\n' >"$work/profiles/apple/j906.conf"
+: >"$work/profiles/apple/j907.conf"
+printf '[GLOBALS]\nVISENSE_PCM = 2\n' >"$work/profiles/apple/j908.conf"
+printf '[Globals]\nvisense_pcm = # TODO\n' >"$work/profiles/apple/j909.conf"
+printf '[Globals]\nvisense_pcm = two\n' >"$work/profiles/apple/j910.conf"
+printf '[Globals]\nvisense_pcm = 2\nvisense_pcm =\n' >"$work/profiles/apple/j911.conf"
+printf '[Globals]\nvisense_pcm = 2\nvisense_pcm\n' >"$work/profiles/apple/j918.conf"
+for bad in j901 j902 j903 j904 j905 j906 j907 j908 j909 j910 j911 j918; do
+  if mac "apple,$bad" 2>"$work/err"; then
+    fail "incomplete or invalid profile $bad skips speakersafetyd"
+  fi
+  grep -q 'missing \[Globals\]/visense_pcm' "$work/err" ||
+    fail "$bad logs missing [Globals]/visense_pcm" "$(cat "$work/err")"
+done
+
+if (( EUID != 0 )); then
+  printf '[Globals]\nvisense_pcm = 2\n' >"$work/profiles/apple/j919.conf"
+  chmod 000 "$work/profiles/apple/j919.conf"
+  if mac "apple,j919" 2>"$work/err"; then
+    chmod 644 "$work/profiles/apple/j919.conf"
+    fail "unreadable profile skips speakersafetyd"
+  fi
+  chmod 644 "$work/profiles/apple/j919.conf"
+  grep -q 'unreadable profile' "$work/err" ||
+    fail "unreadable profile reports unreadable on stderr" "$(cat "$work/err")"
+fi
+
+# Parser edge cases: accepted inputs.
+printf '[Globals]\nvisense_pcm : 2\n' >"$work/profiles/apple/j912.conf"
+printf '[Globals]\r\nvisense_pcm = 2\r\n' >"$work/profiles/apple/j913.conf"
+printf '[Globals]\nvisense_pcm = 2' >"$work/profiles/apple/j914.conf"
+printf '[Controls]\nvsense = VSENSE Switch\n  [ Globals ]  \n  visense_pcm  =  2  \n' >"$work/profiles/apple/j915.conf"
+printf '[Globals] ; main\nvisense_pcm = 2 # PCM 2\n' >"$work/profiles/apple/j916.conf"
+printf '[Globals]\nvisense_pcm =\nvisense_pcm = 2\n' >"$work/profiles/apple/j917.conf"
+for good in j912 j913 j914 j915 j916 j917; do
+  mac "apple,$good" 2>"$work/err" ||
+    fail "valid profile $good passes speaker-safety-profile" "$(cat "$work/err")"
+  [[ ! -s $work/err ]] || fail "valid profile $good logs no stderr" "$(cat "$work/err")"
+done
+pass 'speaker-safety-profile requires a valid [Globals]/visense_pcm integer and handles INI edge cases'
 
 if command -v systemd-analyze >/dev/null; then
   stub_systemd_boot_targets "$work/root"
