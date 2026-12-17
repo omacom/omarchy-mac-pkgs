@@ -36,6 +36,10 @@ omarchy-hw-apple-silicon || return 0
   findmnt -no TARGET "$esp" >/dev/null 2>&1 || limine_boot_fail "the ESP is not mounted at $esp"
   # This path is written to a configuration sourced by root.
   [[ $esp =~ ^/[a-zA-Z0-9_./-]+$ ]] || limine_boot_fail "invalid ESP path"
+  # Beside another Omarchy, never switch another install's ESP to Limine.
+  if command -v omarchy-mac-identity >/dev/null 2>&1; then
+    omarchy-mac-identity check "$esp" || limine_boot_fail "the ESP at $esp belongs to another Omarchy install"
+  fi
 
   limine_backup=$(mktemp -d) || exit 1
   limine_managed=("$limine_default" "$esp/limine.conf" "$esp/EFI/Linux"

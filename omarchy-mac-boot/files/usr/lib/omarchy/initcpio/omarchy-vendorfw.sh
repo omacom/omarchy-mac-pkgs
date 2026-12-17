@@ -35,10 +35,7 @@ if [ -e "$record" ]; then
     fi
 fi
 
-dt=${OMARCHY_VENDORFW_DEVICE_TREE_ESP:-/proc/device-tree/chosen/asahi,efi-system-partition}
-[ -e "$dt" ] || exit 0
-esp=$(tr -d '\0' <"$dt")
-[ -n "$esp" ] || exit 0
+esp=$(omarchy-mac-device-tree-esp 2>/dev/null) || exit 0
 mnt=/run/omarchy-vendorfw-esp
 mkdir -p "$mnt"
 mount -o ro "PARTUUID=$esp" "$mnt"

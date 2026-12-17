@@ -284,6 +284,18 @@ rm "$root/var/lib/omarchy/mac-first-boot/install.conf" "$root/boot/omarchy/encry
 TEST_BOOT_UUID="" run provision-prepare || fail "a Mac that did not start from an image has no Boot partition to require"
 pass "an image's entrypoints refuse to work without its Boot partition at /boot"
 
+# An install with its own identities: its Boot is the one fstab names, and
+# the image's shared one mounted at /boot is another install's.
+own_boot=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee
+fixture
+printf 'UUID=%s /boot ext4 rw 0 2\n' "${own_boot^^}" >"$root/etc/fstab"
+before=$(snapshot)
+if run provision-prepare; then fail "another install's Boot partition at /boot is refused"; fi
+error_says "Boot partition is not mounted"
+[[ $(snapshot) == "$before" && ! -s $calls ]] || fail "nothing changes on another install's Boot partition"
+TEST_BOOT_UUID=$own_boot run provision-prepare || fail "this install's own Boot partition at /boot is accepted"
+pass "an install with its own identities requires the Boot partition its fstab names"
+
 # ── provision-commit and provision-verify ─────────────────────────────────
 fixture
 if run provision-verify; then fail "the staged unlock remains before commit"; fi

@@ -28,17 +28,15 @@ log_missing() {
     exit 0
 }
 
-esp=
-dt=${OMARCHY_VENDORFW_DEVICE_TREE_ESP:-/proc/device-tree/chosen/asahi,efi-system-partition}
-if [ -e "$dt" ]; then
-    esp=$(tr -d '\0' <"$dt")
-fi
+esp=$(omarchy-mac-device-tree-esp 2>/dev/null) || esp=
 
 dev=
 i=0
 # About fourteen seconds, the unit's JobTimeoutSec, for the NVMe to come up.
-# The device tree's ESP goes first: this boot used it, and the late
-# omarchy-vendorfw.sh mounts it.
+# The device tree's ESP is the only one when it names one: this boot used it,
+# the late omarchy-vendorfw.sh mounts it, and beside another Omarchy the image
+# ESP serial may be the other install's ESP. Only a Mac whose device tree
+# names no ESP falls back to the image ESP serial.
 while [ "$i" -lt 140 ]; do
     if [ -n "$esp" ]; then
         if [ -e "/dev/disk/by-partuuid/$esp" ]; then
@@ -52,23 +50,27 @@ while [ "$i" -lt 140 ]; do
                 break
             fi
         fi
-    fi
-    if [ -e "/dev/disk/by-uuid/$image_esp_uuid" ]; then
-        dev="/dev/disk/by-uuid/$image_esp_uuid"
-        break
-    fi
-    if command -v blkid >/dev/null 2>&1; then
-        found=$(blkid -U "$image_esp_uuid" 2>/dev/null || true)
-        if [ -n "$found" ]; then
-            dev=$found
+    else
+        if [ -e "/dev/disk/by-uuid/$image_esp_uuid" ]; then
+            dev="/dev/disk/by-uuid/$image_esp_uuid"
             break
+        fi
+        if command -v blkid >/dev/null 2>&1; then
+            found=$(blkid -U "$image_esp_uuid" 2>/dev/null || true)
+            if [ -n "$found" ]; then
+                dev=$found
+                break
+            fi
         fi
     fi
     sleep 0.1
     i=$((i + 1))
 done
 if [ -z "$dev" ]; then
-    log_missing "neither the device tree's ESP (PARTUUID ${esp:-none named}) nor the image ESP $image_esp_uuid is available; vendor firmware was not staged"
+    if [ -n "$esp" ]; then
+        log_missing "the device tree's ESP (PARTUUID $esp) is not available; vendor firmware was not staged"
+    fi
+    log_missing "the device tree names no ESP and the image ESP $image_esp_uuid is not available; vendor firmware was not staged"
 fi
 
 mkdir -p "$mnt"

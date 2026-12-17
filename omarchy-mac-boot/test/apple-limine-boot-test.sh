@@ -54,6 +54,11 @@ if ! grep -q '^/+Omarchy' "$TEST_ESP/limine.conf"; then
   printf '/+Omarchy\n  //linux-aurora\n  protocol: efi\n  path: boot():/EFI/Linux/omarchy_linux-aurora.efi\n  cmdline: %s\n' "$cmdline" >>"$TEST_ESP/limine.conf"
 fi
 SH
+cat >"$stub_bin/omarchy-mac-identity" <<'SH'
+#!/bin/bash
+echo "omarchy-mac-identity $*" >>"$TEST_IDENTITY_REFUSE.log"
+[[ ! -e $TEST_IDENTITY_REFUSE ]]
+SH
 chmod +x "$stub_bin"/*
 for name in omarchy-mac-limine-cmdline omarchy-mac-limine-deploy omarchy-mac-limine-active; do
   ln -s "$ROOT/bin/$name" "$stub_bin/$name"
@@ -70,6 +75,7 @@ printf 'GRUB_CMDLINE_LINUX=""\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash rootflag
 printf 'UUID=root-uuid / btrfs subvol=@ 0 0\n' >"$etc/fstab"
 printf 'aaaabbbbccccddddeeeeffff00001111\n' >"$etc/machine-id"
 
+export TEST_IDENTITY_REFUSE="$test_tmp/identity.refuse"
 run() {
   TEST_CALLS="$calls" TEST_ESP="$esp" TEST_UPDATE_GRUB_DEFAULT="$etc/update-grub" TEST_LIMINE_DEFAULT="$etc/limine" \
   TEST_GRUB_DIR="$test_tmp/boot/grub" OMARCHY_GRUB_DIR="$test_tmp/boot/grub" \
@@ -122,6 +128,17 @@ if run 2>"$test_tmp/err"; then fail "linked mutable destinations are rejected be
 [[ $(cat "$test_tmp/linked-defaults") == "unmanaged defaults" && -L $etc/limine ]] || fail "refusal preserves the linked target"
 rm "$etc/limine"
 pass "activation refuses writes outside its rollback set"
+
+# Another install's ESP: nothing on it changes.
+: >"$calls"
+: >"$TEST_IDENTITY_REFUSE"
+if run 2>"$test_tmp/err"; then fail "activation on another install's ESP fails"; fi
+[[ ! -e $etc/limine && $(cat "$esp/EFI/BOOT/BOOTAA64.EFI") == "GRUB image" ]] ||
+  fail "another install's ESP keeps its loader" "$(cat "$calls")"
+grep -Fxq "omarchy-mac-identity check $esp" "$TEST_IDENTITY_REFUSE.log" || fail "the ESP is checked as this install's"
+grep -q 'another Omarchy install' "$test_tmp/err" || fail "the refusal is reported" "$(cat "$test_tmp/err")"
+rm "$TEST_IDENTITY_REFUSE"
+pass "activation never switches another install's ESP to Limine"
 
 # Installing the menu fails under the production shell flags. The scoped
 # transaction restores the previous boot files and reports the failure.
@@ -398,3 +415,27 @@ done
 printf 'KERNEL_CMDLINE[default]+="rw quiet"\n' >"$test_tmp/forms"
 ! eval "grep -Eq $check \"\$test_tmp/forms\"" || fail "the root= check refuses a line without root=UUID="
 pass "the setup's root= check takes both the += and = forms"
+
+# The deploy itself, with the real identity check: never another install's ESP.
+deploy_bin=$test_tmp/deploy-bin
+deploy_esp=$test_tmp/deploy-esp
+mkdir -p "$deploy_bin" "$deploy_esp/EFI/BOOT" "$deploy_esp/omarchy"
+printf '#!/bin/bash\nexit 0\n' >"$deploy_bin/omarchy-mac-limine-active"
+chmod +x "$deploy_bin/omarchy-mac-limine-active"
+ln -s "$stub_bin/findmnt" "$deploy_bin/findmnt"
+printf 'other loader\n' >"$deploy_esp/EFI/BOOT/BOOTAA64.EFI"
+printf 'format=1\nesp_partuuid=11111111-2222-4333-8444-555555555555\nesp_uuid=1A2B-3C4D\nboot_partuuid=22222222-3333-4444-8555-666666666666\nboot_uuid=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\nroot_partuuid=33333333-4444-4555-8666-777777777777\nroot_uuid=bbbbbbbb-cccc-4ddd-8eee-ffffffffffff\n' \
+  >"$deploy_esp/omarchy/identity.conf"
+deploy() {
+  TEST_ESP="$deploy_esp" OMARCHY_ESP="$deploy_esp" OMARCHY_LIMINE_EFI="$test_tmp/share/limine/BOOTAA64.EFI" \
+    OMARCHY_MAC_IDENTITY="$ROOT/bin/omarchy-mac-identity" OMARCHY_IDENTITY_ROOT_UUID=$1 OMARCHY_IDENTITY_BOOT_UUID="" \
+    OMARCHY_IDENTITY_ROOT_RECORD="$test_tmp/no-root-record" PATH="$deploy_bin:$PATH" \
+    bash "$ROOT/bin/omarchy-mac-limine-deploy" >/dev/null 2>"$test_tmp/deploy.err"
+}
+if deploy cccccccc-dddd-4eee-8fff-000000000000; then fail "the deploy refuses another install's ESP"; fi
+grep -Fq "belongs to another Omarchy install" "$test_tmp/deploy.err" || fail "the refusal names the other install" "$(cat "$test_tmp/deploy.err")"
+[[ $(cat "$deploy_esp/EFI/BOOT/BOOTAA64.EFI") == "other loader" && ! -e $deploy_esp/EFI/BOOT/BOOTAA64.EFI.new ]] ||
+  fail "another install's loader is never replaced"
+deploy bbbbbbbb-cccc-4ddd-8eee-ffffffffffff || fail "the deploy writes this install's ESP" "$(cat "$test_tmp/deploy.err")"
+cmp -s "$test_tmp/share/limine/BOOTAA64.EFI" "$deploy_esp/EFI/BOOT/BOOTAA64.EFI" || fail "this install's ESP gets the packaged Limine"
+pass "the Limine deploy refuses another install's ESP and writes this install's own"

@@ -29,7 +29,7 @@ mounts="$test_tmp/mounts"
 esp="$root/boot/efi"
 esp_device="$test_tmp/esp-device"
 existing="$test_tmp/existing-esp"
-partuuid=5f2b0c3e-0002
+partuuid=5f2b0c3e-0000-4000-8000-000000000002
 mkdir -p "$stub_bin"
 
 cat >"$stub_bin/sudo" <<'SH'
@@ -1053,11 +1053,13 @@ run_check --boot-chain
 expect_pass "a symlinked boot-ctxr.bin is left alone"
 [[ $(<"$test_tmp/out") == "$ctxr_match" ]] ||
   fail "a symlinked boot-ctxr.bin keeps today's stdout" "$(<"$test_tmp/out")"
-# System ESP named by the device tree and mounted elsewhere: read that ESP, not /boot/efi.
+# System ESP named by the device tree (aura's name) and mounted elsewhere:
+# read that ESP, not /boot/efi.
 rm "$esp/m1n1/boot-ctxr.bin"
 cp "$esp/m1n1/boot.bin" "$esp/m1n1/boot-ctxr.bin"
 mkdir -p "$root/proc/device-tree/chosen" "$existing"
-printf '%s\0' "$partuuid" >"$root/proc/device-tree/chosen/asahi,efi-system-partition"
+rm -f "$root/proc/device-tree/chosen/asahi,efi-system-partition"
+printf '%s\0' "$partuuid" >"$root/proc/device-tree/chosen/aurora,efi-system-partition"
 cp -a "$esp/." "$existing/"
 printf 'stale on system esp\n' >"$existing/m1n1/boot-ctxr.bin"
 TEST_EXISTING_MOUNT="$existing" run_check --boot-chain

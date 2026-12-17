@@ -12,6 +12,8 @@ RUNTIME_HOOK=$FILES/usr/lib/initcpio/hooks/omarchy-mac-encrypt
 ESP_UUID=4F4D-5801
 BOOT_UUID=4f4d5801-424f-4f54-8000-000000000001
 REDUCE_BYTES=$((32 * 1024 * 1024))
+# The host's device tree never leaks in; a case names its own.
+export OMARCHY_DEVICE_TREE_CHOSEN=/nonexistent/omarchy-test/chosen
 
 fail() {
   echo "not ok - $1" >&2
@@ -447,6 +449,142 @@ ln -s /etc/hosts "$growfs_tmp/etc/fstab"
 if run_drop_growfs >/dev/null 2>&1; then fail "symlink fstab must be refused"; fi
 rm -rf "$growfs_tmp"
 echo 'ok - omarchy_mac_encrypt_drop_growfs removes x-systemd.growfs from / only and preserves everything else'
+
+# An install with its own identities: Boot and the root partition come from
+# the ESP's record, and a root partition it does not name is refused.
+identity_tmp=$(mktemp -d)
+mkdir -p "$identity_tmp/esp/omarchy" "$identity_tmp/bin"
+printf 'format=1\nesp_partuuid=11111111-2222-4333-8444-555555555555\nesp_uuid=1A2B-3C4D\nboot_partuuid=22222222-3333-4444-8555-666666666666\nboot_uuid=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\nroot_partuuid=33333333-4444-4555-8666-777777777777\nroot_uuid=bbbbbbbb-cccc-4ddd-8eee-ffffffffffff\n' \
+  >"$identity_tmp/esp/omarchy/identity.conf"
+cat >"$identity_tmp/bin/blkid" <<'STUB'
+#!/bin/bash
+case ${@: -1} in
+  /dev/sda1) echo 11111111-2222-4333-8444-555555555555 ;;
+  /dev/sda2) echo 33333333-4444-4555-8666-777777777777 ;;
+  *) echo 44444444-4444-4555-8666-777777777777 ;;
+esac
+STUB
+printf '#!/bin/bash\necho part\n' >"$identity_tmp/bin/lsblk"
+# The device the ESP is mounted from, when a case mounts one.
+printf '#!/bin/bash\n[[ -n ${TEST_ESP_SOURCE:-} && " $* " == *" SOURCE "* ]] || exit 1\necho "$TEST_ESP_SOURCE"\n' >"$identity_tmp/bin/findmnt"
+chmod +x "$identity_tmp/bin"/*
+mkdir -p "$identity_tmp/chosen"
+bind() {
+  PATH="$identity_tmp/bin:$PATH" OMARCHY_MAC_IDENTITY_LIB="$ROOT/bin/omarchy-mac-identity" \
+    OMARCHY_DEVICE_TREE_CHOSEN="$identity_tmp/chosen" \
+    OMARCHY_MAC_ENCRYPT_FAILED_FILE="$identity_tmp/failed" OMARCHY_MAC_ENCRYPT_CONSOLE="$identity_tmp/console" bash -c '
+    source "$1"; OMARCHY_MAC_ENCRYPT_ESP=$2 omarchy_mac_encrypt_mount_esp; ROOT_DEV=$3
+    [[ -z ${TEST_ESP_SOURCE:-} ]] || ESP_MOUNTED=1
+    omarchy_mac_encrypt_bind_identity
+    echo "boot=$BOOT_UUID"
+    omarchy_mac_encrypt_check_root_device
+  ' bash "$SCRIPT" "$identity_tmp/esp" "$1" 2>&1
+}
+out=$(bind /dev/sda2) || fail "the root partition the record names passes: $out"
+grep -Fxq 'boot=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee' <<<"$out" || fail "Boot is the one the record names: $out"
+if out=$(bind /dev/sdb2); then fail "a root partition the record does not name is refused"; fi
+grep -Fq 'refusing to touch another install' <<<"$out" || fail "the other install is named: $out"
+# The record is the booted ESP's own: the device tree's, and the one mounted.
+printf '11111111-2222-4333-8444-555555555555\0' >"$identity_tmp/chosen/aurora,efi-system-partition"
+out=$(bind /dev/sda2) || fail "a record of the ESP the device tree names passes: $out"
+printf '99999999-2222-4333-8444-555555555555\0' >"$identity_tmp/chosen/aurora,efi-system-partition"
+if out=$(bind /dev/sda2); then fail "a record of an ESP the Mac did not boot is refused"; fi
+grep -Fq 'but the Mac booted 99999999-2222-4333-8444-555555555555' <<<"$out" || fail "the booted ESP is named: $out"
+rm "$identity_tmp/chosen/aurora,efi-system-partition"
+out=$(TEST_ESP_SOURCE=/dev/sda1 bind /dev/sda2) || fail "a record on the mounted ESP it names passes: $out"
+if out=$(TEST_ESP_SOURCE=/dev/sdb1 bind /dev/sda2); then fail "a record on a mounted ESP it does not name is refused"; fi
+grep -Fq 'the mounted ESP /dev/sdb1 (PARTUUID 44444444-4444-4555-8666-777777777777) is not the ESP' <<<"$out" ||
+  fail "the mounted ESP is named: $out"
+printf 'format=1\nroot_uuid=4f4d5801-524f-4f54-8000-000000000001\n' >"$identity_tmp/esp/omarchy/identity.conf"
+if out=$(bind /dev/sda2); then fail "an unusable record stops the conversion"; fi
+grep -Fq 'refusing to touch the disk' <<<"$out" || fail "the unusable record is named: $out"
+rm "$identity_tmp/esp/omarchy/identity.conf"
+out=$(bind /dev/sda2) || fail "an ESP without a record converts as before: $out"
+grep -Fxq "boot=$BOOT_UUID" <<<"$out" || fail "an ESP without a record keeps the shared Boot UUID: $out"
+
+# The ESP the device tree names (either name, through the helper beside
+# omarchy-mac-identity); without one, only the shared root takes the shared
+# ESP serial, so an install with its own root never reads another's ESP.
+mkdir -p "$identity_tmp/chosen" "$identity_tmp/mount-bin"
+printf '#!/bin/bash\necho "mount $*"\nexit 1\n' >"$identity_tmp/mount-bin/mount"
+printf '#!/bin/bash\nexit 0\n' >"$identity_tmp/mount-bin/mkdir"
+chmod +x "$identity_tmp/mount-bin"/*
+mount_esp() {
+  printf '%s\n' "$1" >"$identity_tmp/cmdline"
+  PATH="$identity_tmp/mount-bin:$identity_tmp/bin:$PATH" OMARCHY_MAC_IDENTITY_LIB="$ROOT/bin/omarchy-mac-identity" \
+    OMARCHY_DEVICE_TREE_CHOSEN="$identity_tmp/chosen" OMARCHY_MAC_ENCRYPT_CMDLINE="$identity_tmp/cmdline" \
+    OMARCHY_MAC_ENCRYPT_ESP=${2:-} OMARCHY_MAC_ENCRYPT_FAILED_FILE="$identity_tmp/failed" \
+    OMARCHY_MAC_ENCRYPT_CONSOLE="$identity_tmp/console" bash -c '
+    source "$1"
+    omarchy_mac_encrypt_mount_esp
+    echo "status=$? device-tree=$DEVICE_TREE_ESP_PARTUUID"
+  ' bash "$SCRIPT" 2>&1
+}
+printf '11111111-2222-4333-8444-555555555555\0' >"$identity_tmp/chosen/aurora,efi-system-partition"
+out=$(mount_esp 'root=UUID=bbbbbbbb-cccc-4ddd-8eee-ffffffffffff rw' "$identity_tmp/esp")
+grep -Fxq 'status=0 device-tree=11111111-2222-4333-8444-555555555555' <<<"$out" || fail "aurora,efi-system-partition names the booted ESP: $out"
+out=$(mount_esp 'root=UUID=bbbbbbbb-cccc-4ddd-8eee-ffffffffffff rw')
+grep -Fxq 'mount -o ro -t vfat PARTUUID=11111111-2222-4333-8444-555555555555 /run/omarchy-mac-encrypt/esp' <<<"$out" ||
+  fail "the ESP is mounted by the device tree's PARTUUID: $out"
+rm "$identity_tmp/chosen/aurora,efi-system-partition"
+out=$(mount_esp 'root=UUID=bbbbbbbb-cccc-4ddd-8eee-ffffffffffff rw')
+grep -Fxq 'status=1 device-tree=' <<<"$out" && grep -Fq 'not mounting the shared ESP' <<<"$out" && ! grep -q '^mount ' <<<"$out" ||
+  fail "without a device tree ESP an install with its own root never mounts the shared serial: $out"
+out=$(mount_esp 'root=UUID=4f4d5801-524f-4f54-8000-000000000001 rw')
+grep -Fxq 'mount -o ro -t vfat UUID=4F4D-5801 /run/omarchy-mac-encrypt/esp' <<<"$out" ||
+  fail "without a device tree ESP the shared root mounts the shared serial as before: $out"
+
+# The finish step rebuilds the UKI in a chroot before omarchy-mac-identity
+# binds fstab: the opened root's fstab is bound first, once it is the root the
+# record names, so the rebuilt command line never boots the shared root.
+printf 'format=1\nesp_partuuid=11111111-2222-4333-8444-555555555555\nesp_uuid=1A2B-3C4D\nboot_partuuid=22222222-3333-4444-8555-666666666666\nboot_uuid=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\nroot_partuuid=33333333-4444-4555-8666-777777777777\nroot_uuid=bbbbbbbb-cccc-4ddd-8eee-ffffffffffff\n' \
+  >"$identity_tmp/esp/omarchy/identity.conf"
+target_fstab() {
+  mkdir -p "$identity_tmp/root/etc"
+  printf 'UUID=4f4d5801-524f-4f54-8000-000000000001 / btrfs rw,subvol=/@ 0 0\nUUID=4f4d5801-424f-4f54-8000-000000000001 /boot ext4 rw 0 2\nUUID=4F4D-5801 /boot/efi vfat rw 0 2\n' \
+    >"$identity_tmp/root/etc/fstab"
+  PATH="$identity_tmp/bin:$PATH" OMARCHY_MAC_IDENTITY_LIB="$ROOT/bin/omarchy-mac-identity" OMARCHY_IDENTITY_ROOT_UUID=$2 \
+    OMARCHY_MAC_ENCRYPT_FAILED_FILE="$identity_tmp/failed" OMARCHY_MAC_ENCRYPT_CONSOLE="$identity_tmp/console" bash -c '
+    source "$1"; ESP_MNT=$2; ROOT_MNT=$3
+    [[ $4 == bound ]] && omarchy_mac_encrypt_bind_identity
+    omarchy_mac_encrypt_bind_target_fstab
+  ' bash "$SCRIPT" "$identity_tmp/esp" "$identity_tmp/root" "$1" 2>&1
+}
+out=$(target_fstab bound bbbbbbbb-cccc-4ddd-8eee-ffffffffffff) || fail "the opened root's fstab is bound: $out"
+[[ $(cat "$identity_tmp/root/etc/fstab") == $'UUID=bbbbbbbb-cccc-4ddd-8eee-ffffffffffff / btrfs rw,subvol=/@ 0 0\nUUID=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee /boot ext4 rw 0 2\nUUID=1A2B-3C4D /boot/efi vfat rw 0 2' ]] ||
+  fail "the opened root's fstab names this install's file systems before the rebuild: $(cat "$identity_tmp/root/etc/fstab")"
+printf 'ESP_PATH="/boot/efi"\n' >"$identity_tmp/limine"
+printf 'GRUB_CMDLINE_LINUX="quiet"\n' >"$identity_tmp/grub"
+OMARCHY_GRUB_DEFAULT="$identity_tmp/grub" OMARCHY_LIMINE_DEFAULT="$identity_tmp/limine" OMARCHY_FSTAB="$identity_tmp/root/etc/fstab" \
+  OMARCHY_MAC_IDENTITY="$identity_tmp/no-identity" OMARCHY_CMDLINE=/dev/null bash "$ROOT/bin/omarchy-mac-limine-cmdline" ||
+  fail "the conversion's command line is derived"
+grep -Fq 'root=UUID=bbbbbbbb-cccc-4ddd-8eee-ffffffffffff rw' "$identity_tmp/limine" ||
+  fail "the conversion's UKI boots this install's root: $(cat "$identity_tmp/limine")"
+if out=$(target_fstab bound cccccccc-dddd-4eee-8fff-000000000000); then fail "an opened root the record does not name is refused"; fi
+grep -Fq 'refusing to touch another install' <<<"$out" || fail "the other root is named: $out"
+grep -q '^UUID=4f4d5801-524f-4f54-8000-000000000001 / ' "$identity_tmp/root/etc/fstab" || fail "a refused root's fstab stays"
+out=$(target_fstab unbound cccccccc-dddd-4eee-8fff-000000000000) || fail "an ESP without a record leaves the fstab: $out"
+grep -q '^UUID=4f4d5801-524f-4f54-8000-000000000001 / ' "$identity_tmp/root/etc/fstab" || fail "an older install's fstab stays"
+# In the finish step: opened, then bound, then the first chroot rebuilds.
+awk '
+  /^omarchy_mac_encrypt_finish\(\) \{/ { inside = 1; next }
+  inside && /^}/ { exit }
+  inside && $1 == "omarchy_mac_encrypt_mount_opened" && !opened { opened = NR }
+  inside && $1 == "omarchy_mac_encrypt_bind_target_fstab" && !bound { bound = NR }
+  inside && /chroot / && !rebuilt { rebuilt = NR }
+  END { exit !(opened && bound > opened && rebuilt > bound) }
+' "$SCRIPT" || fail "the finish step binds the opened root's fstab after opening it and before the rebuild"
+rm -rf "$identity_tmp"
+IDENTITY_UNIT=$FILES/usr/lib/omarchy/initcpio/omarchy-mac-identity.service
+grep -Fq 'add_file /usr/bin/omarchy-mac-identity' "$INSTALL" &&
+  grep -Fq 'initrd-root-fs.target.requires/omarchy-mac-identity.service' "$INSTALL" &&
+  ! grep -Fq 'initrd-root-fs.target.wants/omarchy-mac-identity.service' "$INSTALL" ||
+  fail "the initramfs carries omarchy-mac-identity and initrd-root-fs.target requires its unit"
+grep -Fxq 'After=sysroot.mount omarchy-mac-snapshot-overlay.service' "$IDENTITY_UNIT" &&
+  grep -Eq '^Before=initrd-root-fs.target initrd-parse-etc.service ' "$IDENTITY_UNIT" &&
+  grep -Fxq 'OnFailure=emergency.target' "$IDENTITY_UNIT" ||
+  fail "the identity unit runs after sysroot.mount and before initrd-root-fs.target and initrd-parse-etc"
+echo "ok - the conversion takes Boot and the root partition from the ESP's identity record and binds the opened root's fstab"
 
 if [[ ${OMARCHY_DISPOSABLE_BOOT_TESTS:-0} != "1" && ${OMARCHY_MAC_ENCRYPT_TEST_INNER:-0} != "1" ]]; then
   echo 'ok - source checks passed; disposable initramfs/block tests not run (OMARCHY_DISPOSABLE_BOOT_TESTS=1 opts in)'

@@ -667,9 +667,7 @@ bind_read_only() {
 
 mount_system_esp() {
   mountpoint=$(sudo mktemp -d "$(path /run)/omarchy-esp.XXXXXX") || fail "cannot make a private mountpoint"
-  esp_uuid=""
-  esp_node=$(path /proc/device-tree/chosen/asahi,efi-system-partition)
-  [[ ! -r $esp_node ]] || esp_uuid=$(tr -d '\0' <"$esp_node")
+  esp_uuid=$(omarchy-mac-device-tree-esp "$(path /proc/device-tree/chosen)" 2>/dev/null) || esp_uuid=""
   if [[ -e $(path /boot/efi/.builder) || -e $(path /boot/.builder) || -z $esp_uuid ]]; then
     if [[ -e $(path /boot/efi/m1n1) ]]; then
       esp=/boot/efi

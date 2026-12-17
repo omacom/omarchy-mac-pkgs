@@ -19,8 +19,12 @@ CRYPTTAB=$MAC_BOOT_ROOT/etc/crypttab
 REKEY_STATE=$MAC_BOOT_ROOT/var/lib/omarchy/provisioning/luks-rekey.state
 INSTALL_CONF=$MAC_BOOT_ROOT/var/lib/omarchy/mac-first-boot/install.conf
 VCONSOLE_CONF=$MAC_BOOT_ROOT/etc/vconsole.conf
-# The image's Boot partition, as omarchy-mac-encrypt names it in rd.luks.key=.
-BOOT_UUID=4f4d5801-424f-4f54-8000-000000000001
+# This install's Boot partition, as omarchy-mac-encrypt names it in
+# rd.luks.key=: fstab's, which an install with its own identities rewrites
+# (omarchy-mac-identity), else the UUID every older image shares.
+BOOT_UUID=$(awk '$1 !~ /^#/ && $2 == "/boot" && $1 ~ /^UUID=/ { print tolower(substr($1, 6)); exit }' \
+  "$MAC_BOOT_ROOT/etc/fstab" 2>/dev/null || true)
+[[ -n $BOOT_UUID ]] || BOOT_UUID=4f4d5801-424f-4f54-8000-000000000001
 
 # shellcheck source=boot-image-layout.sh
 source "$MAC_BOOT_ROOT/usr/lib/omarchy-mac/boot/boot-image-layout.sh"

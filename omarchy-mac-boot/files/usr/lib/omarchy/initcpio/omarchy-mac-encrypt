@@ -8,8 +8,17 @@
 # What=/dev/mapper/root and run systemctl daemon-reload (re-run generators).
 # That drop-in is what points the initrd root at the mapper.
 
+# The ESP serial and Boot UUID every older image shares. The ESP mounts from
+# the device tree's PARTUUID when the Mac names it; an install with its own
+# identities names its Boot UUID in the ESP's omarchy/identity.conf.
 ESP_UUID=4F4D-5801
 BOOT_UUID=4f4d5801-424f-4f54-8000-000000000001
+SHARED_ROOT_UUID=4f4d5801-524f-4f54-8000-000000000001
+IDENTITY_LIB=${OMARCHY_MAC_IDENTITY_LIB:-/usr/bin/omarchy-mac-identity}
+IDENTITY_ROOT_PARTUUID=""
+# Installed beside omarchy-mac-identity; the ESP the Mac booted, when named.
+DEVICE_TREE_ESP_HELPER=${IDENTITY_LIB%/*}/omarchy-mac-device-tree-esp
+DEVICE_TREE_ESP_PARTUUID=""
 ROOT_PARTLABEL=OMARCHY_ROOT
 REDUCE=32M
 REDUCE_BYTES=$((32 * 1024 * 1024))
@@ -251,20 +260,91 @@ omarchy_mac_encrypt_write_state() {
     STATE_PHASE=$phase
 }
 
+# The root=UUID= the kernel booted, lower case; nothing for another root=.
+omarchy_mac_encrypt_cmdline_root_uuid() {
+    local arg value="" cmdline=${OMARCHY_MAC_ENCRYPT_CMDLINE:-/proc/cmdline}
+    [[ -r $cmdline ]] || return 0
+    # shellcheck disable=SC2013
+    for arg in $(cat "$cmdline"); do
+        case $arg in
+            root=UUID=*) value=${arg#root=UUID=} ;;
+            root=*) value="" ;;
+        esac
+    done
+    printf '%s\n' "${value,,}"
+}
+
 omarchy_mac_encrypt_mount_esp() {
+    DEVICE_TREE_ESP_PARTUUID=$("$DEVICE_TREE_ESP_HELPER" 2>/dev/null) || DEVICE_TREE_ESP_PARTUUID=""
     if [[ -n ${OMARCHY_MAC_ENCRYPT_ESP:-} ]]; then
         [[ -d $OMARCHY_MAC_ENCRYPT_ESP ]] || omarchy_mac_encrypt_fail "OMARCHY_MAC_ENCRYPT_ESP is not a directory"
         ESP_MNT=$OMARCHY_MAC_ENCRYPT_ESP
         ESP_MOUNTED=0
         return
     fi
+    # The ESP this boot came from, never another install's with the same serial.
+    # Without the device tree's, only a root that is the shared one takes it.
+    local spec="UUID=$ESP_UUID" root_uuid
+    if [[ -n $DEVICE_TREE_ESP_PARTUUID ]]; then
+        spec="PARTUUID=$DEVICE_TREE_ESP_PARTUUID"
+    else
+        root_uuid=$(omarchy_mac_encrypt_cmdline_root_uuid)
+        if [[ -n $root_uuid && $root_uuid != "$SHARED_ROOT_UUID" ]]; then
+            omarchy_mac_encrypt_say "the device tree names no ESP and root=UUID=$root_uuid is not the shared root; not mounting the shared ESP $ESP_UUID"
+            return 1
+        fi
+    fi
     ESP_MNT=/run/omarchy-mac-encrypt/esp
     mkdir -p "$ESP_MNT"
-    mount -o ro -t vfat "UUID=$ESP_UUID" "$ESP_MNT" || {
-        omarchy_mac_encrypt_say "could not mount ESP UUID=$ESP_UUID read-only"
+    mount -o ro -t vfat "$spec" "$ESP_MNT" || {
+        omarchy_mac_encrypt_say "could not mount ESP $spec read-only"
         return 1
     }
     ESP_MOUNTED=1
+}
+
+# An install with its own identities: its Boot partition and root partition
+# are the ones the ESP's record names, never the shared Boot UUID.
+omarchy_mac_encrypt_bind_identity() {
+    local record=$ESP_MNT/omarchy/identity.conf
+    [[ -e $record || -L $record ]] || return 0
+    [[ -r $IDENTITY_LIB ]] ||
+        omarchy_mac_encrypt_fail "the ESP names this install's identities but $IDENTITY_LIB is missing"
+    # shellcheck source=../../../../bin/omarchy-mac-identity
+    source "$IDENTITY_LIB"
+    identity_read "$record" ||
+        omarchy_mac_encrypt_fail "the ESP's omarchy/identity.conf is unusable; refusing to touch the disk"
+    # The record must be the booted ESP's own: the one the device tree names,
+    # and the one mounted (the shared-serial fallback mount too).
+    if [[ -n $DEVICE_TREE_ESP_PARTUUID && $IDENTITY_ESP_PARTUUID != "$DEVICE_TREE_ESP_PARTUUID" ]]; then
+        omarchy_mac_encrypt_fail "the ESP's record names the ESP $IDENTITY_ESP_PARTUUID, but the Mac booted $DEVICE_TREE_ESP_PARTUUID; refusing to touch another install"
+    fi
+    if [[ ${ESP_MOUNTED:-0} == 1 ]]; then
+        local esp_dev esp_part
+        esp_dev=$(findmnt -no SOURCE "$ESP_MNT" 2>/dev/null | awk 'NF { print; exit }' || true)
+        esp_part=unknown
+        [[ -z $esp_dev ]] || esp_part=$(omarchy_mac_encrypt_partuuid "$esp_dev")
+        [[ ${esp_part,,} == "$IDENTITY_ESP_PARTUUID" ]] ||
+            omarchy_mac_encrypt_fail "the mounted ESP ${esp_dev:-<unknown>} (PARTUUID $esp_part) is not the ESP $IDENTITY_ESP_PARTUUID its record names; refusing to touch another install"
+    fi
+    BOOT_UUID=$IDENTITY_BOOT_UUID
+    omarchy_mac_encrypt_say "the ESP names this install's Boot $BOOT_UUID and root partition $IDENTITY_ROOT_PARTUUID"
+}
+
+# The rebuild below runs in a chroot before omarchy-mac-identity.service
+# (after sysroot.mount) has bound fstab, so the opened root's fstab still names
+# the shared UUIDs: bind it here, after checking the opened file system is the
+# root the record names, so the UKI never boots root=UUID= of another install.
+omarchy_mac_encrypt_bind_target_fstab() {
+    [[ -n $IDENTITY_ROOT_PARTUUID ]] || return 0
+    local mounted result
+    mounted=$(identity_root_uuid "$ROOT_MNT") ||
+        omarchy_mac_encrypt_fail "cannot tell which file system is mounted at $ROOT_MNT"
+    [[ $mounted == "$IDENTITY_ROOT_UUID" ]] ||
+        omarchy_mac_encrypt_fail "the opened root is $mounted, not $IDENTITY_ROOT_UUID this ESP belongs to; refusing to touch another install"
+    result=$(identity_rewrite_fstab "$ROOT_MNT/etc/fstab") ||
+        omarchy_mac_encrypt_fail "could not point the opened root's fstab at this install's file systems"
+    omarchy_mac_encrypt_say "the opened root's fstab names this install's file systems ($result)"
 }
 
 omarchy_mac_encrypt_mount_boot() {
@@ -385,6 +465,12 @@ omarchy_mac_encrypt_check_root_device() {
     type=$(lsblk -ndo TYPE "$ROOT_DEV" 2>/dev/null | awk 'NF { print; exit }' || true)
     [[ $type == part ]] ||
         omarchy_mac_encrypt_fail "resolved root $ROOT_DEV is a ${type:-unknown} device, not a partition"
+    if [[ -n $IDENTITY_ROOT_PARTUUID ]]; then
+        local current
+        current=$(omarchy_mac_encrypt_partuuid "$ROOT_DEV")
+        [[ $current == "$IDENTITY_ROOT_PARTUUID" ]] ||
+            omarchy_mac_encrypt_fail "resolved root $ROOT_DEV (PARTUUID $current) is not the root partition $IDENTITY_ROOT_PARTUUID this ESP belongs to; refusing to touch another install"
+    fi
     [[ ${ESP_MOUNTED:-0} == 1 ]] || return 0
     esp_dev=$(findmnt -no SOURCE "$ESP_MNT" 2>/dev/null | awk 'NF { print; exit }' || true)
     [[ -n $esp_dev ]] || return 0
@@ -1056,6 +1142,7 @@ omarchy_mac_encrypt_finish() {
     omarchy_mac_encrypt_mount_opened
     omarchy_mac_encrypt_resize_btrfs
     omarchy_mac_encrypt_drop_growfs
+    omarchy_mac_encrypt_bind_target_fstab
     omarchy_mac_encrypt_progress 42
 
     # A Limine image must have its complete boot-update path before anything
@@ -1210,6 +1297,7 @@ omarchy_mac_encrypt_main() {
     omarchy_mac_encrypt_mount_esp || mounts_ok=0
     if (( mounts_ok )); then
         omarchy_mac_encrypt_read_conf "$ESP_MNT/omarchy/install.conf"
+        omarchy_mac_encrypt_bind_identity
         omarchy_mac_encrypt_mount_boot || mounts_ok=0
     fi
     if (( mounts_ok == 0 )); then

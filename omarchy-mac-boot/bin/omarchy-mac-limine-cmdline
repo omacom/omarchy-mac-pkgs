@@ -32,10 +32,29 @@ grub_value() {
   sed -n "s/^$1=//p" "$grub_default" | tail -n 1 | sed -E "s/^\"(.*)\"$/\1/; s/^'(.*)'$/\1/"
 }
 
-# The installed system's root filesystem, as fstab names it (also right from
-# inside a chroot), else the mounted one, else the booted one (a snapshot
+# Never build a UKI onto another install's ESP: beside another Omarchy, a
+# mount that went to the wrong ESP stops the rebuild (omarchy-mac-identity).
+# Once the ESP is this install's, its record names this install's root: that
+# wins over an fstab that still names the shared one (a chroot into a factory
+# root or the first-boot conversion's, before the initramfs bound its fstab).
+identity=${OMARCHY_MAC_IDENTITY:-omarchy-mac-identity}
+esp=$(sed -n -E 's/^ESP_PATH="?([^"]*)"?$/\1/p' "$limine_default" | tail -n 1)
+root_uuid=""
+if command -v "$identity" >/dev/null 2>&1; then
+  if ! "$identity" check "${esp:-/boot/efi}" /boot; then
+    echo "omarchy-mac-limine-cmdline: ${esp:-/boot/efi} is not this install's ESP; not rebuilding the UKI" >&2
+    exit 100
+  fi
+  if ! root_uuid=$("$identity" root-uuid "${esp:-/boot/efi}"); then
+    echo "omarchy-mac-limine-cmdline: ${esp:-/boot/efi} has an unusable identity record; not rebuilding the UKI" >&2
+    exit 100
+  fi
+fi
+
+# Else the installed system's root filesystem, as fstab names it (also right
+# from inside a chroot), else the mounted one, else the booted one (a snapshot
 # boot runs on a tmpfs overlay with the fstab row neutralised).
-root_uuid=$(awk '$1 !~ /^#/ && $2 == "/" && $1 ~ /^UUID=/ { sub(/^UUID=/, "", $1); print $1; exit }' "$fstab" 2>/dev/null)
+[[ -n $root_uuid ]] || root_uuid=$(awk '$1 !~ /^#/ && $2 == "/" && $1 ~ /^UUID=/ { sub(/^UUID=/, "", $1); print $1; exit }' "$fstab" 2>/dev/null)
 [[ -n $root_uuid ]] || root_uuid=$(findmnt -no UUID / 2>/dev/null)
 [[ -n $root_uuid ]] || root_uuid=$(grep -Eo '(^|[[:space:]])root=UUID=[^[:space:]]+' "${OMARCHY_CMDLINE:-/proc/cmdline}" 2>/dev/null | tail -n 1 | sed 's/.*root=UUID=//')
 if [[ -z $root_uuid ]]; then
