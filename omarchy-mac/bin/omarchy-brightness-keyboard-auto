@@ -329,10 +329,15 @@ tick() {
       if [[ $blank_present == 0 ]]; then
         pending_restore=""
       fi
-      paused=1
-      pause_lux=$lux
-      remember_hand_level "$current"
-      return 0
+      # Re-read state so a concurrent --once automatic write is not learned as a hand choice.
+      local prev_auto=$auto_level
+      load_state
+      if [[ -z $auto_level || $auto_level == "$prev_auto" || $current != "$auto_level" ]]; then
+        paused=1
+        pause_lux=$lux
+        remember_hand_level "$current"
+        return 0
+      fi
     fi
   elif [[ -n $pending_restore && $blank_present == 0 ]]; then
     pending_restore=""

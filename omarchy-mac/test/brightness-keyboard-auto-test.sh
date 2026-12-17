@@ -391,3 +391,21 @@ LID_CLOSE_ON_CALL=2 tick
 (( $(led) == 0 )) || fail "lid closing before flock must not light keys" "got $(led)"
 ! grep -q '^brightnessctl ' "$CALLS" || fail "brightnessctl must not run when lid closes under flock" "$(cat "$CALLS")"
 pass "locking or closing the lid before the shared lock is acquired skips the write"
+
+# A concurrent --once run beside the running loop updates state with the new auto_level
+# and must not be learned as a hand override on the loop's next tick.
+rm -f "$state" "$XDG_RUNTIME_DIR/omarchy-brightness-keyboard-$device"
+dark_percent=$DARK_DEFAULT_PERCENT; auto_level=""; last_set=""; paused=0; pending_restore=""
+echo 0 >"$t/leds/kbd_backlight/brightness"; lux 0
+tick
+(( $(led) == 63 && dark_percent == 25 && paused == 0 )) || fail "initial dark tick lights keys to 63" "led=$(led) dark=$dark_percent paused=$paused"
+lux 94
+"$auto" --once
+(( $(led) == 30 )) || fail "--once at 94 lux dims keys to 30" "got $(led)"
+[[ $(<"$state") == "25 30" ]] || fail "--once records its own auto_level in state" "$(<"$state")"
+tick
+(( $(led) == 30 && paused == 0 && dark_percent == 25 )) || fail "loop tick after --once must not pause or learn 30 as dark end" "led=$(led) paused=$paused dark=$dark_percent"
+lux 0
+tick
+(( $(led) == 63 && paused == 0 && dark_percent == 25 )) || fail "returning to dark after --once relights keys to 63" "led=$(led) paused=$paused dark=$dark_percent"
+pass "a --once run beside the running loop is recognized as automatic and keeps the dark end"
