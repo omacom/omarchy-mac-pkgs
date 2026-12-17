@@ -259,7 +259,7 @@ pass "an unanswered systemctl and PipeWire's dummy sink fail"
 
 TEST_SPEAKER_STATE=inactive TEST_SPEAKER_RESULT=exec-condition run_check ||
   fail "a speakersafetyd skipped for want of a profile is not a failure" "$(cat "$test_tmp/out")"
-grep -Fxq "SKIP  speakersafetyd   speakersafetyd was skipped: it has no profile for this Mac" "$test_tmp/out" ||
+grep -Fxq "SKIP  speakersafetyd   speakersafetyd was skipped: it has no usable profile for this Mac" "$test_tmp/out" ||
   fail "a skipped speakersafetyd is reported as skipped" "$(cat "$test_tmp/out")"
 TEST_SPEAKER_STATE=inactive run_check && fail "a speakersafetyd that met its condition but is not running fails"
 grep -Fxq "FAIL  speakersafetyd   speakersafetyd is inactive" "$test_tmp/out" || fail "a stopped speakersafetyd is named" "$(cat "$test_tmp/out")"
