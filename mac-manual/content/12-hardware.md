@@ -127,6 +127,12 @@ This applies to the M4 laptops: the MacBook Pro 14" and the MacBook Air 13" and 
 
 When the running kernel has these options, Omarchy adds both to `GRUB_CMDLINE_LINUX` in `/etc/default/grub` at install, which feeds Limine and GRUB alike. A kernel without them gets nothing. To keep the display with the boot loader, set `apple_dart.j713_dcp=0` in `/etc/default/grub` and run `sudo omarchy-mac-boot-update`; Omarchy then adds neither option and never changes the one you set.
 
+### M5 Macs (edge testers)
+
+On an M5 Mac (`apple,t8142` or `apple,t6050`) whose boot loader handed the internal display controller over, `omarchy-mac` ships a systemd user-environment generator (`/usr/lib/systemd/user-environment-generators/60-omarchy-mac-m5-display`) that sets `AQ_DRM_DEVICES=/dev/dri/by-path/platform-display-subsystem-card`, `AQ_NO_MODIFIERS=1`, and `MESA_LOADER_DRIVER_OVERRIDE=zink` for graphical user sessions so Hyprland scans out on the `apple-drm` display card and renders OpenGL over Vulkan through Zink. Without a display handoff (such as `simpledrm`), or on M1–M4 Macs, the generator emits nothing.
+
+Any of those variables already set in `~/.config/environment.d/` (including set to an empty value) takes precedence over the generator. To disable the generator across upgrades, link `/etc/systemd/user-environment-generators/60-omarchy-mac-m5-display` to `/dev/null`. Changes take effect on the next login; running sessions keep their current environment. To undo a custom override or mask, remove it and log back in.
+
 ### Experimental J514C login
 
 The 14-inch M3 Max J514C is admitted but untested. On a J514C/T6031 install whose boot loader handed the native display and GPU over, the login manager waits for them before opening the login screen, for up to 30 seconds plus at most 10 seconds for device events to settle. If either device stays unavailable, login still proceeds for diagnosis. This wait runs automatically and needs no enable parameter; it changes no graphics driver setting.

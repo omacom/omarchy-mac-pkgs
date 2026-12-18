@@ -670,7 +670,7 @@ def active_mesa_software_env(environ):
     if override and override.lower() in ("llvmpipe", "softpipe", "kms_swrast", "swrast"):
         found["MESA_LOADER_DRIVER_OVERRIDE"] = override
     aq_devs = environ.get("AQ_DRM_DEVICES", "").strip()
-    if aq_devs:
+    if aq_devs and aq_devs != "/dev/dri/by-path/platform-display-subsystem-card":
         found["AQ_DRM_DEVICES"] = aq_devs
     return found
 

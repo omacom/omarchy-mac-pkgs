@@ -441,6 +441,17 @@ res = run_tool(["--json", "--root", str(mesa_sw), "--dmesg", str(empty_dmesg), "
                {"LIBGL_ALWAYS_SOFTWARE": "1"})
 data = json.loads(res.stdout)
 check(res.returncode == 1 and data["cause"] == "mesa_software_override" and "LIBGL_ALWAYS_SOFTWARE" in data["summary"], data)
+# M5 two-card DCP AQ_DRM_DEVICES and Zink override must not be blamed as software-rendering overrides.
+res = run_tool(["--json", "--root", str(mesa_sw), "--dmesg", str(empty_dmesg), "--renderer", "llvmpipe"],
+               {"AQ_DRM_DEVICES": "/dev/dri/by-path/platform-display-subsystem-card", "MESA_LOADER_DRIVER_OVERRIDE": "zink"})
+data = json.loads(res.stdout)
+check(res.returncode == 1 and data["cause"] == "mesa_software_override" and data["mesa_env"] == {}, data)
+check(all("AQ_DRM_DEVICES" not in step for step in data["steps"]), data)
+# Other AQ_DRM_DEVICES overrides are still reported.
+res = run_tool(["--json", "--root", str(mesa_sw), "--dmesg", str(empty_dmesg), "--renderer", "llvmpipe"],
+               {"AQ_DRM_DEVICES": "/dev/dri/card0"})
+data = json.loads(res.stdout)
+check(res.returncode == 1 and data["cause"] == "mesa_software_override" and data["mesa_env"].get("AQ_DRM_DEVICES") == "/dev/dri/card0", data)
 res = run_tool(["--json", "--root", str(mesa_sw), "--dmesg", str(empty_dmesg), "--renderer", "llvmpipe"])
 data = json.loads(res.stdout)
 check(res.returncode == 1 and data["cause"] == "mesa_software_override", data)
