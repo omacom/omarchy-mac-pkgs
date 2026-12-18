@@ -35,6 +35,7 @@ run() {
     OMARCHY_MAC_ENCRYPT_PROGRESS_FILE=$tmp/progress OMARCHY_MAC_ENCRYPT_FAILED_FILE=$tmp/failed \
     bash -euo pipefail -c '
       source "$1"
+      omarchy_mac_encrypt_boot_keydev() { BOOT_KEYDEV=PARTUUID=8c35d14d-2f04-4079-88cf-8ddd0469a6e9; }
       if [[ -e $CASE/stale-temp ]]; then
         printf partial >"$BOOT_MNT/omarchy/luks-header-before-repair.tmp.$$"
       fi

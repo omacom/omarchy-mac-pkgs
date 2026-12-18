@@ -1,0 +1,21 @@
+#!/bin/bash
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+destination=${1:?Usage: ./install DESTDIR}
+[[ $destination == /* && $destination != "/" ]] || { echo "Use an absolute staging directory" >&2; exit 1; }
+for file in bin/*; do
+  [[ -f $file ]] || continue
+  install -Dm755 "$file" "$destination/usr/lib/omarchy-macos-vm/${file##*/}"
+done
+mapfile -d '' -t staged < <(find files -type f -print0)
+wait $! || { echo "Could not list the package's files" >&2; exit 1; }
+(( ${#staged[@]} )) || { echo "The package has no files to stage" >&2; exit 1; }
+for file in "${staged[@]}"; do
+  if [[ $file == */dispatcher.d/* ]]; then
+    install -Dm755 "$file" "$destination/${file#files/}"
+  else
+    install -Dm644 "$file" "$destination/${file#files/}"
+  fi
+done
+install -Dm755 cli/omarchy-macos-vm "$destination/usr/bin/omarchy-macos-vm"
+install -Dm644 LICENSE "$destination/usr/share/licenses/omarchy-macos-vm/LICENSE"

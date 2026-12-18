@@ -1,0 +1,11 @@
+[Unit]
+Description=Omarchy: watch for the macOS VM to become ready to create
+ConditionPathExists=!%h/.local/state/omarchy-macos-vm/vm-created
+
+[Path]
+PathChanged=/var/lib/omarchy/macos-vm/done
+PathChanged=/var/lib/omarchy/macos-vm/vmxfer-ready
+Unit=omarchy-macos-vm-create.service
+
+[Install]
+WantedBy=graphical-session.target

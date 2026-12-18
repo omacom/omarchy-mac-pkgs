@@ -19,10 +19,13 @@ error_file=$state_dir/last-error
 log_file=$root/var/log/omarchy-mac-first-boot.log
 provisioning_dir=$root/var/lib/omarchy/provisioning
 esp_conf=$root/boot/efi/omarchy/install.conf
+esp_vm_credentials=$root/boot/efi/omarchy/macos-vm-credentials
 keyring_dir=$root/etc/pacman.d/gnupg
 keyring_record=$state_dir/keyring
 keyring_import_dir=$root/usr/share/pacman/keyrings
 image_target=$root/var/lib/omarchy/image/target
+macos_vm_marker=$root/etc/omarchy/macos-vm.enabled
+macos_vm_hook=$root/usr/lib/systemd/system/omarchy-macos-vm-setup.service
 
 
 say() { printf '%s\n' "$*"; }
@@ -109,7 +112,7 @@ write_atomically() {
 }
 
 parse_install_conf() {
-  local line key value format="" encrypt=""
+  local line key value format="" encrypt="" macos_vm=""
   [[ -f $1 && ! -L $1 ]] || fail "$1 is not a regular file"
   while IFS= read -r line || [[ -n $line ]]; do
     [[ -n $line && $line != \#* ]] || continue
@@ -120,10 +123,62 @@ parse_install_conf() {
       format) format=$value ;;
       encrypt) encrypt=$value ;;
       lane) ;;
+      macos_vm) macos_vm=$value ;;
     esac
   done <"$1"
   [[ $format == 1 ]] || fail "install.conf is not format=1"
   [[ $encrypt == 0 || $encrypt == 1 ]] || fail "install.conf does not set encrypt=0 or encrypt=1"
+  request_macos_vm "$macos_vm"
+}
+
+request_macos_vm() {
+  case $1 in
+    1)
+      if [[ ! -f $macos_vm_hook ]]; then
+        log "install.conf requests the macOS VM stack, but this image does not carry omarchy-macos-vm; no marker written (Install > macOS in the Omarchy menu sets it up)"
+      elif [[ ! -f $macos_vm_marker ]]; then
+        local body mode=0644 extra
+        extra=$(macos_vm_credentials)
+        [[ -z $extra ]] || mode=0600
+        body='{"version":1,"requested_by":"installer"'"$extra"'}'$'\n'
+        install -d -m 0755 "${macos_vm_marker%/*}" || fail "could not create ${macos_vm_marker%/*}"
+        write_atomically "$macos_vm_marker" "$mode" "$body"
+        log "install.conf requests the macOS VM stack; wrote $macos_vm_marker${extra:+ (with the macOS account from the installer)}"
+      fi
+      ;;
+    "" | 0) ;;
+    *) log "install.conf sets macos_vm=$1, which is not 0 or 1; no macOS VM requested" ;;
+  esac
+  if [[ -e $esp_vm_credentials || -L $esp_vm_credentials ]]; then
+    rm -f "$esp_vm_credentials" || log "could not delete $esp_vm_credentials"
+  fi
+}
+
+macos_vm_credentials() {
+  local line key value user="" password=""
+  [[ -f $esp_vm_credentials && ! -L $esp_vm_credentials ]] || return 0
+  while IFS= read -r line || [[ -n $line ]]; do
+    line=${line%$'\r'}
+    [[ $line == *=* ]] || continue
+    key=${line%%=*}
+    value=${line#*=}
+    case $key in
+      macos_vm_user) user=$value ;;
+      macos_vm_password) password=$value ;;
+    esac
+  done <"$esp_vm_credentials"
+  local LC_ALL=C
+  if [[ ! $user =~ ^[a-z_][a-z0-9_-]{0,30}$ ]]; then
+    [[ -z $user ]] || log "macos-vm-credentials: invalid macos_vm_user; ignoring the file"
+    return 0
+  fi
+  if [[ ! $password =~ ^[[:print:]]{1,64}$ || $password == *"'"* ]]; then
+    log "macos-vm-credentials: invalid macos_vm_password; ignoring the file"
+    return 0
+  fi
+  password=${password//\\/\\\\}
+  password=${password//\"/\\\"}
+  printf ',"guest_user":"%s","guest_password":"%s"' "$user" "$password"
 }
 
 # The encrypt hook already read the ESP copy in this boot's initramfs and left

@@ -44,17 +44,21 @@ compose() {
 
 stock="base udev autodetect microcode modconf kms keyboard keymap consolefont block filesystems fsck"
 apple="base systemd plymouth autodetect microcode modconf kms keyboard sd-vconsole block asahi omarchy-vendorfw omarchy-mac-encrypt sd-encrypt filesystems fsck"
+apple_baseline=$apple
+if [[ -e $ROOT/etc/initcpio/install/omarchy-slim-hwdb ]]; then
+  apple_baseline="base systemd omarchy-slim-hwdb plymouth autodetect microcode modconf kms keyboard sd-vconsole block asahi omarchy-vendorfw omarchy-mac-encrypt sd-encrypt filesystems fsck"
+fi
 
 printf 'KEYMAP=dk-latin1\nXKBLAYOUT=dk\n' >"$tmp/vconsole.conf"
 out=$(compose "$stock") || fail "the baseline and the Apple drop-ins source cleanly"
-[[ $(sed -n 's/^HOOKS=//p' <<<"$out") == "$apple" ]] ||
+[[ $(sed -n 's/^HOOKS=//p' <<<"$out") == "$apple_baseline" ]] ||
   fail "a Mac builds the encrypted systemd image from the baseline" "$out"
 [[ $(sed -n 's/^FILES=//p' <<<"$out") == *"$tmp/vconsole.conf"* ]] || fail "a Latin layout reaches the image" "$out"
 pass "on the platform baseline the Apple drop-ins add firmware, conversion and sd-encrypt once"
 
 printf 'KEYMAP=ru\nXKBLAYOUT=ru\n' >"$tmp/vconsole.conf"
 out=$(compose "$stock") || fail "a non-Latin layout sources cleanly"
-[[ $(sed -n 's/^HOOKS=//p' <<<"$out") == "${apple/ sd-vconsole / }" && $(sed -n 's/^FILES=//p' <<<"$out") != *vconsole* ]] ||
+[[ $(sed -n 's/^HOOKS=//p' <<<"$out") == "${apple_baseline/ sd-vconsole / }" && $(sed -n 's/^FILES=//p' <<<"$out") != *vconsole* ]] ||
   fail "a non-Latin layout stays out of the image" "$out"
 pass "a non-Latin layout keeps the prompt on the US map"
 

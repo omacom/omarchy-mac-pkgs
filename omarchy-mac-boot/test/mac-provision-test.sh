@@ -109,6 +109,14 @@ if [[ " $* " == *" --mountpoint "* && " $* " == *" UUID "* && ${*: -1} == */boot
   echo "${TEST_BOOT_UUID-4f4d5801-424f-4f54-8000-000000000001}"
   exit 0
 fi
+if [[ " $* " == *" --mountpoint "* && " $* " == *" FSTYPE "* && ${*: -1} == */boot ]]; then
+  [[ -z ${TEST_BOOT_UUID-x} ]] || echo ext4
+  exit 0
+fi
+if [[ " $* " == *" --mountpoint "* && " $* " == *" PARTUUID "* && ${*: -1} == */boot ]]; then
+  [[ -z ${TEST_BOOT_UUID-x} ]] || echo "${TEST_BOOT_PARTUUID-8c35d14d-2f04-4079-88cf-8ddd0469a6e9}"
+  exit 0
+fi
 exec /usr/bin/findmnt "$@"
 SH
 cat >"$stub_bin/omarchy-mac-esp" <<'SH'
@@ -128,9 +136,11 @@ for token in ${TEST_TOKENS-}; do printf '  %s: luks2-keyring\n\tKeyslot:    3\n'
 printf 'Digests:\n  0: pbkdf2\n'
 SH
 chmod +x "$stub_bin"/*
+stub_boot_keydev_world "$stub_bin" "$test_tmp/world"
 
 luks_uuid=1b2c3d4e-0000-4000-8000-000000000001
-key_line="rd.luks.key=$luks_uuid=/omarchy/luks-key:UUID=4f4d5801-424f-4f54-8000-000000000001"
+key_line="rd.luks.key=$luks_uuid=/omarchy/luks-key:PARTUUID=$KEYDEV_DEV_BOOT"
+legacy_key_line="rd.luks.key=$luks_uuid=/omarchy/luks-key:UUID=4f4d5801-424f-4f54-8000-000000000001"
 grub_line="GRUB_CMDLINE_LINUX=\"quiet rd.luks.name=$luks_uuid=root $key_line\""
 
 # An image's first boot after the initramfs encrypted the root: phase
@@ -360,6 +370,49 @@ if run provision-commit; then fail "the retry's failed rebuild fails commit"; fi
 grep -Fxq "$grub_line" "$root/etc/default/grub" || fail "rd.luks.key= is put back for the key that remains" "$(cat "$root/etc/default/grub")"
 [[ -f $root/boot/omarchy/luks-key ]] || fail "the key stays for the next boot"
 pass "a failed retry names the remaining boot-partition key again, whichever attempt dropped it"
+
+fixture
+sed -i "s|$key_line|$legacy_key_line|" "$root/etc/default/grub"
+touch "$test_tmp/fail-mkinitcpio"
+if run provision-commit; then fail "legacy: commit fails when the rebuild fails"; fi
+grep -Fxq "$grub_line" "$root/etc/default/grub" ||
+  fail "legacy: a UUID= key device comes back as this boot's Boot PARTUUID" "$(cat "$root/etc/default/grub")"
+! grep -Fq ':UUID=' "$root/etc/default/grub" || fail "legacy: the shared Boot UUID is never restored"
+pass "a failed commit restores rd.luks.key= by this boot's Boot PARTUUID, also over a legacy UUID= key device"
+
+keydev_refused() {
+  local why=$1 said=$2
+  fixture
+  touch "$test_tmp/fail-mkinitcpio"
+  if run provision-commit; then fail "$why: commit fails when the rebuild fails"; fi
+  ! grep -q 'rd.luks.key=' "$root/etc/default/grub" ||
+    fail "$why: no key device is named for an unproven Boot partition" "$(cat "$root/etc/default/grub")"
+  error_says "$said"
+  [[ -f $root/boot/omarchy/luks-key ]] || fail "$why: the key stays on the Boot partition"
+}
+TEST_BOOT_PARTUUID=$KEYDEV_MAIN_BOOT keydev_refused "/boot is main's Boot partition" \
+  "the Boot partition at /boot does not follow the ESP this Mac booted from"
+printf '%s\0' "$KEYDEV_MAIN_ESP" >"$OMARCHY_ESP_PARTUUID_FILE"
+keydev_refused "Main's ESP booted, Dev's Boot at /boot" "the Boot partition at /boot does not follow the ESP this Mac booted from"
+printf '%s\0' "$KEYDEV_DEV_ESP" >"$OMARCHY_ESP_PARTUUID_FILE"
+sed -i "s/^PARTUUID=.*/PARTUUID=$KEYDEV_DEV_BOOT/" "$test_tmp/world/sys/devices/nvme0n1/nvme0n1p6/uevent"
+keydev_refused "two partitions carry the Boot PARTUUID" "2 partitions carry the Boot partition's PARTUUID $KEYDEV_DEV_BOOT"
+sed -i "s/^PARTUUID=.*/PARTUUID=$KEYDEV_MAIN_BOOT/" "$test_tmp/world/sys/devices/nvme0n1/nvme0n1p6/uevent"
+TEST_BOOT_PARTUUID="" keydev_refused "/boot has no PARTUUID" "has no GPT PARTUUID to name as the key device"
+printf 'not-a-partuuid\0' >"$OMARCHY_ESP_PARTUUID_FILE"
+TEST_BOOT_DEVICES="/dev/nvme0n1p6 /dev/nvme0n1p10" keydev_refused "a malformed device-tree ESP and two Boot partitions" \
+  "2 partitions carry the image's Boot UUID and the device tree names no ESP"
+mv "$OMARCHY_ESP_PARTUUID_FILE" "$OMARCHY_ESP_PARTUUID_FILE.off"
+TEST_BOOT_DEVICES="/dev/nvme0n1p6 /dev/nvme0n1p10" keydev_refused "no device-tree ESP and two Boot partitions" \
+  "2 partitions carry the image's Boot UUID and the device tree names no ESP"
+fixture
+touch "$test_tmp/fail-mkinitcpio"
+if run provision-commit; then fail "a VM: commit fails when the rebuild fails"; fi
+grep -Fxq "$grub_line" "$root/etc/default/grub" ||
+  fail "a VM without a device-tree ESP and one Boot partition gets its PARTUUID" "$(cat "$root/etc/default/grub")"
+rm "$OMARCHY_ESP_PARTUUID_FILE.off"
+printf '%s\0' "$KEYDEV_DEV_ESP" >"$OMARCHY_ESP_PARTUUID_FILE"
+pass "rd.luks.key= is never restored for a Boot partition that is not proven to be this boot's own"
 
 # Interrupted after the rebuild, before the key went: the rerun finishes.
 fixture
