@@ -79,13 +79,41 @@ check_policy() {
   local file config
   # Aurora's separate loader can write complete_attach after our readback.
   for file in "$root"/{usr/local,usr}/{sbin,bin}/aurora-sep-load \
-    "$root"/{etc,run,usr/local/lib,usr/lib}/systemd/system/aurora-sep.service; do
+    "$root"/{usr/local/lib,usr/lib}/aurora-sep/aurora-sep-load \
+    "$root"/{etc,run,usr/local/lib,usr/lib}/systemd/system/aurora-sep*; do
     [[ ! -e $file ]] || fail "another loader is installed at $file"
   done
-  config=$(modprobe -c) || fail "cannot read the module configuration"
-  if grep -Eq '^(options|install|blacklist|softdep|alias)[[:space:]]+apple[_-]sep([[:space:]]|$)' <<<"$config"; then
+  for file in "$root"/{etc,run,usr/local/lib,usr/lib}/modules-load.d/*.conf; do
+    [[ -f $file ]] || continue
+    if grep -Eq '^[[:space:]]*-?apple[_-]sep([[:space:]]|$)' "$file"; then
+      fail "another loader requests apple-sep in $file"
+    fi
+  done
+  config=$(env -i PATH="$PATH" modprobe -c) || fail "cannot read the module configuration"
+  if grep -Eq '^(options|install|blacklist|softdep|alias)[[:space:]]+apple[_-]sep([[:space:]]|$)' <<<"$config" ||
+    grep -Eq '(^|[[:space:]])apple[_-]sep\.' "$root/proc/cmdline"; then
     fail "apple-sep has custom module settings"
   fi
+}
+
+check_readback() {
+  local diag=$1 guard policy setting
+  [[ -r $diag/xart && $(<"$diag/xart") == "disabled" ]] || fail "cannot confirm writes are off"
+  read -r guard <"$diag/xart_guard" || fail "cannot read the xART guard"
+  read -r policy <"$diag/policy" || fail "cannot read the driver policy"
+  for setting in xart_writes=0 trusted_keys=0 filevault_api=0 "xart_guard=$guard"; do
+    [[ " $policy " == *" $setting "* ]] || fail "cannot confirm $setting"
+    policy=" $policy "
+    policy=${policy/" $setting "/ }
+    [[ $policy != *" ${setting%=*}="* ]] || fail "ambiguous driver policy for ${setting%=*}"
+  done
+
+  # Aurora reports the active guard, which is zero until the store opens
+  # writable. Only our own first load is known to have requested level 2.
+  if [[ $guard == "0" ]] && (( load_driver )); then
+    return 0
+  fi
+  [[ $guard == "2" ]] || fail "cannot confirm xART guard level 2"
 }
 
 omarchy-hw-apple-silicon || exit 0
@@ -118,9 +146,9 @@ flock -w 5 "$lock_fd" || fail "Touch ID setup is in progress"
 
 load_driver=0
 if [[ ! -d $module ]] && ! compgen -G "$driver/*.sep" >/dev/null; then
-  parameters=$(modinfo -F parm apple-sep) || fail "cannot check apple-sep parameters"
-  for parameter in keystore_only xart_guard trusted_keys filevault_api; do
-    grep -q "^$parameter:" <<<"$parameters" || fail "apple-sep lacks $parameter"
+  parameters=$(env -i PATH="$PATH" modinfo -F parmtype apple-sep) || fail "cannot check apple-sep parameter types"
+  for parameter in keystore_only:byte xart_guard:i8 trusted_keys:u8 filevault_api:u8; do
+    grep -Fxq "$parameter" <<<"$parameters" || fail "apple-sep lacks $parameter"
   done
   udevadm wait --timeout=20 "$root/dev/disk/by-partlabel/iBootSystemContainer" ||
     fail "the iBoot System Container is missing"
@@ -144,7 +172,7 @@ else
 fi
 check_policy
 if (( load_driver )); then
-  modprobe --first-time --ignore-install apple-sep keystore_only=1 trusted_keys=0 filevault_api=0 xart_guard=2 ||
+  env -i PATH="$PATH" modprobe --first-time --ignore-install apple-sep keystore_only=1 trusted_keys=0 filevault_api=0 xart_guard=2 ||
     fail "the driver did not load"
 fi
 
@@ -155,12 +183,12 @@ fi
 for ((attempt = 0; attempt < 100; attempt++)); do
   for diag in "$driver"/*.sep/diag; do
     [[ -r $diag/keystore && $(<"$diag/keystore") == "open" ]] || continue
-    [[ -r $diag/xart && $(<"$diag/xart") == "disabled" ]] || fail "cannot confirm writes are off"
     if (( deep_sleep )); then
       [[ -r $diag/sleep && $(<"$diag/sleep") == "awake" ]] || continue
-      if sleep_opted_in; then
-        printf 'deep\n' >"$mode"
-      fi
+    fi
+    check_readback "$diag"
+    if (( deep_sleep )) && sleep_opted_in; then
+      printf 'deep\n' >"$mode"
     fi
     echo "Secure Enclave ready with xART writes disabled."
     exit 0

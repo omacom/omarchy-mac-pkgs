@@ -48,8 +48,8 @@ stub_apple_predicate "$work/bin"
 printf '#!/bin/bash\necho "${PLATFORM:-aarch64-apple}"\n' >"$work/bin/omarchy-hw-platform"
 cat >"$work/bin/modinfo" <<'STUB'
 #!/bin/bash
-[[ $* == "-F parm apple-sep" ]] || exit 1
-cat "$OMARCHY_MAC_SEP_ROOT/parameters"
+[[ -z ${MODPROBE_OPTIONS+x} && $* == "-F parmtype apple-sep" ]] || exit 1
+cat "${0%/*}/../fixture/parameters"
 STUB
 cat >"$work/bin/udevadm" <<'STUB'
 #!/bin/bash
@@ -64,7 +64,8 @@ if [[ -f $root/revoke-mic ]]; then rm "$root/etc/omarchy-mac/m1-microphone"; fi
 STUB
 cat >"$work/bin/modprobe" <<'STUB'
 #!/bin/bash
-root=$OMARCHY_MAC_SEP_ROOT
+[[ -z ${MODPROBE_OPTIONS+x} ]] || exit 1
+root=${0%/*}/../fixture
 if [[ $* == "-c" ]]; then
   cat "$root/config"
   exit $?
@@ -80,13 +81,11 @@ if [[ -e $mode ]]; then
   esac
 fi
 mkdir -p "$root/sys/module/apple_sep/parameters"
-echo "${ATTACH:-1}" >"$root/sys/module/apple_sep/parameters/keystore_only"
+cp "$root/keystore_only" "$root/sys/module/apple_sep/parameters/"
 [[ ! -e $root/unbound ]] || exit 0
 diag=$root/sys/bus/platform/drivers/apple_sep/396400000.sep/diag
-mkdir -p "$diag"
-echo "${WRITES:-disabled}" >"$diag/xart"
-echo "${STATE:-awake}" >"$diag/sleep"
-echo "${KEYSTORE:-open}" >"$diag/keystore"
+mkdir -p "${diag%/*}"
+cp -R "$root/diag" "$diag"
 STUB
 cat >"$work/bin/sleep" <<'STUB'
 #!/bin/bash
@@ -96,6 +95,7 @@ fi
 STUB
 chmod +x "$work/bin/"*
 export PATH="$work/bin:$PATH"
+export MODPROBE_OPTIONS='--config=/unexpected'
 kernel() {
   mkdir -p "$root/proc/sys/kernel" "$root/usr/lib/modules/$1"
   echo "$1" >"$root/proc/sys/kernel/osrelease"
@@ -110,7 +110,14 @@ fixture() {
   printf '13.5\0' >"$tree/chosen/asahi,os-fw-version"
   echo 0-7 >"$root/sys/devices/system/cpu/present"
   touch "$tree/chosen/aurora,s2r-mailbox" "$root/config" "$root/calls" "$root/proc/cmdline"
-  printf '%s:description\n' keystore_only trusted_keys filevault_api xart_guard >"$root/parameters"
+  printf '%s\n' keystore_only:byte trusted_keys:u8 filevault_api:u8 xart_guard:i8 >"$root/parameters"
+  echo 1 >"$root/keystore_only"
+  mkdir "$root/diag"
+  echo disabled >"$root/diag/xart"
+  echo awake >"$root/diag/sleep"
+  echo open >"$root/diag/keystore"
+  echo 0 >"$root/diag/xart_guard"
+  echo 'xart_writes=0 provision_keybag=1 xart_guard=0 trusted_keys=0 filevault_api=0 xarm_trace=0' >"$root/diag/policy"
   echo 's2idle [deep]' >"$mode"
   kernel 7.3.0-15-1-ARCH
 }
@@ -135,13 +142,11 @@ for feature in sleep microphone both; do
     rm "$tree/chosen/"* "$mode"
   fi
   touch "$root/delay"
-  KEYSTORE=closed one_load "$feature"
+  echo closed >"$root/diag/keystore"
+  one_load "$feature"
   if [[ $feature != "microphone" ]]; then
     [[ $(<"$mode") == "deep" ]] || fail "$feature must restore deep on Aurora 15"
-    show_mode
   fi
-  "$helper" || fail 'a verified preloaded driver is reusable'
-  [[ $(wc -l <"$root/calls") == 2 ]] || fail 'a second start never probes again'
 done
 fixture j700 t8140
 rm "$tree/chosen/asahi,os-fw-version"
@@ -161,7 +166,8 @@ for scenario in microphone other-firmware firmware mailbox old-kernel revoked id
     revoked) touch "$root/revoke" ;;
     idle) echo '[s2idle]' >"$mode" ;;
   esac
-  STATE=held one_load "$scenario"
+  echo held >"$root/diag/sleep"
+  one_load "$scenario"
   [[ $(<"$mode") == "s2idle" || $(<"$mode") == "[s2idle]" ]] || fail "$scenario must leave the Air in s2idle"
 done
 fixture
@@ -229,15 +235,19 @@ for change in agree revoke idle revoke-mic; do
 done
 fixture
 touch "$settings/sep-deep-sleep" "$settings/m1-microphone" "$root/idle"
-STATE=held one_load 'the microphone after sleep was deselected'
+echo held >"$root/diag/sleep"
+one_load 'the microphone after sleep was deselected'
 [[ $(<"$mode") == '[s2idle] deep' ]] || fail 'microphone startup must respect the new sleep choice'
 for parameter in keystore_only xart_guard trusted_keys filevault_api; do
-  fixture
-  touch "$settings/sep-deep-sleep"
-  sed -i "/^$parameter:/d" "$root/parameters"
-  if "$helper" >"$work/log" 2>&1 || [[ -s $root/calls ]]; then fail "refuse without $parameter before waiting"; fi
+  for change in missing type; do
+    fixture
+    touch "$settings/sep-deep-sleep"
+    sed -i "/^$parameter:/d" "$root/parameters"
+    if [[ $change == "type" ]]; then echo "$parameter:bool" >>"$root/parameters"; fi
+    if "$helper" >"$work/log" 2>&1 || [[ -s $root/calls ]]; then fail "reject $parameter ($change) before waiting"; fi
+  done
 done
-pass 'the loader rechecks permission and requires all four parameters'
+pass 'the loader rechecks permission and requires all four parameter names and types'
 
 pro() {
   fixture j314s t6000
@@ -263,25 +273,93 @@ pass 'M1 Pro requires both permissions and waits in s2idle for the handshake'
 for board in j313 j700; do
   if [[ $board == "j313" ]]; then fixture; else fixture j700 t8140; fi
   touch "$settings/sep-deep-sleep"
-  if STATE=held "$helper" >"$work/log" 2>&1; then fail "$board must reject an incomplete handshake"; fi
+  echo held >"$root/diag/sleep"
+  if "$helper" >"$work/log" 2>&1; then fail "$board must reject an incomplete handshake"; fi
   [[ -d $diag && $(<"$mode") == "s2idle" ]] || fail "$board must stay in s2idle after a failed readback"
 done
 pass 'failed sleep readbacks leave both the Air and Neo in s2idle'
 
-for scenario in disabled custom terminator config-error loader service missing load-error unbound attach writes timeout held preloaded; do
+for source in fresh preloaded; do
+  for scenario in valid trusted_keys filevault_api xart_writes partial duplicate missing-policy missing-guard wrong-guard mismatch; do
+    fixture
+    touch "$settings/sep-deep-sleep"
+    if [[ $source == "preloaded" ]]; then
+      echo 2 >"$root/diag/xart_guard"
+      sed -i 's/xart_guard=0/xart_guard=2/' "$root/diag/policy"
+    fi
+    case $scenario in
+      trusted_keys | filevault_api | xart_writes) sed -i "s/$scenario=0/$scenario=1/" "$root/diag/policy" ;;
+      partial) sed -i 's/trusted_keys=0/other_trusted_keys=0/' "$root/diag/policy" ;;
+      duplicate) sed -i 's/$/ filevault_api=1/' "$root/diag/policy" ;;
+      missing-policy) rm "$root/diag/policy" ;;
+      missing-guard) rm "$root/diag/xart_guard" ;;
+      wrong-guard)
+        echo 1 >"$root/diag/xart_guard"
+        sed -i 's/xart_guard=./xart_guard=1/' "$root/diag/policy"
+        ;;
+      mismatch) sed -i 's/xart_guard=./xart_guard=1/' "$root/diag/policy" ;;
+    esac
+    if [[ $source == "preloaded" ]]; then
+      mkdir -p "$module/parameters" "${diag%/*}"
+      cp "$root/keystore_only" "$module/parameters/"
+      cp -R "$root/diag" "$diag"
+    fi
+    if [[ $scenario == "valid" ]]; then
+      "$helper" >"$work/log" 2>&1 || fail "$source must accept a verified driver" "$(cat "$work/log")"
+      [[ $(<"$mode") == "deep" ]] || fail "$source must restore deep"
+    else
+      if "$helper" >"$work/log" 2>&1; then fail "$source must reject $scenario"; fi
+      [[ $(<"$mode") == "s2idle" ]] || fail "$source must keep s2idle for $scenario"
+    fi
+    if [[ $source == "preloaded" ]]; then
+      [[ ! -s $root/calls ]] || fail 'a preloaded driver must never be probed again'
+    else
+      [[ -d $diag ]] || fail "$scenario must reach readback"
+    fi
+  done
+done
+fixture
+touch "$settings/sep-deep-sleep"
+one_load 'inactive guard on our own read-only load'
+show_mode
+if "$helper" >"$work/log" 2>&1; then fail 'guard zero cannot prove what a preloaded driver requested'; fi
+[[ $(<"$mode") == "s2idle" && $(wc -l <"$root/calls") == 2 ]] || fail 'an unverified preload stays in s2idle without reloading'
+pass 'fresh and preloaded drivers require a consistent read-only policy and a known guard request'
+
+for path in usr/lib/aurora-sep/aurora-sep-load usr/lib/systemd/system/aurora-sep.service \
+  run/systemd/system/aurora-sep-attach.service etc/modules-load.d/local.conf usr/lib/modules-load.d/sep.conf; do
+  fixture
+  touch "$settings/m1-microphone"
+  mkdir -p "$root/${path%/*}"
+  case $path in
+    etc/*.conf) echo '  apple_sep' >"$root/$path" ;;
+    usr/*.conf) echo 'apple-sep' >"$root/$path" ;;
+    *) touch "$root/$path" ;;
+  esac
+  if "$helper" >"$work/log" 2>&1 || grep -q apple-sep "$root/calls"; then fail "refuse competing loader at $path"; fi
+done
+fixture
+touch "$settings/m1-microphone"
+mkdir -p "$root/etc/modules-load.d"
+printf '# apple_sep\napple_separator\n' >"$root/etc/modules-load.d/other.conf"
+one_load 'unrelated modules-load entries'
+pass 'packaged loaders, Aurora units and explicit modules-load entries prevent a second load'
+
+for scenario in disabled custom cmdline terminator config-error loader service missing load-error unbound attach writes timeout held preloaded; do
   pro
   case $scenario in
     disabled) printf 'disabled\0' >"$tree/soc/sep@1/status" ;;
     custom) echo 'install apple-sep /bin/true' >"$root/config" ;;
+    cmdline) echo 'quiet apple_sep.xart_guard=0' >"$root/proc/cmdline" ;;
     terminator) echo 'options apple_sep --' >"$root/config" ;;
     config-error) rm "$root/config" ;;
     loader) mkdir -p "$root/usr/local/sbin"; touch "$root/usr/local/sbin/aurora-sep-load" ;;
     service) mkdir -p "$root/etc/systemd/system"; touch "$root/etc/systemd/system/aurora-sep.service" ;;
     missing | load-error | unbound) touch "$root/$scenario" ;;
-    attach) export ATTACH=0 ;;
-    writes) export WRITES=enabled ;;
-    timeout) export KEYSTORE=closed ;;
-    held) export STATE=held ;;
+    attach) echo 0 >"$root/keystore_only" ;;
+    writes) echo enabled >"$root/diag/xart" ;;
+    timeout) echo closed >"$root/diag/keystore" ;;
+    held) echo held >"$root/diag/sleep" ;;
     preloaded) mkdir -p "$module/parameters" "$diag"; echo 0 >"$module/parameters/keystore_only" ;;
   esac
   if "$helper" >"$work/log" 2>&1; then fail "$scenario must report failure"; fi
@@ -291,6 +369,5 @@ for scenario in disabled custom terminator config-error loader service missing l
     load-error | unbound | attach | writes | timeout | held) grep -q 'apple-sep' "$root/calls" || fail "$scenario never attempted a load" ;;
     *) if grep -q 'apple-sep' "$root/calls"; then fail "$scenario must not load a driver"; fi ;;
   esac
-  unset ATTACH WRITES KEYSTORE STATE
 done
 pass 'conflicts, missing prerequisites and incomplete or writable attaches fail closed through the M1 Pro policy'
