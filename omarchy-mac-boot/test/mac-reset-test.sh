@@ -187,6 +187,7 @@ fixture() {
   first_boot_state "$next"
   chmod 600 "$next/var/lib/omarchy/mac-first-boot/pending"
   mkdir -p "$baseline/etc" "$baseline/usr/lib/modules"
+  cp -a "$next/usr/lib/modules/7.1-aurora" "$baseline/usr/lib/modules/"
   echo "$old_id" >"$baseline/etc/machine-id"
   first_boot_state "$baseline"
   chmod -R a-w "$baseline"
@@ -225,7 +226,7 @@ error_says() {
   grep -Fq "$1" "$test_tmp/err" || fail "the error says: $1" "$(cat "$test_tmp/err")"
 }
 
-for name in reset-prepare reset-verify reset-commit reset-rollback; do
+for name in reset-check reset-prepare reset-verify reset-commit reset-rollback; do
   [[ -x $entry/$name && $(head -n 1 "$entry/$name") == "#!/bin/bash -p" ]] ||
     fail "$name is an executable entrypoint that ignores BASH_ENV"
 done
@@ -399,12 +400,26 @@ run reset-rollback || fail "rollback" "$(cat "$test_tmp/err")"
 [[ $(cat "$root/boot/omarchy/encrypt.state") == "$state_before" ]] || fail "rollback keeps the finished state"
 pass "reset-prepare persists the reopened phase or fails"
 
+# The preflight reads the sealed snapshot without preparing a reset.
+fixture
+run reset-check "$baseline" || fail "matching factory kernel passes preflight" "$(cat "$test_tmp/err")"
+printf 'upgraded kernel' >"$root/boot/vmlinuz-linux-aurora"
+before=$(boot_tree)
+if run reset-check "$baseline"; then fail "preflight refuses a different factory kernel"; fi
+error_says "omacom/omarchy-mac-installer#update-remove-and-recover"
+[[ $(boot_tree) == "$before" && ! -e $reset_dir && ! -s $calls ]] || fail "preflight changes no boot or reset state"
+rm "$root/boot/vmlinuz-linux-aurora"
+if run reset-check "$baseline"; then fail "preflight refuses a missing boot image"; fi
+error_says "Could not read the kernel images"
+! grep -q reinstall "$test_tmp/err" || fail "a read failure does not call for reinstalling"
+pass "factory reset checks the kernel before preparing a reset"
+
 # Refusals before anything changes.
 fixture
 before=$(boot_tree)
 printf 'other kernel' >"$next/usr/lib/modules/7.1-aurora/vmlinuz"
 if run reset-prepare "$next" "$root/dev/luks"; then fail "a factory kernel that differs from /boot is refused"; fi
-error_says "coordinated boot-package restore"
+error_says "omacom/omarchy-mac-installer#update-remove-and-recover"
 [[ $(boot_tree) == "$before" && ! -e $reset_dir ]] && ! grep -Eq '^(mount|chroot|btrfs)' "$calls" ||
   fail "a kernel mismatch changes nothing"
 [[ -f $next/var/lib/omarchy/mac-first-boot/deferred-steps && -f $baseline/var/lib/omarchy/mac-first-boot/deferred-steps ]] ||
