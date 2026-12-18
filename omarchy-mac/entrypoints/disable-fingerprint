@@ -2,8 +2,8 @@
 # omarchy-lifecycle-dispatch disable-fingerprint: Omarchy's fingerprint removal
 # runs this as root once the fingerprints are deleted. Removing the owner's
 # agreement stops the driver loading, and writing, at boot; the key store stays.
-# The sensor key a Neo or a 16-inch M4 Pro or M4 Max rebuilt goes too, with the
-# M4s' calibration: turning Touch ID on again rebuilds them.
+# The sensor key a Neo or a sealed board rebuilt goes too, with the sealed
+# boards' calibration: turning Touch ID on again rebuilds them.
 omarchy-hw-apple-silicon || exit 0
 
 # Waits for a Touch ID setup still running, which could otherwise install its
@@ -20,8 +20,16 @@ fi
 # What Touch ID setup rebuilt from the factory records; the next setup rebuilds it.
 rebuilt=(/usr/lib/firmware/updates/apple/msrk-j700.bin /usr/lib/firmware/updates/apple/msrk-j616s.bin
   /usr/lib/firmware/updates/apple/mesacal-j616s.bin /usr/lib/firmware/updates/apple/msrk-j616c.bin
-  /usr/lib/firmware/updates/apple/mesacal-j616c.bin)
-records=(/etc/omarchy-mac/touchid-on /etc/modprobe.d/omarchy-mac-touchid.conf)
+  /usr/lib/firmware/updates/apple/mesacal-j616c.bin /usr/lib/firmware/updates/apple/msrk-j713.bin
+  /usr/lib/firmware/updates/apple/mesacal-j713.bin)
+options=/etc/modprobe.d/omarchy-mac-touchid.conf
+records=(/etc/omarchy-mac/touchid-on)
+kept_owner_options=0
+if /usr/lib/omarchy-mac/touchid-options --is-managed; then
+  records+=("$options")
+elif [[ -e $options ]] && [[ ! $options -ef /dev/null ]]; then
+  kept_owner_options=1
+fi
 present=()
 for file in "${records[@]}" "${rebuilt[@]}" "${rebuilt[@]/%/.new}"; do
   [[ -e $file ]] && present+=("$file")
@@ -37,6 +45,9 @@ if (( ${#present[@]} )); then
     exit 1
   fi
   echo "Touch ID stops loading at the next boot. The key store for Linux stays on this Mac."
+fi
+if (( kept_owner_options )); then
+  echo "Kept your edited $options; its apple_sep options remain in place."
 fi
 # Without the record this takes the re-arm out of sudo's and polkit's stacks.
 /usr/lib/omarchy-mac/touchid-pam || exit 1
