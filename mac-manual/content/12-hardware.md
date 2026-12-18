@@ -89,7 +89,7 @@ On some MacBooks the kernel can select `deep` but fall back to suspend-to-idle b
 | MacBook Neo (`apple,j700`) | With deep sleep available | — |
 | 14-inch 8-core M1 Pro (`apple,j314s`) | 13.5 OS firmware, also requires the [M1 Pro sleep opt-in](#m1-pro-macbooks-suspend-to-idle) | — |
 
-Check the board with `tr '\0' '\n' </proc/device-tree/compatible` and the OS firmware with `tr -d '\0' </proc/device-tree/chosen/asahi,os-fw-version`. The sleep option needs `s2idle [deep]` in `/sys/power/mem_sleep` at boot and a boot loader that supplies `/chosen/aurora,s2r-mailbox`. It leaves an explicit choice of suspend-to-idle alone.
+Check the board with `tr '\0' '\n' </proc/device-tree/compatible` and the OS firmware with `tr -d '\0' </proc/device-tree/chosen/asahi,os-fw-version`. The sleep option requires linux-aurora 7.3.0.aurora15 or newer. Earlier kernels can leave the Air’s display off after waking on 13.5 firmware. Check the running release with `uname -r` (for example, `7.3.0-15-1-ARCH`). Sleep also needs `s2idle [deep]` in `/sys/power/mem_sleep` at boot and a boot loader that supplies `/chosen/aurora,s2r-mailbox`. It leaves an explicit choice of suspend-to-idle alone.
 
 Run the first command, then only the `touch` commands for the options you want. Restart for the change to take effect.
 
@@ -99,13 +99,15 @@ sudo touch /etc/omarchy-mac/sep-deep-sleep
 sudo touch /etc/omarchy-mac/m1-microphone
 ```
 
-Both options start the same driver once. Either can incidentally help the other feature on the Air. Check the startup result with `journalctl -b -u omarchy-mac-sep-readonly`. To check a lid cycle, run `journalctl -b -k -g 'PM: suspend entry|SEP has no prepared|back from sleep, boot object'` after waking. Look for an increased resume count. Seeing `[deep]` in the mode file alone does not confirm a deep sleep.
+Both options start the same driver once. On the Air, choosing only the microphone keeps the Mac in suspend-to-idle (`s2idle`), as does a microphone request when the sleep requirements are unmet. Choosing sleep can also bring the microphone to life. The service restores `deep` only after it verifies that the enclave is ready for sleep. A custom `MemorySleepMode=` in systemd can override that choice when you suspend.
+
+Check the startup result with `journalctl -b -u omarchy-mac-sep-readonly`. To check a lid cycle, run `journalctl -b -k -g 'PM: suspend entry|SEP has no prepared|back from sleep, boot object'` after waking. Look for an increased resume count. Seeing `[deep]` in the mode file alone does not confirm a deep sleep.
 
 To undo an option, remove its file with `sudo rm /etc/omarchy-mac/sep-deep-sleep` or `sudo rm /etc/omarchy-mac/m1-microphone` and restart. Remove both to stop read-only startup if you chose both.
 
 ### M1 Pro MacBooks: suspend-to-idle
 
-On the 14-inch and 16-inch M1 Pro MacBook Pro (`apple,j314s` and `apple,j316s`), entering deep sleep can restart the Mac and lose unsaved work. Omarchy puts these Macs to sleep with suspend-to-idle (`s2idle`) instead. It sets this at every boot, and when `omarchy-mac` is installed or updated. The Mac sleeps and wakes the same way, but uses more battery while asleep. M1 Max, M1 and later Macs keep their kernel's sleep mode.
+On the 14-inch and 16-inch M1 Pro MacBook Pro (`apple,j314s` and `apple,j316s`), entering deep sleep can restart the Mac and lose unsaved work. Omarchy puts these Macs to sleep with suspend-to-idle (`s2idle`) instead. It sets this at every boot, and when `omarchy-mac` is installed or updated. The Mac sleeps and wakes the same way, but uses more battery while asleep. This M1 Pro policy leaves other Macs alone.
 
 Check the mode in use with `cat /sys/power/mem_sleep`. The brackets mark the current one. Writing `deep` there by hand lasts only until the next restart or `omarchy-mac` update, both of which choose suspend-to-idle again unless you opt in as below.
 

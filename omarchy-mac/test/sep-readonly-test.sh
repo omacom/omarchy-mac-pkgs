@@ -72,8 +72,12 @@ fi
 echo "$*" >>"$root/calls"
 if flock -n "$root/run/omarchy-mac/touchid.lock" true; then exit 1; fi
 [[ ! -e $root/load-error ]] || exit 1
-if grep -Fzxq apple,t6000 "$root/proc/device-tree/compatible"; then
-  [[ $(<"$root/sys/power/mem_sleep") == "s2idle" ]] || exit 1
+mode=$root/sys/power/mem_sleep
+if [[ -e $mode ]]; then
+  case $(<"$mode") in
+    s2idle | "[s2idle]" | "[s2idle] deep") ;;
+    *) exit 1 ;;
+  esac
 fi
 mkdir -p "$root/sys/module/apple_sep/parameters"
 echo "${ATTACH:-1}" >"$root/sys/module/apple_sep/parameters/keystore_only"
@@ -92,6 +96,11 @@ fi
 STUB
 chmod +x "$work/bin/"*
 export PATH="$work/bin:$PATH"
+kernel() {
+  mkdir -p "$root/proc/sys/kernel" "$root/usr/lib/modules/$1"
+  echo "$1" >"$root/proc/sys/kernel/osrelease"
+  echo "${2:-linux-aurora}" >"$root/usr/lib/modules/$1/pkgbase"
+}
 fixture() {
   rm -rf "$root"
   mkdir -p "$tree/chosen" "$tree/soc/sep@1" "$settings" "$root/sys/power" "$root/sys/devices/system/cpu"
@@ -103,6 +112,14 @@ fixture() {
   touch "$tree/chosen/aurora,s2r-mailbox" "$root/config" "$root/calls" "$root/proc/cmdline"
   printf '%s:description\n' keystore_only trusted_keys filevault_api xart_guard >"$root/parameters"
   echo 's2idle [deep]' >"$mode"
+  kernel 7.3.0-15-1-ARCH
+}
+show_mode() {
+  # Emulate how sysfs shows a mode after a write.
+  case $(<"$mode") in
+    deep) echo 's2idle [deep]' >"$mode" ;;
+    s2idle) echo '[s2idle] deep' >"$mode" ;;
+  esac
 }
 one_load() {
   "$helper" >"$work/log" 2>&1 || fail "$1 should succeed" "$(cat "$work/log")"
@@ -119,6 +136,10 @@ for feature in sleep microphone both; do
   fi
   touch "$root/delay"
   KEYSTORE=closed one_load "$feature"
+  if [[ $feature != "microphone" ]]; then
+    [[ $(<"$mode") == "deep" ]] || fail "$feature must restore deep on Aurora 15"
+    show_mode
+  fi
   "$helper" || fail 'a verified preloaded driver is reusable'
   [[ $(wc -l <"$root/calls") == 2 ]] || fail 'a second start never probes again'
 done
@@ -126,15 +147,54 @@ fixture j700 t8140
 rm "$tree/chosen/asahi,os-fw-version"
 touch "$settings/sep-deep-sleep"
 one_load Neo
-[[ $(<"$mode") == 's2idle [deep]' ]] || fail 'the Neo keeps its sleep mode'
+[[ $(<"$mode") == "deep" ]] || fail 'the Neo restores deep after the handshake'
 pass 'two independent Air opt-ins share one load and the Neo accepts the sleep opt-in'
 
-for scenario in platform none touchid wrong-chip wrong-board neo-mic idle firmware mailbox ten-cores no-policy no-consent pro-firmware pro-board; do
+for scenario in microphone other-firmware firmware mailbox old-kernel revoked idle; do
+  fixture
+  touch "$settings/m1-microphone"
+  case $scenario in firmware | mailbox | old-kernel | revoked) touch "$settings/sep-deep-sleep" ;; esac
+  case $scenario in
+    other-firmware | firmware) printf '14.6\0' >"$tree/chosen/asahi,os-fw-version" ;;
+    mailbox) rm "$tree/chosen/aurora,s2r-mailbox" ;;
+    old-kernel) kernel 7.3.0-14-2-ARCH ;;
+    revoked) touch "$root/revoke" ;;
+    idle) echo '[s2idle]' >"$mode" ;;
+  esac
+  STATE=held one_load "$scenario"
+  [[ $(<"$mode") == "s2idle" || $(<"$mode") == "[s2idle]" ]] || fail "$scenario must leave the Air in s2idle"
+done
+fixture
+touch "$settings/m1-microphone"
+echo '[deep]' >"$mode"
+if "$helper" >"$work/log" 2>&1 || grep -q apple-sep "$root/calls"; then fail 'no microphone load if s2idle is unavailable'; fi
+pass 'microphone startup alone or with a refused sleep choice never enables deep sleep'
+
+for release in 7.2.0-99-1-ARCH 7.3.0-14-9-ARCH 7.3.0-9-1-ARCH unknown 7.3.0-18-2-ARCH; do
+  fixture
+  kernel "$release"
+  if [[ $release == "7.3.0-18-2-ARCH" ]]; then kernel "$release" linux-other; fi
+  touch "$settings/sep-deep-sleep"
+  echo 'mem_sleep_default=deep' >"$root/proc/cmdline"
+  "$helper" >"$work/log" 2>&1
+  [[ ! -s $root/calls && $(<"$mode") == "s2idle" ]] || fail "refuse sleep on $release even when deep is forced"
+done
+fixture
+kernel 7.3.0-18-2-ARCH
+touch "$settings/sep-deep-sleep"
+one_load 'newer Aurora kernel'
+[[ $(<"$mode") == "deep" ]] || fail 'a newer Aurora restores deep'
+pass 'sleep checks the running Aurora release, including a forced deep default'
+
+for scenario in platform none touchid wrong-chip wrong-board mic-chip mic-board neo-chip neo-mic idle firmware mailbox ten-cores no-policy no-consent pro-firmware pro-board; do
   fixture
   case $scenario in
     platform) export PLATFORM=x86 ;;
     wrong-chip) fixture j313 t81030 ;;
     wrong-board) fixture j293 t8103 ;;
+    mic-chip) fixture j313 t81030; touch "$settings/m1-microphone" ;;
+    mic-board) fixture j293 t8103; touch "$settings/m1-microphone" ;;
+    neo-chip) fixture j700 t81400 ;;
     neo-mic) fixture j700 t8140; touch "$settings/m1-microphone" ;;
     idle) echo '[s2idle] deep' >"$mode" ;;
     firmware) printf '13.50\0' >"$tree/chosen/asahi,os-fw-version" ;;
@@ -148,7 +208,7 @@ for scenario in platform none touchid wrong-chip wrong-board neo-mic idle firmwa
       if [[ $scenario == "ten-cores" ]]; then echo 0-9 >"$root/sys/devices/system/cpu/present"; fi
       ;;
   esac
-  case $scenario in none | neo-mic | no-consent) ;; *) touch "$settings/sep-deep-sleep" ;; esac
+  case $scenario in none | mic-chip | mic-board | neo-mic | no-consent) ;; *) touch "$settings/sep-deep-sleep" ;; esac
   original=$(<"$mode")
   "$helper"
   [[ ! -s $root/calls && $(<"$mode") == "$original" ]] || fail "$scenario must remain untouched"
@@ -184,11 +244,7 @@ pro() {
   touch "$settings/sep-deep-sleep" "$settings/m1-pro-deep-sleep"
 }
 policy() {
-  # Emulate how sysfs shows a mode after a write, then run the shipped policy.
-  case $(<"$mode") in
-    deep) echo 's2idle [deep]' >"$mode" ;;
-    s2idle) echo '[s2idle] deep' >"$mode" ;;
-  esac
+  show_mode
   OMARCHY_MAC_SLEEP_ROOT=$root "$work/stage/usr/lib/omarchy-mac/m1-pro-sleep" >"$work/policy"
 }
 for choice in file cmdline; do
@@ -203,6 +259,14 @@ for choice in file cmdline; do
   [[ $(<"$mode") == 's2idle [deep]' ]] || fail 'the M1 Pro policy accepts a verified opt-in'
 done
 pass 'M1 Pro requires both permissions and waits in s2idle for the handshake'
+
+for board in j313 j700; do
+  if [[ $board == "j313" ]]; then fixture; else fixture j700 t8140; fi
+  touch "$settings/sep-deep-sleep"
+  if STATE=held "$helper" >"$work/log" 2>&1; then fail "$board must reject an incomplete handshake"; fi
+  [[ -d $diag && $(<"$mode") == "s2idle" ]] || fail "$board must stay in s2idle after a failed readback"
+done
+pass 'failed sleep readbacks leave both the Air and Neo in s2idle'
 
 for scenario in disabled custom terminator config-error loader service missing load-error unbound attach writes timeout held preloaded; do
   pro

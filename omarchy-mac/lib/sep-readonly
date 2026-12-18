@@ -10,7 +10,6 @@ mode=$root/sys/power/mem_sleep
 module=$root/sys/module/apple_sep
 driver=$root/sys/bus/platform/drivers/apple_sep
 lock=$root/run/omarchy-mac/touchid.lock
-restore_deep=0
 
 fail() {
   echo "Cannot confirm a read-only Secure Enclave: $1" >&2
@@ -31,9 +30,10 @@ enclave_enabled() {
   return 1
 }
 
-# Keep the M1 Pro sleep choice separate from permission to load the driver.
-m1_pro_opted_in() {
-  [[ -e $settings/m1-pro-deep-sleep ]] ||
+# The M1 Pro sleep choice alone never authorizes a driver load.
+sleep_opted_in() {
+  [[ -f $settings/sep-deep-sleep ]] || return 1
+  ! compatible "$tree" t6000 || [[ -e $settings/m1-pro-deep-sleep ]] ||
     grep -Eq '(^|[[:space:]])mem_sleep_default=deep([[:space:]]|$)' "$root/proc/cmdline"
 }
 
@@ -42,12 +42,7 @@ microphone_requested() {
 }
 
 sleep_requested() {
-  [[ -f $settings/sep-deep-sleep ]] || return 1
-  # On a second check the M1 Pro is already waiting in s2idle.
-  if (( restore_deep )); then
-    m1_pro_opted_in
-    return
-  fi
+  sleep_opted_in || return 1
   [[ -r $tree/chosen/aurora,s2r-mailbox && -r $mode && $(<"$mode") == *"[deep]"* ]] || return 1
   if compatible "$tree" j700 && compatible "$tree" t8140; then
     return 0
@@ -58,8 +53,26 @@ sleep_requested() {
   fi
   # 10-core J314s units have reset even with the driver bound.
   compatible "$tree" j314s && compatible "$tree" t6000 &&
-    grep -Fxq '0-7' "$root/sys/devices/system/cpu/present" &&
-    [[ " $(<"$mode") " == *" s2idle "* ]] && m1_pro_opted_in
+    grep -Fxq '0-7' "$root/sys/devices/system/cpu/present"
+}
+
+# Earlier kernels lack the 13.5 display wake path, even if the command
+# line forces deep. Check the running kernel, which may predate an update.
+sleep_kernel_supported() {
+  local release
+  read -r release <"$root/proc/sys/kernel/osrelease" || return 1
+  [[ $release =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-[0-9]+-ARCH$ ]] || return 1
+  grep -Fxq linux-aurora "$root/usr/lib/modules/$release/pkgbase" &&
+    printf '%s\n' 7.3.0-15-1-ARCH "$release" | sort -VC
+}
+
+hold_s2idle() {
+  local modes
+  [[ -e $mode ]] || return 0
+  modes=" $(<"$mode") "
+  [[ $modes == *" [s2idle] "* ]] && return 0
+  [[ $modes == *" s2idle "* ]] || fail "cannot select suspend-to-idle"
+  printf 's2idle\n' >"$mode" || fail "cannot select suspend-to-idle"
 }
 
 check_policy() {
@@ -77,13 +90,24 @@ check_policy() {
 
 omarchy-hw-apple-silicon || exit 0
 [[ ! -e $settings/touchid-on ]] || exit 0
-sleep_requested || microphone_requested || exit 0
+deep_sleep=0
+if sleep_requested; then
+  if sleep_kernel_supported; then
+    deep_sleep=1
+  else
+    echo "Secure Enclave sleep needs linux-aurora 7.3.0.aurora15 or newer. Keeping suspend-to-idle." >&2
+    if ! microphone_requested; then
+      hold_s2idle
+      exit 0
+    fi
+  fi
+elif ! microphone_requested; then
+  exit 0
+fi
 
-# Keep s2idle selected even if the probe binds but never finishes,
-# or systemd times us out. The normal M1 Pro policy runs after this unit.
+# The M1 Pro can reset even without a binding. Protect it before any wait.
 if compatible "$tree" t6000; then
-  printf 's2idle\n' >"$mode"
-  restore_deep=1
+  hold_s2idle
 fi
 
 enclave_enabled || fail "no enabled Secure Enclave device"
@@ -105,11 +129,18 @@ fi
 
 # Permission or the sleep choice may have changed during the wait.
 [[ ! -e $settings/touchid-on ]] || exit 0
-deep_sleep=0
-if sleep_requested; then
-  deep_sleep=1
-elif ! microphone_requested; then
-  exit 0
+if compatible "$tree" t6000; then
+  sleep_opted_in || exit 0
+else
+  if ! sleep_requested; then
+    deep_sleep=0
+  fi
+  if (( ! deep_sleep )) && ! microphone_requested; then
+    exit 0
+  fi
+  # A binding alone can turn a microphone request into real deep sleep.
+  # Keep s2idle through the probe, including on failure or a timeout.
+  hold_s2idle
 fi
 check_policy
 if (( load_driver )); then
@@ -127,9 +158,9 @@ for ((attempt = 0; attempt < 100; attempt++)); do
     [[ -r $diag/xart && $(<"$diag/xart") == "disabled" ]] || fail "cannot confirm writes are off"
     if (( deep_sleep )); then
       [[ -r $diag/sleep && $(<"$diag/sleep") == "awake" ]] || continue
-    fi
-    if (( restore_deep )) && sleep_requested; then
-      printf 'deep\n' >"$mode"
+      if sleep_opted_in; then
+        printf 'deep\n' >"$mode"
+      fi
     fi
     echo "Secure Enclave ready with xART writes disabled."
     exit 0
