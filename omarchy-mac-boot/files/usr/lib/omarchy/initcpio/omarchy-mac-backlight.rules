@@ -1,0 +1,3 @@
+# Initrd only (the omarchy-mac-encrypt install hook puts it there): restore the
+# brightness saved on the ESP as soon as a backlight appears, not after unlock.
+ACTION=="add", SUBSYSTEM=="backlight", TAG+="systemd", ENV{SYSTEMD_WANTS}+="omarchy-mac-backlight@$kernel.service"

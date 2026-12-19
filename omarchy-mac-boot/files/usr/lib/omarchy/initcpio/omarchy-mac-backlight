@@ -1,0 +1,74 @@
+#!/bin/bash
+# Runs in the initrd as backlight $1 appears: applies the brightness Omarchy
+# saved to the ESP at shutdown (omacom/omarchy#21585), instead of the
+# firmware's, before the passphrase prompt. Without the file it does nothing.
+
+set -uo pipefail
+
+name=${1:-}
+sysfs=${OMARCHY_MAC_BACKLIGHT_SYSFS:-/sys/class/backlight}/$name
+# systemd-stub's copy, then PID 1's: ESP credentials reach the initrd untrusted,
+# so ImportCredential= would try to decrypt them; read the file itself.
+read -ra credentials <<<"${OMARCHY_MAC_BACKLIGHT_CREDENTIALS:-/.extra/global_credentials/omarchy-backlight.cred /run/credentials/@encrypted/omarchy-backlight}"
+
+# Digits only, at most nine, read as decimal however many zeros lead.
+number() {
+  [[ $1 =~ ^[0-9]{1,9}$ ]] || return 1
+  echo $(( 10#$1 ))
+}
+
+credential=""
+for candidate in "${credentials[@]}"; do
+  if [[ -r $candidate ]]; then
+    credential=$candidate
+    break
+  fi
+done
+if [[ -z $name || $name == */* || -z $credential || ! -w $sysfs/brightness ]]; then
+  exit 0
+fi
+
+# The file is unauthenticated: the first 512 bytes, numbers only. Bytes, and
+# none past a NUL: read -N counts characters and skips NULs, so padding with
+# them would reach past the limit.
+device="" brightness="" max="" percent="" content=""
+IFS= LC_ALL=C read -r -d '' -n 512 content <"$credential" || true
+while IFS='=' read -r key value; do
+  case $key in
+    device) device=$value ;;
+    brightness) brightness=$(number "$value") ;;
+    max) max=$(number "$value") ;;
+    percent) percent=$(number "$value") ;;
+  esac
+done <<<"$content"
+if [[ -n $device && $device != "$name" ]]; then
+  exit 0
+fi
+
+current_max=""
+read -r current_max 2>/dev/null <"$sysfs/max_brightness"
+if ! current_max=$(number "$current_max") || (( current_max == 0 )); then
+  exit 0
+fi
+
+# The exact level when the scale is the same, else the share of it (another kernel).
+if [[ -n $brightness && $max == "$current_max" ]]; then
+  target=$brightness
+elif [[ -n $percent ]]; then
+  target=$(( (current_max * percent + 50) / 100 ))
+else
+  exit 0
+fi
+
+# Never a dark prompt: at least 1% and at least 1, as the saved file is.
+floor=$(( (current_max + 50) / 100 ))
+(( floor < 1 )) && floor=1
+(( target < floor )) && target=$floor
+(( target > current_max )) && target=$current_max
+
+if printf '%s' "$target" >"$sysfs/brightness"; then
+  echo "omarchy-mac-backlight: $name at $target/$current_max, saved on the ESP"
+else
+  echo "omarchy-mac-backlight: could not set $name to $target/$current_max" >&2
+fi
+exit 0
