@@ -16,6 +16,8 @@ platform=$stage/usr/share/omarchy-platform
 for file in key-names display-cutouts.json displays.conf audio.json fingerprint-readers; do
   [[ -f $platform/$file && ! -L $platform/$file ]] || fail "$file is staged in the platform root"
 done
+[[ $(<"$platform/key-names") == $'XF86MonBrightnessUp F2\nXF86MonBrightnessDown F1\nALT OPT' ]] ||
+  fail 'key-names maps the Mac brightness keys to F2/F1 and ALT to OPT'
 [[ ! -e $platform/keyrings ]] ||
   fail 'the platform names no keyring: a Mac adds no signed repository to Arch Linux ARM and Omarchy'
 [[ $(grep -v '^#' "$platform/fingerprint-readers") == $'/run/omarchy-mac/touchid ready\n/run/omarchy-mac/touchid available' ]] ||
