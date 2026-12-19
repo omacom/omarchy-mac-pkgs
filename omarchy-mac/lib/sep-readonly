@@ -75,6 +75,13 @@ hold_s2idle() {
   printf 's2idle\n' >"$mode" || fail "cannot select suspend-to-idle"
 }
 
+refuse_preloaded_driver() {
+  if [[ -d $module ]] || compgen -G "$driver/*.sep" >/dev/null; then
+    hold_s2idle
+    fail "a preloaded apple-sep driver is unsupported because its requested guard level is unknown. Disable any other loader and reboot."
+  fi
+}
+
 check_policy() {
   local file config
   # Aurora's separate loader can write complete_attach after our readback.
@@ -97,23 +104,17 @@ check_policy() {
 }
 
 check_readback() {
-  local diag=$1 guard policy setting
+  local diag=$1 policy setting
   [[ -r $diag/xart && $(<"$diag/xart") == "disabled" ]] || fail "cannot confirm writes are off"
-  read -r guard <"$diag/xart_guard" || fail "cannot read the xART guard"
+  # Aurora activates the requested guard only when the store opens writable.
+  [[ -r $diag/xart_guard && $(<"$diag/xart_guard") == "0" ]] || fail "expected an inactive xART guard"
   read -r policy <"$diag/policy" || fail "cannot read the driver policy"
-  for setting in xart_writes=0 trusted_keys=0 filevault_api=0 "xart_guard=$guard"; do
-    [[ " $policy " == *" $setting "* ]] || fail "cannot confirm $setting"
-    policy=" $policy "
+  policy=" $policy "
+  for setting in xart_writes=0 trusted_keys=0 filevault_api=0 xart_guard=0; do
+    [[ $policy == *" $setting "* ]] || fail "cannot confirm $setting"
     policy=${policy/" $setting "/ }
     [[ $policy != *" ${setting%=*}="* ]] || fail "ambiguous driver policy for ${setting%=*}"
   done
-
-  # Aurora reports the active guard, which is zero until the store opens
-  # writable. Only our own first load is known to have requested level 2.
-  if [[ $guard == "0" ]] && (( load_driver )); then
-    return 0
-  fi
-  [[ $guard == "2" ]] || fail "cannot confirm xART guard level 2"
 }
 
 omarchy-hw-apple-silicon || exit 0
@@ -144,16 +145,13 @@ exec {lock_fd}>>"$lock"
 flock -w 5 "$lock_fd" || fail "Touch ID setup is in progress"
 [[ ! -e $settings/touchid-on ]] || exit 0
 
-load_driver=0
-if [[ ! -d $module ]] && ! compgen -G "$driver/*.sep" >/dev/null; then
-  parameters=$(env -i PATH="$PATH" modinfo -F parmtype apple-sep) || fail "cannot check apple-sep parameter types"
-  for parameter in keystore_only:byte xart_guard:i8 trusted_keys:u8 filevault_api:u8; do
-    grep -Fxq "$parameter" <<<"$parameters" || fail "apple-sep lacks $parameter"
-  done
-  udevadm wait --timeout=20 "$root/dev/disk/by-partlabel/iBootSystemContainer" ||
-    fail "the iBoot System Container is missing"
-  load_driver=1
-fi
+refuse_preloaded_driver
+parameters=$(env -i PATH="$PATH" modinfo -F parmtype apple-sep) || fail "cannot check apple-sep parameter types"
+for parameter in keystore_only:byte xart_guard:i8 trusted_keys:u8 filevault_api:u8; do
+  grep -Fxq "$parameter" <<<"$parameters" || fail "apple-sep lacks $parameter"
+done
+udevadm wait --timeout=20 "$root/dev/disk/by-partlabel/iBootSystemContainer" ||
+  fail "the iBoot System Container is missing"
 
 # Permission or the sleep choice may have changed during the wait.
 [[ ! -e $settings/touchid-on ]] || exit 0
@@ -170,14 +168,13 @@ else
   # Keep s2idle through the probe, including on failure or a timeout.
   hold_s2idle
 fi
+refuse_preloaded_driver
 check_policy
-if (( load_driver )); then
-  env -i PATH="$PATH" modprobe --first-time --ignore-install apple-sep keystore_only=1 trusted_keys=0 filevault_api=0 xart_guard=2 ||
-    fail "the driver did not load"
-fi
+env -i PATH="$PATH" modprobe --first-time --ignore-install apple-sep keystore_only=1 trusted_keys=0 filevault_api=0 xart_guard=2 ||
+  fail "the driver did not load"
 
-# A preloaded module must pass the same checks. Probe returns before the
-# handshake completes and keystore_only alone cannot rule out complete_attach.
+# Probe returns before the handshake completes and keystore_only alone
+# cannot rule out complete_attach.
 [[ -r $module/parameters/keystore_only && $(<"$module/parameters/keystore_only") == "1" ]] ||
   fail "the driver is not in keystore-only mode"
 for ((attempt = 0; attempt < 100; attempt++)); do

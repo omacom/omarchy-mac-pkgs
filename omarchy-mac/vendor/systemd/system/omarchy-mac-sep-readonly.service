@@ -10,6 +10,7 @@ Before=omarchy-mac-m1-pro-sleep.service omarchy-mac-touchid-wait.service display
 
 [Service]
 Type=oneshot
+RemainAfterExit=yes
 ExecCondition=/usr/bin/omarchy-hw-apple-silicon
 ExecStart=/usr/lib/omarchy-mac/sep-readonly
 TimeoutStartSec=45s

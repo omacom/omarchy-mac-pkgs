@@ -12,7 +12,7 @@ helper=$work/stage/usr/lib/omarchy-mac/sep-readonly
 for line in 'ExecCondition=/usr/bin/omarchy-hw-apple-silicon' 'ExecStart=/usr/lib/omarchy-mac/sep-readonly' \
   'After=local-fs.target systemd-modules-load.service omarchy-mac-touchid-status.service omarchy-mac-touchid-load.service' \
   'Before=omarchy-mac-m1-pro-sleep.service omarchy-mac-touchid-wait.service display-manager.service sleep.target' \
-  'Type=oneshot' 'TimeoutStartSec=45s'; do
+  'Type=oneshot' 'RemainAfterExit=yes' 'TimeoutStartSec=45s'; do
   grep -Fxq "$line" "$units/$unit" || fail "missing unit directive: $line"
 done
 ! grep -Eq '^(Wants|Requires|BindsTo|After)=.*\.device' "$units/$unit" || fail 'no unconditional partition wait'
@@ -61,6 +61,7 @@ if [[ -f $root/revoke ]]; then rm "$root/etc/omarchy-mac/sep-deep-sleep"; fi
 if [[ -f $root/agree ]]; then touch "$root/etc/omarchy-mac/touchid-on"; fi
 if [[ -f $root/idle ]]; then echo '[s2idle] deep' >"$root/sys/power/mem_sleep"; fi
 if [[ -f $root/revoke-mic ]]; then rm "$root/etc/omarchy-mac/m1-microphone"; fi
+if [[ -f $root/preload ]]; then mkdir -p "$root/sys/module/apple_sep"; fi
 STUB
 cat >"$work/bin/modprobe" <<'STUB'
 #!/bin/bash
@@ -279,52 +280,47 @@ for board in j313 j700; do
 done
 pass 'failed sleep readbacks leave both the Air and Neo in s2idle'
 
-for source in fresh preloaded; do
-  for scenario in valid trusted_keys filevault_api xart_writes partial duplicate missing-policy missing-guard wrong-guard mismatch; do
-    fixture
-    touch "$settings/sep-deep-sleep"
-    if [[ $source == "preloaded" ]]; then
-      echo 2 >"$root/diag/xart_guard"
-      sed -i 's/xart_guard=0/xart_guard=2/' "$root/diag/policy"
-    fi
-    case $scenario in
-      trusted_keys | filevault_api | xart_writes) sed -i "s/$scenario=0/$scenario=1/" "$root/diag/policy" ;;
-      partial) sed -i 's/trusted_keys=0/other_trusted_keys=0/' "$root/diag/policy" ;;
-      duplicate) sed -i 's/$/ filevault_api=1/' "$root/diag/policy" ;;
-      missing-policy) rm "$root/diag/policy" ;;
-      missing-guard) rm "$root/diag/xart_guard" ;;
-      wrong-guard)
-        echo 1 >"$root/diag/xart_guard"
-        sed -i 's/xart_guard=./xart_guard=1/' "$root/diag/policy"
-        ;;
-      mismatch) sed -i 's/xart_guard=./xart_guard=1/' "$root/diag/policy" ;;
-    esac
-    if [[ $source == "preloaded" ]]; then
+for scenario in trusted_keys filevault_api xart_writes partial duplicate missing-policy missing-guard active-guard mismatch; do
+  fixture
+  touch "$settings/sep-deep-sleep"
+  case $scenario in
+    trusted_keys | filevault_api | xart_writes) sed -i "s/$scenario=0/$scenario=1/" "$root/diag/policy" ;;
+    partial) sed -i 's/trusted_keys=0/other_trusted_keys=0/' "$root/diag/policy" ;;
+    duplicate) sed -i 's/$/ filevault_api=1/' "$root/diag/policy" ;;
+    missing-policy) rm "$root/diag/policy" ;;
+    missing-guard) rm "$root/diag/xart_guard" ;;
+    active-guard) echo 2 >"$root/diag/xart_guard" ;;
+    mismatch) sed -i 's/xart_guard=0/xart_guard=1/' "$root/diag/policy" ;;
+  esac
+  if "$helper" >"$work/log" 2>&1; then fail "the loader must reject $scenario"; fi
+  [[ -d $diag && $(<"$mode") == "s2idle" ]] || fail "$scenario must reach readback and keep s2idle"
+done
+pass 'read-only startup requires an inactive guard and a consistent policy'
+
+for scenario in module binding read-only during-wait; do
+  fixture
+  touch "$settings/sep-deep-sleep"
+  case $scenario in
+    module) mkdir -p "$module" ;;
+    binding) mkdir -p "${diag%/*}" ;;
+    read-only)
+      # A read-only preload has the same diagnostics as our own load.
       mkdir -p "$module/parameters" "${diag%/*}"
       cp "$root/keystore_only" "$module/parameters/"
       cp -R "$root/diag" "$diag"
-    fi
-    if [[ $scenario == "valid" ]]; then
-      "$helper" >"$work/log" 2>&1 || fail "$source must accept a verified driver" "$(cat "$work/log")"
-      [[ $(<"$mode") == "deep" ]] || fail "$source must restore deep"
-    else
-      if "$helper" >"$work/log" 2>&1; then fail "$source must reject $scenario"; fi
-      [[ $(<"$mode") == "s2idle" ]] || fail "$source must keep s2idle for $scenario"
-    fi
-    if [[ $source == "preloaded" ]]; then
-      [[ ! -s $root/calls ]] || fail 'a preloaded driver must never be probed again'
-    else
-      [[ -d $diag ]] || fail "$scenario must reach readback"
-    fi
-  done
+      ;;
+    during-wait) touch "$root/preload" ;;
+  esac
+  if "$helper" >"$work/log" 2>&1; then fail "refuse a preloaded driver ($scenario)"; fi
+  grep -q 'preloaded.*reboot' "$work/log" || fail "explain how to recover from a preload ($scenario)"
+  [[ $(<"$mode") == "s2idle" ]] || fail "a preload must keep s2idle ($scenario)"
+  if [[ $scenario == "during-wait" ]]; then
+    [[ $(<"$root/calls") == "wait" ]] || fail 'a driver loaded during the wait must prevent a probe'
+  else
+    [[ ! -s $root/calls ]] || fail "a preload must prevent both the wait and the probe ($scenario)"
+  fi
 done
-fixture
-touch "$settings/sep-deep-sleep"
-one_load 'inactive guard on our own read-only load'
-show_mode
-if "$helper" >"$work/log" 2>&1; then fail 'guard zero cannot prove what a preloaded driver requested'; fi
-[[ $(<"$mode") == "s2idle" && $(wc -l <"$root/calls") == 2 ]] || fail 'an unverified preload stays in s2idle without reloading'
-pass 'fresh and preloaded drivers require a consistent read-only policy and a known guard request'
+pass 'preloaded drivers are refused with reboot guidance, even with read-only diagnostics'
 
 for path in usr/lib/aurora-sep/aurora-sep-load usr/lib/systemd/system/aurora-sep.service \
   run/systemd/system/aurora-sep-attach.service etc/modules-load.d/local.conf usr/lib/modules-load.d/sep.conf; do
