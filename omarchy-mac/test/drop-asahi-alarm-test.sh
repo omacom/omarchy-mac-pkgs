@@ -114,10 +114,12 @@ new_case() {
     'asahi-alarm-keyring 20241216-1' 'omarchy-mac 0.2.7-1' 'steam 20241231-4' \
     'asahi-wifisync 0.2.2-1' >"$case_dir/installed"
   printf '%s\n' asahi-scripts asahi-fwextract lzfse speakersafetyd bankstown triforce-lv2 widevine muvm FEX-Emu \
-    fex-emu-rootfs-arch asahi-alarm-keyring steam asahi-wifisync >"$case_dir/old-repo"
+    fex-emu-rootfs-arch asahi-audio alsa-ucm-conf-asahi asahi-bless asahi-alarm-keyring steam asahi-wifisync \
+    >"$case_dir/old-repo"
   printf '%s\n' 'aurora-scripts 20261023-1' 'aurora-fwextract 0.9.2-1' 'lzfse 1.0-2' 'speakersafetyd 2.0.1-2' \
     'bankstown 1.1.0-3' 'triforce-lv2 0.3.2-2' 'widevine 4.10.2891.0-2' 'muvm 0.7.0-2' \
     'fex-emu 2611.1.r20261128.d0165c3130-1' 'fex-emu-rootfs-arch 20261012-1' \
+    'aurora-audio 4.1.aurora3-7' 'alsa-ucm-conf-aurora 10.aurora3-3' 'aurora-bless 0.4.4.aurora2-2' \
     'omarchy-mac 0.2.7-1' 'steam 1.0.0.87-2' >"$case_dir/synced"
   : >"$case_dir/elsewhere"
   echo None >"$case_dir/required-by"
@@ -250,6 +252,19 @@ run_helper "$case_dir" >/dev/null 2>&1 || fail 'the helper completes with only t
 ! grep -qx "$key" "$case_dir/keys" && [[ -e $case_dir/state/done ]] || fail 'the key goes even when the repository and package are gone'
 pass "the asahi-alarm key is deleted by fingerprint when nothing else of it is left"
 
+# Before Omarchy's builds replaced them, asahi-alarm's audio and bless
+# packages stay installed under their own names.
+case_dir=$(new_case renamed)
+printf '%s\n' 'asahi-audio 3.4-1' 'alsa-ucm-conf-asahi 8-1' 'asahi-bless 0.4.2-1' >>"$case_dir/installed"
+run_helper "$case_dir" >"$case_dir/out" 2>&1 || fail 'the helper moves a Mac that still has the renamed builds' "$(cat "$case_dir/out")"
+for line in 'asahi-audio 3.4-1: replaced by omarchy/aurora-audio' 'alsa-ucm-conf-asahi 8-1: replaced by omarchy/alsa-ucm-conf-aurora' \
+  'asahi-bless 0.4.2-1: replaced by omarchy/aurora-bless'; do
+  grep -qx "$line at the next update" "$case_dir/state/report" || fail "it reports $line" "$(cat "$case_dir/out")"
+done
+! grep -Eq '^(asahi-audio|alsa-ucm-conf-asahi|asahi-bless) .*no repository carries it' "$case_dir/state/report" || fail 'a replaced build is not called unmaintained' "$(cat "$case_dir/out")"
+[[ -e $case_dir/state/done ]] || fail 'the machine is marked done'
+pass 'asahi-alarm builds that an Omarchy package replaces are reported with their replacement'
+
 # ── staying pending ──────────────────────────────────────────────────────────
 
 case_dir=$(new_case unpublished)
@@ -275,6 +290,15 @@ run_helper "$case_dir" >"$case_dir/out" 2>&1 || fail 'a pending rootfs move is n
 grep -q 'omarchy/fex-emu-rootfs-arch is not in this channel' "$case_dir/out" || fail 'it waits for omarchy/fex-emu-rootfs-arch' "$(cat "$case_dir/out")"
 changed_nothing "$case_dir" "$original" || fail 'nothing changes while omarchy/fex-emu-rootfs-arch is unpublished' "$(cat "$case_dir/log")"
 pass 'the helper waits when fex-emu-rootfs-arch is installed and unpublished in [omarchy]'
+
+case_dir=$(new_case unpublished-bless)
+echo 'asahi-bless 0.4.2-1' >>"$case_dir/installed"
+sed -i '/^aurora-bless /d' "$case_dir/synced"
+original=$(cat "$case_dir/etc/pacman.conf")
+run_helper "$case_dir" >"$case_dir/out" 2>&1 || fail 'a pending bless move is not a failure' "$(cat "$case_dir/out")"
+grep -q 'omarchy/aurora-bless is not in this channel' "$case_dir/out" || fail 'it waits for omarchy/aurora-bless' "$(cat "$case_dir/out")"
+changed_nothing "$case_dir" "$original" || fail 'nothing changes while omarchy/aurora-bless is unpublished' "$(cat "$case_dir/log")"
+pass 'the helper waits when asahi-bless is installed and omarchy/aurora-bless is unpublished'
 
 for holder in required listed; do
   case_dir=$(new_case "still-$holder")
