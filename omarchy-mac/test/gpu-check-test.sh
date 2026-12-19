@@ -277,10 +277,16 @@ res = run_tool(["--notify", "--no-wait", "--root", str(healthy), "--dmesg", str(
                 "--renderer", "Apple M3 Max (G15C B2)", "--state-dir", str(work / "state-ok")])
 check(res.returncode == 0 and not (work / "notify.log").exists(), res)
 
-# Unprobed renderer with Apple render node -> OK; non-Apple render node alone -> exit 1 fallback!
+# Unprobed renderer with Apple render node (including aurora-g18/asahi-g18) -> OK; non-Apple render node alone -> exit 1 fallback!
 res = run_tool(["--json", "--root", str(healthy), "--dmesg", str(empty_dmesg)], {"PROBE_RC": "2"})
 data = json.loads(res.stdout)
 check(res.returncode == 0 and data["cause"] == "hardware_gpu_present", data)
+
+for drv in ("aurora-g18", "asahi-g18"):
+    g18_render = make_fixture(f"render-{drv}", renders=(("renderD128", drv, True),))
+    res = run_tool(["--json", "--root", str(g18_render), "--dmesg", str(empty_dmesg)], {"PROBE_RC": "2"})
+    data = json.loads(res.stdout)
+    check(res.returncode == 0 and data["cause"] == "hardware_gpu_present", data)
 
 non_apple_render = make_fixture("non-apple-render", renders=(("renderD128", "vgem", True),))
 res = run_tool(["--json", "--root", str(non_apple_render), "--dmesg", str(empty_dmesg)], {"PROBE_RC": "2"})
@@ -396,10 +402,13 @@ check(res.returncode == 1 and data["cause"] == "bootloader_gpu_disabled", data)
 check(any("chosen.asahi,m3-defaults=0 # trailing text" in x for x in data["m1n1_opt_outs"]), data)
 check("hint only" in data["summary"], data)
 
-# M4+ / boot-ctxr install recommends omarchy-mac-boot-ctxr, while M1-M3 with the helper script still uses update-m1n1.
+# M4+ / boot-ctxr install recommends omarchy-mac-boot-ctxr only when the helper is executable
+# and update-m1n1 is not Aurora's (AURORA_BOOTCHAIN); M1-M3 and aurora-boot roots use update-m1n1.
 m3_with_helper = make_fixture("m3-with-helper", gpu_status="disabled", renders=())
 (m3_with_helper / "usr/share/libalpm/scripts").mkdir(parents=True, exist_ok=True)
-(m3_with_helper / "usr/share/libalpm/scripts/omarchy-mac-boot-ctxr").touch()
+m3_ctxr = m3_with_helper / "usr/share/libalpm/scripts/omarchy-mac-boot-ctxr"
+m3_ctxr.touch()
+m3_ctxr.chmod(0o755)
 res = run_tool(["--json", "--root", str(m3_with_helper), "--dmesg", str(empty_dmesg), "--renderer", "llvmpipe"])
 data = json.loads(res.stdout)
 check(res.returncode == 1 and any("sudo update-m1n1" in step for step in data["steps"]), data)
@@ -408,10 +417,53 @@ m4_boot_off = make_fixture(
     "m4-boot-off", compatible=("apple,j604", "apple,t8132", "apple,arm-platform"),
     gpu_status="disabled", renders=(),
 )
+(m4_boot_off / "usr/share/libalpm/scripts").mkdir(parents=True, exist_ok=True)
+m4_ctxr = m4_boot_off / "usr/share/libalpm/scripts/omarchy-mac-boot-ctxr"
+m4_ctxr.touch()
+m4_ctxr.chmod(0o755)
 res = run_tool(["--json", "--root", str(m4_boot_off), "--dmesg", str(empty_dmesg), "--renderer", "llvmpipe"])
 data = json.loads(res.stdout)
 check(res.returncode == 1 and data["cause"] == "bootloader_gpu_disabled", data)
 check(any("omarchy-mac-boot-ctxr" in step for step in data["steps"]), data)
+
+m5_aurora_boot = make_fixture(
+    "m5-aurora-boot", compatible=("apple,j704", "apple,t8142", "apple,arm-platform"),
+    gpu_status="disabled", renders=(),
+)
+(m5_aurora_boot / "boot/efi/m1n1").mkdir(parents=True, exist_ok=True)
+(m5_aurora_boot / "boot/efi/m1n1/boot-ctxr.bin").touch()
+res = run_tool(["--json", "--root", str(m5_aurora_boot), "--dmesg", str(empty_dmesg), "--renderer", "llvmpipe"])
+data = json.loads(res.stdout)
+check(res.returncode == 1 and data["cause"] == "bootloader_gpu_disabled", data)
+check(any("sudo update-m1n1" in step for step in data["steps"]), data)
+check(all("omarchy-mac-boot-ctxr" not in step for step in data["steps"]), data)
+
+# Non-executable omarchy-mac-boot-ctxr is ignored -> falls back to update-m1n1.
+(m5_aurora_boot / "usr/share/libalpm/scripts").mkdir(parents=True, exist_ok=True)
+m5_ctxr = m5_aurora_boot / "usr/share/libalpm/scripts/omarchy-mac-boot-ctxr"
+m5_ctxr.touch()
+m5_ctxr.chmod(0o644)
+res = run_tool(["--json", "--root", str(m5_aurora_boot), "--dmesg", str(empty_dmesg), "--renderer", "llvmpipe"])
+data = json.loads(res.stdout)
+check(res.returncode == 1 and data["cause"] == "bootloader_gpu_disabled", data)
+check(any("sudo update-m1n1" in step for step in data["steps"]), data)
+check(all("omarchy-mac-boot-ctxr" not in step for step in data["steps"]), data)
+
+# Executable omarchy-mac-boot-ctxr without AURORA_BOOTCHAIN -> recommends omarchy-mac-boot-ctxr.
+m5_ctxr.chmod(0o755)
+res = run_tool(["--json", "--root", str(m5_aurora_boot), "--dmesg", str(empty_dmesg), "--renderer", "llvmpipe"])
+data = json.loads(res.stdout)
+check(res.returncode == 1 and data["cause"] == "bootloader_gpu_disabled", data)
+check(any("sudo /usr/share/libalpm/scripts/omarchy-mac-boot-ctxr" in step for step in data["steps"]), data)
+
+# Executable omarchy-mac-boot-ctxr alongside Aurora's update-m1n1 (AURORA_BOOTCHAIN) -> recommends update-m1n1.
+(m5_aurora_boot / "usr/bin").mkdir(parents=True, exist_ok=True)
+(m5_aurora_boot / "usr/bin/update-m1n1").write_text("#!/bin/bash\nAURORA_BOOTCHAIN=/usr/lib/aurora-boot/bootchain.py\n")
+res = run_tool(["--json", "--root", str(m5_aurora_boot), "--dmesg", str(empty_dmesg), "--renderer", "llvmpipe"])
+data = json.loads(res.stdout)
+check(res.returncode == 1 and data["cause"] == "bootloader_gpu_disabled", data)
+check(any("sudo update-m1n1" in step for step in data["steps"]), data)
+check(all("omarchy-mac-boot-ctxr" not in step for step in data["steps"]), data)
 
 # 6. display_handoff_missing: simple-framebuffer driver + recovered PMP must not trigger.
 disp_simplefb = make_fixture("disp-simplefb", cards=(("card0", "simple-framebuffer", True),), renders=())
@@ -447,16 +499,52 @@ check(res.returncode == 1 and data["cause"] == "mesa_software_override", data)
 check(any("vulkan-aurora" in step for step in data["steps"]), data)
 check(all("vulkan-asahi" not in step for step in data["steps"]), data)
 
-# 8. unsupported_board.
+# 8. unsupported_board (missing DT node + G17/G18 & aurora.ko unsupported GPU logs).
 no_gpu = make_fixture("no-gpu", gpu_alias=None, gpu_status=None, renders=())
 res = run_tool(["--json", "--root", str(no_gpu), "--dmesg", str(empty_dmesg), "--renderer", "llvmpipe"])
 check(res.returncode == 1 and json.loads(res.stdout)["cause"] == "unsupported_board", res.stdout)
 
-# 9. driver_failed with unreadable journalctl/dmesg.
+for idx, (log_line, expected_fragment) in enumerate(
+    (
+        ("aurora-g17 582600000.gpu: G17: unsupported boot-loader handoff (version 3)", "G17: unsupported boot-loader handoff"),
+        ("aurora-g18 582600000.gpu: G18: unsupported coherent, IOMMU or custom DMA path", "G18: unsupported coherent"),
+        ("aurora 582600000.gpu: Unsupported GPU firmware image (reported macOS version 26.1)", "Unsupported GPU firmware image"),
+        ("aurora 582600000.gpu: Unsupported GPU core layout: 10 clusters", "Unsupported GPU core layout"),
+        ("aurora 582600000.gpu: Unsupported GPU/firmware combination (G17, 26.1)", "Unsupported GPU/firmware combination"),
+        ("aurora 582600000.gpu: unsupported GPU hardware: version 18.0", "unsupported GPU hardware: version 18.0"),
+    )
+):
+    unsup_log = work / f"unsupported-{idx}.log"
+    unsup_log.write_text(log_line + "\n")
+    res = run_tool(["--json", "--root", str(no_render), "--dmesg", str(unsup_log), "--renderer", "llvmpipe"])
+    data = json.loads(res.stdout)
+    check(res.returncode == 1 and data["cause"] == "unsupported_board", data)
+    check(expected_fragment in (data["kernel_findings"]["unsupported_board"] or ""), data)
+
+# 9. driver_failed with unreadable journalctl/dmesg, plus G17:/G18: error log matching and non-error inverse.
 res = run_tool(["--json", "--root", str(no_render), "--renderer", "llvmpipe"], {"JOURNAL_RC": "1", "DMESG_RC": "1"})
 data = json.loads(res.stdout)
 check(res.returncode == 1 and data["cause"] == "driver_failed" and data["kernel_log_available"] is False, data)
 check(any("sudo omarchy-mac-gpu-check" in step for step in data["steps"]), data)
+check(any("g15|g16|g17|g18|drm" in step for step in data["steps"]), data)
+
+for tag, line in (
+    ("g17", "G17: firmware channel error on queue 0"),
+    ("g18", "G18: probe failed (-19)"),
+):
+    err_log = work / f"err-{tag}.log"
+    err_log.write_text(line + "\n")
+    res = run_tool(["--json", "--root", str(no_render), "--dmesg", str(err_log), "--renderer", "llvmpipe"])
+    data = json.loads(res.stdout)
+    check(res.returncode == 1 and data["cause"] == "driver_failed", data)
+    check(line in (data["kernel_findings"]["gpu_error"] or ""), data)
+
+benign_log = work / "benign-g17-g18.log"
+benign_log.write_text("G17: drained render slot=0\nG18: no CLPC GPU input: -2\n")
+res = run_tool(["--json", "--root", str(no_render), "--dmesg", str(benign_log), "--renderer", "llvmpipe"])
+data = json.loads(res.stdout)
+check(res.returncode == 1 and data["cause"] == "driver_failed", data)
+check(data["kernel_findings"]["gpu_error"] is None and data["kernel_findings"]["unsupported_board"] is None, data)
 
 # 10. DT containment (alias, fallback, symlink loop, escaping status symlink, Linux /proc/device-tree symlink).
 traversal = make_fixture("traversal", gpu_alias="/../../etc", gpu_status="disabled", renders=())

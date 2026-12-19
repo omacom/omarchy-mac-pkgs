@@ -31,10 +31,12 @@ APPLE_GPU_DRIVERS = (
     "asahi-g15",
     "asahi-g16",
     "asahi-g17",
+    "asahi-g18",
     "aurora",
     "aurora-g15",
     "aurora-g16",
     "aurora-g17",
+    "aurora-g18",
 )
 SIMPLEDRM_DRIVERS = ("simple-framebuffer", "simpledrm")
 M1_M2_M3_SOCS = frozenset(
@@ -65,8 +67,16 @@ def relevant_gpu_modules(soc):
 
 
 def bootloader_update_cmd(root, soc):
+    update_m1n1 = read_text(root / "usr/bin/update-m1n1")
+    if update_m1n1 and "AURORA_BOOTCHAIN" in update_m1n1:
+        return "sudo update-m1n1"
     ctxr_image = root / "boot/efi/m1n1/boot-ctxr.bin"
-    if ctxr_image.exists() or (soc is not None and soc not in M1_M2_M3_SOCS):
+    ctxr_script = root / "usr/share/libalpm/scripts/omarchy-mac-boot-ctxr"
+    if (
+        ctxr_script.is_file()
+        and os.access(ctxr_script, os.X_OK)
+        and (ctxr_image.exists() or (soc is not None and soc not in M1_M2_M3_SOCS))
+    ):
         return "sudo /usr/share/libalpm/scripts/omarchy-mac-boot-ctxr"
     return "sudo update-m1n1"
 
@@ -96,10 +106,14 @@ RE_PMP_READY = re.compile(r"\bPMP firmware and endpoint ready\b")
 RE_UNSUPPORTED_BOARD = re.compile(
     r"(G15: no board data for the [^\r\n]*|"
     r"G15: not a [^\r\n]* machine|"
-    r"G16: unsupported [^\r\n]*)"
+    r"G1[678]: unsupported [^\r\n]*|"
+    r"Unsupported GPU firmware image[^\r\n]*|"
+    r"Unsupported GPU core layout[^\r\n]*|"
+    r"Unsupported GPU/firmware combination[^\r\n]*|"
+    r"unsupported GPU hardware: version [^\r\n]*)"
 )
 RE_GPU_ERROR = re.compile(
-    r"([^\r\n]*(?:asahi|aurora|G15:|G16:)[^\r\n]*(?:failed|error|refus|mismatch|not admitted)[^\r\n]*)",
+    r"([^\r\n]*(?:asahi|aurora|G15:|G16:|G17:|G18:)[^\r\n]*(?:failed|error|refus|mismatch|not admitted)[^\r\n]*)",
     re.IGNORECASE,
 )
 
@@ -958,7 +972,7 @@ def diagnose(root, renderer, is_sw, log_text, log_available, environ=None):
         )
     steps.extend(
         [
-            "Inspect kernel GPU messages: journalctl -b -k | grep -iE 'asahi|aurora|g15|g16|drm'",
+            "Inspect kernel GPU messages: journalctl -b -k | grep -iE 'asahi|aurora|g15|g16|g17|g18|drm'",
             "Update packages and reboot: omarchy update",
             "If this persists, open an issue on omacom/omarchy-mac-pkgs with the report snippet below.",
         ]
