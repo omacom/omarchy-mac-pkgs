@@ -1,0 +1,13 @@
+# speakersafetyd can leave every speaker volume locked at -100 dB after resume
+# (#272), and only a restart reinitializes them. try-restart leaves a daemon
+# that is stopped, skipped or replaced by speakerguardd alone.
+[Unit]
+Description=Restart speakersafetyd after resume so the speakers play again
+After=suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/bin/omarchy-hw-apple-silicon
+ExecStartPre=/usr/bin/sleep 3
+ExecStart=/usr/bin/systemctl try-restart speakersafetyd.service
+TimeoutStartSec=60s
