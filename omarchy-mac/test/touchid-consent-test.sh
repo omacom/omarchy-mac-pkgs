@@ -257,8 +257,83 @@ machine apple,j504 apple,t8122 apple,arm-platform
 [[ $(eligibility) == "unsupported:board" ]] || fail 'a T8122 board whose wiring the driver has not read is unsupported'
 machine apple,j613 apple,t8122 apple,arm-platform
 [[ $(eligibility) == "available" ]] || fail 'the M3 Air J613 is available'
+run touchid-eligibility kernel-ready || fail 'kernel-ready passes on non-J604 Apple Silicon boards without a J604 DTB'
+# Compiles a real DTB when dtc is present (CI installs it); otherwise writes the bare string list.
+write_j604_dtb() {
+  local out=$1; shift
+  mkdir -p "$(dirname "$out")"
+  if command -v dtc >/dev/null 2>&1; then
+    local compat_dts="" item
+    for item in "$@"; do
+      compat_dts+="${compat_dts:+, }\"$item\""
+    done
+    dtc -q -I dts -O dtb -o "$out" - <<DTS
+/dts-v1/;
+/ {
+  model = "Apple MacBook Pro (14-inch, M4, 2024)";
+  compatible = "apple,j604", "apple,t8132", "apple,arm-platform";
+  soc {
+    spi@39b108000 {
+      fingerprint@0 {
+        firmware-name = "apple/mesacal-j604.bin";
+        compatible = $compat_dts;
+        status = "okay";
+      };
+    };
+  };
+};
+DTS
+  else
+    printf '%s\0' "$@" >"$out"
+  fi
+}
+krel=$(uname -r)
+j604_dtb="$fixture/modules/$krel/dtbs/t8132-j604.dtb"
+write_j604_dtb "$j604_dtb" apple,mesa-r3-fingerprint apple,mesa-fingerprint
+machine apple,j999 apple,t8132 apple,arm-platform
+printf 'apple,mesa-r3-fingerprint\0apple,mesa-fingerprint\0' >"$tree/soc/spi@39b108000/fingerprint@0/compatible"
+[[ $(eligibility) == "unsupported:board" ]] || fail 'an unlisted T8132 board is unsupported even with an R3 sensor compatible'
+machine apple,j604 apple,t8122 apple,arm-platform
+printf 'apple,mesa-r3-fingerprint\0apple,mesa-fingerprint\0' >"$tree/soc/spi@39b108000/fingerprint@0/compatible"
+[[ $(eligibility) == "unsupported:board" ]] || fail 'J604 is admitted only on T8132'
+kernel_ready_rc() {
+  local rc=0
+  run touchid-eligibility kernel-ready || rc=$?
+  echo "$rc"
+}
+machine apple,j604 apple,t8132 apple,arm-platform
+printf 'apple/mesacal-j604.bin\0apple/msrk-j604.bin\0' >"$tree/soc/spi@39b108000/fingerprint@0/firmware-name"
+[[ $(eligibility) == "unsupported:board" ]] || fail 'J604 on an older booted DT without apple,mesa-r3-fingerprint is not offered'
+[[ $(kernel_ready_rc) == "1" ]] || fail 'kernel-ready exits 1 on J604 with an R3 running DTB and an older booted node'
+printf 'apple,mesa-r3-fingerprint\0apple,mesa-fingerprint\0' >"$tree/soc/spi@39b108000/fingerprint@0/compatible"
+printf 'apple/mesacal-j604.bin\0' >"$tree/soc/spi@39b108000/fingerprint@0/firmware-name"
+printf 'disabled\0' >"$tree/soc/spi@39b108000/fingerprint@0/status"
+[[ $(kernel_ready_rc) == "1" ]] || fail 'kernel-ready exits 1 on J604 when the booted sensor node is disabled'
+machine apple,j604 apple,t8132 apple,arm-platform
+printf 'apple,mesa-r3-fingerprint\0apple,mesa-fingerprint\0' >"$tree/soc/spi@39b108000/fingerprint@0/compatible"
+printf 'apple/mesacal-j604.bin\0' >"$tree/soc/spi@39b108000/fingerprint@0/firmware-name"
+rm -f "$j604_dtb"
+[[ $(eligibility) == "unsupported:board" ]] || fail 'J604 fails closed when the running kernel t8132-j604.dtb is missing'
+[[ $(kernel_ready_rc) == "1" ]] || fail 'kernel-ready exits 1 on J604 when t8132-j604.dtb is missing'
+write_j604_dtb "$j604_dtb" apple,mesa-fingerprint
+[[ $(eligibility) == "unsupported:board" ]] || fail 'J604 fails closed when the running kernel t8132-j604.dtb lacks apple,mesa-r3-fingerprint'
+[[ $(kernel_ready_rc) == "1" ]] || fail 'kernel-ready exits 1 on J604 when t8132-j604.dtb lacks apple,mesa-r3-fingerprint'
+write_j604_dtb "$j604_dtb" apple,mesa-r3-fingerprint apple,mesa-fingerprint
+[[ $(eligibility) == "available" ]] || fail 'the 14-inch M4 MacBook Pro J604 with apple,mesa-r3-fingerprint in booted DT and running kernel DTB is available without a root key'
+run touchid-eligibility kernel-ready || fail 'kernel-ready passes J604 units when t8132-j604.dtb carries apple,mesa-r3-fingerprint'
+grep -Fxq 'ExecCondition=/usr/lib/omarchy-mac/touchid-eligibility kernel-ready' "$load" ||
+  fail 'omarchy-mac-touchid-load.service must gate on touchid-eligibility kernel-ready'
+grep -Fxq 'ExecCondition=/usr/lib/omarchy-mac/touchid-eligibility kernel-ready' "$units/omarchy-mac-touchid-activate.service" ||
+  fail 'omarchy-mac-touchid-activate.service must gate on touchid-eligibility kernel-ready'
+python=no-such-python
+[[ $(eligibility) == "unsupported:no-calibration" ]] || fail 'J604 without Python or installed calibration cannot extract mesacal-j604.bin'
+mkdir -p "$fixture/firmware/vendor/apple"
+printf cal >"$fixture/firmware/vendor/apple/mesacal-j604.bin"
+[[ $(eligibility) == "available" ]] || fail 'J604 with installed mesacal-j604.bin needs no root key or Python'
+unset python
 rm "$tree/chosen/apfs-preboot-uuid"
 [[ $(eligibility) == "unsupported:no-os-identity" ]] || fail 'without the forwarded identity there is no lane for Linux'
+rm -rf "$fixture/modules"
 neo
 rm "$fixture/firmware/vendor/apple/mesacal-j700.bin"
 [[ $(eligibility) == "unsupported:no-calibration" ]] ||
@@ -617,7 +692,8 @@ for name in enable-fingerprint disable-fingerprint; do
   chmod +x "$entry/$name"
 done
 printf '#!/bin/sh\necho enable >>"%s"\nexit 0\n' "$fixture/calls" >"$fixture/bin/enable-stub"
-printf '#!/bin/sh\ncat "%s"\n' "$fixture/eligibility" >"$fixture/bin/eligibility-stub"
+printf '#!/bin/sh\nif [ "${1:-}" = kernel-ready ]; then [ ! -e "%s" ]; exit $?; fi\ncat "%s"\n' \
+  "$fixture/kernel-unready" "$fixture/eligibility" >"$fixture/bin/eligibility-stub"
 printf '#!/bin/sh\nif [ -e "%s" ]; then echo add >>"%s"; else echo remove >>"%s"; fi\n' \
   "$fixture/etc/touchid-on" "$fixture/pam-calls" "$fixture/pam-calls" >"$fixture/bin/pam-stub"
 cat >"$fixture/bin/options-wrapper" <<WRAP
@@ -708,6 +784,15 @@ ask blocked '' && grep -Fxq 'options apple_sep xart_writes=1 provision_keybag=1'
 without_status available n && ! grep -qE 'experimental|stays off' "$fixture/out" && grep -q "isn't ready yet (no status)" "$fixture/out" &&
   [[ -e $fixture/etc/touchid-on && ! -s $fixture/calls ]] ||
   fail 'an agreed Mac with no status is told to restart, not asked again' "$(<"$fixture/out")"
+# When the running kernel or device tree cannot serve an agreed Mac, say so instead of a bare restart hint.
+touch "$fixture/kernel-unready"
+without_status unsupported:board n && ! grep -qE 'experimental|stays off' "$fixture/out" &&
+  grep -q 'running kernel or device tree does not' "$fixture/out" &&
+  grep -q 'Run omarchy update and restart this Mac.' "$fixture/out" &&
+  grep -q 'sudo update-m1n1' "$fixture/out" &&
+  ! grep -q "isn't ready yet" "$fixture/out" && [[ -e $fixture/etc/touchid-on && ! -s $fixture/calls ]] ||
+  fail 'an agreed Mac whose kernel or device tree lacks support is told so' "$(<"$fixture/out")"
+rm -f "$fixture/kernel-unready"
 rm -f "$fixture/etc/touchid-on" "$fixture/etc/modprobe.conf"
 touch "$fixture/etc/touchid-on"
 printf '%s\n%s\n' \
