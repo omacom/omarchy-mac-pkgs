@@ -148,7 +148,8 @@ rm "$wants"
 pass 'explicit disables survive repeated setup'
 
 [[ -f $stage/usr/share/wireplumber/wireplumber.conf.d/asahi-audio-no-suspend.conf ]] || fail 'the vendor speaker policy ships'
-pass 'the vendor speaker no-suspend policy ships'
+[[ ! -e $stage/usr/share/wireplumber/wireplumber.conf.d/asahi-headset-mic.conf ]] || fail 'no vendor headset mic priority override ships'
+pass 'the vendor speaker no-suspend policy ships without overriding headset mic priority'
 
 # sudo -i clears XDG_RUNTIME_DIR while the owner's session bus still exists at
 # /run/user/UID. systemctl --user cannot reach it then, so setup must not try.
