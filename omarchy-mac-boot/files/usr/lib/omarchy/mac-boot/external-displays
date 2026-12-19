@@ -6,7 +6,7 @@
 #               can see it: forces every connector but the built-in panel off,
 #               only while the splash runs, on a laptop whose lid is open
 #               (a shut lid, a desktop Mac or an unknown lid keeps them all)
-#   release     omarchy-mac-external-displays.service, after the splash quits
+#   release     omarchy-mac-external-displays.service, after plymouth-quit
 #               and owner setup ends, before the display manager: turns them
 #               back on
 #
