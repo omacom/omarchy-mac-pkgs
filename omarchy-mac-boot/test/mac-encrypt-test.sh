@@ -448,6 +448,31 @@ if run_drop_growfs >/dev/null 2>&1; then fail "symlink fstab must be refused"; f
 rm -rf "$growfs_tmp"
 echo 'ok - omarchy_mac_encrypt_drop_growfs removes x-systemd.growfs from / only and preserves everything else'
 
+# Capture the command before the privileged checks, so regular CI exercises
+# native 4K, 512-byte logical sectors, and an unreadable device.
+fresh_conversion() (
+  source "$SCRIPT"
+  ROOT_DEV=/dev/fixture
+  DEVICE_SIZE=268435456
+  BOOT_KEY=/fixture-key
+  omarchy_mac_encrypt_ensure_key() { :; }
+  omarchy_mac_encrypt_progress() { :; }
+  omarchy_mac_encrypt_fail() { echo "$*" >&2; exit 1; }
+  lsblk() { [[ $* == "-bdnro LOG-SEC /dev/fixture" ]] && [[ $geometry != missing ]] && echo "$geometry"; }
+  omarchy_mac_encrypt_run() { shift; printf '%s\n' "$*"; }
+  cryptsetup() { [[ $1 == luksUUID ]]; }
+  omarchy_mac_encrypt_reencrypt encrypt
+)
+geometry=4096
+args=$(fresh_conversion) || fail "fresh conversion on a native 4K root"
+[[ $args == *" --sector-size 4096 "* ]] || fail "native 4K root selects 4096-byte encryption sectors"
+geometry=512
+args=$(fresh_conversion) || fail "fresh conversion on a 512-byte logical root"
+[[ $args == *" --sector-size 512 "* ]] || fail "512-byte logical root keeps the default geometry"
+geometry=missing
+if args=$(fresh_conversion 2>&1); then fail "unreadable sector geometry must stop fresh conversion"; fi
+[[ $args == *"could not read the logical sector size"* && $args != *" --encrypt "* ]] || fail "geometry failure precedes conversion"
+
 if [[ ${OMARCHY_DISPOSABLE_BOOT_TESTS:-0} != "1" && ${OMARCHY_MAC_ENCRYPT_TEST_INNER:-0} != "1" ]]; then
   echo 'ok - source checks passed; disposable initramfs/block tests not run (OMARCHY_DISPOSABLE_BOOT_TESTS=1 opts in)'
   exit 0
@@ -539,7 +564,7 @@ forget_pid() {
 
 attach_loop() {
   local img=$1
-  ATTACHED_LOOP=$(losetup --find --show --sector-size 512 "$img")
+  ATTACHED_LOOP=$(losetup --find --show --sector-size "${2:-512}" "$img")
   loops+=("$ATTACHED_LOOP")
 }
 
@@ -601,9 +626,9 @@ wait_part() {
 make_root_disk() {
   local img=$1 megas=${2:-384} byte_count=${3:-} map
   dd if=/dev/zero of="$img" bs=1M count="$megas" status=none
-  sgdisk -n 1:2048:0 -t 1:8300 "$img" >/dev/null
-  attach_loop "$img"
+  attach_loop "$img" "${4:-512}"
   ROOT_DISK=$ATTACHED_LOOP
+  sgdisk -n 1:2048:0 -t 1:8300 "$ROOT_DISK" >/dev/null
   kpartx -av "$ROOT_DISK" >/dev/null
   kpartx_disks+=("$ROOT_DISK")
   map=${ROOT_DISK##*/}p1
@@ -1093,7 +1118,7 @@ echo 'ok - mounted filesystem abort'
 drop_root_disk
 
 # spare partition space still shrinks (header needs filesystem space)
-make_root_disk "$tmp/spare.img" 384 $((300 * 1024 * 1024))
+make_root_disk "$tmp/spare.img" 384 $((300 * 1024 * 1024)) 4096
 mkdir -p "$tmp/mnt-spare"
 mount "$ROOT_PART" "$tmp/mnt-spare"
 populate_root "$tmp/mnt-spare"
@@ -1105,6 +1130,7 @@ rm -f "$boot_mnt/omarchy/encrypt.state" "$boot_mnt/omarchy/luks-key"
 run_script || fail "spare-space conversion"
 grep -Fq "shrinking by 32M" "$case_dir/out" || fail "must shrink even when the partition has spare space"
 grep -Fq "btrfs extent ${fs_spare} bytes" "$case_dir/out" || fail "PRE-shrink extent is measured with btrfs filesystem usage -b"
+[[ $(cryptsetup status root | awk '/sector size:/ {print $3}') == 4096 ]] || fail "native 4K root uses 4K encryption sectors"
 grep -Fq -- "--device-size $((fs_spare - REDUCE_BYTES))" "$tmp/cryptsetup.log" ||
   fail "cryptsetup --device-size is the measured extent minus the 32 MiB header"
 [[ $(blkid -c /dev/null -o value -s TYPE "$ROOT_PART") == crypto_LUKS ]] || fail "spare-space path produced LUKS"

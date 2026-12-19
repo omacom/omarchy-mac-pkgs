@@ -623,10 +623,17 @@ omarchy_mac_encrypt_reencrypt() {
         LUKS_UUID=$(cryptsetup luksUUID "$ROOT_DEV")
         return
     fi
+    # In-place encryption defaults to 512 bytes even on native 4K devices.
+    local logical_sector encryption_sector=512
+    logical_sector=$(lsblk -bdnro LOG-SEC "$ROOT_DEV") && [[ $logical_sector =~ ^[1-9][0-9]*$ ]] ||
+        omarchy_mac_encrypt_fail "could not read the logical sector size of $ROOT_DEV"
+    if [[ $logical_sector == 4096 ]]; then
+        encryption_sector=4096
+    fi
     omarchy_mac_encrypt_say "encrypting in place (device-size=${DEVICE_SIZE} reduce=$REDUCE)"
     start=$(date +%s)
     omarchy_mac_encrypt_run "LUKS2 conversion" cryptsetup reencrypt --encrypt --type luks2 --batch-mode \
-        --reduce-device-size "$REDUCE" --device-size "$DEVICE_SIZE" \
+        --sector-size "$encryption_sector" --reduce-device-size "$REDUCE" --device-size "$DEVICE_SIZE" \
         --resilience checksum --key-file "$BOOT_KEY" --keyfile-size "$KEY_BYTES" \
         --progress-frequency 1 --progress-json "$ROOT_DEV" ||
         omarchy_mac_encrypt_fail "cryptsetup reencrypt --encrypt failed"
