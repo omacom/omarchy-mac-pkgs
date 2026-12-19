@@ -12,13 +12,13 @@ mpv="$root/etc/mpv/mpv.conf"
 vendor="$root/usr/share/omarchy-mac/mpv/mpv.conf"
 [[ -f $vendor ]] || exit 0
 
-# Released defaults: 0.1.0-0.2.2 (no gpu-sw), 0.2.3-1, and 0.2.3-2 to 0.2.12 (vo=gpu).
-released_mpv_sums=" 9e186dd88be483b3666795b805e780921adecd1051ae85986857c22152a2d818 0822424277cfdecb4cacae13840a4f1d857602248dfaddf4e09246d6b81c891d 3875d4bd3d4e64c8ffb95429d4029c5e4b47a94f36ae9d4132dfca95ba3c0a67 "
+# Released defaults: 0.1.0-0.2.2, 0.2.3-1, 0.2.3-2..0.2.12 (vo=gpu), and 1a50a22 (gpu-next).
+released_mpv_sums=" 9e186dd88be483b3666795b805e780921adecd1051ae85986857c22152a2d818 0822424277cfdecb4cacae13840a4f1d857602248dfaddf4e09246d6b81c891d 3875d4bd3d4e64c8ffb95429d4029c5e4b47a94f36ae9d4132dfca95ba3c0a67 8169b1deb5ea538866ae9581b8d867d292644d94f687a091e45b53584476c309 "
 if [[ -f $mpv && ! -L $mpv ]] && [[ $released_mpv_sums == *" $(sha256sum <"$mpv" | cut -d' ' -f1) "* ]]; then
   updated=$(mktemp "$root/etc/mpv/.mpv.conf.XXXXXX")
   cp -- "$vendor" "$updated" || { rm -f -- "$updated"; exit 1; }
   chown --reference="$mpv" "$updated"
   chmod --reference="$mpv" "$updated"
   mv -- "$updated" "$mpv"
-  echo "Updated $mpv to the current omarchy-mac default, which uses gpu-next over OpenGL with Wayland colorspace hints"
+  echo "Updated $mpv to the current omarchy-mac default, which uses zero-copy dmabuf-wayland with automatic vo=gpu fallback"
 fi
