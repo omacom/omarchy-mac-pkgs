@@ -720,6 +720,12 @@ while IFS=$'\t' read -r route_url route_code route_redirect; do
   fi
 done <"$FAKE_CURL_ROUTES"
 
+# Stop redirecting after 8 calls so a missing redirect cap fails instead of hanging.
+if [[ $status =~ ^30[12378]$ && -n $redirect ]] && (( count > 8 )); then
+  status=508
+  redirect=""
+fi
+
 if [[ $status == exit:* ]]; then
   exit "${status#exit:}"
 elif [[ $status == "200" ]]; then
@@ -879,8 +885,9 @@ reset_curl_case
 add_curl_route "*" "302" "https://github.com/omacom/demo/archive/loop.tar.gz"
 with_fake_curl lib archive_sha256 "https://github.com/omacom/demo/archive/loop.tar.gz" >"$tmp/out" 2>&1 &&
   fail "redirect loop succeeded"
+[[ $(<"$tmp/curl-case/count") == "6" ]] ||
+  fail "redirect loop made $(<"$tmp/curl-case/count") calls instead of stopping after 5 redirects (6 calls)"
 has "HTTP 302" "redirect loop"
-[[ $(<"$tmp/curl-case/count") == "6" ]] || fail "redirect loop did not stop after 5 redirects (6 calls)"
 
 # 7. Token with embedded newline sends neither Authorization nor injected header.
 reset_curl_case
