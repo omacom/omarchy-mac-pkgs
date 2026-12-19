@@ -1,0 +1,84 @@
+#!/bin/bash
+# Tune Btrfs async discard limits on filesystems backed by Apple ANS2 NVMe.
+# Removes artificial 64 MiB chunking and inter-discard throttling, and sets
+# fast async discard delays when supported by the running kernel.
+set -euo pipefail
+shopt -s nullglob
+
+omarchy-hw-apple-silicon 2>/dev/null || exit 0
+
+sys=${OMARCHY_SYS_ROOT:-/sys}
+[[ -d $sys/fs/btrfs ]] || exit 0
+
+driver_is_apple_nvme() {
+  local dir=$1 link target
+  for link in "$dir/device/driver" "$dir/device/device/driver"; do
+    [[ -L $link ]] || continue
+    target=$(readlink "$link" 2>/dev/null) || continue
+    [[ ${target##*/} == nvme-apple ]] && return 0
+  done
+  return 1
+}
+
+dev_is_apple_nvme() {
+  local dev=$1 depth=${2:-0} bdev parent slave
+  (( depth < 4 )) || return 1
+  [[ -n $dev && $dev != */* && $dev != .* ]] || return 1
+
+  bdev="$sys/class/block/$dev"
+  [[ -e $bdev ]] || return 1
+
+  if driver_is_apple_nvme "$bdev"; then
+    return 0
+  fi
+
+  if [[ $dev =~ ^(nvme[0-9]+n[0-9]+)p[0-9]+$ ]]; then
+    if [[ -e $sys/class/block/${BASH_REMATCH[1]} ]] &&
+       driver_is_apple_nvme "$sys/class/block/${BASH_REMATCH[1]}"; then
+      return 0
+    fi
+  fi
+
+  if parent=$(readlink -f "$bdev" 2>/dev/null); then
+    parent=${parent%/*}
+    if [[ -d $parent ]] && driver_is_apple_nvme "$parent"; then
+      return 0
+    fi
+  fi
+
+  if [[ -d $bdev/slaves ]]; then
+    local found_slave=0
+    for slave in "$bdev/slaves/"*; do
+      found_slave=1
+      dev_is_apple_nvme "${slave##*/}" $((depth + 1)) || return 1
+    done
+    (( found_slave )) && return 0
+  fi
+
+  return 1
+}
+
+btrfs_is_apple_nvme() {
+  local uuid_dir=$1 dev found=0
+  for dev in "$uuid_dir/devices/"*; do
+    found=1
+    dev_is_apple_nvme "${dev##*/}" 0 || return 1
+  done
+  (( found ))
+}
+
+write_if_writable() {
+  local path=$1 val=$2
+  [[ -f $path && -w $path ]] || return 0
+  printf '%s\n' "$val" >"$path" 2>/dev/null || true
+}
+
+for uuid_dir in "$sys/fs/btrfs/"*; do
+  [[ -d $uuid_dir/discard && -d $uuid_dir/devices ]] || continue
+  btrfs_is_apple_nvme "$uuid_dir" || continue
+  write_if_writable "$uuid_dir/discard/iops_limit" 0
+  write_if_writable "$uuid_dir/discard/kbps_limit" 0
+  write_if_writable "$uuid_dir/discard/max_discard_size" 0
+  write_if_writable "$uuid_dir/discard/discard_delay_ms" 1000
+  write_if_writable "$uuid_dir/discard/discard_unused_delay_ms" 100
+done
