@@ -59,6 +59,15 @@ omarchy-hw-apple-silicon || return 0
     changed=1
   }
 
+  # omarchy-mac-kernel fails on an unreadable package database or unless exactly one of
+  # linux-asahi and linux-aurora is installed. kernel-cmdline's caller takes exit 0 as done,
+  # so that mode fails before changing anything; the whole setup-boot's leaf carries on.
+  kernel=$(omarchy-mac-kernel 2>/dev/null) || kernel=""
+  if [[ -z $kernel && ${OMARCHY_SETUP_BOOT_KERNEL_CMDLINE:-} == "1" ]]; then
+    echo "setup-boot kernel-cmdline: cannot tell the installed Apple Silicon kernel (omarchy-mac-kernel found an unreadable package database, or not exactly one of linux-asahi and linux-aurora); $grub_default is left as it was" >&2
+    exit 1
+  fi
+
   # Unnamed backends also load efi_uga, absent from the arm64 GRUB package.
   grub_console_set GRUB_VIDEO_BACKEND efi_gop || exit 1
 
@@ -320,14 +329,25 @@ omarchy-hw-apple-silicon || return 0
   # Aurora's kernel keeps 4K user pages off until user4k=on, which its native
   # Steam needs. GRUB defaults feed Limine too. Any user4k= of the owner's,
   # in either variable, wins, user4k=off included.
-  if [[ $(omarchy-mac-kernel 2>/dev/null) == linux-aurora ]]; then
+  if [[ $kernel == "linux-aurora" ]]; then
     read -ra default_words <<<"$wanted_default"
     has_user4k=0
+    has_sme_policy=0
     for word in "${words[@]}" "${default_words[@]}"; do
       [[ $word != user4k=* ]] || has_user4k=1
+      # Like module parameters, arm64's early ID-register parser (pi/idreg-override.c) reads - as _.
+      name=${word%%=*}
+      name=${name//-/_}
+      [[ $name != "arm64.nosme" && $name != "id_aa64pfr1.sme" ]] || has_sme_policy=1
     done
     if (( ! has_user4k )); then
       wanted_cmdline="${wanted_cmdline:+$wanted_cmdline }user4k=on"
+    fi
+    # Prebuilt Chromium/Electron apps on Clang 21-23 emit cntd before smstart
+    # on SME-without-SVE Macs (M4/M5). Any owner arm64.nosme or
+    # id_aa64pfr1.sme= in either variable wins.
+    if (( ! has_sme_policy )); then
+      wanted_cmdline="${wanted_cmdline:+$wanted_cmdline }arm64.nosme"
     fi
   fi
   display=$(grub_console_t8132_display "$cmdline $wanted_default")
@@ -339,13 +359,54 @@ omarchy-hw-apple-silicon || return 0
   fi
   grub_console_set GRUB_CMDLINE_LINUX "$wanted_cmdline" || exit 1
 
+  # limine-entry-tool can carry on after a UKI fails to build, leaving the kernel's
+  # menu entry as it was. Fails unless that entry boots every word of the
+  # command line omarchy-mac-limine-cmdline derived into the Limine defaults.
+  grub_console_limine_entry_built() {
+    local limine_default=${OMARCHY_LIMINE_DEFAULT:-/etc/default/limine} esp derived entry word
+    local -a derived_words=() missing=()
+    derived=$(sed -n -E 's/^[[:space:]]*KERNEL_CMDLINE\[default\][[:space:]]*\+?="(.*)"[[:space:]]*$/\1/p' "$limine_default" 2>/dev/null | tail -n 1)
+    esp=$(sed -n -E 's/^[[:space:]]*ESP_PATH=("([^"]*)"|'\''([^'\'']*)'\''|([^[:space:]#"'\'']*)).*/\2\3\4/p' "$limine_default" 2>/dev/null | tail -n 1)
+    # An undetected kernel already failed this mode; -z $kernel is a backstop.
+    if [[ -z $derived || $esp != /* || -z $kernel ]]; then
+      echo "setup-boot kernel-cmdline: cannot read the kernel, the derived command line or ESP_PATH from $limine_default to check the rebuilt Limine entry; the change stays pending for the next setup-boot" >&2
+      return 1
+    fi
+    entry=$(sudo awk -v entry="//$kernel" '
+      { line = $0; sub(/^[[:space:]]+/, "", line) }
+      inside && line ~ /^\// { exit }
+      line == entry { inside = 1; next }
+      inside && line ~ /^cmdline:/ { sub(/^cmdline:[[:space:]]*/, "", line); print line; exit }
+    ' "$esp/limine.conf" 2>/dev/null) || entry=""
+    if [[ -z $entry ]]; then
+      echo "setup-boot kernel-cmdline: the boot update finished, but $esp/limine.conf has no cmdline for the $kernel entry; the change stays pending for the next setup-boot" >&2
+      return 1
+    fi
+    read -ra derived_words <<<"$derived"
+    for word in "${derived_words[@]}"; do
+      [[ " $entry " == *" $word "* ]] || missing+=("$word")
+    done
+    if (( ${#missing[@]} > 0 )); then
+      echo "setup-boot kernel-cmdline: the boot update finished, but the $kernel entry in $esp/limine.conf lacks ${missing[*]}; the change stays pending for the next setup-boot" >&2
+      return 1
+    fi
+  }
+
   if (( changed )); then
     if omarchy-mac-limine-active; then
       # /etc/default/grub remains the shared command-line source on Limine.
       sudo omarchy-mac-boot-update || exit 1
+      # setup-boot kernel-cmdline has no later leaf to rebuild after a silent skip.
+      if [[ ${OMARCHY_SETUP_BOOT_KERNEL_CMDLINE:-} == "1" ]]; then
+        grub_console_limine_entry_built || exit 1
+      fi
     elif command -v "${OMARCHY_GRUB_PROBE:-grub-probe}" >/dev/null 2>&1 &&
       command -v "${OMARCHY_GRUB_MKCONFIG:-grub-mkconfig}" >/dev/null 2>&1; then
       sudo "${OMARCHY_UPDATE_GRUB:-update-grub}" >/dev/null || exit 1
+    elif [[ ${OMARCHY_SETUP_BOOT_KERNEL_CMDLINE:-} == "1" ]]; then
+      # setup-boot kernel-cmdline runs no leaf after this one to build them.
+      echo "setup-boot kernel-cmdline: $grub_default changed, but this Mac has neither an active Limine nor GRUB's tools (grub-probe, grub-mkconfig) to rebuild the boot files with; the change stays pending for the next setup-boot" >&2
+      exit 1
     fi
     # Fresh images without GRUB get their first UKI from the following leaf.
     sudo rm -f "$pending" || exit 1

@@ -1,33 +1,53 @@
 #!/bin/bash -p
 
-# omarchy-lifecycle-dispatch setup-boot [image-first-boot]. The platform setup
-# leaf runs this at the end of hardware setup, before omarchy-mac's
+# omarchy-lifecycle-dispatch setup-boot [image-first-boot | kernel-cmdline]. The
+# platform setup leaf runs this at the end of hardware setup, before omarchy-mac's
 # setup-system: the GRUB console settings, then the Limine activation on a Mac
 # that opted in, then the M3 Air display and GPU defaults in m1n1.conf. On an image's
 # first boot the Limine leaf asks for the boot rebuild the deferred setup does
-# once after its last step, rather than building the UKI itself. Every leaf
-# re-checks the platform.
+# once after its last step, rather than building the UKI itself. kernel-cmdline
+# runs the GRUB console settings alone, which rebuild the boot files themselves
+# when the kernel command line changes. Every leaf re-checks the platform.
 
 set -euo pipefail
 
-if (( $# > 1 )) || { (( $# == 1 )) && [[ $1 != "image-first-boot" ]]; }; then
-  echo "Usage: setup-boot [image-first-boot]" >&2
+if (( $# > 1 )) || { (( $# == 1 )) && [[ $1 != "image-first-boot" && $1 != "kernel-cmdline" ]]; }; then
+  echo "Usage: setup-boot [image-first-boot | kernel-cmdline]" >&2
   exit 2
+fi
+mode=${1:-}
+leaves=(grub-console limine-boot m1n1-display)
+kernel_cmdline_only=""
+if [[ $mode == "kernel-cmdline" ]]; then
+  # No Limine activation. A changed command line still gets the boot update: update-grub
+  # where GRUB's tools are, KERNEL_CMDLINE re-derived even with the hook masked (the Limine
+  # defaults rewritten 0644) and a loader that differs from the packaged one redeployed.
+  leaves=(grub-console)
+  # No later leaf builds the boot files, so the console leaf keeps its journal and
+  # fails when it finds nothing to rebuild with.
+  kernel_cmdline_only=1
+fi
+rebuild=""
+if [[ $mode == "image-first-boot" ]]; then
+  rebuild=/var/lib/omarchy/image/boot-rebuild
 fi
 setup=/usr/lib/omarchy-mac/boot/setup
 if (( EUID == 0 )); then
   # Root takes nothing from its caller's environment.
   exec /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/bin OMARCHY_PATH=/usr/share/omarchy \
-    ${1:+OMARCHY_IMAGE_BOOT_REBUILD=/var/lib/omarchy/image/boot-rebuild} \
-    /bin/bash -euo pipefail -c 'source "$1/grub-console.sh" || exit 1; source "$1/limine-boot.sh" || exit 1; source "$1/m1n1-display.sh" || exit 1' setup-boot "$setup"
+    ${rebuild:+OMARCHY_IMAGE_BOOT_REBUILD=$rebuild} ${kernel_cmdline_only:+OMARCHY_SETUP_BOOT_KERNEL_CMDLINE=1} \
+    /bin/bash -euo pipefail -c 'for leaf in "${@:2}"; do source "$1/$leaf.sh" || exit 1; done' setup-boot "$setup" "${leaves[@]}"
 else
   # Unprivileged tests stage the package under a fixture root.
   root=${OMARCHY_MAC_BOOT_ROOT:-}
   export OMARCHY_PATH=${OMARCHY_PATH:-/usr/share/omarchy}
-  if (( $# == 1 )); then
-    export OMARCHY_IMAGE_BOOT_REBUILD=$root/var/lib/omarchy/image/boot-rebuild
+  if [[ -n $rebuild ]]; then
+    export OMARCHY_IMAGE_BOOT_REBUILD=$root$rebuild
   fi
-  source "$root$setup/grub-console.sh" || exit 1
-  source "$root$setup/limine-boot.sh" || exit 1
-  source "$root$setup/m1n1-display.sh" || exit 1
+  if [[ -n $kernel_cmdline_only ]]; then
+    export OMARCHY_SETUP_BOOT_KERNEL_CMDLINE=1
+  fi
+  for leaf in "${leaves[@]}"; do
+    source "$root$setup/$leaf.sh" || exit 1
+  done
 fi
