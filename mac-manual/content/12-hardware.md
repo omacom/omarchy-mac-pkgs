@@ -131,6 +131,12 @@ When the running kernel has these options, Omarchy adds both to `GRUB_CMDLINE_LI
 
 The 14-inch M3 Max J514C is admitted but untested. On a J514C/T6031 install whose boot loader handed the native display and GPU over, the login manager waits for them before opening the login screen, for up to 30 seconds plus at most 10 seconds for device events to settle. If either device stays unavailable, login still proceeds for diagnosis. This wait runs automatically and needs no enable parameter; it changes no graphics driver setting.
 
+## Crackle between playback streams
+
+If built-in speakers pop when sound starts or stops, try keeping the speaker filters running between streams. This uses more idle power. It targets `audio_effect.jNNN-convolver` and `effect_output.jNNN-convolver` only, not microphone noise or Bluetooth audio.
+
+Copy `90-mac-speaker-continuity.conf` from `/usr/share/omarchy-mac/pipewire/` into `~/.config/pipewire/pipewire.conf.d/` (create the directory if needed, and don't overwrite an existing file). Log out and back in, then replay the same short clip several times with ten seconds of silence between plays. To undo, remove only the copy you added and log out and back in again.
+
 ## Reporting a problem
 
 Open an issue on [omacom/omarchy-mac-pkgs](https://github.com/omacom/omarchy-mac-pkgs/issues), or on [omacom/omarchy-mac-installer](https://github.com/omacom/omarchy-mac-installer/issues) for the macOS installer app. For a desktop stuck on software rendering (`llvmpipe` or `softpipe`), include the output of `omarchy-mac-gpu-check` (or `sudo omarchy-mac-gpu-check` if kernel logs require root). Also include the output of:
