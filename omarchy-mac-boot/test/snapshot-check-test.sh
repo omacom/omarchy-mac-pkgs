@@ -47,10 +47,16 @@ cat >"$fake/omarchy-hw-apple-silicon" <<'SH'
 SH
 printf '#!/bin/bash\nexit 0\n' >"$fake/limine-update"
 # pacman -Q lists the snapshot's packages; everything else is the fixture's.
+# TEST_AURA lists a J616c's, whose boot firmware is aura and uboot-aurora.
 cat >"$fake/pacman" <<SH
 #!/bin/bash
 if [[ \$* == "-Q" ]]; then
-  printf '%s\n' 'linux-aurora 6.17.0.aurora1-1' 'limine 12.9.0-1' 'm1n1-aurora 1.5.2-1' 'uboot-asahi 2026.07-2'
+  if [[ -n \${TEST_AURA:-} ]]; then
+    printf '%s\n' 'aura 1.0.0b18.r20261203-2' 'aurora-audio 4.1.aurora4-1' 'limine 12.11.3-1' 'limine-snapper-sync 1.33.1-1' \\
+      'linux-aurora 7.3.0.aurora10-1' 'linux-aurora-headers 7.3.0.aurora10-1' 'uboot-aurora 2026.07.aurora12-1'
+  else
+    printf '%s\n' 'linux-aurora 6.17.0.aurora1-1' 'limine 12.9.0-1' 'm1n1-aurora 1.5.2-1' 'uboot-asahi 2026.07-2'
+  fi
   exit 0
 fi
 exec $(printf '%q' "$mac_stubs/pacman") "\$@"
@@ -141,6 +147,14 @@ expect_refused() {
   done
 }
 
+# $1 and on: the packages the refusal lists last, those and no others.
+expect_packages() {
+  local listed expected
+  listed=$(sed -n '/^This snapshot has:$/,$p' "$tmp/err")
+  expected=$(printf 'This snapshot has:'; printf '\n  %s' "$@")
+  [[ $listed == "$expected" ]] || fail "the refusal lists the snapshot's kernel, boot firmware and Limine packages" "$(cat "$tmp/err")"
+}
+
 # Anything but a restore passes straight through: every Limine UKI rebuild and
 # snapshot sync runs the pre hooks too.
 limine_mac
@@ -222,8 +236,21 @@ expect_refused "a snapshot running a kernel its packages do not own" \
   "taken before a kernel" \
   "first install its kernel, boot firmware and Limine" \
   "linux-aurora 6.17.0.aurora1-1" "m1n1-aurora 1.5.2-1" "uboot-asahi 2026.07-2" "limine 12.9.0-1"
+expect_packages "linux-aurora 6.17.0.aurora1-1" "limine 12.9.0-1" "m1n1-aurora 1.5.2-1" "uboot-asahi 2026.07-2"
 [[ ! -e $tmp/state/rollback ]] || fail "a refused restore notes no rollback"
 pass "a snapshot running a kernel its packages do not own is refused, with why and what to do"
+
+# The same refusal where aura and uboot-aurora are the boot firmware: pacman -Q
+# prints those names, not the m1n1-aurora and uboot-asahi they provide.
+sed -i -e 's/^m1n1-aurora$/aura/' -e 's/^uboot-asahi$/uboot-aurora/' "$mac_state/installed"
+mv "$mac_state/files-m1n1-aurora" "$mac_state/files-aura"
+TEST_AURA=1 TEST_UNAME=6.16.0-aurora9-ARCH run_check "--restore --no-mutex" "$snapshot_cmdline"
+expect_refused "a snapshot whose boot firmware is aura and uboot-aurora" \
+  "Snapshot 7 does not match this Mac's boot files, so it is not restored" \
+  "/boot/vmlinuz-linux-aurora is not the $mac_kver kernel linux-aurora installed" \
+  "first install its kernel, boot firmware and Limine"
+expect_packages "aura 1.0.0b18.r20261203-2" "limine 12.11.3-1" "linux-aurora 7.3.0.aurora10-1" "uboot-aurora 2026.07.aurora12-1"
+pass "a refused snapshot lists aura and uboot-aurora as its boot firmware, and nothing that only resembles them"
 
 # An m1n1 update since the snapshot: boot.bin on the ESP holds the new m1n1.
 limine_mac
