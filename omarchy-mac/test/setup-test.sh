@@ -149,9 +149,9 @@ pass 'explicit disables survive repeated setup'
 
 no_suspend=$stage/usr/share/wireplumber/wireplumber.conf.d/asahi-audio-no-suspend.conf
 [[ -f $no_suspend ]] || fail 'the vendor speaker policy ships'
-# The J716 has its macaudio card and a separate microphone card (AppleJ716HPAI on the
-# current AOP audio driver, AppleJ716AOP on the earlier bring-up driver). Anchored or
-# not, the "~" pattern keeps the first card's jack and speakers and leaves the second.
+# The J716 microphone card is AppleJ716Mic from aurora12, AppleJ716HPAI before
+# that and AppleJ716AOP during bring-up. Anchored or not, the "~" pattern
+# keeps the jack and speakers open and leaves the microphone card alone.
 python3 - "$no_suspend" <<'PY' || fail 'the speaker policy keeps every MacBook jack and speaker open, and no microphone card'
 import re
 import sys
@@ -159,7 +159,7 @@ paths = re.findall(r'api\.alsa\.path = "~([^"]*)"', open(sys.argv[1]).read())
 assert len(paths) == 1, paths
 for path in ('hw:AppleJ314,0', 'hw:AppleJ314,1', 'hw:AppleJ416,1', 'hw:AppleJ716,0', 'hw:AppleJ716,1'):
     assert re.search(paths[0], path) and re.fullmatch(paths[0], path), path
-for path in ('hw:AppleJ416HPAI,0', 'hw:AppleJ700AOP,1', 'hw:AppleJ716AOP,0', 'hw:AppleJ716HPAI,0', 'hw:AppleJ716,2', 'hw:Generic,0'):
+for path in ('hw:AppleJ416HPAI,0', 'hw:AppleJ700AOP,1', 'hw:AppleJ716AOP,0', 'hw:AppleJ716HPAI,0', 'hw:AppleJ716Mic,0', 'hw:AppleJ716,2', 'hw:Generic,0'):
     assert not re.search(paths[0], path) and not re.fullmatch(paths[0], path), path
 PY
 pass 'the vendor speaker no-suspend policy ships, for the jack and speakers only'

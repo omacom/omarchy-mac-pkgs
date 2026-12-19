@@ -135,7 +135,9 @@ The 14-inch M3 Max J514C is admitted but untested. On a J514C/T6031 install whos
 
 The 16-inch MacBook Pro with the M5 Pro (`apple,j716s`, `Mac17,8`, SoC T6050) is not admitted: the installer refuses it. This is one owner's bring-up on a kernel and root outside Omarchy, and neither `omarchy-mac` nor `omarchy-mac-boot` has been installed or run on it, so none of what follows is verified with these packages.
 
-Nothing in the packages is specific to this board, and nothing needs to be. Their Apple matches already cover it: the speaker no-suspend rule takes the jack and speakers of its `AppleJ716` card and leaves its separate microphone card alone (`AppleJ716HPAI` on the current AOP audio driver, `AppleJ716AOP` on the earlier bring-up one), the microphone mapper counts that card as the array, the 16-inch notch entry is its panel's size (3456×2234) and applies while the kernel names the panel's connector eDP, which depends on the device tree, the passphrase-prompt backlight rule matches its `kbd_backlight` LED, which is bound to `leds_pwm` there as the rule requires (the rule itself has not run there), the Wi-Fi resume recovery stays off on its N1, and Touch ID reads `unsupported:board`: it works on the bring-up stack's own Secure Enclave driver, not through these packages.
+The speaker no-suspend rule keeps the jack and speakers on `AppleJ716` open and leaves the separate microphone card alone. The microphone card is `AppleJ716Mic` from aurora12, `AppleJ716HPAI` on earlier kernels and `AppleJ716AOP` on the bring-up driver. The microphone mapper counts it as the array when asahi-audio's rules name it.
+
+The 16-inch notch entry is its panel's size (3456×2234) and applies while the kernel names the panel's connector eDP, which depends on the device tree. The passphrase-prompt backlight rule matches its `kbd_backlight` LED, which is bound to `leds_pwm` there as the rule requires (the rule itself has not run there). Wi-Fi resume recovery stays off on its N1, and Touch ID reads `unsupported:board`: it works on the bring-up stack's own Secure Enclave driver, not through these packages.
 
 ## Reporting a problem
 
