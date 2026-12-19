@@ -64,6 +64,9 @@ case $1 in
   *) exit 1 ;;
 esac
 SH
+  # The partition the fixture's device tree names as the system ESP.
+  printf '5f1a9c2e-0001-4b7d-9e3a-1c2d3e4f5a6b\0' >"$mac_dir/esp-node"
+
   # Only read-only binds, of a directory standing in for the mounted ESP.
   cat >"$mac_stubs/mount" <<'SH'
 #!/bin/bash
@@ -76,8 +79,15 @@ SH
 find "$1" -mindepth 1 -delete
 sed -i "\|^$1\$|d" "$MAC_STATE/mounts"
 SH
+  # The ESP is a FAT filesystem at /boot/efi; esp-partuuid stands in another disk's.
   cat >"$mac_stubs/findmnt" <<'SH'
 #!/bin/bash
+if [[ $* == "-n -r -o FSTYPE,FSROOT,PARTUUID --mountpoint "* ]]; then
+  [[ ${@: -1} == "/boot/efi" ]] || exit 1
+  uuid=$(cat "$MAC_STATE/esp-partuuid" 2>/dev/null || tr -d '\0' <"$OMARCHY_ESP_PARTUUID_FILE")
+  echo "vfat / $uuid"
+  exit 0
+fi
 [[ $* == "-n -o VFS-OPTIONS --mountpoint "* ]] && grep -Fxq -- "${@: -1}" "$MAC_STATE/mounts" || exit 1
 echo ro,relatime
 SH
@@ -293,5 +303,6 @@ limine_mac_env() {
     "$(printf 'MAC_STATE=%q' "$mac_state")" \
     "$(printf 'OMARCHY_BOOT_CHECK_ROOT=%q' "$mac_root")" \
     "$(printf 'OMARCHY_BOOT_CHECK_UNAME=%q' "${2:-$mac_kver}")" \
+    "$(printf 'OMARCHY_ESP_PARTUUID_FILE=%q' "$mac_dir/esp-node")" \
     "$(printf 'PATH=%q' "$mac_stubs:$1:$PATH")"
 }
