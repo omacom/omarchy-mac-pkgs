@@ -10,12 +10,12 @@ stage=$work/stage
 conf=$stage/usr/share/wireplumber/wireplumber.conf.d/asahi-audio-no-suspend.conf
 [[ -f $conf && ! -L $conf ]] || fail 'stages the WirePlumber audio suspend policy'
 
-python3 - "$conf" <<'PY'
+example=90-mac-speaker-continuity.conf
+[[ ! -e $stage/usr/share/pipewire/pipewire.conf.d/$example ]] || fail 'speaker continuity must be opt-in'
+python3 - "$conf" "$stage/usr/share/omarchy-mac/pipewire/$example" <<'PY'
 import re
 import sys
 from pathlib import Path
-
-text = Path(sys.argv[1]).read_text(encoding="utf-8")
 
 # Minimal strict SPA-JSON tokenizer and parser for WirePlumber conf files.
 TOKEN_RE = re.compile(
@@ -34,17 +34,21 @@ TOKEN_RE = re.compile(
     re.VERBOSE,
 )
 
-tokens = []
-pos = 0
-while pos < len(text):
-    m = TOKEN_RE.match(text, pos)
-    if not m:
-        raise AssertionError(f"unexpected SPA-JSON syntax at offset {pos}: {text[pos:pos+30]!r}")
-    pos = m.end()
-    if m.lastgroup:
-        tokens.append((m.lastgroup, m.group(m.lastgroup)))
-
-idx = 0
+def parse_file(path):
+    global tokens, idx
+    text = Path(path).read_text(encoding="utf-8")
+    tokens = []
+    pos = idx = 0
+    while pos < len(text):
+        m = TOKEN_RE.match(text, pos)
+        if not m:
+            raise AssertionError(f"unexpected SPA-JSON syntax at offset {pos}: {text[pos:pos+30]!r}")
+        pos = m.end()
+        if m.lastgroup:
+            tokens.append((m.lastgroup, m.group(m.lastgroup)))
+    doc = parse_object(top_level=True)
+    assert idx == len(tokens), "trailing tokens in SPA-JSON"
+    return doc
 
 def peek():
     return tokens[idx] if idx < len(tokens) else (None, None)
@@ -108,8 +112,7 @@ def parse_object(top_level=False):
         take("eq")
         obj[key] = parse_value()
 
-doc = parse_object(top_level=True)
-assert idx == len(tokens), "trailing tokens in SPA-JSON"
+doc = parse_file(sys.argv[1])
 rules = doc.get("monitor.alsa.rules")
 assert isinstance(rules, list) and len(rules) >= 2, f"expected >=2 monitor.alsa.rules, got {rules!r}"
 
@@ -193,5 +196,15 @@ rev_out = eval_rules(list(reversed(rules)), {"api.alsa.path": "hw:AppleJ604,1", 
 assert rev_out.get("session.suspend-timeout-seconds") == 0, (
     f"reversed rules sanity check failed: {rev_out!r}"
 )
+
+speaker_rules = parse_file(sys.argv[2])["node.rules"]
+for name in ("audio_effect.j293-convolver", "effect_output.j414-convolver"):
+    out = eval_rules(speaker_rules, {"node.name": name})
+    assert out["node.always-process"] == "true" and out["session.suspend-timeout-seconds"] == 0, out
+for name in ("effect_output.j414-mic", "audio_effect.j414-mic", "alsa_output.platform-sound.RawSpeakers",
+             "audio_effect.usb-convolver", "effect_output.j414-convolver.monitor"):
+    props = {"node.name": name}
+    assert eval_rules(speaker_rules, props) == props, name
 PY
+pass 'optional speaker continuity targets only the Apple speaker filters'
 pass 'restores 5-second idle audio suspend on J604 while keeping 0 on other AppleJ Macs'
