@@ -940,24 +940,77 @@ with tempfile.TemporaryDirectory() as temporary:
         assert audio.default == DSP and not audio.existing
 print('ok - the DSP microphone is mapped from its AUX0 or MONO port, onto stereo or negotiated MONO capture')
 
-# The array is an Apple HPAI/Mic card (M1, M2+), or the AOP card on J700, that
-# asahi-audio's rules build a DSP microphone for; a Mac mini's or a USB card
-# is none, nor is an array card the rules do not name, or unreadable files.
+# The array is an AppleJ Mic standard card (linux 7.3+ AppleJ<chassis>Mic), or a
+# legacy HPAI/AOP card, that asahi-audio's rules build a DSP microphone for; a
+# desktop, K-series, or USB card is none, nor is a card only covered by a wildcard rule.
 with tempfile.TemporaryDirectory() as temporary:
     cards = Path(temporary) / 'cards'; conf = Path(temporary) / 'conf.d'; conf.mkdir()
-    (conf / '99-asahi.conf').write_text('{ api.alsa.path = "hw:AppleJ416HPAI,0" }\n{ api.alsa.path = "hw:AppleJ416Mic,0" }\n{ api.alsa.path = "hw:AppleJ700AOP,1" }\n')
+    rules = (
+        '{ api.alsa.path = "~hw:Apple[JK][0-9][0-9][0-9][a-z]?Mic,0" }\n'
+        '{ api.alsa.path = "~hw:AppleJ[0-9][0-9][0-9][a-z]?HPAI,0" }\n'
+        '{ api.alsa.path = "~hw:AppleJ[0-9][0-9][0-9][a-z]?AOP,1" }\n'
+        '{ api.alsa.path = "hw:AppleJ416Mic,0" }\n'
+        '{ api.alsa.path = "hw:AppleJ604Mic,0" }\n'
+        '{ api.alsa.path = "hw:AppleJ616Mic,0" }\n'
+        '{ api.alsa.path = "hw:AppleJ700Mic,0" }\n'
+        '{ api.alsa.path = "hw:AppleJ714Mic,0" }\n'
+        '{ api.alsa.path = "hw:AppleK114Mic,0" }\n'
+        '{ api.alsa.path = "hw:AppleJ416HPAI,0" }\n'
+        '{ api.alsa.path = "hw:AppleJ604HPAI,0" }\n'
+        '{ api.alsa.path = "hw:AppleJ700AOP,1" }\n'
+        '{ api.alsa.path = "hw:AppleJ714AOP,1" }\n'
+    )
+    (conf / '99-asahi.conf').write_text(rules)
     with mock.patch.object(m, 'ASOUND_CARDS', cards), mock.patch.object(m, 'WIREPLUMBER_CONF', conf):
         assert not m.Audio().array(), 'a missing cards file is no array'
-        for text, expected in ((' 0 [AppleJ416HPAI  ]: aop_audio - MacBook Pro J416 HPAI\n 1 [AppleJ416      ]: macaudio - MacBook Pro J416\n', True),
-                               (' 0 [AppleJ416Mic   ]: macaudio - MacBook Pro J416 Mic\n', True),
+        for text, expected in ((' 0 [AppleJ416Mic   ]: aop_audio - MacBook Pro Microphones\n 1 [AppleJ416      ]: macaudio - MacBook Pro J416\n', True),
+                               (' 0 [AppleJ604Mic   ]: aop_audio - MacBook Pro Microphones\n 1 [AppleJ604      ]: macaudio - MacBook Pro J604\n', True),
+                               (' 0 [AppleJ616Mic   ]: aop_audio - MacBook Pro Microphones\n', True),
+                               (' 0 [AppleJ700Mic   ]: t8140_aop_audio - MacBook Neo Microphones\n', True),
+                               (' 0 [AppleJ714Mic   ]: aop_audio - MacBook Pro Microphones\n', True),
+                               (' 0 [AppleJ416HPAI  ]: aop_audio - MacBook Pro J416 HPAI\n 1 [AppleJ416      ]: macaudio - MacBook Pro J416\n', True),
+                               (' 0 [AppleJ604HPAI  ]: aop_audio - MacBook Pro J604 HPAI\n', True),
                                (' 0 [AppleJ700AOP   ]: t8140_aop_audio - MacBook Neo J700 AOP\n', True),
+                               (' 0 [AppleJ714AOP   ]: t8140_aop_audio - MacBook Pro J714 AOP\n', True),
+                               (' 0 [AppleJ274Mic   ]: aop_audio - Mac mini Microphones\n', False),
+                               (' 0 [AppleJ623Mic   ]: aop_audio - iMac Microphones\n', False),
+                               (' 0 [AppleK114Mic   ]: aop_audio - MacBook Pro Microphones\n', False),
+                               (' 0 [AppleK116Mic   ]: aop_audio - MacBook Pro Microphones\n', False),
+                               (' 0 [AppleX999Mic   ]: aop_audio - unknown letter\n', False),
                                (' 0 [AppleJ274HPAI  ]: aop_audio - Mac mini J274 HPAI\n', False),
                                (' 0 [AppleJ274      ]: macaudio - Mac mini J274\n 1 [Device         ]: USB-Audio - USB Audio Device\n', False)):
             cards.write_text(text)
             assert m.Audio().array() is expected, text
-        cards.write_text(' 0 [AppleJ416HPAI  ]: aop_audio - MacBook Pro J416 HPAI\n')
-        with mock.patch.object(m, 'WIREPLUMBER_CONF', Path(temporary) / 'absent'):
-            assert not m.Audio().array(), 'without asahi-audio rules there is no DSP microphone to expect'
+        # A kernel/userspace mismatch stays negative until both agree on the card id.
+        (conf / '99-asahi.conf').write_text('{ api.alsa.path = "hw:AppleJ604HPAI,0" }\n')
+        cards.write_text(' 0 [AppleJ604Mic   ]: aop_audio - MacBook Pro Microphones\n')
+        assert not m.Audio().array(), 'AppleJ604Mic without a Mic DSP rule is no array'
+        (conf / '99-asahi.conf').write_text('{ api.alsa.path = "hw:AppleJ604Mic,0" }\n')
+        cards.write_text(' 0 [AppleJ604HPAI  ]: aop_audio - MacBook Pro J604 HPAI\n')
+        assert not m.Audio().array(), 'AppleJ604HPAI without an HPAI DSP rule is no array'
+        for text in (' 0 [AppleJ416Mic   ]: aop_audio - MacBook Pro Microphones\n',
+                     ' 0 [AppleJ416HPAI  ]: aop_audio - MacBook Pro J416 HPAI\n'):
+            cards.write_text(text)
+            with mock.patch.object(m, 'WIREPLUMBER_CONF', Path(temporary) / 'absent'):
+                assert not m.Audio().array(), 'without asahi-audio rules there is no DSP microphone to expect'
+        # End-to-end post-update repair uses the real array() check on AppleJ<chassis>Mic.
+        (conf / '99-asahi.conf').write_text(rules)
+        class RealArrayAudio(Audio):
+            array = m.Audio.array
+        for text, expected_restarts in ((' 0 [AppleJ604Mic   ]: aop_audio - MacBook Pro Microphones\n', 1),
+                                        (' 0 [AppleJ623Mic   ]: aop_audio - iMac Microphones\n', 0)):
+            cards.write_text(text)
+            m.installed.update(pending=True, retry_at=None, record=None, signature=None)
+            m.recheck['at'] = None; m.outage.update(since=None, notified=False, repaired=False); m.lid['closed'] = False
+            m.seen_dsp.update(wp=False, was_default_audible=False)
+            m.restored.update(instance=None, record=None); m.probed['pending'] = False
+            m.wp_upgrade.update(record=None, loaded=False, done=False, retry_at=None, signature=None)
+            m.mapping_index['value'] = None
+            audio = RealArrayAudio(); audio.no_dsp = True
+            try: m.reconcile(audio, Path(temporary) / 'std.json')
+            except m.Deferred: pass
+            assert audio.restarts == expected_restarts and not m.installed['pending'], (text, audio.restarts)
+print('ok - array() matches AppleJ<chassis>Mic and legacy HPAI/AOP cards with literal DSP rules, ignoring desktops, K-series, and wildcard-only rules')
 
 # An update that adds what the DSP graph lacked (triforce-lv2) brings no audio
 # event: once the update ends, a missing DSP with an array present restarts

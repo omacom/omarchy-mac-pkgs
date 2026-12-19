@@ -181,6 +181,10 @@ for path, mclass in (
     ("hw:AppleJ604,2", "Audio/Source"),
     ("hw:AppleJ604HPAI,0", "Audio/Source"),
     ("hw:AppleJ416HPAI,0", "Audio/Source"),
+    ("hw:AppleJ604Mic,0", "Audio/Source"),
+    ("hw:AppleJ604Mic,0", "Audio/Sink"),
+    ("hw:AppleJ416Mic,0", "Audio/Source"),
+    ("hw:AppleJ700Mic,0", "Audio/Source"),
     ("hw:AppleJack,0", "Audio/Sink"),
 ):
     out = eval_rules(rules, {"api.alsa.path": path, "media.class": mclass})
