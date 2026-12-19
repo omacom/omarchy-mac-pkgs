@@ -50,8 +50,8 @@ wifi_state() {
 # ASSOC-REJECT and SCAN-FAILED forms too so a T2 leftover journal still matches.
 # Kernel and supplicant scan errors are counted separately so one failed scan
 # logged by both layers cannot count as two.
-# The \b keeps status_code=160-169 and ret=-520..-529 from matching.
-REJECT_SIGNATURE='ASSOC-REJECT.*status_code=16\b|Association failed: status 16\b'
+# The \b keeps status_code=160-169, status: 160-169, and ret=-520..-529 from matching.
+REJECT_SIGNATURE='ASSOC-REJECT.*status_code=16\b|Association failed: status 16\b|connect-failed, status: 16\b'
 KERNEL_SCAN_SIGNATURE='brcmf_cfg80211_scan: scan error \(-52\)'
 SUPPLICANT_SCAN_SIGNATURE='CTRL-EVENT-SCAN-FAILED ret=-52\b'
 
