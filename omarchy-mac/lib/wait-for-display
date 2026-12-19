@@ -20,7 +20,7 @@ native_ready() {
     driver=$(readlink -f "$path/device/driver") || continue
     if [[ ${path##*/} == card* && ${driver##*/} == "apple-drm" ]]; then
       native_display=true
-    elif [[ ${path##*/} == renderD* && ${driver##*/} == "asahi-g15" && -e $dev/dri/${path##*/} ]]; then
+    elif [[ ${path##*/} == renderD* && ( ${driver##*/} == "asahi-g15" || ${driver##*/} == "aurora-g15" ) && -e $dev/dri/${path##*/} ]]; then
       native_gpu=true
     fi
   done
