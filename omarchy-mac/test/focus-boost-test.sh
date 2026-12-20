@@ -878,6 +878,21 @@ focus.GPU_POWER_DEBUG = f"{work}/sec-g17-power"
 focus.SCHED_BORE_PATH = f"{work}/sec-sched-bore"
 focus.WQ_CPUMASK = f"{work}/sec-wq-cpumask"
 focus.STATE_FILE = f"{work}/sec-state.json"
+focus.SCHED_RT_RUNTIME_PATH = f"{work}/sec-rt-runtime"
+focus.SCHED_RT_PERIOD_PATH = f"{work}/sec-rt-period"
+focus.FAIR_SERVER_RUNTIME_PATH = f"{work}/sec-fair-server"
+focus.DRM_RENDER_GLOB = f"{work}/sec-dri/renderD*"
+focus.DRM_SYSFS_ROOT = f"{work}/sec-drm-sysfs"
+sec_hypr_bin = f"{work}/sec-bin/Hyprland"
+os.makedirs(f"{work}/sec-bin", exist_ok=True)
+with open(sec_hypr_bin, "w") as f:
+    f.write("#!/bin/sh\n")
+os.chmod(sec_hypr_bin, 0o755)
+focus.HYPRLAND_EXE_PATH = sec_hypr_bin
+focus.HYPRLAND_EXE_UID = uid
+os.makedirs(f"{work}/sec-proc/{os.getpid()}", exist_ok=True)
+if not os.path.lexists(f"{work}/sec-proc/{os.getpid()}/exe"):
+    os.symlink(sec_hypr_bin, f"{work}/sec-proc/{os.getpid()}/exe")
 focus.REPLY_SECONDS = 0.4
 
 # Security: session discovery skips dead sockets, symlinks, and wrong-uid dirs
@@ -1241,7 +1256,7 @@ threading.Thread(target=answer_hypr, daemon=True).start()
 threading.Thread(target=drive_live, daemon=True).start()
 focus.stop_on_signals()
 try:
-    assert focus.run(uid, sess_dir, ops=rec_ops, topology=topo, boost=819, hold=0.4, qos_enabled=True)
+    assert focus.run(uid, sess_dir, ops=rec_ops, topology=topo, boost=819, hold=0.4, qos_enabled=True, rt_compositor=False)
 except SystemExit:
     pass
 req_srv.close()
@@ -1382,6 +1397,8 @@ class CrashFakeOps(focus.SyscallOps):
         self.affs[tid] = set(self.all_cpus)
 
     def sched_getattr(self, tid):
+        if tid not in self.attrs:
+            self.seed(tid, nice=0)
         a = self.attrs[tid]
         c = focus.SchedAttr()
         c.size = 56
@@ -1683,3 +1700,522 @@ finally:
     os.close(w_fd)
 PY
 pass 'verifies battery/AC hysteresis, DRM fdinfo, G17 power, unified crash recovery (--recover + fail-safe retention), Proton wineserver, work-conserving Tier-3 E-core gating, and low-CPU hot-path optimizations'
+
+# ---------------------------------------------------------------------------
+# 7. Safe RT Compositor main-thread scheduling (fair_server, legacy throttling,
+#    unthrottled reject, hardware DRM render node gate, /proc/<pid>/exe verify,
+#    schedstat runaway watchdog, zero RLIMIT_RTTIME, unified crash recovery)
+# ---------------------------------------------------------------------------
+python3 -B -I - "$ROOT/bin/omarchy-mac-focus-boost" "$work" <<'PY'
+import errno
+import importlib.machinery
+import importlib.util
+import json
+import os
+import signal
+import socket
+import sys
+import threading
+import time
+
+bin_path, work = sys.argv[1], sys.argv[2]
+loader = importlib.machinery.SourceFileLoader("focus", bin_path)
+spec = importlib.util.spec_from_loader(loader.name, loader)
+focus = importlib.util.module_from_spec(spec)
+sys.modules["focus"] = focus
+loader.exec_module(focus)
+
+
+class RtFakeOps(focus.SyscallOps):
+    def __init__(self):
+        self.attrs = {}
+        self.user_defined = {}
+        self.calls = []
+        self.fail_setattr_errno = None
+
+    def seed(self, tid, policy=focus.SCHED_NORMAL, nice=-10, prio=0, umin=0, umax=1024):
+        a = focus.SchedAttr()
+        a.size = 56
+        a.sched_policy = policy
+        a.sched_nice = nice
+        a.sched_priority = prio
+        a.sched_util_min = umin
+        a.sched_util_max = umax
+        self.attrs[tid] = a
+        self.user_defined[tid] = [False, False]
+
+    def sched_getattr(self, tid):
+        if tid not in self.attrs:
+            self.seed(tid, nice=0)
+        a = self.attrs[tid]
+        c = focus.SchedAttr()
+        c.size = 56
+        c.sched_policy = a.sched_policy
+        c.sched_flags = a.sched_flags
+        c.sched_nice = a.sched_nice
+        c.sched_priority = a.sched_priority
+        c.sched_util_min = a.sched_util_min
+        c.sched_util_max = a.sched_util_max
+        return c
+
+    def sched_setattr(self, tid, policy, nice, priority, flags, util_min, util_max):
+        if self.fail_setattr_errno is not None:
+            raise OSError(self.fail_setattr_errno, "injected failure")
+        if tid not in self.attrs:
+            self.seed(tid, nice=0)
+        a = self.attrs[tid]
+        if not (flags & focus.SCHED_FLAG_KEEP_POLICY):
+            a.sched_policy = policy
+        if not (flags & focus.SCHED_FLAG_KEEP_PARAMS):
+            a.sched_nice = nice
+            a.sched_priority = priority
+        a.sched_flags = flags
+        if flags & focus.SCHED_FLAG_UTIL_CLAMP_MIN:
+            if util_min == focus.UCLAMP_RESET:
+                a.sched_util_min = 0
+                self.user_defined[tid][0] = False
+            else:
+                a.sched_util_min = util_min
+                self.user_defined[tid][0] = True
+        if flags & focus.SCHED_FLAG_UTIL_CLAMP_MAX:
+            if util_max == focus.UCLAMP_RESET:
+                a.sched_util_max = 1024
+                self.user_defined[tid][1] = False
+            else:
+                a.sched_util_max = util_max
+                self.user_defined[tid][1] = True
+        self.calls.append(("sched_setattr", tid, a.sched_policy, a.sched_nice, a.sched_priority, flags, util_min, util_max))
+
+    def ioprio_get(self, tid):
+        return 0
+
+    def ioprio_set(self, tid, ioprio):
+        pass
+
+    def prlimit64(self, pid, resource, new_limit=None):
+        self.calls.append(("prlimit64", pid, resource, new_limit))
+        raise AssertionError("RLIMIT_RTTIME / prlimit64 must NEVER be called!")
+
+    def sched_getaffinity(self, tid):
+        return {0, 1, 2, 3}
+
+    def sched_setaffinity(self, tid, cpus):
+        pass
+
+
+uid = os.getuid()
+rt = f"{work}/rt"
+os.makedirs(rt, exist_ok=True)
+focus.CGROUP_ROOT = f"{rt}/cg"
+focus.PROC_ROOT = f"{rt}/proc"
+focus.CPUFREQ_ROOT = f"{rt}/cpufreq"
+focus.CPU_ROOT = f"{rt}/cpu"
+focus.INPUT_LIST = f"{rt}/input-devices"
+focus.INPUT_ROOT = f"{rt}/input"
+focus.POWER_SUPPLY_GLOB = f"{rt}/ps/*"
+focus.PLATFORM_PROFILE_GLOB = f"{rt}/pp/*/profile"
+focus.ACPI_PLATFORM_PROFILE = f"{rt}/acpi-pp"
+focus.GPU_IDLE_GLOB = f"{rt}/gpu/*.gpu/idle_off_delay_ms"
+focus.GPU_POWER_DEBUG = f"{rt}/g17-power"
+focus.SCHED_BORE_PATH = f"{rt}/sched-bore"
+focus.WQ_CPUMASK = f"{rt}/wq-cpumask"
+focus.STATE_FILE = f"{rt}/state.json"
+focus.PW_DUMP_BIN = "/nonexistent-pw-dump"
+
+rt_proc = focus.PROC_ROOT
+rt_runtime = f"{rt}/sched_rt_runtime_us"
+rt_period = f"{rt}/sched_rt_period_us"
+debug_sched = f"{rt}/debug_sched"
+fair_server = f"{rt}/fair_server_runtime"
+dri_dir = f"{rt}/dri"
+drm_sysfs = f"{rt}/drm-sysfs"
+focus.SCHED_RT_RUNTIME_PATH = rt_runtime
+focus.SCHED_RT_PERIOD_PATH = rt_period
+focus.DEBUG_SCHED_ROOT = debug_sched
+focus.FAIR_SERVER_RUNTIME_PATH = fair_server
+focus.DRM_RENDER_GLOB = f"{dri_dir}/renderD*"
+focus.DRM_SYSFS_ROOT = drm_sysfs
+
+# Create fake verified Hyprland binary + spoofed binaries
+fake_usr_bin = f"{rt}/usr-bin"
+os.makedirs(fake_usr_bin, exist_ok=True)
+hypr_bin = f"{fake_usr_bin}/Hyprland"
+with open(hypr_bin, "w") as f:
+    f.write("#!/bin/sh\n")
+os.chmod(hypr_bin, 0o755)
+spoof_bin = f"{fake_usr_bin}/fake-hypr"
+with open(spoof_bin, "w") as f:
+    f.write("#!/bin/sh\n")
+os.chmod(spoof_bin, 0o755)
+
+focus.HYPRLAND_EXE_PATH = hypr_bin
+focus.HYPRLAND_EXE_UID = uid
+
+def setup_drm(driver_name=None):
+    for p in (dri_dir, drm_sysfs):
+        if os.path.exists(p):
+            for root_d, dirs, files in os.walk(p, topdown=False):
+                for fn in files:
+                    os.unlink(os.path.join(root_d, fn))
+                for dn in dirs:
+                    full = os.path.join(root_d, dn)
+                    if os.path.islink(full):
+                        os.unlink(full)
+                    else:
+                        os.rmdir(full)
+    os.makedirs(dri_dir, exist_ok=True)
+    os.makedirs(drm_sysfs, exist_ok=True)
+    if driver_name is not None:
+        with open(f"{dri_dir}/renderD128", "w") as f:
+            f.write("")
+        os.makedirs(f"{drm_sysfs}/renderD128/device", exist_ok=True)
+        os.symlink(f"/sys/bus/platform/drivers/{driver_name}", f"{drm_sysfs}/renderD128/device/driver")
+
+def write_schedstat(pid, tid, cpu_ns):
+    with open(f"{rt_proc}/{pid}/task/{tid}/schedstat", "w") as f:
+        f.write(f"{int(cpu_ns)} 0 10\n")
+
+def make_hypr_proc(pid, comm, owner, starttime, exe_target=hypr_bin, sibling_tids=(), cpu_ns=1_000_000_000):
+    pdir = f"{rt_proc}/{pid}"
+    os.makedirs(f"{pdir}/task", exist_ok=True)
+    with open(f"{pdir}/status", "w") as f:
+        f.write(f"Name:\t{comm}\nTgid:\t{pid}\nPPid:\t1\nUid:\t{owner}\t{owner}\t{owner}\t{owner}\n")
+    with open(f"{pdir}/comm", "w") as f:
+        f.write(f"{comm}\n")
+    with open(f"{pdir}/cgroup", "w") as f:
+        f.write(f"0::/user.slice/user-{uid}.slice/user@{uid}.service/session.slice\n")
+    exe_link = f"{pdir}/exe"
+    if os.path.lexists(exe_link):
+        os.unlink(exe_link)
+    if exe_target is not None:
+        os.symlink(exe_target, exe_link)
+    fields = f"S 1 1 1 0 0 0 0 0 0 0 0 0 0 0 10 -10 {1 + len(sibling_tids)} 0 {starttime}"
+    with open(f"{pdir}/stat", "w") as f:
+        f.write(f"{pid} ({comm}) {fields}\n")
+    for tid, tname in [(pid, comm)] + list(sibling_tids):
+        os.makedirs(f"{pdir}/task/{tid}", exist_ok=True)
+        with open(f"{pdir}/task/{tid}/comm", "w") as f:
+            f.write(f"{tname}\n")
+        with open(f"{pdir}/task/{tid}/stat", "w") as f:
+            f.write(f"{tid} ({tname}) {fields}\n")
+        write_schedstat(pid, tid, cpu_ns)
+
+make_hypr_proc(900, "Hyprland", uid, starttime=4242, exe_target=hypr_bin, sibling_tids=[(901, "Hyprland:gdrv0"), (902, "Hyprland:cs0")])
+make_hypr_proc(910, "start-hyprland", uid, starttime=4000, exe_target=hypr_bin)
+make_hypr_proc(920, "Hyprland", uid + 1, starttime=4300, exe_target=hypr_bin)
+make_hypr_proc(930, "Hyprland", uid, starttime=4400, exe_target=spoof_bin)
+
+ops = RtFakeOps()
+ops.seed(900, policy=focus.SCHED_NORMAL, nice=-10, prio=0, umin=0, umax=1024)
+ops.seed(901, policy=focus.SCHED_NORMAL, nice=0, prio=0, umin=0, umax=1024)
+ops.seed(902, policy=focus.SCHED_NORMAL, nice=0, prio=0, umin=0, umax=1024)
+
+store = focus.StateStore()
+
+# 1) Linux 7.3 fair_server (1000000/1000000 + fair_server/cpu0/runtime=50000000) -> ACCEPTED
+with open(rt_runtime, "w") as f:
+    f.write("1000000\n")
+with open(rt_period, "w") as f:
+    f.write("1000000\n")
+with open(fair_server, "w") as f:
+    f.write("50000000\n")
+setup_drm("asahi")
+mgr = focus.CompositorRtManager(uid, ops, state_store=store, kernel_release="7.3.0-asahi")
+assert mgr._check_rt_bandwidth() is True, "Linux 7.3 fair_server (50ms) must be accepted"
+
+# 2) Debugfs unmounted on Linux 7.3 with 1000000/1000000 -> ACCEPTED; on Linux 6.11 -> REJECTED
+os.unlink(fair_server)
+assert mgr._check_rt_bandwidth() is True, "Linux >= 6.12 with positive rt_runtime and unmounted debugfs accepted"
+mgr_old = focus.CompositorRtManager(uid, ops, state_store=store, kernel_release="6.11.5")
+assert mgr_old._check_rt_bandwidth() is False, "Linux < 6.12 with 1000000/1000000 must be rejected"
+
+# 3) Legacy RT throttling (950000/1000000) -> ACCEPTED even on old kernel
+with open(rt_runtime, "w") as f:
+    f.write("950000\n")
+assert mgr_old._check_rt_bandwidth() is True, "legacy 950000/1000000 RT throttling must be accepted"
+
+# 4) Unthrottled (-1) without fair_server -> REJECTED (both _check_rt_bandwidth and attach)
+with open(rt_runtime, "w") as f:
+    f.write("-1\n")
+assert mgr._check_rt_bandwidth() is False, "-1 without fair_server must be rejected"
+assert mgr.attach(900, uclamp_min=512) is False, "attach must skip RT when unthrottled (-1)"
+assert ops.attrs[900].sched_policy == focus.SCHED_NORMAL
+
+# 4b) fair_server explicitly 0 -> REJECTED even on Linux 7.3 with positive rt_runtime
+with open(rt_runtime, "w") as f:
+    f.write("1000000\n")
+with open(fair_server, "w") as f:
+    f.write("0\n")
+assert mgr._check_rt_bandwidth() is False, "fair_server/runtime=0 must be rejected"
+
+# 4c) Multi-CPU fair_server hardening: NO_FAIR_SERVER checked first, ALL online CPUs required, no fallthrough!
+os.makedirs(f"{focus.CPU_ROOT}", exist_ok=True)
+with open(f"{focus.CPU_ROOT}/online", "w") as f:
+    f.write("0-2\n")
+os.makedirs(f"{debug_sched}/fair_server", exist_ok=True)
+for c in range(4):
+    cdir = f"{debug_sched}/fair_server/cpu{c}"
+    os.makedirs(cdir, exist_ok=True)
+    with open(f"{cdir}/runtime", "w") as f:
+        f.write("50000000\n")
+    with open(f"{cdir}/period", "w") as f:
+        f.write("1000000000\n")
+# Offline cpu3 with runtime=0 is fine when all online CPUs (0-2) have 0 < runtime < period.
+with open(f"{debug_sched}/fair_server/cpu3/runtime", "w") as f:
+    f.write("0\n")
+with open(rt_runtime, "w") as f:
+    f.write("-1\n")
+assert mgr._check_rt_bandwidth() is True, "all online CPUs active in fair_server must pass"
+
+# NO_FAIR_SERVER in sched/features MUST override active fair_server/cpu*!
+with open(f"{debug_sched}/features", "w") as f:
+    f.write("GENTLE_FAIR_SLEEPERS NO_FAIR_SERVER\n")
+assert mgr._check_rt_bandwidth() is False, "NO_FAIR_SERVER must reject even when fair_server/cpu* > 0"
+
+# Single online CPU runtime=0 MUST fail even with FAIR_SERVER in sched/features and Linux 7.3 positive rt_runtime!
+with open(rt_runtime, "w") as f:
+    f.write("1000000\n")
+with open(f"{debug_sched}/features", "w") as f:
+    f.write("GENTLE_FAIR_SLEEPERS FAIR_SERVER\n")
+with open(f"{debug_sched}/fair_server/cpu2/runtime", "w") as f:
+    f.write("0\n")
+assert mgr._check_rt_bandwidth() is False, "single online CPU runtime=0 must fail without fallthrough"
+
+# Missing online CPU entry in fair_server/ MUST fail!
+with open(f"{debug_sched}/fair_server/cpu2/runtime", "w") as f:
+    f.write("50000000\n")
+with open(f"{focus.CPU_ROOT}/online", "w") as f:
+    f.write("0-4\n")
+assert mgr._check_rt_bandwidth() is False, "missing online CPU fair_server dir must fail"
+
+# Restore valid all-online fair_server (0-2 active) + clean features
+with open(f"{focus.CPU_ROOT}/online", "w") as f:
+    f.write("0-2\n")
+os.unlink(f"{debug_sched}/features")
+with open(fair_server, "w") as f:
+    f.write("50000000\n")
+
+# 5) Hardware DRM render node safety (M3 softpipe/llvmpipe protection):
+#    missing renderD*, vgem, and vkms must all skip RT promotion!
+setup_drm(None)
+assert focus.has_hardware_drm_render_node() is False
+assert mgr.attach(900, uclamp_min=512) is False, "missing render node must skip RT"
+setup_drm("vgem")
+assert focus.has_hardware_drm_render_node() is False
+assert mgr.attach(900, uclamp_min=512) is False, "vgem render node must skip RT"
+setup_drm("vkms")
+assert focus.has_hardware_drm_render_node() is False
+assert mgr.attach(900, uclamp_min=512) is False, "vkms render node must skip RT"
+setup_drm("asahi")
+assert focus.has_hardware_drm_render_node() is True
+
+# 6) /proc/<pid>/exe verification: rejects wrong exe, non-root owner, group-writable, symlink, start-hyprland, foreign UID
+assert mgr.attach(910, uclamp_min=512) is False
+assert mgr.attach(920, uclamp_min=512) is False
+assert mgr.attach(930, uclamp_min=512) is False, "wrong /proc/<pid>/exe path must be rejected"
+if uid != 0:
+    focus.HYPRLAND_EXE_UID = 0
+    assert focus.verify_hyprland_exe(900) is False, "non-root /proc/<pid>/exe spoof must be rejected"
+    assert mgr.attach(900, uclamp_min=512) is False
+    focus.HYPRLAND_EXE_UID = uid
+os.chmod(hypr_bin, 0o775)
+assert focus.verify_hyprland_exe(900) is False, "group-writable Hyprland binary must be rejected"
+os.chmod(hypr_bin, 0o755)
+
+# 7) Successful RT promotion: ONLY tid 900, SCHED_RR prio 5, RESET_ON_FORK, explicit uclamp_min, ZERO prlimit64 calls!
+assert mgr.attach(900, uclamp_min=512, now=100.0) is True
+assert ops.attrs[900].sched_policy == focus.SCHED_RR
+assert ops.attrs[900].sched_priority == 5
+assert ops.attrs[900].sched_flags == (
+    focus.SCHED_FLAG_RESET_ON_FORK | focus.SCHED_FLAG_UTIL_CLAMP_MIN | focus.SCHED_FLAG_UTIL_CLAMP_MAX
+)
+assert ops.attrs[900].sched_util_min == 512
+assert ops.attrs[900].sched_util_max == 1024
+assert ops.attrs[901].sched_policy == focus.SCHED_NORMAL and ops.attrs[902].sched_policy == focus.SCHED_NORMAL
+assert not any(c[1] in (901, 902) for c in ops.calls)
+assert not any(c[0] == "prlimit64" for c in ops.calls), "ZERO prlimit64/RLIMIT_RTTIME calls allowed"
+assert os.path.exists(focus.STATE_FILE)
+
+# Explicit uclamp_min toggles cleanly between 0 (low-power / battery idle) and 512 (AC / active)
+mgr.update(low_power=True, on_ac=True, active_input_or_workload=True, now=100.5)
+assert ops.attrs[900].sched_util_min == 0
+mgr.update(low_power=False, on_ac=False, active_input_or_workload=False, now=101.0)
+assert ops.attrs[900].sched_util_min == 0
+mgr.update(low_power=False, on_ac=False, active_input_or_workload=True, now=101.5)
+assert ops.attrs[900].sched_util_min == 512
+mgr.update(low_power=False, on_ac=True, active_input_or_workload=False, now=102.0)
+assert ops.attrs[900].sched_util_min == 512
+
+# 8) Daemon-side schedstat runaway watchdog:
+#    Normal load (0.4s CPU in 1.0s) stays RT; spinning > 1.5s inside <= 2.0s auto-demotes to CFS for the session!
+write_schedstat(900, 900, 1_400_000_000)
+mgr.update(low_power=False, on_ac=True, active_input_or_workload=True, now=103.0)
+assert mgr.active is True and ops.attrs[900].sched_policy == focus.SCHED_RR
+write_schedstat(900, 900, 3_050_000_000)  # +1.65s CPU in 1.7s window (> 1.5s in <= 2.0s)
+mgr.update(low_power=False, on_ac=True, active_input_or_workload=True, now=104.7)
+assert mgr.active is False and mgr.demoted_for_session is True
+assert ops.attrs[900].sched_policy == focus.SCHED_NORMAL and ops.attrs[900].sched_nice == -10
+assert ops.attrs[900].sched_util_min == 0 and ops.user_defined[900] == [False, False]
+assert not os.path.exists(focus.STATE_FILE)
+assert mgr.attach(900, uclamp_min=512, now=105.0) is False, "must stay demoted for session after runaway"
+
+# 8b) Watchdog survives > 2.0 s stalls without emptying window, ignores benign stall, and retains hypr_pid on restore failure!
+mgr_stall = focus.CompositorRtManager(uid, ops, state_store=focus.StateStore(), kernel_release="7.3.0-asahi")
+write_schedstat(900, 900, 1_000_000_000)
+assert mgr_stall.attach(900, uclamp_min=512, now=150.0) is True
+# Benign 4.0 s stall with 0.3 s CPU -> must NOT false-positive.
+write_schedstat(900, 900, 1_300_000_000)
+assert mgr_stall.check_watchdog(154.0) is False and mgr_stall.active is True
+# Runaway 3.0 s stall (> 2.0 s window) burning 2.8 s CPU -> MUST trigger even with transient restore failure!
+ops.fail_setattr_errno = errno.EAGAIN
+write_schedstat(900, 900, 4_100_000_000)
+assert mgr_stall.check_watchdog(157.0) is True
+assert mgr_stall.demoted_for_session is True
+assert mgr_stall.hypr_pid == 900 and mgr_stall.active is True, "transient restore failure must retain hypr_pid"
+ops.fail_setattr_errno = None
+# Next update() retries restore() and clears hypr_pid only once sched_setattr succeeds!
+mgr_stall.update(low_power=False, on_ac=True, active_input_or_workload=True, now=157.5)
+assert mgr_stall.hypr_pid is None and mgr_stall.active is False
+assert ops.attrs[900].sched_policy == focus.SCHED_NORMAL and ops.attrs[900].sched_nice == -10
+
+# 8c) Crash-restart adoption: retained state.json adopts live SCHED_RR compositor with original CFS baseline + watchdog!
+ops.seed(900, policy=focus.SCHED_RR, nice=0, prio=5, umin=512, umax=1024)
+write_schedstat(900, 900, 500_000_000)
+pre_crash = focus.StateStore()
+pre_crash.set_compositor_rt(900, 4242, focus.SCHED_NORMAL, -10, 0, 0, 1024, flush=True)
+restarted_store = focus.StateStore()
+assert restarted_store.load() is True
+mgr_adopt = focus.CompositorRtManager(uid, ops, state_store=restarted_store, kernel_release="7.3.0-asahi")
+assert mgr_adopt.adopt_from_state(peer_pid=900, now=180.0) is True
+assert mgr_adopt.active is True and mgr_adopt.hypr_pid == 900
+assert mgr_adopt.orig_sched == (focus.SCHED_NORMAL, -10, 0, 0, 1024)
+write_schedstat(900, 900, 2_300_000_000)
+assert mgr_adopt.check_watchdog(181.5) is True
+assert ops.attrs[900].sched_policy == focus.SCHED_NORMAL and ops.attrs[900].sched_nice == -10
+assert not os.path.exists(focus.STATE_FILE)
+
+# Non-adopted already-RT Hyprland must NEVER be overwritten by attach()!
+ops.seed(900, policy=focus.SCHED_FIFO, nice=0, prio=10, umin=0, umax=1024)
+mgr_ext_rt = focus.CompositorRtManager(uid, ops, state_store=focus.StateStore(), kernel_release="7.3.0-asahi")
+assert mgr_ext_rt.attach(900, uclamp_min=512, now=190.0) is False
+assert ops.attrs[900].sched_policy == focus.SCHED_FIFO and ops.attrs[900].sched_priority == 10
+ops.seed(900, policy=focus.SCHED_NORMAL, nice=-10, prio=0, umin=0, umax=1024)
+
+# 9) Unified crash recovery + strict starttime + fail-safe retention
+mgr_rec = focus.CompositorRtManager(uid, ops, state_store=focus.StateStore(), kernel_release="7.3.0-asahi")
+assert mgr_rec.attach(900, uclamp_min=512, now=200.0) is True
+assert ops.attrs[900].sched_policy == focus.SCHED_RR and os.path.exists(focus.STATE_FILE)
+# Failed restore (EPERM) must NOT clear state file!
+ops.fail_setattr_errno = errno.EPERM
+assert focus.recover_state(ops) is False
+assert os.path.exists(focus.STATE_FILE), "failed compositor restore must NOT unlink state file"
+ops.fail_setattr_errno = None
+# Successful recovery restores original CFS policy/nice/UCLAMP_RESET and unlinks state file!
+assert focus.recover_state(ops) is True
+assert ops.attrs[900].sched_policy == focus.SCHED_NORMAL and ops.attrs[900].sched_nice == -10
+assert ops.user_defined[900] == [False, False]
+assert not os.path.exists(focus.STATE_FILE)
+
+# Mismatched starttime in state file must NOT touch reused PID, and cleans up state file
+st_reuse = focus.StateStore()
+st_reuse.set_compositor_rt(900, 999999, 0, 0, 0, 0, 1024, flush=True)
+ops.seed(900, policy=focus.SCHED_RR, nice=0, prio=5, umin=512, umax=1024)
+assert focus.recover_state(ops) is True
+assert ops.attrs[900].sched_policy == focus.SCHED_RR, "mismatched starttime must not modify unrelated process"
+assert not os.path.exists(focus.STATE_FILE)
+
+# Strict restore(): if /proc/<pid>/stat disappears (cur_start is None), restore() must NOT touch pid!
+ops.seed(900, policy=focus.SCHED_NORMAL, nice=-10, prio=0, umin=0, umax=1024)
+mgr_strict = focus.CompositorRtManager(uid, ops, state_store=focus.StateStore(), kernel_release="7.3.0-asahi")
+assert mgr_strict.attach(900, uclamp_min=512, now=300.0) is True
+os.unlink(f"{rt_proc}/900/stat")
+ops.calls.clear()
+assert mgr_strict.restore() is True
+assert ops.calls == [], f"restore() with cur_start is None must NOT call sched_setattr: {ops.calls}"
+assert not os.path.exists(focus.STATE_FILE)
+
+# 10) End-to-end isolated run() via real SO_PEERCRED on .socket2.sock (with explicit topology, zero host reads)
+self_pid = os.getpid()
+sibling_tid = self_pid + 50000
+make_hypr_proc(self_pid, "Hyprland", uid, starttime=7777, exe_target=hypr_bin, sibling_tids=[(sibling_tid, "Hyprland:gdrv0")])
+os.makedirs(f"{rt}/ps/ac", exist_ok=True)
+with open(f"{rt}/ps/ac/type", "w") as f:
+    f.write("Mains\n")
+with open(f"{rt}/ps/ac/online", "w") as f:
+    f.write("1\n")
+
+topo = focus.Topology(
+    all_cpus=set(range(14)), p_policies=[], e_policies=[], solo_cpu=9,
+    solo_cluster={9, 10, 11, 12, 13}, other_cpus=set(range(9)), other_p_cpus={4, 5, 6, 7, 8},
+    all_p_cpus=set(range(4, 14)), e_cpus={0, 1, 2, 3}, e_cap=383, max_cap=1024,
+    asymmetric=True, tier3_uclamp_max=352, tier3_uclamp_max_pct="34.38",
+    default_boost=819, stage1_min_boost=512,
+)
+
+# Verify run() rejects a session whose peer /proc/<pid>/exe fails verification!
+if uid != 0:
+    bad_dir = f"{rt}/rt-sess-bad"
+    os.makedirs(bad_dir, exist_ok=True)
+    bad_ev = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    bad_ev.bind(f"{bad_dir}/.socket2.sock")
+    bad_ev.listen()
+    focus.HYPRLAND_EXE_UID = 0
+    try:
+        assert focus.run(uid, bad_dir, ops=RtFakeOps(), topology=topo, rt_compositor=True, qos_enabled=False) is False
+    finally:
+        focus.HYPRLAND_EXE_UID = uid
+        bad_ev.close()
+
+for rt_flag in (True, False):
+    sdir = f"{rt}/rt-sess-{rt_flag}"
+    os.makedirs(sdir, exist_ok=True)
+    req_s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    req_s.bind(f"{sdir}/.socket.sock")
+    req_s.listen()
+    ev_s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    ev_s.bind(f"{sdir}/.socket2.sock")
+    ev_s.listen()
+
+    def _ans(rs=req_s):
+        while True:
+            try:
+                c, _ = rs.accept()
+            except OSError:
+                return
+            with c:
+                cmd = c.recv(64)
+                c.sendall(b"{}" if cmd == b"j/activewindow" else b"[]")
+
+    seen_rr = {"ok": False}
+    live_ops = RtFakeOps()
+    live_ops.seed(self_pid, policy=focus.SCHED_NORMAL, nice=-10, prio=0, umin=0, umax=1024)
+    live_ops.seed(sibling_tid, policy=focus.SCHED_NORMAL, nice=0, prio=0, umin=0, umax=1024)
+
+    def _drv(es=ev_s, lops=live_ops, flag=rt_flag, box=seen_rr):
+        conn, _ = es.accept()
+        try:
+            time.sleep(0.15)
+            box["ok"] = (lops.attrs[self_pid].sched_policy == focus.SCHED_RR) if flag else (lops.attrs[self_pid].sched_policy == focus.SCHED_NORMAL)
+        finally:
+            conn.close()
+            os.kill(os.getpid(), signal.SIGTERM)
+
+    threading.Thread(target=_ans, daemon=True).start()
+    threading.Thread(target=_drv, daemon=True).start()
+    focus.stop_on_signals()
+    try:
+        assert focus.run(uid, sdir, ops=live_ops, topology=topo, rt_compositor=rt_flag, qos_enabled=False)
+    except SystemExit:
+        pass
+    req_s.close()
+    ev_s.close()
+
+    assert seen_rr["ok"], f"rt_compositor={rt_flag} did not produce expected scheduling state"
+    assert not any(c[0] == "prlimit64" for c in live_ops.calls), "ZERO prlimit64 calls in run()"
+    if rt_flag:
+        assert live_ops.attrs[self_pid].sched_policy == focus.SCHED_NORMAL
+        assert live_ops.attrs[self_pid].sched_nice == -10
+        assert live_ops.attrs[sibling_tid].sched_policy == focus.SCHED_NORMAL
+        assert not os.path.exists(focus.STATE_FILE)
+PY
+pass 'verifies RT compositor fair_server/legacy/unthrottled checks, DRM render-node gate, /proc/<pid>/exe verify, schedstat runaway watchdog, zero RLIMIT_RTTIME, and unified crash recovery'

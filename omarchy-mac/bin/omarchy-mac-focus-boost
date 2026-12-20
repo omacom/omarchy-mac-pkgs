@@ -137,6 +137,13 @@ TIER2_IO_WEIGHT = 100
 TIER3_IO_WEIGHT = 20
 TIER3_NICE_FLOOR = 10
 
+COMPOSITOR_RT_PRIO = 5
+COMPOSITOR_ACTIVE_UCLAMP_MIN = 512
+COMPOSITOR_WATCHDOG_POLL_S = 1.0
+COMPOSITOR_WATCHDOG_WINDOW_S = 2.0
+COMPOSITOR_WATCHDOG_CPU_NS = 1_500_000_000
+COMPOSITOR_WATCHDOG_MIN_RATIO = 0.75
+
 REPLY_BYTES = 65536
 CLIENTS_REPLY_BYTES = 1024 * 1024
 REPLY_SECONDS = 1.0
@@ -156,6 +163,14 @@ ACPI_PLATFORM_PROFILE = "/sys/firmware/acpi/platform_profile"
 GPU_IDLE_GLOB = "/sys/bus/platform/devices/*.gpu/idle_off_delay_ms"
 GPU_POWER_DEBUG = "/sys/kernel/debug/aurora-g17/power"
 SCHED_BORE_PATH = "/proc/sys/kernel/sched_bore"
+SCHED_RT_RUNTIME_PATH = "/proc/sys/kernel/sched_rt_runtime_us"
+SCHED_RT_PERIOD_PATH = "/proc/sys/kernel/sched_rt_period_us"
+DEBUG_SCHED_ROOT = "/sys/kernel/debug/sched"
+FAIR_SERVER_RUNTIME_PATH = "/sys/kernel/debug/sched/fair_server/cpu0/runtime"
+DRM_RENDER_GLOB = "/dev/dri/renderD*"
+DRM_SYSFS_ROOT = "/sys/class/drm"
+HYPRLAND_EXE_PATH = "/usr/bin/Hyprland"
+HYPRLAND_EXE_UID = 0
 STATE_FILE = "/run/omarchy-mac-focus-boost-state.json"
 WQ_CPUMASK = "/sys/devices/virtual/workqueue/cpumask"
 PW_DUMP_BIN = "pw-dump"
@@ -1421,11 +1436,32 @@ class StateStore:
             "sched_bore": None,
             "scopes": {},
             "tids": {},
+            "compositor_rt": None,
         }
 
     @property
     def path(self):
         return STATE_FILE if self._path is None else self._path
+
+    def load(self):
+        """Load persisted state file with O_NOFOLLOW into this StateStore instance."""
+        path = self.path
+        if not path:
+            return False
+        try:
+            raw = _read_file_nofollow(path)
+            loaded = json.loads(raw)
+        except (OSError, UnicodeDecodeError, ValueError):
+            return False
+        if not isinstance(loaded, dict):
+            return False
+        empty = self._empty()
+        for key in empty:
+            if key in loaded:
+                empty[key] = loaded[key]
+        self.data = empty
+        self._dirty = False
+        return True
 
     def is_empty(self):
         d = self.data
@@ -1437,6 +1473,7 @@ class StateStore:
             and d.get("sched_bore") is None
             and not d.get("scopes")
             and not d.get("tids")
+            and d.get("compositor_rt") is None
         )
 
     def flush(self, force=False):
@@ -1610,6 +1647,27 @@ class StateStore:
         self._dirty = True
         if flush:
             self.flush()
+
+    def set_compositor_rt(self, pid, starttime, policy, nice, priority, util_min, util_max, flush=True):
+        self.data["compositor_rt"] = {
+            "pid": int(pid),
+            "starttime": int(starttime),
+            "policy": int(policy),
+            "nice": int(nice),
+            "priority": int(priority),
+            "util_min": int(util_min),
+            "util_max": int(util_max),
+        }
+        self._dirty = True
+        if flush:
+            self.flush()
+
+    def clear_compositor_rt(self, flush=True):
+        if self.data.get("compositor_rt") is not None:
+            self.data["compositor_rt"] = None
+            self._dirty = True
+            if flush:
+                self.flush()
 
 
 def recover_state(ops, state_path=None, proc_root=None, cgroup_root=None):
@@ -1841,6 +1899,46 @@ def recover_state(ops, state_path=None, proc_root=None, cgroup_root=None):
         if "orig_policy" not in entry and "orig_affinity" not in entry:
             store.data["tids"].pop(tid_key, None)
             changed = True
+
+    # 8. Compositor RT main thread
+    crt = store.data.get("compositor_rt")
+    if isinstance(crt, dict) and "pid" in crt and "starttime" in crt:
+        pid = int(crt["pid"])
+        saved_start = int(crt["starttime"])
+        cur_start = _read_proc_starttime(pid, proc_root=p_root)
+        cur_comm = _read_proc_comm(pid, proc_root=p_root)
+        if cur_start is None or cur_start != saved_start or cur_comm != "Hyprland":
+            store.data["compositor_rt"] = None
+            changed = True
+        else:
+            orig_pol = int(crt.get("policy", SCHED_NORMAL))
+            umin, umax = _uclamp_restore_values(
+                crt.get("util_min", 0),
+                crt.get("util_max", UCLAMP_MAX_VALUE),
+                orig_pol,
+            )
+            try:
+                ops.sched_setattr(
+                    pid,
+                    orig_pol,
+                    int(crt.get("nice", 0)),
+                    int(crt.get("priority", 0)),
+                    SCHED_FLAG_UTIL_CLAMP_MIN | SCHED_FLAG_UTIL_CLAMP_MAX,
+                    umin,
+                    umax,
+                )
+                store.data["compositor_rt"] = None
+                changed = True
+                log(f"compositor RT crash recovery restored Hyprland pid {pid}")
+            except OSError as exc:
+                if exc.errno == errno.ESRCH:
+                    store.data["compositor_rt"] = None
+                    changed = True
+                else:
+                    all_ok = False
+    elif crt is not None:
+        store.data["compositor_rt"] = None
+        changed = True
 
     if store.is_empty() and all_ok:
         try:
@@ -4666,6 +4764,492 @@ def _reset_user_uclamp(uid, ops, proc_root=None):
                 pass
 
 
+def _read_proc_comm(pid, proc_root=None):
+    proc_root = PROC_ROOT if proc_root is None else proc_root
+    try:
+        with open(f"{proc_root}/{pid}/comm") as file:
+            return file.read().strip()
+    except OSError:
+        return ""
+
+
+def _read_proc_starttime(pid, proc_root=None):
+    proc_root = PROC_ROOT if proc_root is None else proc_root
+    parsed = _parse_proc_stat(f"{proc_root}/{pid}/stat")
+    return parsed[1] if parsed is not None else None
+
+
+def _read_tid_schedstat_ns(pid, tid, proc_root=None):
+    """Return field 0 (CPU execution time in ns) from /proc/<pid>/task/<tid>/schedstat, or None."""
+    proc_root = PROC_ROOT if proc_root is None else proc_root
+    try:
+        with open(f"{proc_root}/{pid}/task/{tid}/schedstat") as file:
+            fields = file.read().split()
+        if fields:
+            return int(fields[0])
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _parse_kernel_release(release_str=None):
+    """Parse kernel release string (e.g. '7.3.0-asahi') into (major, minor) tuple, or None."""
+    text = platform.release() if release_str is None else str(release_str)
+    match = re.match(r"^(\d+)\.(\d+)", text.strip())
+    if not match:
+        return None
+    return int(match.group(1)), int(match.group(2))
+
+
+def has_hardware_drm_render_node(render_glob=None, drm_sysfs_root=None):
+    """True only when a non-software (/dev/dri/renderD*, driver != vgem/vkms) DRM render node exists."""
+    render_glob = DRM_RENDER_GLOB if render_glob is None else render_glob
+    drm_sysfs_root = DRM_SYSFS_ROOT if drm_sysfs_root is None else drm_sysfs_root
+    for node in sorted(glob.glob(render_glob)):
+        name = os.path.basename(node)
+        driver_link = f"{drm_sysfs_root}/{name}/device/driver"
+        if not os.path.islink(driver_link):
+            continue
+        try:
+            driver = os.path.basename(os.readlink(driver_link).rstrip("/"))
+        except OSError:
+            continue
+        if driver and driver.lower() not in ("vgem", "vkms"):
+            return True
+    return False
+
+
+def verify_hyprland_exe(pid, proc_root=None, expected_exe=None, expected_uid=None):
+    """Verify /proc/<pid>/exe resolves to a root-owned, non-group/world-writable /usr/bin/Hyprland binary."""
+    proc_root = PROC_ROOT if proc_root is None else proc_root
+    expected_exe = HYPRLAND_EXE_PATH if expected_exe is None else expected_exe
+    expected_uid = HYPRLAND_EXE_UID if expected_uid is None else expected_uid
+    try:
+        exe_target = os.readlink(f"{proc_root}/{pid}/exe")
+    except OSError:
+        return False
+    if exe_target != expected_exe:
+        return False
+    try:
+        st = os.lstat(exe_target)
+    except OSError:
+        return False
+    if not stat.S_ISREG(st.st_mode):
+        return False
+    if st.st_uid != expected_uid:
+        return False
+    if st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        return False
+    return True
+
+
+class CompositorRtManager:
+    """Safely schedules ONLY the active session's verified Hyprland main thread at SCHED_RR prio 5."""
+
+    def __init__(
+        self,
+        uid,
+        ops,
+        state_store=None,
+        rt_runtime_path=None,
+        rt_period_path=None,
+        fair_server_path=None,
+        debug_sched_root=None,
+        cpu_root=None,
+        drm_render_glob=None,
+        drm_sysfs_root=None,
+        kernel_release=None,
+        proc_root=None,
+    ):
+        self.uid = uid
+        self.ops = ops
+        self.state_store = state_store
+        self.rt_runtime_path = rt_runtime_path
+        self.rt_period_path = rt_period_path
+        self.fair_server_path = fair_server_path
+        self.debug_sched_root = debug_sched_root
+        self.cpu_root = cpu_root
+        self.drm_render_glob = drm_render_glob
+        self.drm_sysfs_root = drm_sysfs_root
+        self.kernel_release = kernel_release
+        self.proc_root = proc_root
+
+        self.hypr_pid = None
+        self.starttime = None
+        self.orig_sched = None
+        self.applied_uclamp_min = None
+        self.active = False
+        self.demoted_for_session = False
+        self._wd_samples = deque()
+
+    def _p_root(self):
+        return PROC_ROOT if self.proc_root is None else self.proc_root
+
+    def _clear_state(self):
+        self.active = False
+        self.applied_uclamp_min = None
+        self.hypr_pid = None
+        self.starttime = None
+        self.orig_sched = None
+        self._wd_samples.clear()
+
+    def adopt_from_state(self, peer_pid=None, now=None):
+        """Adopt a live previously-promoted Hyprland thread from state.json after crash-restart."""
+        if self.active and self.hypr_pid is not None:
+            return True
+        if self.state_store is None:
+            return False
+        crt = self.state_store.data.get("compositor_rt")
+        if not isinstance(crt, dict) or "pid" not in crt or "starttime" not in crt:
+            return False
+        try:
+            pid = int(crt["pid"])
+            saved_start = int(crt["starttime"])
+        except (TypeError, ValueError):
+            return False
+        if pid <= 0 or (peer_pid is not None and int(peer_pid) != pid):
+            return False
+
+        root = self._p_root()
+        cur_start = _read_proc_starttime(pid, proc_root=root)
+        if cur_start is None or cur_start != saved_start:
+            return False
+        if _read_proc_comm(pid, proc_root=root) != "Hyprland":
+            return False
+        try:
+            cur_attr = self.ops.sched_getattr(pid)
+        except OSError:
+            return False
+        if cur_attr.sched_policy not in (SCHED_FIFO, SCHED_RR, SCHED_DEADLINE):
+            return False
+
+        orig_umax = int(crt.get("util_max", UCLAMP_MAX_VALUE))
+        if orig_umax <= 0:
+            orig_umax = UCLAMP_MAX_VALUE
+        self.hypr_pid = pid
+        self.starttime = saved_start
+        self.orig_sched = (
+            int(crt.get("policy", SCHED_NORMAL)),
+            int(crt.get("nice", 0)),
+            int(crt.get("priority", 0)),
+            int(crt.get("util_min", 0)),
+            orig_umax,
+        )
+        self.active = True
+        self.applied_uclamp_min = int(cur_attr.sched_util_min)
+        self._wd_samples.clear()
+        ts = time.monotonic() if now is None else float(now)
+        init_ns = _read_tid_schedstat_ns(pid, pid, proc_root=root)
+        if init_ns is not None:
+            self._wd_samples.append((ts, init_ns))
+        log(f"compositor RT adopted live Hyprland main tid {pid} from persisted state")
+        return True
+
+    def _check_rt_bandwidth(self):
+        """Accept legacy RT throttling OR Linux 6.12+/7.x fair_server; reject unthrottled RT."""
+        rt_path = SCHED_RT_RUNTIME_PATH if self.rt_runtime_path is None else self.rt_runtime_path
+        per_path = SCHED_RT_PERIOD_PATH if self.rt_period_path is None else self.rt_period_path
+        debug_root = DEBUG_SCHED_ROOT if self.debug_sched_root is None else self.debug_sched_root
+        fs_path = FAIR_SERVER_RUNTIME_PATH if self.fair_server_path is None else self.fair_server_path
+        c_root = CPU_ROOT if self.cpu_root is None else self.cpu_root
+
+        runtime_us = None
+        period_us = None
+        try:
+            with open(rt_path) as rf, open(per_path) as pf:
+                runtime_us = int(rf.read().strip())
+                period_us = int(pf.read().strip())
+        except (OSError, ValueError):
+            pass
+
+        # 1. Legacy RT throttling active.
+        if runtime_us is not None and period_us is not None and period_us > 0 and 0 < runtime_us < period_us:
+            return True
+
+        # 2. Check sched/features FIRST for explicit NO_FAIR_SERVER disablement.
+        features_tokens = None
+        try:
+            with open(f"{debug_root}/features") as ff:
+                features_tokens = ff.read().split()
+        except OSError:
+            features_tokens = None
+        if features_tokens is not None and "NO_FAIR_SERVER" in features_tokens:
+            return False
+
+        # 3. Linux 6.12+/7.x fair_server debugfs directory check:
+        #    require ALL online CPUs to have 0 < runtime < period, WITHOUT falling through.
+        fair_dir = f"{debug_root}/fair_server"
+        if os.path.isdir(fair_dir):
+            online_cpus = None
+            online_path = f"{c_root}/online"
+            try:
+                with open(online_path) as of:
+                    online_text = of.read().strip()
+            except FileNotFoundError:
+                online_text = None
+            except OSError:
+                return False
+
+            if online_text is not None:
+                online_cpus = sorted(parse_cpulist(online_text))
+                if not online_cpus:
+                    return False
+
+            try:
+                fair_entries = sorted(
+                    name
+                    for name in os.listdir(fair_dir)
+                    if name.startswith("cpu")
+                    and name[3:].isdigit()
+                    and os.path.isdir(os.path.join(fair_dir, name))
+                )
+            except OSError:
+                return False
+
+            if online_cpus is not None:
+                target_cpus = [f"cpu{c}" for c in online_cpus]
+            elif fair_entries:
+                target_cpus = fair_entries
+            else:
+                return False
+
+            for cpu_entry in target_cpus:
+                cdir = os.path.join(fair_dir, cpu_entry)
+                if not os.path.isdir(cdir):
+                    return False
+                try:
+                    with open(os.path.join(cdir, "runtime")) as rf:
+                        fs_rt = int(rf.read().strip())
+                    with open(os.path.join(cdir, "period")) as pf:
+                        fs_per = int(pf.read().strip())
+                except (OSError, ValueError):
+                    return False
+                if fs_per <= 0 or not (0 < fs_rt < fs_per):
+                    return False
+            return True
+
+        # 4. Backward-compatible single-file fair_server path check (no fallthrough when file exists).
+        if os.path.isfile(fs_path):
+            try:
+                with open(fs_path) as ff:
+                    fs_runtime = int(ff.read().strip())
+            except (OSError, ValueError):
+                return False
+            per_sibling = os.path.join(os.path.dirname(fs_path), "period")
+            if os.path.isfile(per_sibling):
+                try:
+                    with open(per_sibling) as pf:
+                        fs_period = int(pf.read().strip())
+                except (OSError, ValueError):
+                    return False
+                return fs_period > 0 and 0 < fs_runtime < fs_period
+            return fs_runtime > 0
+
+        # 5. Only when fair_server/ is absent: check FAIR_SERVER feature or unmounted-debugfs heuristic.
+        if features_tokens is not None and "FAIR_SERVER" in features_tokens:
+            return True
+        krel = _parse_kernel_release(self.kernel_release)
+        if krel is not None and krel >= (6, 12) and runtime_us is not None and runtime_us > 0:
+            return True
+        return False
+
+    def _has_hw_render_node(self):
+        return has_hardware_drm_render_node(
+            render_glob=self.drm_render_glob,
+            drm_sysfs_root=self.drm_sysfs_root,
+        )
+
+    def attach(self, peer_pid, uclamp_min=0, now=None):
+        """Verify peer_pid is the owner's /usr/bin/Hyprland main thread and promote ONLY tid == peer_pid."""
+        if self.demoted_for_session or peer_pid is None or peer_pid <= 0:
+            return False
+        if not self.active and self.state_store is not None and self.state_store.data.get("compositor_rt"):
+            if self.adopt_from_state(peer_pid=peer_pid, now=now):
+                return True
+        if self.active and self.hypr_pid == int(peer_pid):
+            return True
+        root = self._p_root()
+        if not owned(peer_pid, self.uid, proc_root=root):
+            return False
+        if _read_proc_comm(peer_pid, proc_root=root) != "Hyprland":
+            return False
+        if not verify_hyprland_exe(peer_pid, proc_root=root):
+            log(f"compositor RT skipped: pid {peer_pid} failed /proc/<pid>/exe verification")
+            return False
+        starttime = _read_proc_starttime(peer_pid, proc_root=root)
+        if starttime is None:
+            return False
+        if not self._has_hw_render_node():
+            log("compositor RT skipped: no hardware DRM render node detected")
+            return False
+        if not self._check_rt_bandwidth():
+            log("compositor RT skipped: no kernel RT bandwidth throttling or active fair_server")
+            return False
+
+        try:
+            orig_attr = self.ops.sched_getattr(peer_pid)
+        except OSError:
+            return False
+
+        if orig_attr.sched_policy in (SCHED_FIFO, SCHED_RR, SCHED_DEADLINE):
+            log(f"compositor RT skipped: Hyprland tid {peer_pid} already runs RT policy {orig_attr.sched_policy}")
+            return False
+
+        orig_umax = int(orig_attr.sched_util_max) if orig_attr.sched_util_max > 0 else UCLAMP_MAX_VALUE
+        orig_sched = (
+            int(orig_attr.sched_policy),
+            int(orig_attr.sched_nice),
+            int(orig_attr.sched_priority),
+            int(orig_attr.sched_util_min),
+            orig_umax,
+        )
+        if self.state_store is not None:
+            self.state_store.set_compositor_rt(
+                pid=peer_pid,
+                starttime=starttime,
+                policy=orig_sched[0],
+                nice=orig_sched[1],
+                priority=orig_sched[2],
+                util_min=orig_sched[3],
+                util_max=orig_sched[4],
+                flush=True,
+            )
+
+        try:
+            self.ops.sched_setattr(
+                int(peer_pid),
+                SCHED_RR,
+                0,
+                COMPOSITOR_RT_PRIO,
+                SCHED_FLAG_RESET_ON_FORK | SCHED_FLAG_UTIL_CLAMP_MIN | SCHED_FLAG_UTIL_CLAMP_MAX,
+                int(uclamp_min),
+                UCLAMP_MAX_VALUE,
+            )
+        except OSError:
+            if self.state_store is not None:
+                self.state_store.clear_compositor_rt(flush=True)
+            return False
+
+        self.hypr_pid = int(peer_pid)
+        self.starttime = int(starttime)
+        self.orig_sched = orig_sched
+        self.active = True
+        self.applied_uclamp_min = int(uclamp_min)
+        self._wd_samples.clear()
+        ts = time.monotonic() if now is None else float(now)
+        init_ns = _read_tid_schedstat_ns(self.hypr_pid, self.hypr_pid, proc_root=root)
+        if init_ns is not None:
+            self._wd_samples.append((ts, init_ns))
+        log(
+            f"compositor RT enabled: Hyprland main tid {self.hypr_pid} -> "
+            f"SCHED_RR prio {COMPOSITOR_RT_PRIO}, RESET_ON_FORK, uclamp_min={self.applied_uclamp_min}"
+        )
+        return True
+
+    def check_watchdog(self, now):
+        """Demote RT compositor back to CFS for this session if main thread spins > 1.5s within a 2.0s window."""
+        if not self.active or self.hypr_pid is None:
+            return False
+        root = self._p_root()
+        cur_start = _read_proc_starttime(self.hypr_pid, proc_root=root)
+        if cur_start is None or cur_start != self.starttime:
+            self._clear_state()
+            if self.state_store is not None:
+                self.state_store.clear_compositor_rt(flush=True)
+            return False
+        cur_ns = _read_tid_schedstat_ns(self.hypr_pid, self.hypr_pid, proc_root=root)
+        if cur_ns is None:
+            return False
+        ts = float(now)
+        # Evaluate CPU burn against ALL retained samples BEFORE pruning old samples so > 2.0 s stalls
+        # caused by a runaway SCHED_RR compositor or slow IPC never empty the window.
+        for t0, ns0 in self._wd_samples:
+            dt = ts - t0
+            d_ns = cur_ns - ns0
+            if dt <= 0 or d_ns <= 0:
+                continue
+            in_window = dt <= COMPOSITOR_WATCHDOG_WINDOW_S and d_ns > COMPOSITOR_WATCHDOG_CPU_NS
+            sustained = (
+                dt > COMPOSITOR_WATCHDOG_WINDOW_S
+                and d_ns > COMPOSITOR_WATCHDOG_CPU_NS
+                and d_ns > COMPOSITOR_WATCHDOG_MIN_RATIO * dt * 1e9
+            )
+            if in_window or sustained:
+                log(
+                    f"compositor RT runaway watchdog: Hyprland main tid {self.hypr_pid} consumed "
+                    f"{d_ns / 1e9:.2f}s CPU in {dt:.2f}s; demoting to CFS for session"
+                )
+                self.demoted_for_session = True
+                self.restore()
+                return True
+        while self._wd_samples and (ts - self._wd_samples[0][0]) > COMPOSITOR_WATCHDOG_WINDOW_S:
+            self._wd_samples.popleft()
+        if not self._wd_samples or self._wd_samples[-1][0] < ts:
+            self._wd_samples.append((ts, cur_ns))
+        return False
+
+    def update(self, low_power, on_ac, active_input_or_workload, now=None):
+        """Check runaway watchdog and adjust Hyprland main-thread explicit uclamp_min."""
+        if not self.active or self.hypr_pid is None:
+            return
+        if self.demoted_for_session:
+            self.restore()
+            return
+        if self.check_watchdog(time.monotonic() if now is None else now):
+            return
+        want_umin = 0 if (low_power or (not on_ac and not active_input_or_workload)) else COMPOSITOR_ACTIVE_UCLAMP_MIN
+        if want_umin == self.applied_uclamp_min:
+            return
+        try:
+            self.ops.sched_setattr(
+                self.hypr_pid,
+                SCHED_RR,
+                0,
+                COMPOSITOR_RT_PRIO,
+                SCHED_FLAG_RESET_ON_FORK | SCHED_FLAG_UTIL_CLAMP_MIN | SCHED_FLAG_UTIL_CLAMP_MAX,
+                want_umin,
+                UCLAMP_MAX_VALUE,
+            )
+            self.applied_uclamp_min = want_umin
+        except OSError:
+            pass
+
+    def restore(self):
+        """Restore exact original scheduling attributes on Hyprland main thread when starttime matches."""
+        if self.hypr_pid is None:
+            return True
+        pid = self.hypr_pid
+        cur_start = _read_proc_starttime(pid, proc_root=self._p_root())
+        still_same = (cur_start is not None) and (cur_start == self.starttime)
+        restored = True
+        if still_same:
+            if self.orig_sched is None:
+                return False
+            policy, nice, prio, umin, umax = self.orig_sched
+            r_umin, r_umax = _uclamp_restore_values(umin, umax, policy)
+            try:
+                self.ops.sched_setattr(
+                    pid,
+                    policy,
+                    nice,
+                    prio,
+                    SCHED_FLAG_UTIL_CLAMP_MIN | SCHED_FLAG_UTIL_CLAMP_MAX,
+                    r_umin,
+                    r_umax,
+                )
+            except OSError as exc:
+                if exc.errno != errno.ESRCH:
+                    restored = False
+        if not restored:
+            return False
+        if self.active:
+            log(f"compositor RT restored: Hyprland main tid {pid}")
+        self._clear_state()
+        if self.state_store is not None:
+            self.state_store.clear_compositor_rt(flush=True)
+        return True
+
+
 def run(
     uid,
     directory,
@@ -4674,10 +5258,17 @@ def run(
     boost=None,
     hold=None,
     qos_enabled=True,
+    rt_compositor=True,
 ):
     """Attach to one verified Hyprland session and run the 4-tier QoS + focus boost loop."""
     events = connect_events(uid, directory)
     if not events:
+        return False
+
+    hypr_peer_pid = peer_cred(events)[0]
+    if not verify_hyprland_exe(hypr_peer_pid):
+        log(f"skipping session in {directory}: peer pid {hypr_peer_pid} failed /proc/<pid>/exe verification")
+        events.close()
         return False
 
     ops = LinuxSyscallOps() if ops is None else ops
@@ -4686,7 +5277,8 @@ def run(
     hold_seconds = HOLD_SECONDS if hold is None else float(hold)
 
     log(
-        f"following uid {uid} (qos={'on' if qos_enabled else 'off'}, boost={base_boost}, "
+        f"following uid {uid} (qos={'on' if qos_enabled else 'off'}, "
+        f"rt_compositor={'on' if rt_compositor else 'off'}, boost={base_boost}, "
         f"hold={hold_seconds}s, tier3_uclamp_max={topology.tier3_uclamp_max}, "
         f"solo_cpu={topology.solo_cpu}, all_p={sorted(topology.all_p_cpus)}, e_cpus={sorted(topology.e_cpus)})"
     )
@@ -4701,12 +5293,19 @@ def run(
     gpu_tracker = AppGpuTracker()
     gpu_power = GpuPowerMonitor()
     inputs = Inputs()
+    compositor_rt = CompositorRtManager(uid, ops, state_store=state_store) if rt_compositor else None
     runtime_dir = os.path.dirname(os.path.dirname(directory))
     pw_monitor = PipeWireMonitor(uid, runtime_dir=runtime_dir) if qos_enabled else None
 
     try:
         recover_state(ops)
+        state_store.load()
         _reset_user_uclamp(uid, ops)
+        if compositor_rt is not None:
+            init_low_power = is_low_power_profile()
+            init_umin = 0 if (init_low_power or not ac_online()) else COMPOSITOR_ACTIVE_UCLAMP_MIN
+            if not compositor_rt.adopt_from_state(peer_pid=hypr_peer_pid):
+                compositor_rt.attach(hypr_peer_pid, uclamp_min=init_umin)
         if pw_monitor is not None:
             pw_monitor.start(time.monotonic())
         follow(
@@ -4724,10 +5323,13 @@ def run(
             base_boost=base_boost,
             hold_seconds=hold_seconds,
             qos_enabled=qos_enabled,
+            compositor_rt=compositor_rt,
         )
     finally:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         signal.signal(signal.SIGINT, signal.SIG_IGN)
+        if compositor_rt is not None:
+            compositor_rt.restore()
         if pw_monitor is not None:
             pw_monitor.close()
         inputs.close()
@@ -4755,6 +5357,7 @@ def follow(
     base_boost,
     hold_seconds,
     qos_enabled=True,
+    compositor_rt=None,
 ):
     """Main event-driven select() loop integrating Hyprland, PipeWire, and input events."""
     buffer = b""
@@ -4782,6 +5385,8 @@ def follow(
     last_scan = last_input
     last_t1_refresh = last_input
     last_tier3_telemetry = last_input
+    last_wd_check = last_input
+    last_rt_state = None
     input_mute_until = 0.0
     input_mute_interval = min(hold_seconds * 0.5, INPUT_MUTE_MAX_SECONDS) if hold_seconds > 0 else 0.0
     low_power = is_low_power_profile()
@@ -4841,6 +5446,8 @@ def follow(
             pw_dl = pw_monitor.next_deadline(now)
             if pw_dl is not None:
                 timeout = min(timeout, max(0.05, pw_dl - now))
+        if compositor_rt is not None and compositor_rt.active:
+            timeout = min(timeout, max(0.05, last_wd_check + COMPOSITOR_WATCHDOG_POLL_S - now))
         if dirty:
             timeout = 0
 
@@ -5079,6 +5686,19 @@ def follow(
         want_boost = (not low_power) and (
             (now - last_input < hold_seconds) or active_app or heavy_focus
         )
+        if compositor_rt is not None and compositor_rt.active:
+            wd_now = time.monotonic()
+            rt_active_now = (wd_now - last_input < hold_seconds) or active_app or heavy_focus
+            rt_state = (low_power, on_ac_cached, rt_active_now)
+            if rt_state != last_rt_state or (wd_now - last_wd_check) >= COMPOSITOR_WATCHDOG_POLL_S:
+                compositor_rt.update(
+                    low_power=low_power,
+                    on_ac=on_ac_cached,
+                    active_input_or_workload=rt_active_now,
+                    now=wd_now,
+                )
+                last_rt_state = rt_state
+                last_wd_check = wd_now
         eff = current_eff_boost() if want_boost else 0
         if want_boost:
             if not boost_active or eff != applied_boost_val:
@@ -5147,6 +5767,11 @@ def build_arg_parser():
         help="Disable Tier-3 background demotion, cgroup QoS, and PipeWire monitoring.",
     )
     parser.add_argument(
+        "--no-rt-compositor",
+        action="store_true",
+        help="Disable SCHED_RR prio 5 promotion for the Hyprland main thread.",
+    )
+    parser.add_argument(
         "--recover",
         action="store_true",
         help="Restore any persisted state left behind by an unclean exit, then exit.",
@@ -5211,6 +5836,7 @@ def main(argv=None):
                 boost=args.boost,
                 hold=args.hold,
                 qos_enabled=not args.no_qos,
+                rt_compositor=not args.no_rt_compositor,
             ):
                 return 0
             if directory not in reported:
