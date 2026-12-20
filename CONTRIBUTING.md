@@ -34,7 +34,7 @@ Omarchy keeps no Mac code of its own. It knows which platform it runs on and giv
 
 **In omacom/omarchy-pkgs (`pkgbuilds/omarchy-mac/PKGBUILD`):**
 
-- Runtime `depends` of `omarchy-mac`: Apple Silicon hardware drivers, support daemons and Mac-only packages that every Mac should pull on both fresh installs and upgrades, especially packages staging on `edge/aarch64` before `rc` and `stable` (such as `mesa-aurora`, `vulkan-aurora`, `aurora-touchid-rearm`, `tiny-dfr` and the speaker stack). Because `omarchy-mac` publishes to `edge` first and promotes together with its dependencies, Macs pick them up through `pacman -Syu` with no `omacom/omarchy` migration and no cross-channel skew. Register any new Apple Silicon-only package in `tools/package-resolution/mac-only` here as well.
+- Runtime `depends` of `omarchy-mac`: Apple Silicon hardware drivers, support daemons and Mac-only packages that every Mac should pull on both fresh installs and upgrades, especially packages staging on `edge/aarch64` before `rc` and `stable` (such as `mesa-aurora`, `vulkan-aurora`, `aurora-touchid-rearm`, `tiny-dfr` and the speaker stack). Because `omarchy-mac` publishes to `edge` first, Macs pick them up through `pacman -Syu` with no `omacom/omarchy` migration. `tools/release/mac-release` does not read `depends` (its default set is fixed), so include any new dependency in the promotion set explicitly (for example via `--package` or a scoped promotion in `omacom/omarchy-pkgs`) before or alongside advancing `omarchy-mac` to `rc` or `stable`. Register any new Apple Silicon-only package in `tools/package-resolution/mac-only` here as well.
 
 **Some examples:**
 
@@ -43,7 +43,7 @@ Omarchy keeps no Mac code of its own. It knows which platform it runs on and giv
 | The built-in keyboard lacks a key Omarchy binds | `omarchy-mac`, as a udev hwdb remap for the built-in keyboard only |
 | A bind or gesture behaves wrongly | Upstream, the same on every machine (the Apple SMC lid switch is the one Apple bind core keeps) |
 | Wi-Fi drops after resume on one Broadcom chip | `omarchy-mac` |
-| A new Apple Silicon driver, hardware daemon or `edge`-staged Mac package | [omacom/omarchy-pkgs](https://github.com/omacom/omarchy-pkgs), in `omarchy-mac`'s `depends` (`pkgbuilds/omarchy-mac/PKGBUILD`), promoted with the package (plus `tools/package-resolution/mac-only` here if it is a new Mac-only package) |
+| A new Apple Silicon driver, hardware daemon or `edge`-staged Mac package | [omacom/omarchy-pkgs](https://github.com/omacom/omarchy-pkgs), in `omarchy-mac`'s `depends` (`pkgbuilds/omarchy-mac/PKGBUILD`), included explicitly in the promotion set before or with `omarchy-mac` (plus `tools/package-resolution/mac-only` here if it is a new Mac-only package) |
 | A removable, optional default already published on every channel for every Mac | Upstream, in `install/omarchy-aarch64-apple.packages` |
 | A PC-only quirk also fires on Macs | Upstream, skipped behind `omarchy-hw-aarch64-apple` |
 | Encrypted first boot fails on every machine, Macs included | Upstream |
