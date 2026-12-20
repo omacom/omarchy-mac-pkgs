@@ -9,6 +9,7 @@ omarchy-hw-apple-silicon || exit 0
 # Waits for a Touch ID setup still running, which could otherwise install its
 # sensor key after this removes it.
 lock=/run/omarchy-mac/touchid.lock
+# shellcheck disable=SC2174
 if ! { mkdir -p -m 0755 "${lock%/*}" && exec {lock_fd}>>"$lock"; } 2>/dev/null; then
   echo "Touch ID could not be turned off: its lock, $lock, could not be opened." >&2
   exit 1
@@ -22,18 +23,16 @@ rebuilt=(/usr/lib/firmware/updates/apple/msrk-j700.bin /usr/lib/firmware/updates
   /usr/lib/firmware/updates/apple/mesacal-j616s.bin /usr/lib/firmware/updates/apple/msrk-j616c.bin
   /usr/lib/firmware/updates/apple/mesacal-j616c.bin /usr/lib/firmware/updates/apple/msrk-j713.bin
   /usr/lib/firmware/updates/apple/mesacal-j713.bin)
-options=/etc/modprobe.d/omarchy-mac-touchid.conf
-records=(/etc/omarchy-mac/touchid-on)
-kept_owner_options=0
-if /usr/lib/omarchy-mac/touchid-options --is-managed; then
-  records+=("$options")
-elif [[ -e $options ]] && [[ ! $options -ef /dev/null ]]; then
-  kept_owner_options=1
-fi
 present=()
-for file in "${records[@]}" "${rebuilt[@]}" "${rebuilt[@]/%/.new}"; do
+for file in /etc/omarchy-mac/touchid-on "${rebuilt[@]}" "${rebuilt[@]/%/.new}"; do
   [[ -e $file ]] && present+=("$file")
 done
+# Keep administrator settings (including OS identity and read-only denials)
+# across opt-out, even when an earlier setup already removed its consent.
+if ! /usr/lib/omarchy-mac/touchid-options --remove --locked; then
+  echo "Touch ID could not be turned off: its driver options could not be cleared." >&2
+  exit 1
+fi
 if (( ${#present[@]} )); then
   # A record left behind, on a read-only root say, loads the driver again.
   if ! rm -f "${present[@]}"; then
@@ -44,9 +43,13 @@ if (( ${#present[@]} )); then
     echo "Touch ID could not be turned off: remove ${left[*]}" >&2
     exit 1
   fi
-  echo "Touch ID stops loading at the next boot. The key store for Linux stays on this Mac."
+  echo "Touch ID setup stops at the next boot. The key store for Linux stays on this Mac."
 fi
-if (( kept_owner_options )); then
+# An enrolled reader may still be open in fprintd following fingerprint
+# removal. Revoke its access as soon as the owner's agreement is gone.
+/usr/lib/omarchy-mac/touchid-status --withdraw || exit 1
+options=/etc/modprobe.d/omarchy-mac-touchid.conf
+if [[ -e $options && ! $options -ef /dev/null ]]; then
   echo "Kept your edited $options; its apple_sep options remain in place."
 fi
 # Without the record this takes the re-arm out of sudo's and polkit's stacks.

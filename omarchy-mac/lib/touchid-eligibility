@@ -6,33 +6,18 @@
 
 tree=${OMARCHY_MAC_TOUCHID_TREE:-/proc/device-tree}
 firmware=${OMARCHY_MAC_TOUCHID_FIRMWARE:-/usr/lib/firmware}
+helpers=${OMARCHY_MAC_TOUCHID_HELPERS:-/usr/lib/omarchy-mac}
 extractors=${OMARCHY_MAC_TOUCHID_EXTRACTORS:-/usr/lib/linux-aurora}
 python=${OMARCHY_MAC_TOUCHID_PYTHON:-python3}
 esp=${OMARCHY_MAC_TOUCHID_ESP:-/boot/efi}
-modules_dir=${OMARCHY_MAC_TOUCHID_MODULES_DIR:-/usr/lib/modules}
-
-compatible() {
-  [[ -r $tree/compatible ]] && tr '\0' '\n' <"$tree/compatible" | grep -Fxq "$1"
-}
-
-sensor_compatible() {
-  [[ -r $sensor/compatible ]] && tr '\0' '\n' <"$sensor/compatible" | grep -Fxq "$1"
-}
-
-running_dtb_has() {
-  local release dtb
-  release=$(uname -r 2>/dev/null) || return 1
-  [[ -n $release ]] || return 1
-  dtb=$modules_dir/$release/dtbs/$1
-  [[ -r $dtb ]] || return 1
-  LC_ALL=C tr '\0' '\n' <"$dtb" | LC_ALL=C grep -aEq "$2$"
-}
 
 if [[ ${1:-} == "kernel-ready" ]]; then
   omarchy-hw-apple-silicon || exit 1
 else
   omarchy-hw-apple-silicon || exit 0
 fi
+
+source "$helpers/touchid-board.sh" || exit 1
 
 installed() {
   local directory
@@ -49,29 +34,12 @@ can_extract() {
   [[ -x $extractors/$1 ]] && command -v "$python" >/dev/null
 }
 
-sensor=""
 # The sensor sits on an SPI controller under /soc, or at the root on the M4 Pro
 # and M4 Max.
-for node in "$tree"/soc/*/fingerprint@* "$tree"/*/fingerprint@*; do
-  if [[ -r $node/compatible ]] && tr '\0' '\n' <"$node/compatible" | grep -Fxq apple,mesa-fingerprint &&
-    [[ ! -r $node/status || $(tr -d '\0' <"$node/status") == "okay" ]]; then
-    sensor=$node
-    break
-  fi
-done
-# The 14-inch M4 MacBook Pro uses an R3 sensor (no nonce session or root key);
-# gate on apple,mesa-r3-fingerprint in both the booted device tree and the
-# running kernel's t8132-j604.dtb so older kernels stay unsupported and sealed
-# T8132 boards stay separate.
-r3_t8132_board() {
-  compatible apple,t8132 && compatible apple,j604 &&
-    sensor_compatible apple,mesa-r3-fingerprint &&
-    running_dtb_has t8132-j604.dtb apple,mesa-r3-fingerprint
-}
-
+sensor=$(touchid_sensor)
 if [[ ${1:-} == "kernel-ready" ]]; then
   if compatible apple,t8132 && compatible apple,j604; then
-    if [[ -n $sensor ]] && r3_t8132_board; then
+    if [[ -n $sensor ]] && r3_t8132_board "$sensor"; then
       exit 0
     else
       exit 1
@@ -86,23 +54,23 @@ elif [[ -z $sensor ]]; then
   exit 0
 fi
 
-# The 16-inch M4 Pro and M4 Max and the 13-inch M4 MacBook Air (J713): on each, Touch ID has
-# enrolled, matched, and matched again after a restart. Their sensor loads a calibration and a
-# root key that are both rebuilt from sealed factory records.
-sealed_board() {
-  { compatible apple,t6040 && compatible apple,j616s; } || { compatible apple,t6041 && compatible apple,j616c; } ||
-    { compatible apple,t8132 && compatible apple,j713; }
-}
-
-# The boards the aurora driver has a profile for. M1-family Macs cold-boot
-# their enclave behind an xART guard that blocks matching, so they wait.
-if compatible apple,t8103 || compatible apple,t6000 || compatible apple,t6001; then
+# These cold-boot Macs need a kernel that can pin setup records under the guard.
+if guarded_m1; then
+  "$helpers/touchid-kernel-ready" 2>/dev/null
+  case $? in
+    0) ;;
+    2) echo unsupported:restart; exit 0 ;;
+    *) echo unsupported:kernel; exit 0 ;;
+  esac
+  if [[ ! -d ${OMARCHY_MAC_TOUCHID_MODULE:-/sys/module/apple_sep} ]] &&
+    ! "$helpers/touchid-retry-aside" --check 2>/dev/null; then
+    echo unsupported:recovery
+    exit 0
+  fi
+elif m1_family; then
   echo unsupported:m1-family
   exit 0
-elif ! compatible apple,t8112 && ! compatible apple,t6020 && ! compatible apple,t6021 && ! compatible apple,t8140 &&
-  ! { compatible apple,t8122 && { compatible apple,j613 || compatible apple,j615; }; } &&
-  ! r3_t8132_board &&
-  ! sealed_board; then
+elif ! other_touchid_board; then
   echo unsupported:board
   exit 0
 fi
