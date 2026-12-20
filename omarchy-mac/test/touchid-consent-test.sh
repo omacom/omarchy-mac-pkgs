@@ -898,17 +898,19 @@ pass 'the 16-inch M4 Max rebuilds its calibration and sensor key from its own fa
 printf 'xart_guard:Guard xART records (i8)\nkeystore_only:Initrd attach (byte)\n' >"$work/sep-parms-73"
 export SEP_PARMS_FILE="$work/sep-parms-73"
 
-# A driver loaded for sleep has no reader, even on a kernel that needs no
-# options for a full attach. A stale status must not count as activation.
-neo
-mkdir -p "$fixture/module/parameters"
-echo 1 >"$fixture/module/parameters/keystore_only"
-touch "$fixture/no-node" "$fixture/no-keybag"
-echo ready >"$fixture/run/touchid"
-! out=$(run touchid-enable 2>&1) && [[ $out == *"turns on when this Mac restarts"* &&
-  -e $fixture/etc/touchid-on && ! -e $fixture/etc/modprobe.conf && ! -e $fixture/run/touchid-loaded ]] &&
-  ! grep -Eq '^(sleep|systemctl|modprobe)' "$fixture/calls" ||
-  fail 'a keystore-only attach keeps consent and asks for a restart without waiting or activating' "$out"
+# A driver loaded for sleep or initrd unlock has no reader, even on a kernel
+# that needs no options for a full attach. A stale status must not activate.
+for keystore_mode in 1 2; do
+  neo
+  mkdir -p "$fixture/module/parameters"
+  echo "$keystore_mode" >"$fixture/module/parameters/keystore_only"
+  touch "$fixture/no-node" "$fixture/no-keybag"
+  echo ready >"$fixture/run/touchid"
+  ! out=$(run touchid-enable 2>&1) && [[ $out == *"turns on when this Mac restarts"* &&
+    -e $fixture/etc/touchid-on && ! -e $fixture/etc/modprobe.conf && ! -e $fixture/run/touchid-loaded ]] &&
+    ! grep -Eq '^(sleep|systemctl|modprobe)' "$fixture/calls" ||
+    fail "a keystore-only ($keystore_mode) attach keeps consent and asks for a restart without waiting or activating" "$out"
+done
 
 # Once a full attach has published the reader, the initial module parameter
 # alone must not suppress activation.

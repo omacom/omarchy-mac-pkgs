@@ -214,7 +214,7 @@ grep -Fxq 'Wants=omarchy-mac-touchid-activate.service' "$dropin" ||
   fail 'fprintd pulls the activation into its own start, so the order holds whichever is queued first'
 ! grep -qE '^(DeviceAllow|DevicePolicy|ExecStartPre)=' "$dropin" ||
   fail "the drop-in leaves fprintd's devices to libfprint-git, which owns the allowance"
-grep -Fxq 'After=omarchy-mac-touchid-load.service' "$wait_unit" ||
+grep -Fxq 'After=omarchy-mac-touchid-load.service omarchy-mac-sep-readonly.service' "$wait_unit" ||
   fail "the wait follows the boot-time load, so it never looks before the driver has a device"
 grep -Fxq 'Type=oneshot' "$wait_unit" && grep -Fxq 'TimeoutStartSec=20s' "$wait_unit" &&
   ! grep -q '^RemainAfterExit=' "$wait_unit" && ! grep -q '^\[Install\]' "$wait_unit" ||
@@ -222,9 +222,23 @@ grep -Fxq 'Type=oneshot' "$wait_unit" && grep -Fxq 'TimeoutStartSec=20s' "$wait_
 condition=$(sed -n "s|^ExecCondition=/usr/bin/sh -c '\(.*\)'$|\1|p" "$wait_unit")
 [[ -n $condition ]] || fail 'the wait checks for a read-only driver'
 condition=${condition//\/sys\/module\/apple_sep\/parameters\/keystore_only/$fixture/keystore_only}
+condition=${condition//\/etc\/omarchy-mac\/touchid-on/$fixture/touchid-on}
+condition=${condition//\/sys\/bus\/platform\/drivers\/apple_sep/$fixture/wait_sep}
+rm -f "$fixture/touchid-on"
+rm -rf "$fixture/wait_sep"
 sh -c "$condition" || fail 'the wait still runs on a kernel without the parameter'
-echo 1 >"$fixture/keystore_only"
-if sh -c "$condition"; then fail 'a read-only driver never delays a USB reader'; fi
+for mode in 1 2; do
+  echo "$mode" >"$fixture/keystore_only"
+  if sh -c "$condition"; then fail "a keystore-only driver ($mode) never delays a USB reader"; fi
+done
+mkdir -p "$fixture/wait_sep/396400000.sep/diag"
+echo disabled >"$fixture/wait_sep/396400000.sep/diag/xart"
+touch "$fixture/touchid-on"
+if sh -c "$condition"; then fail 'a read-only driver still skips the wait before a reboot enables Touch ID'; fi
+echo enabled >"$fixture/wait_sep/396400000.sep/diag/xart"
+sh -c "$condition" || fail 'a completed full attach from keystore-only still runs the Touch ID wait'
+rm -f "$fixture/touchid-on"
+rm -rf "$fixture/wait_sep"
 echo 0 >"$fixture/keystore_only"
 sh -c "$condition" || fail 'the wait still runs for a full Touch ID attach'
 wait_command=$(sed -n "s|^ExecStart=/usr/bin/sh -c '\(.*\)'$|\1|p" "$wait_unit")

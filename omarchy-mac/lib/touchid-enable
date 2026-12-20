@@ -174,17 +174,18 @@ fi
   chmod 0644 "$agreed"; } || fail "the owner's agreement could not be recorded in $agreed"
 
 restart_for_touchid() {
+  local reason=${1:-its driver was already running without permission to write}
   "$helpers/touchid-pam" || echo "Touch ID is on, but a password won't end a lockout until its PAM lines are fixed (see above)." >&2
-  echo "Touch ID turns on when this Mac restarts: its driver was already running without permission to write. Restart, then set up the fingerprint again." >&2
+  echo "Touch ID turns on when this Mac restarts: $reason. Restart, then set up the fingerprint again." >&2
   exit 1
 }
 
 # A keystore-only driver cannot publish a reader until a full attach.
 # Save the next boot's options even on kernels that need no write switches.
-if [[ ! -e $node_path && -r $module/parameters/keystore_only && $(<"$module/parameters/keystore_only") == "1" ]]; then
+if [[ ! -e $node_path && -r $module/parameters/keystore_only && $(<"$module/parameters/keystore_only") =~ ^[1-9][0-9]*$ ]]; then
   "$helpers/touchid-options" --write --locked >/dev/null 2>&1 ||
     fail "the driver's options could not be written to $options"
-  restart_for_touchid
+  restart_for_touchid "its driver was already running in keystore-only mode"
 fi
 
 # Write only options the installed kernel declares for future boots, while

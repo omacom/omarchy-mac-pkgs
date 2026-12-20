@@ -4,13 +4,14 @@
 Description=Start the Secure Enclave read-only for deep sleep or the built-in microphone
 ConditionPathExists=|/etc/omarchy-mac/sep-deep-sleep
 ConditionPathExists=|/etc/omarchy-mac/m1-microphone
+ConditionPathExists=|/run/omarchy-mac/sep-readonly
 ConditionPathExists=!/etc/omarchy-mac/touchid-on
 After=local-fs.target systemd-modules-load.service omarchy-mac-touchid-status.service omarchy-mac-touchid-load.service
-Before=omarchy-mac-m1-pro-sleep.service omarchy-mac-touchid-wait.service display-manager.service sleep.target
+Before=omarchy-mac-m1-pro-sleep.service omarchy-mac-touchid-wait.service sleep.target
 
 [Service]
 Type=oneshot
-RemainAfterExit=yes
 ExecCondition=/usr/bin/omarchy-hw-apple-silicon
+ExecCondition=/usr/lib/omarchy-mac/sep-readonly --needed
 ExecStart=/usr/lib/omarchy-mac/sep-readonly
-TimeoutStartSec=45s
+TimeoutStartSec=60s
