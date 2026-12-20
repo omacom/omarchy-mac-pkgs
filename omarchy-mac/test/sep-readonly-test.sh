@@ -646,3 +646,88 @@ for scenario in disabled custom cmdline terminator config-error loader service m
   esac
 done
 pass 'conflicts, missing prerequisites and incomplete or writable attaches fail closed through the M1 Pro policy'
+
+# M4 (T8132, T6040, T6041): T8132 exposes /soc/sep@3aa600000 without a status
+# property; T6040 and T6041 ship /sep@406600000 at the DT root with status
+# disabled until apple_sep enables it dynamically at modprobe time.
+m4_fixture() {
+  local board=$1 chip=$2 status=${3-}
+  fixture "$board" "$chip"
+  printf '27.2\0' >"$tree/chosen/asahi,os-fw-version"
+  rm -rf "$tree/soc"
+  if [[ $chip == "t8132" ]]; then
+    mkdir -p "$tree/soc/sep@3aa600000"
+    printf 'apple,sep\0' >"$tree/soc/sep@3aa600000/compatible"
+    if [[ -n $status ]]; then printf '%s\0' "$status" >"$tree/soc/sep@3aa600000/status"; fi
+  else
+    mkdir -p "$tree/sep@406600000"
+    printf 'apple,sep\0' >"$tree/sep@406600000/compatible"
+    if [[ -n $status ]]; then printf '%s\0' "$status" >"$tree/sep@406600000/status"; fi
+  fi
+}
+
+for spec in 'j713 t8132' 'j715 t8132 okay' 'j604 t8132' 'j773g t8132 okay' \
+  'j616s t6040 disabled' 'j614s t6040 okay' 'j616c t6041 disabled' 'j614c t6041 okay' 'j575c t6041 disabled'; do
+  read -r board chip status <<<"$spec"
+  m4_fixture "$board" "$chip" "$status"
+  touch "$settings/sep-deep-sleep"
+  "$helper" --needed || fail "M4 ($spec) must pass ExecCondition before load"
+  one_load "M4 ($spec)"
+  [[ $(<"$mode") == "deep" ]] || fail "M4 ($spec) must restore deep after verified readback"
+  show_mode
+  if "$helper" --needed; then fail "M4 ($spec) must skip ExecCondition once healthy"; fi
+  "$helper" >"$work/log" 2>&1 || fail "M4 ($spec) re-run must stay idempotent" "$(cat "$work/log")"
+  [[ $(<"$root/calls") == $'wait\n-C /dev/null --first-time --ignore-install apple-sep keystore_only=1 trusted_keys=0 filevault_api=0 xart_guard=2' ]] ||
+    fail "M4 ($spec) re-run must not wait or load again"
+done
+pass 'M4 (T8132, T6040, T6041) loads read-only SEP across /soc/sep@* and root /sep@* including disabled t604x DT nodes'
+
+for scenario in t8132-prefix t6040-prefix t6041-prefix t8132-mic t6040-mic t6041-mic t6041-idle t6041-mailbox t6041-touchid; do
+  case $scenario in
+    t8132-prefix) m4_fixture j713 t81320; touch "$settings/sep-deep-sleep" ;;
+    t6040-prefix) m4_fixture j616s t60400 disabled; touch "$settings/sep-deep-sleep" ;;
+    t6041-prefix) m4_fixture j616c t60410 disabled; touch "$settings/sep-deep-sleep" ;;
+    t8132-mic) m4_fixture j713 t8132; touch "$settings/m1-microphone" ;;
+    t6040-mic) m4_fixture j616s t6040 disabled; touch "$settings/m1-microphone" ;;
+    t6041-mic) m4_fixture j616c t6041 disabled; touch "$settings/m1-microphone" ;;
+    t6041-idle) m4_fixture j616c t6041 disabled; touch "$settings/sep-deep-sleep"; echo '[s2idle] deep' >"$mode" ;;
+    t6041-mailbox) m4_fixture j616c t6041 disabled; touch "$settings/sep-deep-sleep"; rm "$tree/chosen/aurora,s2r-mailbox" ;;
+    t6041-touchid) m4_fixture j616c t6041 disabled; touch "$settings/sep-deep-sleep" "$settings/touchid-on" ;;
+  esac
+  original=$(<"$mode")
+  if "$helper" --needed; then fail "$scenario must be skipped by ExecCondition"; fi
+  "$helper"
+  [[ ! -s $root/calls && $(<"$mode") == "$original" && ! -e $stamp ]] || fail "$scenario must remain untouched"
+done
+
+# Inverse DT checks: T8132 still refuses disabled SEP, and T6040/T6041 still
+# refuse missing, wrong-compatible or failed SEP nodes without mutating mem_sleep.
+for scenario in t8132-disabled t6040-missing t6041-missing t6041-bad-compat t6041-fail-status; do
+  case $scenario in
+    t8132-disabled) m4_fixture j713 t8132 disabled ;;
+    t6040-missing) m4_fixture j616s t6040 disabled; rm -rf "$tree/sep@406600000" ;;
+    t6041-missing) m4_fixture j616c t6041 disabled; rm -rf "$tree/sep@406600000" ;;
+    t6041-bad-compat) m4_fixture j616c t6041 disabled; printf 'apple,other\0' >"$tree/sep@406600000/compatible" ;;
+    t6041-fail-status) m4_fixture j616c t6041 fail ;;
+  esac
+  touch "$settings/sep-deep-sleep"
+  if "$helper" >"$work/log" 2>&1 || [[ -s $root/calls ]]; then fail "$scenario must refuse before waiting or loading"; fi
+  [[ $(<"$mode") == 's2idle [deep]' && ! -e $stamp ]] || fail "$scenario must leave mem_sleep untouched"
+done
+
+# Failed readback and post-load writable tamper on T6041 fail closed in s2idle.
+m4_fixture j616c t6041 disabled
+touch "$settings/sep-deep-sleep"
+echo held >"$root/diag/sleep"
+if "$helper" >"$work/log" 2>&1; then fail 'T6041 must reject an incomplete sleep handshake'; fi
+[[ -d $diag && $(<"$mode") == "s2idle" && ! -e $stamp ]] || fail 'T6041 must stay in s2idle after failed readback'
+
+m4_fixture j616c t6041 disabled
+touch "$settings/sep-deep-sleep"
+one_load 'T6041 initial load before tamper check'
+show_mode
+echo enabled >"$diag/xart"
+"$helper" --needed || fail 'T6041 ExecCondition must run when stamped load becomes writable'
+if "$helper" >"$work/log" 2>&1; then fail 'T6041 re-run must reject a writable attach'; fi
+[[ $(<"$mode") == "s2idle" ]] || fail 'T6041 re-run must pin s2idle on writable tamper'
+pass 'M4 inverse DT, opt-in, failed readback and writable tamper checks fail closed'

@@ -32,10 +32,26 @@ mem_sleep_is_deep() {
   [[ -r $mode && $(<"$mode") == *"[deep]"* ]]
 }
 
+enclave_node_ready() {
+  local node=$1 status
+  compatible "$node" sep || return 1
+  if [[ ! -e $node/status ]]; then
+    return 0
+  fi
+  [[ -r $node/status ]] || return 1
+  status=$(tr -d '\0' <"$node/status")
+  if [[ $status == "okay" ]]; then
+    return 0
+  fi
+  # T6040 and T6041 ship /sep@406600000 disabled in t604x.dtsi; apple_sep's
+  # CONFIG_OF_DYNAMIC init enables it when the module loads.
+  [[ $status == "disabled" ]] && { compatible "$tree" t6040 || compatible "$tree" t6041; }
+}
+
 enclave_enabled() {
   local node
-  for node in "$tree"/soc/sep@*; do
-    if compatible "$node" sep && [[ ! -e $node/status || $(tr -d '\0' <"$node/status") == "okay" ]]; then
+  for node in "$tree"/soc/sep@* "$tree"/sep@*; do
+    if enclave_node_ready "$node"; then
       return 0
     fi
   done
@@ -96,6 +112,10 @@ microphone_requested() {
   [[ -f $settings/m1-microphone ]] && compatible "$tree" j313 && compatible "$tree" t8103
 }
 
+m4_sleep_chip() {
+  compatible "$tree" t8132 || compatible "$tree" t6040 || compatible "$tree" t6041
+}
+
 # Board sleep policy lives here so each Mac carries its own firmware, core
 # count and kernel rules. Sets sleep_decision to allow, refuse-kernel or none.
 evaluate_sleep_request() {
@@ -105,6 +125,11 @@ evaluate_sleep_request() {
   (( deep_available )) && [[ -r $tree/chosen/aurora,s2r-mailbox ]] || return 0
 
   if compatible "$tree" j700 && compatible "$tree" t8140; then
+    sleep_decision=allow
+    return 0
+  fi
+
+  if m4_sleep_chip; then
     sleep_decision=allow
     return 0
   fi
