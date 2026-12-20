@@ -35,7 +35,8 @@ fi
 disk_ready() {
   local image=$1 parameters parameter
   [[ $("$modinfo" -F xart_guard_pins_abi "$image") == "1" ]] || return 1
-  # The original ABI 1 board table only covered the 16-inch M1 Max.
+  # The original ABI 1 table covered J313, J314s, J316s and J316c. J314c came
+  # later and has its own marker.
   if compatible apple,j314c; then
     [[ $("$modinfo" -F xart_guard_pins_j314c "$image") == "1" ]] || return 1
   fi
@@ -44,8 +45,8 @@ disk_ready() {
     grep -q "^$parameter:" <<<"$parameters" || return 1
   done
   if grep -q '^xart_writes:' <<<"$parameters" || grep -q '^provision_keybag:' <<<"$parameters"; then
-    # 7.2 driver: requires both explicit write controls and the T6000 registration fix on M1 Max.
-    if guarded_m1_max; then
+    # 7.2 driver: requires both explicit write controls and the T6000 registration fix on M1 Pro and Max.
+    if compatible apple,t6000 || compatible apple,t6001; then
       [[ $("$modinfo" -F t6000_registration "$image") == "1" ]] || return 1
     fi
     grep -q '^xart_writes:' <<<"$parameters" && grep -q '^provision_keybag:' <<<"$parameters" || return 1

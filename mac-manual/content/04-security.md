@@ -39,17 +39,25 @@ If a bug ever writes that shared state wrongly, the enclave stops accepting it a
 - With FileVault on, macOS can't unlock its disk and won't start, and the startup picker may not open. Getting the Mac back takes a DFU restore, which erases it.
 - With FileVault off, macOS resets its keychain and Touch ID fingerprints and shows a warning.
 
-On the M1 MacBook Air and the 14-inch and 16-inch 2021 MacBook Pro with M1 Max, setup requires a kernel that guards the shared records during first setup. Setup checks the driver at every boot before permitting writes. If the driver was already running when you agreed, restart your Mac and open fingerprint setup again. If setup asks for a compatible kernel, install one with those features and restart. If you turned on Touch ID manually on an M1 Max, your old settings alone cannot authorize a new driver. With an incompatible kernel, the boot service skips Touch ID and keeps your manual guard pins. On other M1 models, the service leaves manual options in place and skips loading the driver even if you previously turned it on. A separate USB fingerprint reader can still be used when the built-in driver is absent or confirms read-only storage.
-
-Fingerprint setup and fingerprint sign-in pause if the running M1 driver cannot confirm safe storage. This also affects an attached USB reader because the fingerprint service checks every reader when it starts. Use your password while the driver starts, or restart with a compatible kernel if setup still reports the problem.
-
-An interrupted first setup can leave a key store whose creation the Secure Enclave never confirmed. If setup reports `unsupported:recovery`, use your password and leave the keybag and guard list in place. Contact Omarchy Mac support with the setup message and your kernel version from `uname -r`. If `journalctl -b -u omarchy-mac-touchid-load` shows a load error, include it. Keep the keybag, guard list and calibration files private. A confirmed refusal can be retried automatically on the next guarded load if no shared record was pinned. Existing fingerprints and their key store are kept.
-
 On a MacBook Neo, a 16-inch MacBook Pro with M4 Pro or M4 Max, or a 13-inch MacBook Air with M4, setup also reads the sensor's key (and on the M4s its calibration) from the factory records the installer left on the boot partition, into firmware files only root can read. Turning Touch ID off deletes those files, and turning it on again rebuilds them.
 
 After five fingerprints that don't match, Touch ID locks, and it stays locked after a restart, as on macOS. Your password at the login screen, a console login, a `sudo` prompt or an administrator dialog unlocks it again. The lock screen's password doesn't yet, so use one of those once if Touch ID keeps refusing your finger.
 
 Turning Touch ID off later removes your fingerprints and the package's authorization to write. The key store stays. A kernel that uses the Secure Enclave for the M1 microphones can still load its driver read-only.
+
+### Touch ID on M1 MacBooks
+
+On the M1 MacBook Air and the 14-inch and 16-inch 2021 MacBook Pro with M1 Pro or M1 Max, Touch ID requires a kernel that limits which shared records the Secure Enclave can update during first setup. Omarchy checks the driver at every boot before permitting writes. If the driver was already running when you agreed, restart your Mac and open fingerprint setup again. If _Setup > Security_ has no Fingerprint entry, run `cat /run/omarchy-mac/touchid` to see why. If setup or that file reports `unsupported:kernel`, install a compatible kernel and restart before trying again. If Touch ID was on and that file is missing after a kernel change, `journalctl -b -u omarchy-mac-touchid-load` shows whether the boot service skipped it. If that gives no reason, check `journalctl -b -k -g apple_sep`. On other M1 models, the boot service never turns on Touch ID. You can still use a separate USB fingerprint reader when the built-in driver is absent or confirms read-only storage.
+
+If you created `/etc/modprobe.d/omarchy-mac-touchid.conf` yourself on an M1 Air, M1 Pro or M1 Max, the boot service keeps it and skips Touch ID, even on a compatible kernel. To switch to the supported setup, remove your fingerprint under _Remove > Security > Fingerprint_ and delete the file. If it holds other options you need, move them to another file in that folder first. Restart on a compatible kernel, then set it up again. If you turned Touch ID on earlier and that file doesn't exist, the next boot on a compatible kernel loads the guarded driver. Compatible options added below the package's own lines are kept and don't stop Touch ID.
+
+On an M1 Pro, Touch ID starts the driver at every boot, so a [deep sleep opt-in]({{page:hardware}}#m1-pro-macbooks-suspend-to-idle) you kept takes effect at the next restart. On a 10-core M1 Pro, remove that opt-in before you turn on Touch ID. Deep sleep can restart a 10-core model and lose unsaved work.
+
+Fingerprint setup and fingerprint sign-in pause if the running M1 driver cannot confirm safe storage. This also affects an attached USB reader because the fingerprint service checks every reader when it starts. Use your password while the driver starts, or restart with a compatible kernel if setup still reports the problem.
+
+If setup or `/run/omarchy-mac/touchid` reports `blocked` on an M1, the kernel may have refused a change to a record that Linux didn't create. Restart and try again. If it still reports `blocked`, start macOS once, then return to Linux and try again. On one 14-inch M1 Pro, macOS cleared the old record and Touch ID worked on the next Linux start.
+
+An interrupted first setup can leave a key store whose creation the Secure Enclave never confirmed. If setup reports `unsupported:recovery`, use your password and leave the keybag and guard list in place. Contact Omarchy Mac support with the setup message and your kernel version from `uname -r`. If `journalctl -b -u omarchy-mac-touchid-load` shows a load error, include it. Keep the keybag, guard list and calibration files private. A confirmed refusal can be retried automatically on the next guarded load if no shared record was pinned. Existing fingerprints and their key store are kept.
 
 ## Read-only Secure Enclave startup
 
