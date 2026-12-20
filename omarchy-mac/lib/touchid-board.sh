@@ -31,9 +31,11 @@ m1_family() {
   compatible apple,t8103 || compatible apple,t6000 || compatible apple,t6001
 }
 
+# These M4 models rebuild both calibration and root key from sealed factory records.
 sealed_board() {
   { compatible apple,t6040 && compatible apple,j616s; } ||
-    { compatible apple,t6041 && compatible apple,j616c; }
+    { compatible apple,t6041 && compatible apple,j616c; } ||
+    { compatible apple,t8132 && compatible apple,j713; }
 }
 
 other_touchid_board() {
