@@ -45,7 +45,7 @@ Fingerprint setup and fingerprint sign-in pause if the running M1 driver cannot 
 
 An interrupted first setup can leave a key store whose creation the Secure Enclave never confirmed. If setup reports `unsupported:recovery`, use your password and leave the keybag and guard list in place. Contact Omarchy Mac support with the setup message and your kernel version from `uname -r`. If `journalctl -b -u omarchy-mac-touchid-load` shows a load error, include it. Keep the keybag, guard list and calibration files private. A confirmed refusal can be retried automatically on the next guarded load if no shared record was pinned. Existing fingerprints and their key store are kept.
 
-On a MacBook Neo or a 16-inch MacBook Pro with M4 Pro, setup also reads the sensor's key (and on the M4 Pro its calibration) from the factory records the installer left on the boot partition, into firmware files only root can read. Turning Touch ID off deletes those files, and turning it on again rebuilds them.
+On a MacBook Neo, a 16-inch MacBook Pro with M4 Pro or M4 Max, or a 13-inch MacBook Air with M4, setup also reads the sensor's key (and on the M4s its calibration) from the factory records the installer left on the boot partition, into firmware files only root can read. Turning Touch ID off deletes those files, and turning it on again rebuilds them.
 
 After five fingerprints that don't match, Touch ID locks, and it stays locked after a restart, as on macOS. Your password at the login screen, a console login, a `sudo` prompt or an administrator dialog unlocks it again. The lock screen's password doesn't yet, so use one of those once if Touch ID keeps refusing your finger.
 

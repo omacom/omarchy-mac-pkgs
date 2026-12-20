@@ -81,9 +81,8 @@ can_reseal() {
   [[ -r $esp/asahi/all_firmware.tar.gz ]] && command -v "$python" >/dev/null
 }
 # The Neo's calibration must be the sealed form its installer writes, and the
-# 16-inch M4 Pro's and M4 Max's is rebuilt from their factory records like
-# their root key; the other boards' can be carved from the iBoot System
-# Container at enable time.
+# sealed boards' is rebuilt from their factory records like their root key; the
+# other boards' can be carved from the iBoot System Container at enable time.
 if sealed_board; then
   if ! installed "$calibration" && ! can_reseal; then
     echo unsupported:no-calibration
@@ -93,8 +92,7 @@ elif ! installed "$calibration" && { compatible apple,t8140 || ! can_extract ext
   echo unsupported:no-calibration
   exit 0
 fi
-# The Neo's and the 16-inch M4 Pro's and M4 Max's sensor root key is rebuilt
-# the same way.
+# The Neo's and the sealed boards' sensor root key is rebuilt the same way.
 if { compatible apple,t8140 || sealed_board; } && ! installed "$root_key" && ! can_reseal; then
   echo unsupported:no-root-key
   exit 0

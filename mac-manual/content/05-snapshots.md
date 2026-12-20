@@ -25,6 +25,10 @@ The check runs from the snapshot you booted, so a snapshot taken before your Mac
 
 A Mac that still boots GRUB, from before the move to Limine, has no snapshot menu, and Omarchy has no other way to restore a snapshot there. The move to Limine makes later snapshots restorable. Scheduled Snapper cleanup still prunes old snapshots on that Mac; it skips the Limine menu update until Limine is activated. A successful cleanup does not mean those snapshots can be booted or restored through GRUB.
 
+## Factory reset after a kernel update
+
+Factory reset requires the kernel in the factory snapshot to match the kernel on the boot partition. If the reset reports a mismatch, back up the files you want to keep and follow the [reinstall instructions from macOS](https://github.com/omacom/omarchy-mac-installer#update-remove-and-recover). Reinstalling erases the Omarchy installation.
+
 ## The boot menu stays
 
 Limine always sits in front of Omarchy on a Mac. _Setup > Direct Boot_ refuses to run on Apple firmware, so the snapshot menu is always one restart away.

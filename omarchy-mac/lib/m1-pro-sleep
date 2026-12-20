@@ -1,0 +1,82 @@
+#!/bin/bash
+# Entering deep sleep can reset an M1 Pro (T6000) MacBook, so default it to
+# s2idle. An owner's opt-in (the file or mem_sleep_default=deep) keeps the
+# kernel's mode only while a Secure Enclave device is bound.
+set -euo pipefail
+
+root=${OMARCHY_MAC_SLEEP_ROOT:-}
+tree=$root/proc/device-tree
+mode=$root/sys/power/mem_sleep
+cmdline=$root/proc/cmdline
+opt_in=$root/etc/omarchy-mac/m1-pro-deep-sleep
+driver=$root/sys/bus/platform/drivers/apple_sep
+present=$root/sys/devices/system/cpu/present
+
+warn() {
+  echo "Warning: $1" >&2
+}
+
+opted_in() {
+  [[ -e $opt_in ]] || { [[ -r $cmdline ]] && grep -Eq '(^|[[:space:]])mem_sleep_default=deep([[:space:]]|$)' "$cmdline"; }
+}
+
+enclave_bound() {
+  compgen -G "$driver/*.sep" >/dev/null
+}
+
+# The boot loader drops absent cores from the device tree, so the kernel's
+# present CPUs ("0-9", "0-7") count the cores this Mac has.
+core_count() {
+  local list="" range ranges count=0
+  [[ ! -r $present ]] || list=$(<"$present")
+  IFS=, read -ra ranges <<<"$list"
+  for range in "${ranges[@]}"; do
+    if [[ $range =~ ^([0-9]+)-([0-9]+)$ ]]; then
+      count=$((count + BASH_REMATCH[2] - BASH_REMATCH[1] + 1))
+    elif [[ $range =~ ^[0-9]+$ ]]; then
+      count=$((count + 1))
+    fi
+  done
+  echo "$count"
+}
+
+deep_sleep_warnings() {
+  local cores os_firmware
+  cores=$(core_count)
+  os_firmware=$(tr -d '\0' <"$tree/chosen/asahi,os-fw-version" 2>/dev/null) || os_firmware=""
+  if (( cores == 10 )) && [[ $os_firmware == 13.5* ]]; then
+    warn "this 10-core M1 Pro boots the macOS 13.5 stub. 10-core M1 Pros on that stub have restarted entering deep sleep even with the Secure Enclave driver bound, and none has passed."
+  elif (( cores == 10 )); then
+    warn "on a 10-core M1 Pro, deep sleep has passed only with no display on (OS firmware 27.2). With the built-in display or an external one it is untested (this Mac's OS firmware: ${os_firmware:-unknown})."
+  fi
+}
+
+if ! omarchy-hw-apple-silicon; then
+  exit 0
+elif ! grep -zqx 'apple,t6000' "$tree/compatible" 2>/dev/null; then
+  exit 0
+elif [[ ! -r $mode ]]; then
+  echo "This kernel has no $mode, so there is no sleep mode to choose."
+  exit 0
+fi
+
+# T6000's deep sleep comes from the built-in Apple SoC sleep driver
+# (drivers/soc/apple/sleep.c), registered before userspace. If it ever
+# becomes a module, this must also run after it loads.
+modes=" $(<"$mode") "
+if [[ $modes == *" [s2idle] "* && $modes != *" deep "* ]]; then
+  echo "This kernel offers this M1 Pro no deep sleep, so it uses s2idle."
+elif [[ $modes == *" [s2idle] "* ]]; then
+  echo "This M1 Pro already uses s2idle."
+elif [[ $modes != *" s2idle "* ]]; then
+  echo "This kernel offers no s2idle, so the sleep mode stays$modes"
+elif opted_in && enclave_bound; then
+  echo "Keeping the kernel's sleep mode on this M1 Pro, as the owner chose (${opt_in#"$root"} or mem_sleep_default=deep)."
+  deep_sleep_warnings
+else
+  if opted_in; then
+    warn "the owner opted in to deep sleep, but no Secure Enclave device is bound, and without one current kernels restart an M1 Pro entering deep sleep. Using s2idle."
+  fi
+  printf 's2idle\n' >"$mode"
+  echo "Using s2idle on this M1 Pro, since entering deep sleep can restart it. The Mac manual says how to opt in to deep sleep."
+fi
