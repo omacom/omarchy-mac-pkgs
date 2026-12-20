@@ -1,0 +1,20 @@
+[Unit]
+Description=Four-tier application QoS and focus boost for Apple Silicon
+
+[Service]
+ExecCondition=/usr/bin/omarchy-hw-apple-silicon
+ExecStart=/usr/bin/omarchy-mac-focus-boost
+ExecStopPost=-/usr/bin/omarchy-mac-focus-boost --recover
+KillMode=mixed
+Restart=always
+RestartSec=3
+ProtectHome=read-only
+ProtectSystem=strict
+ReadWritePaths=/sys /proc /run
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target
