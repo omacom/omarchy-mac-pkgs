@@ -203,28 +203,22 @@ check_policy() {
   for dir in "$root/etc/systemd/system" "$root/run/systemd/system" \
     "$root/usr/local/lib/systemd/system" "$root/usr/lib/systemd/system"; do
     for file in "$dir"/aurora-sep*.{service,mount,swap,socket,target,device,automount,timer,path,slice,scope}; do
-      [[ ! -d $file ]] || continue
-      [[ -e $file || -L $file ]] || continue
+      [[ -f $file || $file -ef /dev/null ]] || continue
       name=${file##*/}
       [[ -z ${seen_units[$name]+x} ]] || continue
       seen_units[$name]=1
-      if [[ $file -ef /dev/null ]] || [[ -f $file && ! -s $file ]]; then
-        continue
-      fi
-      [[ -e $file ]] || continue
+      [[ -s $file ]] || continue
       fail "another loader is installed at $file"
     done
   done
   for dir in "$root/etc/modules-load.d" "$root/run/modules-load.d" \
     "$root/usr/local/lib/modules-load.d" "$root/usr/lib/modules-load.d"; do
     for file in "$dir"/*.conf; do
-      [[ -e $file || -L $file ]] || continue
+      [[ -f $file || $file -ef /dev/null ]] || continue
       name=${file##*/}
       [[ -z ${seen_modules[$name]+x} ]] || continue
       seen_modules[$name]=1
-      if [[ $file -ef /dev/null ]] || [[ -f $file && ! -s $file ]] || [[ ! -f $file ]]; then
-        continue
-      fi
+      [[ -s $file ]] || continue
       if grep -Eq '^[[:space:]]*-?apple[_-]sep([[:space:]]|$)' "$file"; then
         fail "another loader requests apple-sep in $file"
       fi

@@ -673,6 +673,25 @@ for board in j313 j700; do
     [[ $(<"$mode") == 's2idle [deep]' ]] || fail "$board must leave mem_sleep untouched on ($rule)"
   done
 done
+for path in modules-load.d/sep.conf systemd/system/aurora-sep.service; do
+  for entry in directory dangling-link; do
+    fixture
+    touch "$settings/m1-microphone"
+    mkdir -p "$root/etc/${path%/*}" "$root/usr/lib/${path%/*}"
+    case $path in
+      *.conf) echo 'apple-sep' >"$root/usr/lib/$path" ;;
+      *.service) printf '[Unit]\nDescription=Vendor Aurora loader\n' >"$root/usr/lib/$path" ;;
+    esac
+    if [[ $entry == "directory" ]]; then
+      mkdir "$root/etc/$path"
+    else
+      ln -s missing "$root/etc/$path"
+    fi
+    if "$helper" >"$work/log" 2>&1 || [[ -s $root/calls ]]; then
+      fail "$entry must not hide the competing loader at /usr/lib/$path"
+    fi
+  done
+done
 # /etc masks (symlink to /dev/null or 0-byte file) suppress lower-priority
 # vendor units and modules-load entries; kernel softdeps also pass.
 for mask_kind in devnull empty; do
