@@ -103,7 +103,7 @@ Both options share one driver. On the Air, a microphone-only load keeps the Mac 
 
 Check the startup result with `journalctl -b -u omarchy-mac-sep-readonly`. To check a lid cycle, run `journalctl -b -k -g 'PM: suspend entry|SEP has no prepared|back from sleep, boot object'` after waking. Look for an increased resume count. Seeing `[deep]` in the mode file alone does not confirm a deep sleep.
 
-If the driver loads but startup verification fails, restarting the service cannot verify how the driver was loaded. Check the log, disable any competing loader and restart the Mac before trying again.
+If verification fails after the driver loads, or another tool reloads the driver, restarting the service can leave the Mac in `s2idle` with a warning. Check the log, disable any competing loader and restart the Mac before trying again.
 
 To undo an option, remove its file with `sudo rm /etc/omarchy-mac/sep-deep-sleep` or `sudo rm /etc/omarchy-mac/m1-microphone` and restart. Remove both to stop read-only startup if you chose both.
 

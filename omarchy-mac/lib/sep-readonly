@@ -157,6 +157,10 @@ driver_loaded() {
   [[ -d $module ]] || compgen -G "$driver/*.sep" >/dev/null
 }
 
+module_identity() {
+  stat -Lc '%d:%i' "$module" 2>/dev/null
+}
+
 has_opt_in() {
   [[ -f $settings/sep-deep-sleep || -f $settings/m1-microphone ]]
 }
@@ -280,13 +284,22 @@ check_readback() {
 }
 
 write_stamp() {
-  local device=$1 tmp
+  local device=$1 identity=$2 tmp
+  [[ $(module_identity) == "$identity" ]] || fail "the driver changed during startup. Disable any other loader and reboot."
   install -d -m 0755 "${stamp%/*}"
   tmp=$(mktemp "${stamp%/*}/.${stamp##*/}.XXXXXX") || fail "cannot record read-only Secure Enclave state"
-  if ! { printf '%s\n' "$device" >"$tmp" && chmod 0644 "$tmp" && mv -fT "$tmp" "$stamp"; }; then
+  if ! { printf '%s %s\n' "$device" "$identity" >"$tmp" && mv -fT "$tmp" "$stamp"; }; then
     rm -f -- "$tmp" 2>/dev/null || true
     fail "cannot record read-only Secure Enclave state"
   fi
+}
+
+stamped_diagnostics() {
+  local device identity
+  read -r device identity <"$stamp" || return 1
+  [[ $device =~ ^[A-Za-z0-9._-]+\.sep$ && -n $identity ]] || return 1
+  [[ $(module_identity) == "$identity" ]] || return 1
+  printf '%s\n' "$driver/$device/diag"
 }
 
 stamp_needs_s2idle() {
@@ -295,11 +308,9 @@ stamp_needs_s2idle() {
 }
 
 stamp_still_healthy() {
-  local device diag
+  local diag
   [[ -f $stamp && ! -L $stamp ]] || return 1
-  read -r device <"$stamp" || return 1
-  [[ $device =~ ^[A-Za-z0-9._-]+\.sep$ ]] || return 1
-  diag=$driver/$device/diag
+  diag=$(stamped_diagnostics) || return 1
   [[ -r $module/parameters/keystore_only && $(<"$module/parameters/keystore_only") == "1" ]] || return 1
   [[ -r $diag/keystore && $(<"$diag/keystore") == "open" ]] || return 1
   if [[ $sleep_decision == "allow" ]] || mem_sleep_is_deep; then
@@ -311,7 +322,7 @@ stamp_still_healthy() {
 # Must be called while holding touchid.lock. Returns 0 only when no stamp is
 # present (or a stale stamp was removed after driver unload); exits otherwise.
 verify_existing_stamp() {
-  local device diag live_deep=0
+  local diag live_deep=0
   if [[ ! -e $stamp && ! -L $stamp ]]; then
     return 0
   fi
@@ -323,11 +334,10 @@ verify_existing_stamp() {
     rm -f -- "$stamp" || fail "cannot remove stale read-only Secure Enclave state file"
     return 0
   fi
-  if ! read -r device <"$stamp" || [[ ! $device =~ ^[A-Za-z0-9._-]+\.sep$ ]]; then
+  if ! diag=$(stamped_diagnostics); then
     hold_s2idle
-    fail "invalid read-only Secure Enclave state file"
+    fail "the read-only startup record does not match the loaded driver. Disable any other loader and reboot."
   fi
-  diag=$driver/$device/diag
   if [[ ! -r $module/parameters/keystore_only || $(<"$module/parameters/keystore_only") != "1" ]]; then
     hold_s2idle
     fail "the driver is no longer in keystore-only mode"
@@ -436,6 +446,7 @@ check_policy
 hold_s2idle
 env -i PATH="$PATH" modprobe -C /dev/null --first-time --ignore-install apple-sep keystore_only=1 trusted_keys=0 filevault_api=0 xart_guard=2 ||
   fail "the driver did not load"
+loaded_module=$(module_identity) || fail "cannot identify the loaded driver"
 
 # Probe returns before the handshake completes and keystore_only alone
 # cannot rule out complete_attach.
@@ -454,7 +465,7 @@ for ((attempt = 0; attempt < 200 && SECONDS < deadline; attempt++)); do
     fi
     check_readback "$diag"
     device_dir=${diag%/diag}
-    write_stamp "${device_dir##*/}"
+    write_stamp "${device_dir##*/}" "$loaded_module"
     if [[ $sleep_decision == "allow" ]] && sleep_opted_in; then
       printf 'deep\n' >"$mode" || fail "cannot restore deep sleep"
     fi

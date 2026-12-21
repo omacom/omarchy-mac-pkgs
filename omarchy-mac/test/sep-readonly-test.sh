@@ -178,7 +178,8 @@ one_load() {
   "$helper" >"$work/log" 2>&1 || fail "$1 should succeed" "$(cat "$work/log")"
   [[ $(<"$root/calls") == $'wait\n-C /dev/null --first-time --ignore-install apple-sep keystore_only=1 trusted_keys=0 filevault_api=0 xart_guard=2' ]] ||
     fail "$1 must wait outside the lock and load isolated once" "$(cat "$root/calls")"
-  [[ $(<"$stamp") == "396400000.sep" ]] || fail "$1 must record the bound device in the runtime stamp"
+  [[ $(<"$stamp") == "396400000.sep "* ]] || fail "$1 must record the bound device in the runtime stamp"
+  [[ $(stat -c '%a' "$stamp") == "600" ]] || fail "$1 must keep the runtime stamp private"
   [[ $(stat -c '%a' "$root/run/omarchy-mac") == "755" ]] || fail "$1 must keep /run/omarchy-mac world-traversable"
   [[ ! -e $settings/touchid-on ]] || fail 'read-only startup never grants Touch ID consent'
 }
@@ -215,6 +216,19 @@ for release in 7.3.0-11-1-ARCH 7.3.0-14-1-ARCH 7.3.0-15-1-ARCH; do
 done
 pass 'two independent Air opt-ins share one idempotent load and the Neo works on Aurora 11+'
 
+fixture
+touch "$settings/sep-deep-sleep"
+one_load 'initial sleep load before module replacement'
+show_mode
+mv "$module" "$root/old-module"
+cp -R "$root/old-module" "$module"
+: >"$root/calls"
+"$helper" --needed || fail 'a replacement module at the same device must pass ExecCondition'
+if "$helper" >"$work/log" 2>&1; then fail 'a replacement module must not inherit the stamp'; fi
+grep -q reboot "$work/log" || fail 'a replacement module needs reboot guidance'
+[[ ! -s $root/calls && $(<"$mode") == "s2idle" ]] || fail 'a replacement must keep s2idle without a second load'
+pass 'another module cannot reuse the same device stamp'
+
 # Tampering with a stamped load (e.g. a later complete_attach) must fail closed,
 # even when sleep-only consent sees [s2idle] or opt-in files were removed.
 for tamper_mode in 's2idle [deep]' '[s2idle] deep' removed-optin; do
@@ -243,10 +257,8 @@ chmod +x "$work/fail-rm/rm"
 if PATH="$work/fail-rm:$PATH" "$helper" >"$work/log" 2>&1; then fail 'failing to delete a stale stamp must fail'; fi
 pass 'stamped re-runs detect later writable attaches under any sleep mode and fail closed on stamp errors'
 
-# Genuine overlapping concurrent helpers on J313 (sleep-only and dual opt-in
-# seeing temporary s2idle during probe) and T6000: helper 2 stays blocked in
-# udevadm wait while helper 1 loads, stamps and restores deep; when helper 2
-# resumes it revalidates the stamp under lock without loading twice or dropping deep.
+# Pause one helper in the partition wait while another verifies the load
+# and restores deep sleep.
 for board in j313 j313-both j314s; do
   if [[ $board == "j314s" ]]; then
     fixture j314s t6000
