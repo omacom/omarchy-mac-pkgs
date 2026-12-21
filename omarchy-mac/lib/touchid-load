@@ -193,10 +193,18 @@ if (( ! writable )); then
   insmod "$image" "${settings[@]}"
   exit $?
 fi
-"$helpers/touchid-retry-aside" --recover || {
-  echo "Touch ID kept the existing keybag and guard list. Their state does not prove a safe retry." >&2
-  exit 1
-}
+"$helpers/touchid-retry-aside" --recover
+case $? in
+  0) ;;
+  3)
+    echo "Touch ID kept the existing keybag. It has no guard list, so the guard would refuse its records." >&2
+    exit 1
+    ;;
+  *)
+    echo "Touch ID kept the existing keybag and guard list. Their state does not prove a safe retry." >&2
+    exit 1
+    ;;
+esac
 rm -f "${status%/*}/touchid-guarded-build-id" || exit 1
 insmod "$image" "${settings[@]}" || exit 1
 # The kernel rejects an already-loaded module. Tie activation to the build we

@@ -523,6 +523,19 @@ for board in "apple,j313 apple,t8103" "apple,j293 apple,t8103" "apple,j314c appl
     recovery_records
     printf "\\$(printf %o "$state")" | dd of="$fixture/keybag" bs=1 seek=20 conv=notrunc status=none
     run touchid-retry-aside --recover && [[ -e $fixture/guard-list ]] || fail "committed state $state keeps its guard list"
+    [[ $(eligibility) == "available" ]] || fail "$model reuses a guarded keybag (state $state)"
+    cp "$fixture/keybag" "$work/committed"
+    for list in empty absent; do
+      if [[ $list == "empty" ]]; then : >"$fixture/guard-list"; else rm "$fixture/guard-list"; fi
+      [[ $(eligibility) == "unsupported:unguarded" ]] || fail "$model does not offer an unguarded keybag (state $state, $list list)"
+      ! out=$(run touchid-enable 2>&1) && ! grep -q insmod "$fixture/calls" && cmp -s "$fixture/keybag" "$work/committed" &&
+        ! compgen -G "$fixture/aurora-sep-touchid-retry-*" >/dev/null ||
+        fail "$model never loads or moves an unguarded keybag (state $state, $list list)" "$out"
+    done
+    mkdir -p "$fixture/etc"
+    touch "$fixture/etc/touchid-on"
+    ! out=$(run touchid-load --boot 2>&1) && [[ $out == *'no guard list'* ]] && ! grep -q insmod "$fixture/calls" ||
+      fail "$model skips an unguarded keybag at boot (state $state)" "$out"
   done
 done
 machine apple,j316c apple,t6001
@@ -608,6 +621,13 @@ TEST_CHROOT=0 run touchid-options --migrate && ! grep -q 'writes=1' "$fixture/et
 sed -e "s|/usr/lib/omarchy-mac/|$ROOT/lib/|g" -e "s|/run/omarchy-mac/|$fixture/run/|g" \
   -e "s|/etc/omarchy-mac/touchid-on|$fixture/etc/touchid-on|g" "$ROOT/entrypoints/enable-fingerprint" >"$work/owner-setup"
 chmod +x "$work/owner-setup"
+machine apple,j293 apple,t8103
+recovery_records
+printf '\1' | dd of="$fixture/keybag" bs=1 seek=20 conv=notrunc status=none
+rm "$fixture/guard-list"
+run touchid-status
+out=$(run "$work/owner-setup" <<<yes 2>&1) && [[ $out == *'without the guard'* && $out != *'Turn on Touch ID?'* && ! -e $fixture/etc/touchid-on ]] ||
+  fail 'an owner with an unguarded keybag is told how to start over before being asked' "$out"
 for model in apple,j314c apple,j316c; do
   machine "$model" apple,t6001
   touch "$fixture/real-activation"
