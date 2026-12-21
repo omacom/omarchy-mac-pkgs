@@ -41,8 +41,9 @@ elif [[ $1 == --config && $3 == --repo-list ]]; then
   while read -r file; do sed -n "s/^\[\(.*\)\]$/\1/p" "$file"; done < <(sed -n "s/^Include = //p" "$2")
 elif [[ $1 == --repo-list ]]; then printf "%s\n" core ${TEST_ACTIVE_REPOS:-}
 elif [[ $3 == SigLevel ]]; then printf "%s\n" ${TEST_SIGLEVEL-PackageRequired PackageTrustedOnly DatabaseOptional DatabaseTrustedOnly}
+elif [[ -n ${TEST_FALLBACK:-} ]]; then printf "%s\n" https://down.invalid/core https://mirror.example.invalid/core
 else echo "https://mirror.example.invalid/aarch64/core"; fi'
-stub getent 'echo "getent $*" >>"$TEST_CALLS"; [[ -z ${TEST_OFFLINE:-} ]]'
+stub getent 'echo "getent $*" >>"$TEST_CALLS"; [[ -z ${TEST_OFFLINE:-} && $2 != down.invalid ]]'
 stub curl 'printf 404'
 stub users 'echo "users $*" >>"$TEST_CALLS"'
 stub credentials 'echo "credentials $*" >>"$TEST_CALLS"'
@@ -139,6 +140,14 @@ TEST_PACMAN_FAIL=1 run_setup
 [[ ! -e $root/var/lib/omarchy/macos-vm/done && -s $root/var/lib/omarchy/macos-vm/last-error ]] ||
   fail "a failed install leaves no done stamp, only the error"
 pass "a failed install is retried"
+
+new_root fallback
+: >"$root/etc/omarchy/macos-vm.enabled"
+add_archives "$root/boot/efi/omarchy/macos-vm/repo"
+TEST_FALLBACK=1 run_setup
+(( status == 0 )) && grep -Fxq 'getent ahosts down.invalid' "$calls" &&
+  grep -Fxq 'getent ahosts mirror.example.invalid' "$calls" && grep -q '^pacman -U' "$calls" ||
+  fail "a dead primary does not block a working fallback" "$(cat "$calls")"
 
 new_root offline
 : >"$root/etc/omarchy/macos-vm.enabled"

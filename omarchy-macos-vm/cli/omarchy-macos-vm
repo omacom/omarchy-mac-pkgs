@@ -808,6 +808,22 @@ install_stack() {
   }
 }
 
+check_install_support() {
+  if [[ $1 == other ]]; then
+    if ! kvm_caps_on; then
+      echo "${kvm_caps_problem:-macOS VMs need an M1 or M2 Mac running Omarchy}." >&2
+      return 1
+    fi
+    [[ -n $kvm_caps_warning ]] || kvm_caps_warning="macOS VMs are untested on this Mac's chip and will most likely fail"
+    echo "⚠️  $kvm_caps_warning; continuing."
+  fi
+  if ((request_apple_services)) && ! apple_board_ok; then
+    echo "❌ $apple_board_refusal Run omarchy-macos-vm install without --apple-services." >&2
+    return 1
+  fi
+  return 0
+}
+
 install_macos() {
   local arg
   for arg in "$@"; do
@@ -827,23 +843,19 @@ install_macos() {
   case $chip in
   tested) ;;
   M3) echo "⚠️  macOS VMs are untested on this Mac's chip (M3) and will most likely fail; continuing." ;;
-  other)
-    if kvm_caps_on; then
-      [[ -n $kvm_caps_warning ]] || kvm_caps_warning="macOS VMs are untested on this Mac's chip and will most likely fail"
-      echo "⚠️  $kvm_caps_warning; continuing."
-    else
-      echo "${kvm_caps_problem:-macOS VMs need an M1 or M2 Mac running Omarchy}." >&2
-      exit 1
-    fi
-    ;;
+  other) ;;
   *)
     echo "macOS VMs need an M1 or M2 Mac running Omarchy." >&2
     exit 1
     ;;
   esac
-  if ((request_apple_services)) && ! apple_board_ok; then
-    echo "❌ $apple_board_refusal Run omarchy-macos-vm install without --apple-services." >&2
-    exit 1
+  # Keep early refusals where possible. Fresh installs need omvm's tools and table.
+  local defer_support=0
+  if { [[ $chip == other && -z $kvm_caps_file ]] && ! command -v omvm >/dev/null; } ||
+     { ((request_apple_services)) && [[ ! -e ${OMVM_APPLE_SERVICES_SUPPORT:-/usr/share/omvm/apple-services-support.json} ]]; }; then
+    defer_support=1
+  else
+    check_install_support "$chip" || exit 1
   fi
   omarchy-pkg-add gum >/dev/null 2>&1 || command -v gum >/dev/null || exit 1
 
@@ -946,6 +958,10 @@ install_macos() {
     exit 1
   fi
 
+  if ((defer_support)); then
+    install_stack && check_install_support "$chip" || exit 1
+  fi
+
   save_settings "${selected_ram%G}" "$selected_cores" "$request_apple_services" || {
     echo "❌ Failed to write $config_file." >&2
     exit 1
@@ -957,7 +973,9 @@ install_macos() {
     }
   fi
 
-  install_stack || exit 1
+  if ((!defer_support)); then
+    install_stack || exit 1
+  fi
   write_desktop_entry || {
     echo "❌ Failed to create or verify the macOS launcher entry ($desktop_file)." >&2
     exit 1

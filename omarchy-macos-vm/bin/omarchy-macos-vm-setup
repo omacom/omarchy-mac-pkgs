@@ -58,7 +58,7 @@ users() { [[ -x $users_helper ]] && "$users_helper" "$@"; }
 package_hosts() {
   local repo
   {
-    for repo in $(pacman-conf --repo-list 2>/dev/null); do pacman-conf -r "$repo" Server 2>/dev/null | head -1; done
+    for repo in $(pacman-conf --repo-list 2>/dev/null); do pacman-conf -r "$repo" Server 2>/dev/null; done
     marker_value repo
   } | sed -n 's|^https\{0,1\}://\([^/:]*\).*|\1|p' | sort -u
 }
@@ -68,11 +68,13 @@ online() {
   local -a hosts
   mapfile -t hosts < <(package_hosts)
   ((${#hosts[@]})) || hosts=(arm-mirror.omarchy.org)
+  # Only gate on connectivity. Pacman handles repository-specific failures.
   for host in "${hosts[@]}"; do
-    getent ahosts "$host" >/dev/null 2>&1 || return 1
+    getent ahosts "$host" >/dev/null 2>&1 || continue
     code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "https://$host/" 2>/dev/null)
-    [[ -n $code && $code != 000 ]] || return 1
+    [[ -n $code && $code != 000 ]] && return 0
   done
+  return 1
 }
 
 wait_for_network() {

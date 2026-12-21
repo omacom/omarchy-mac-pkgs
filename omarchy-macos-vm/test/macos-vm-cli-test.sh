@@ -293,6 +293,13 @@ OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible-other" OMARCHY_MACOS_VM_HYPR_BIND
   fail "install on a non-Apple board refuses" "status=$status $(cat "$test_tmp/out")"
 pass "install warns and goes on for an M3, and for a later chip only when the kernel offers both capabilities"
 
+stub omarchy-pkg-missing 'echo "stack checked" >>"$TEST_LOG"; exit 1'
+OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible" OMVM_APPLE_SERVICES_SUPPORT="$test_tmp/no-support-table" \
+  run_cmd install --apple-services
+(( status == 1 )) && grep -Fxq 'stack checked' "$log" && grep -Fq 'without --apple-services' "$test_tmp/out" ||
+  fail "a missing table is checked after stack setup and still fails closed" "$(cat "$test_tmp/out")"
+stub omarchy-pkg-missing 'exit 1'
+
 cp "$home/.config/hypr/bindings.lua" "$test_tmp/install-bindings.before-apple"
 : >"$log"
 OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible" OMARCHY_MACOS_VM_HYPR_BINDINGS="$hypr_fixture" \
