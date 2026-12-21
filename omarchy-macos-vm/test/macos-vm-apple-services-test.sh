@@ -18,11 +18,13 @@ import json
 import os
 from pathlib import Path
 import pwd
+import signal
 import tempfile
 import unittest
 from unittest import mock
 
 SCRIPT = Path(os.environ['APPLE_SERVICES_SCRIPT'])
+assert SCRIPT.read_text().splitlines()[0] == '#!/usr/bin/python3 -I'
 LOADER = importlib.machinery.SourceFileLoader('apple_services', str(SCRIPT))
 SPEC = importlib.util.spec_from_loader(LOADER.name, LOADER)
 MOD = importlib.util.module_from_spec(SPEC)
@@ -53,6 +55,24 @@ def refkey_blob(point, filler=b''):
 def write_stub(path, content):
     path.write_text('#!/bin/bash\n' + content + '\n')
     path.chmod(0o755)
+
+
+class ExportCancellationTests(unittest.TestCase):
+    def test_cancel_restores_signer_and_helpers(self):
+        args = mock.Mock(tool=None, dir='output', include_system_public_keys=False)
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            previous = signal.getsignal(sig)
+            with self.subTest(sig=sig), mock.patch.multiple(
+                MOD, export_tool=lambda _: 'tool', apple_services_vms_running=lambda: [],
+                signer_active=lambda: True, fairplay_helpers_active=lambda: ['helper'],
+                run=mock.DEFAULT, start_signer=mock.DEFAULT, say=mock.DEFAULT,
+            ) as calls, mock.patch.object(MOD.subprocess, 'run', side_effect=lambda _: signal.raise_signal(sig)):
+                with self.assertRaises(SystemExit) as caught:
+                    MOD.cmd_export(args)
+                self.assertEqual(caught.exception.code, 128 + sig)
+                calls['run'].assert_called_once_with(['systemctl', 'stop', MOD.SEP_SIGNER])
+                calls['start_signer'].assert_called_once_with(['helper'])
+                self.assertEqual(signal.getsignal(sig), previous)
 
 
 class AppleServicesTests(unittest.TestCase):

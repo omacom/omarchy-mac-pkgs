@@ -398,7 +398,7 @@ set_anchor "$DEV_ESP"
 retype nvme0n1p11 crypto_LUKS $DEV_LUKS
 state nvme0n1p10 configured "$DEV_ROOT" "$DEV_LUKS"
 key nvme0n1p10
-set_cmdline "quiet rd.luks.name=$MAIN_LUKS=root rw"
+set_cmdline "quiet rd.luks.name=$MAIN_LUKS=root rd.luks.name=$DEV_LUKS=data rw"
 if run; then fail "rd.luks.name= of another container must stop the boot"; fi
 grep -Fq "but the command line unlocks $MAIN_LUKS" "$w/out" || fail "the rd.luks.name= mismatch is named"
 ! grep -q 'cryptsetup open' "$w/cryptsetup.log" || fail "nothing is opened on a container mismatch"
@@ -410,7 +410,7 @@ retype nvme0n1p11 crypto_LUKS $DEV_LUKS
 state nvme0n1p10 configured "$DEV_ROOT" "$DEV_LUKS"
 key nvme0n1p10
 key nvme0n1p6
-set_cmdline "quiet rd.luks.name=$DEV_LUKS=root root=UUID=$ROOT_UUID rw"
+set_cmdline "quiet rd.luks.name=$DEV_LUKS=root root=UUID=$ROOT_UUID rd.luks.uuid=$MAIN_LUKS rw"
 run || fail "Dev's configured boot continues"
 grep -Fq "cryptsetup open --batch-mode --key-file $w/run/boot/omarchy/luks-key --keyfile-size 64 $w/dev/nvme0n1p11 root" "$w/cryptsetup.log" ||
   fail "Dev's root is opened with the key on Dev's Boot"

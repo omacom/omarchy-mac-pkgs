@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 # SPDX-License-Identifier: MIT
 """Apple Account / iMessage prerequisites for omvm guests (run as root).
 
@@ -52,6 +52,7 @@ import platform
 import pwd
 import re
 import shutil
+import signal
 import stat
 import struct
 import subprocess
@@ -936,17 +937,41 @@ def cmd_export(a):
     if was_active:
         say('Stopping the SEP signer (omvm-sep-identity), which holds /dev/sep-bio, for the export'
             + (' (and ' + ', '.join(helpers) + ', which needs it)' if helpers else ''))
-        run(['systemctl', 'stop', SEP_SIGNER])
+
+    cancelled = None
+    exporting = False
+
+    def cancel(signum, frame):
+        nonlocal cancelled
+        cancelled = signum
+        # Let service transitions finish. During export subprocess.run will
+        # terminate and reap its child when the handler raises.
+        if exporting:
+            raise SystemExit(128 + signum)
+
+    previous = {sig: signal.signal(sig, cancel) for sig in (signal.SIGTERM, signal.SIGHUP)}
     try:
-        args = [sys.executable, '-I', tool, '--output-dir', a.dir]
-        if a.include_system_public_keys:
-            args.append('--include-system-public-keys')
-        exported = subprocess.run(args).returncode == 0
-    finally:
-        restarted = not was_active or start_signer(helpers)
         if was_active:
-            say('SEP signer running again' + (' with ' + ', '.join(helpers) if helpers else '') if restarted else
-                'the SEP signer did not come back: systemctl status omvm-sep-identity ' + ' '.join(helpers))
+            run(['systemctl', 'stop', SEP_SIGNER])
+        try:
+            exporting = True
+            if cancelled:
+                raise SystemExit(128 + cancelled)
+            args = [sys.executable, '-I', tool, '--output-dir', a.dir]
+            if a.include_system_public_keys:
+                args.append('--include-system-public-keys')
+            exported = subprocess.run(args).returncode == 0
+        finally:
+            exporting = False
+            restarted = not was_active or start_signer(helpers)
+            if was_active:
+                say('SEP signer running again' + (' with ' + ', '.join(helpers) if helpers else '') if restarted else
+                    'the SEP signer did not come back: systemctl status omvm-sep-identity ' + ' '.join(helpers))
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+    if cancelled:
+        raise SystemExit(128 + cancelled)
     require(exported, f'{EXPORT_TOOL} failed (above); if /dev/sep-bio is busy, another opener such as '
             'fprintd holds it')
     require(restarted, 'exported, but omvm-sep-identity did not start again: systemctl status omvm-sep-identity')

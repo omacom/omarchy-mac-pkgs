@@ -570,7 +570,7 @@ omarchy_mac_encrypt_find_by_fslabel() {
 }
 
 omarchy_mac_encrypt_read_cmdline() {
-    local arg cmdline=${OMARCHY_MAC_ENCRYPT_CMDLINE:-/proc/cmdline}
+    local arg mapping root_luks="" cmdline=${OMARCHY_MAC_ENCRYPT_CMDLINE:-/proc/cmdline}
     CMDLINE_ROOT=""
     CMDLINE_LUKS=""
     [[ -r $cmdline ]] || return 0
@@ -578,10 +578,18 @@ omarchy_mac_encrypt_read_cmdline() {
     for arg in $(cat "$cmdline"); do
         case $arg in
             root=*) CMDLINE_ROOT=${arg#root=} ;;
-            rd.luks.name=*=*) CMDLINE_LUKS=${arg#rd.luks.name=}; CMDLINE_LUKS=${CMDLINE_LUKS%%=*} ;;
+            rd.luks.name=*=*)
+                mapping=${arg#rd.luks.name=}
+                CMDLINE_LUKS=${mapping%%=*}
+                if [[ ${mapping#*=} == root ]]; then
+                    root_luks=$CMDLINE_LUKS
+                fi
+                ;;
             rd.luks.uuid=*) CMDLINE_LUKS=${arg#rd.luks.uuid=} ;;
         esac
     done
+    # The installer names the root mapper explicitly, even with root=UUID=...
+    CMDLINE_LUKS=${root_luks:-$CMDLINE_LUKS}
     CMDLINE_LUKS=${CMDLINE_LUKS#luks-}
 }
 

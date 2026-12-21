@@ -246,6 +246,8 @@ printf 'hl.bind("CTRL + ALT + M", function() end)\n' >"$hypr_fixture"
 stub omarchy-hw-apple 'exit 0'
 stub omarchy-pkg-missing 'exit 1'
 stub omarchy-pkg-add 'exit 0'
+export OMARCHY_MACOS_VM_MEMINFO=$test_tmp/meminfo
+printf 'MemTotal: 16777216 kB\n' >"$OMARCHY_MACOS_VM_MEMINFO"
 stub free 'printf "Mem: 16Gi\nMem: 16Gi\n"'
 stub nproc 'echo 8'
 stub omvm-gui 'echo "omvm-gui $*" >>"$TEST_LOG"'
@@ -266,10 +268,13 @@ grep -Fxq -- '-- omarchy-macos-vm: hypr-macos-vm.lua' "$home/.config/hypr/bindin
 grep -Fxq 'omvm-gui --install' "$log" && grep -Fxq 'hyprctl reload' "$log" ||
   fail "install invokes omvm-gui --install and hyprctl reload" "$(cat "$log")"
 cp "$home/.config/hypr/bindings.lua" "$test_tmp/install-bindings.after1"
+printf 'APPLE_SERVICES=0\n' >>"$home/.config/omarchy/macos-vm.conf"
 OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible" OMARCHY_MACOS_VM_HYPR_BINDINGS="$hypr_fixture" \
   HYPRLAND_INSTANCE_SIGNATURE=sig-install-1 run_cmd install
 (( status == 0 )) && cmp -s "$test_tmp/install-bindings.after1" "$home/.config/hypr/bindings.lua" ||
   fail "re-running install is idempotent for bindings.lua" "$(cat "$home/.config/hypr/bindings.lua")"
+grep -Fxq 'APPLE_SERVICES=0' "$home/.config/omarchy/macos-vm.conf" ||
+  fail "re-running install preserves the basic tier"
 pass "install wires hypr-macos-vm.lua, runs omvm-gui --install, and reloads Hyprland idempotently"
 
 printf 'apple,j504\0apple,t8122\0apple,arm-platform\0' >"$test_tmp/compatible-m3"

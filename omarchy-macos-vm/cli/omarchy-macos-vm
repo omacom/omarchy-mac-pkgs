@@ -222,12 +222,18 @@ saved_cpus() {
 }
 
 save_settings() {
-  local apple_flag=${3:-$(setting APPLE_SERVICES 0)}
+  local apple_flag=${3:-}
+  # An absent preference still allows marker and file detection.
+  if [[ $apple_flag != 1 ]]; then
+    apple_flag=$(setting APPLE_SERVICES)
+  fi
   mkdir -p "${config_file%/*}" &&
     {
       printf '# omarchy-macos-vm install: what omvm virt %s is defined with\nRAM_GIB=%s\nCPUS=%s\n' \
         "$vm_name" "$1" "$2"
-      [[ $apple_flag == 1 ]] && printf 'APPLE_SERVICES=1\n' || true
+      case $apple_flag in
+        0|1) printf 'APPLE_SERVICES=%s\n' "$apple_flag" ;;
+      esac
     } >"$config_file"
 }
 
