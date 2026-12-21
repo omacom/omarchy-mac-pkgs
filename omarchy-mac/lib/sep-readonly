@@ -1,0 +1,473 @@
+#!/bin/bash
+# Sleep and the microphone can use the same keystore-only attach. Neither
+# grants permission to finish the attach for Touch ID.
+set -euo pipefail
+
+root=${OMARCHY_MAC_SEP_ROOT:-}
+tree=$root/proc/device-tree
+settings=$root/etc/omarchy-mac
+mode=$root/sys/power/mem_sleep
+module=$root/sys/module/apple_sep
+driver=$root/sys/bus/platform/drivers/apple_sep
+lock=$root/run/omarchy-mac/touchid.lock
+stamp=$root/run/omarchy-mac/sep-readonly
+lock_wait=${OMARCHY_MAC_SEP_LOCK_WAIT:-5}
+ready_timeout=${OMARCHY_MAC_SEP_READY_TIMEOUT:-20}
+lock_fd=""
+pinned_s2idle=0
+sleep_decision=none
+normalized=""
+
+fail() {
+  echo "Cannot confirm a read-only Secure Enclave: $1" >&2
+  exit 1
+}
+
+compatible() {
+  [[ -r $1/compatible ]] && grep -Fzxq "apple,$2" "$1/compatible"
+}
+
+mem_sleep_is_deep() {
+  [[ -r $mode && $(<"$mode") == *"[deep]"* ]]
+}
+
+enclave_enabled() {
+  local node
+  for node in "$tree"/soc/sep@*; do
+    if compatible "$node" sep && [[ ! -e $node/status || $(tr -d '\0' <"$node/status") == "okay" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Match lib/m1-pro-sleep's CPU range parser and fail closed on invalid, empty
+# or overlapping ranges.
+cpu_core_count() {
+  local present=$root/sys/devices/system/cpu/present
+  local list="" range ranges i
+  local -A cpus=()
+  [[ -r $present ]] || { echo 0; return 0; }
+  list=$(<"$present")
+  [[ -n $list && $list != ,* && $list != *, && $list != *,,* ]] || { echo 0; return 0; }
+  IFS=, read -ra ranges <<<"$list"
+  for range in "${ranges[@]}"; do
+    if [[ $range =~ ^([0-9]+)-([0-9]+)$ ]] && (( 10#${BASH_REMATCH[2]} >= 10#${BASH_REMATCH[1]} )); then
+      for ((i = 10#${BASH_REMATCH[1]}; i <= 10#${BASH_REMATCH[2]}; i++)); do
+        [[ -z ${cpus[$i]+x} ]] || { echo 0; return 0; }
+        cpus[$i]=1
+      done
+    elif [[ $range =~ ^[0-9]+$ ]]; then
+      i=$((10#$range))
+      [[ -z ${cpus[$i]+x} ]] || { echo 0; return 0; }
+      cpus[$i]=1
+    else
+      echo 0
+      return 0
+    fi
+  done
+  echo "${#cpus[@]}"
+}
+
+m1_pro_sleep_opted_in() {
+  [[ -e $settings/m1-pro-deep-sleep ]] ||
+    { [[ -r $root/proc/cmdline ]] && grep -Eq '(^|[[:space:]])mem_sleep_default=deep([[:space:]]|$)' "$root/proc/cmdline"; }
+}
+
+# The M1 Pro sleep choice alone never authorizes a driver load.
+sleep_opted_in() {
+  [[ -f $settings/sep-deep-sleep ]] || return 1
+  ! compatible "$tree" t6000 || m1_pro_sleep_opted_in
+}
+
+# Pre-aurora15 kernels lack T8103's 13.5 display wake path, even when
+# mem_sleep_default=deep is forced on the command line.
+t8103_13_5_kernel_supported() {
+  local release pkgbase
+  [[ -r $root/proc/sys/kernel/osrelease ]] && read -r release <"$root/proc/sys/kernel/osrelease" || return 1
+  [[ $release =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-[0-9]+(\.[0-9]+)*-ARCH$ ]] || return 1
+  pkgbase=$root/usr/lib/modules/$release/pkgbase
+  [[ -r $pkgbase ]] && grep -Fxq linux-aurora "$pkgbase" &&
+    printf '%s\n' 7.3.0-15-1-ARCH "$release" | sort -VC
+}
+
+microphone_requested() {
+  [[ -f $settings/m1-microphone ]] && compatible "$tree" t8103 &&
+    { compatible "$tree" j313 || compatible "$tree" j293; }
+}
+
+# Board sleep policy lives here so each Mac carries its own firmware, core
+# count and kernel rules. Sets sleep_decision to allow, refuse-kernel or none.
+evaluate_sleep_request() {
+  local deep_available=$1
+  sleep_decision=none
+  sleep_opted_in || return 0
+  (( deep_available )) && [[ -r $tree/chosen/aurora,s2r-mailbox ]] || return 0
+
+  if compatible "$tree" j700 && compatible "$tree" t8140; then
+    sleep_decision=allow
+    return 0
+  fi
+
+  grep -Fzxq '13.5' "$tree/chosen/asahi,os-fw-version" 2>/dev/null || return 0
+
+  if compatible "$tree" j313 && compatible "$tree" t8103; then
+    if t8103_13_5_kernel_supported; then
+      sleep_decision=allow
+    else
+      sleep_decision=refuse-kernel
+    fi
+    return 0
+  fi
+
+  # 10-core J314s units have reset even with the driver bound.
+  if compatible "$tree" j314s && compatible "$tree" t6000 && (( $(cpu_core_count) == 8 )); then
+    sleep_decision=allow
+  fi
+}
+
+hold_s2idle() {
+  local modes
+  [[ -e $mode ]] || return 0
+  modes=" $(<"$mode") "
+  [[ $modes == *" [s2idle] "* ]] && return 0
+  [[ $modes == *" s2idle "* ]] || fail "cannot select suspend-to-idle"
+  printf 's2idle\n' >"$mode" || fail "cannot select suspend-to-idle"
+}
+
+acquire_lock() {
+  [[ ! -e $settings/touchid-on ]] || exit 0
+  install -d -m 0755 "${lock%/*}"
+  exec {lock_fd}>>"$lock"
+  if ! flock -w "$lock_wait" "$lock_fd"; then
+    # Touch ID setup may have recorded consent while holding touchid.lock.
+    [[ ! -e $settings/touchid-on ]] || exit 0
+    fail "Touch ID setup is in progress"
+  fi
+  [[ ! -e $settings/touchid-on ]] || exit 0
+}
+
+release_lock() {
+  if [[ -n $lock_fd ]]; then
+    exec {lock_fd}>&-
+    lock_fd=""
+  fi
+}
+
+driver_loaded() {
+  [[ -d $module ]] || compgen -G "$driver/*.sep" >/dev/null
+}
+
+module_identity() {
+  stat -Lc '%d:%i' "$module" 2>/dev/null
+}
+
+has_opt_in() {
+  [[ -f $settings/sep-deep-sleep || -f $settings/m1-microphone ]]
+}
+
+unstamped_start_needed() {
+  [[ $sleep_decision != "none" ]] || microphone_requested || { has_opt_in && driver_loaded; }
+}
+
+# Match kmod's alias_normalize(): map - to _ outside [...] character ranges.
+normalize_mod_pattern() {
+  local raw=$1 out="" ch i in_bracket=0
+  if [[ $raw != *-* ]]; then
+    normalized=$raw
+    return 0
+  fi
+  for ((i = 0; i < ${#raw}; i++)); do
+    ch=${raw:i:1}
+    if [[ $ch == "[" ]] && (( ! in_bracket )); then
+      in_bracket=1
+    elif [[ $ch == "]" ]] && (( in_bracket )); then
+      in_bracket=0
+    elif [[ $ch == "-" ]] && (( ! in_bracket )); then
+      ch="_"
+    fi
+    out+=$ch
+  done
+  normalized=$out
+}
+
+check_policy() {
+  local dir file name config directive first second pattern target
+  local -A seen_units=() seen_modules=()
+  # Aurora's separate loader can write complete_attach after our readback.
+  for file in "$root"/{usr/local,usr}/{sbin,bin}/aurora-sep-load \
+    "$root"/{usr/local/lib,usr/lib}/aurora-sep/aurora-sep-load; do
+    [[ ! -e $file ]] || fail "another loader is installed at $file"
+  done
+  # Follow systemd precedence (/etc > /run > /usr/local/lib > /usr/lib); a
+  # /dev/null symlink or 0-byte regular file masks lower-priority files.
+  for dir in "$root/etc/systemd/system" "$root/run/systemd/system" \
+    "$root/usr/local/lib/systemd/system" "$root/usr/lib/systemd/system"; do
+    for file in "$dir"/aurora-sep*.{service,mount,swap,socket,target,device,automount,timer,path,slice,scope}; do
+      [[ -f $file || $file -ef /dev/null ]] || continue
+      name=${file##*/}
+      [[ -z ${seen_units[$name]+x} ]] || continue
+      seen_units[$name]=1
+      [[ -s $file ]] || continue
+      fail "another loader is installed at $file"
+    done
+  done
+  for dir in "$root/etc/modules-load.d" "$root/run/modules-load.d" \
+    "$root/usr/local/lib/modules-load.d" "$root/usr/lib/modules-load.d"; do
+    for file in "$dir"/*.conf; do
+      [[ -f $file || $file -ef /dev/null ]] || continue
+      name=${file##*/}
+      [[ -z ${seen_modules[$name]+x} ]] || continue
+      seen_modules[$name]=1
+      [[ -s $file ]] || continue
+      if grep -Eq '^[[:space:]]*-?apple[_-]sep([[:space:]]|$)' "$file"; then
+        fail "another loader requests apple-sep in $file"
+      fi
+    done
+  done
+  config=$(env -i PATH="$PATH" modprobe -c) || fail "cannot read the module configuration"
+  while read -r directive first second _; do
+    case $directive in
+      options | install | blacklist | mask)
+        [[ -n $first ]] || continue
+        normalize_mod_pattern "$first"
+        pattern=$normalized
+        # shellcheck disable=SC2053
+        if [[ apple_sep == $pattern ]]; then
+          fail "apple-sep has custom module settings"
+        fi
+        ;;
+      alias)
+        [[ -n $first ]] || continue
+        normalize_mod_pattern "$first"
+        pattern=$normalized
+        normalize_mod_pattern "$second"
+        target=$normalized
+        # shellcheck disable=SC2053
+        if [[ apple_sep == $pattern || $target == "apple_sep" ]]; then
+          fail "apple-sep has custom module settings"
+        fi
+        ;;
+    esac
+  done <<<"$config"
+  if [[ -r $root/proc/cmdline ]] && grep -Eq '(^|[[:space:]])apple[_-]sep\.' "$root/proc/cmdline"; then
+    fail "apple-sep has custom module settings"
+  fi
+}
+
+check_parameters() {
+  local parameters parameter
+  parameters=$(env -i PATH="$PATH" modinfo -F parmtype apple-sep) || fail "cannot check apple-sep parameter types"
+  for parameter in keystore_only:byte xart_guard:i8 trusted_keys:u8 filevault_api:u8; do
+    grep -Fxq "$parameter" <<<"$parameters" || fail "apple-sep lacks $parameter"
+  done
+}
+
+check_readback() {
+  local diag=$1 guard policy setting
+  [[ -r $diag/xart && $(<"$diag/xart") == "disabled" ]] || fail "cannot confirm writes are off"
+  # Aurora activates the guard on writable attaches (0 while read-only); also
+  # accept our requested level 2 if a future kernel reports it read-only.
+  [[ -r $diag/xart_guard ]] && read -r guard <"$diag/xart_guard" || fail "cannot read the xART guard state"
+  [[ $guard == "0" || $guard == "2" ]] || fail "unexpected xART guard level ($guard)"
+  [[ -r $diag/policy ]] && read -r policy <"$diag/policy" || fail "cannot read the driver policy"
+  policy=" $policy "
+  for setting in xart_writes=0 trusted_keys=0 filevault_api=0 "xart_guard=$guard"; do
+    [[ $policy == *" $setting "* ]] || fail "cannot confirm $setting"
+    policy=${policy/" $setting "/ }
+    [[ $policy != *" ${setting%=*}="* ]] || fail "ambiguous driver policy for ${setting%=*}"
+  done
+}
+
+write_stamp() {
+  local device=$1 identity=$2 tmp
+  [[ $(module_identity) == "$identity" ]] || fail "the driver changed during startup. Disable any other loader and reboot."
+  install -d -m 0755 "${stamp%/*}"
+  tmp=$(mktemp "${stamp%/*}/.${stamp##*/}.XXXXXX") || fail "cannot record read-only Secure Enclave state"
+  if ! { printf '%s %s\n' "$device" "$identity" >"$tmp" && mv -fT "$tmp" "$stamp"; }; then
+    rm -f -- "$tmp" 2>/dev/null || true
+    fail "cannot record read-only Secure Enclave state"
+  fi
+}
+
+stamped_diagnostics() {
+  local device identity
+  read -r device identity <"$stamp" || return 1
+  [[ $device =~ ^[A-Za-z0-9._-]+\.sep$ && -n $identity ]] || return 1
+  [[ $(module_identity) == "$identity" ]] || return 1
+  printf '%s\n' "$driver/$device/diag"
+}
+
+stamp_needs_s2idle() {
+  [[ $sleep_decision == "refuse-kernel" ]] ||
+    { [[ $sleep_decision != "allow" ]] && mem_sleep_is_deep && microphone_requested; }
+}
+
+stamp_still_healthy() {
+  local diag
+  [[ -f $stamp && ! -L $stamp ]] || return 1
+  diag=$(stamped_diagnostics) || return 1
+  [[ -r $module/parameters/keystore_only && $(<"$module/parameters/keystore_only") == "1" ]] || return 1
+  [[ -r $diag/keystore && $(<"$diag/keystore") == "open" ]] || return 1
+  if [[ $sleep_decision == "allow" ]] || mem_sleep_is_deep; then
+    [[ -r $diag/sleep && $(<"$diag/sleep") == "awake" ]] || return 1
+  fi
+  ( check_readback "$diag" ) >/dev/null 2>&1
+}
+
+# Must be called while holding touchid.lock. Returns 0 only when no stamp is
+# present (or a stale stamp was removed after driver unload); exits otherwise.
+verify_existing_stamp() {
+  local diag live_deep=0
+  if [[ ! -e $stamp && ! -L $stamp ]]; then
+    return 0
+  fi
+  if [[ ! -f $stamp || -L $stamp ]]; then
+    hold_s2idle
+    fail "invalid read-only Secure Enclave state file"
+  fi
+  if ! driver_loaded; then
+    rm -f -- "$stamp" || fail "cannot remove stale read-only Secure Enclave state file"
+    return 0
+  fi
+  if ! diag=$(stamped_diagnostics); then
+    hold_s2idle
+    fail "the read-only startup record does not match the loaded driver. Disable any other loader and reboot."
+  fi
+  if [[ ! -r $module/parameters/keystore_only || $(<"$module/parameters/keystore_only") != "1" ]]; then
+    hold_s2idle
+    fail "the driver is no longer in keystore-only mode"
+  fi
+  if [[ ! -r $diag/keystore || $(<"$diag/keystore") != "open" ]]; then
+    hold_s2idle
+    fail "the Secure Enclave key store is no longer open"
+  fi
+  if ! ( check_readback "$diag" ); then
+    hold_s2idle
+    exit 1
+  fi
+  # Recompute sleep eligibility under the lock so a concurrent helper that
+  # saw a temporary s2idle during probe never undoes a verified deep restore.
+  mem_sleep_is_deep && live_deep=1
+  evaluate_sleep_request "$live_deep"
+  if stamp_needs_s2idle; then
+    if [[ $sleep_decision == "refuse-kernel" ]]; then
+      echo "Secure Enclave sleep needs linux-aurora 7.3.0.aurora15 or newer. Keeping suspend-to-idle." >&2
+    fi
+    hold_s2idle
+    exit 0
+  fi
+  if (( live_deep )) && [[ ! -r $diag/sleep || $(<"$diag/sleep") != "awake" ]]; then
+    hold_s2idle
+    fail "the Secure Enclave sleep state is no longer awake"
+  fi
+  echo "Secure Enclave already ready with xART writes disabled."
+  exit 0
+}
+
+check_locked_request() {
+  local deep_available=$pinned_s2idle
+  verify_existing_stamp
+  has_opt_in || exit 0
+  if driver_loaded; then
+    hold_s2idle
+    fail "a preloaded apple-sep driver is unsupported because its requested guard level is unknown. Disable any other loader and reboot."
+  fi
+
+  mem_sleep_is_deep && deep_available=1
+  evaluate_sleep_request "$deep_available"
+  if [[ $sleep_decision == "refuse-kernel" ]]; then
+    echo "Secure Enclave sleep needs linux-aurora 7.3.0.aurora15 or newer. Keeping suspend-to-idle." >&2
+    hold_s2idle
+  fi
+  if [[ $sleep_decision != "allow" ]] && ! microphone_requested; then
+    exit 0
+  fi
+}
+
+if [[ ${1:-} == "--needed" ]]; then
+  omarchy-hw-apple-silicon || exit 1
+  [[ ! -e $settings/touchid-on ]] || exit 1
+  initial_deep=0
+  mem_sleep_is_deep && initial_deep=1
+  evaluate_sleep_request "$initial_deep"
+  if [[ -e $stamp || -L $stamp ]]; then
+    if stamp_needs_s2idle; then
+      exit 0
+    fi
+    if stamp_still_healthy; then
+      exit 1
+    fi
+    exit 0
+  fi
+  unstamped_start_needed || exit 1
+  exit 0
+fi
+
+omarchy-hw-apple-silicon || exit 0
+[[ ! -e $settings/touchid-on ]] || exit 0
+[[ $lock_wait =~ ^[1-9][0-9]*$ ]] || fail "invalid lock timeout: $lock_wait"
+[[ $ready_timeout =~ ^[1-9][0-9]*$ ]] || fail "invalid readiness timeout: $ready_timeout"
+
+initial_deep=0
+mem_sleep_is_deep && initial_deep=1
+evaluate_sleep_request "$initial_deep"
+
+# Always revalidate an existing stamp first so a later writable attach cannot
+# hide behind an s2idle switch or an ineligible sleep request.
+if [[ ! -e $stamp && ! -L $stamp ]] && ! unstamped_start_needed; then
+  exit 0
+fi
+
+acquire_lock
+check_locked_request
+if compatible "$tree" t6000; then
+  hold_s2idle
+  pinned_s2idle=1
+fi
+release_lock
+
+enclave_enabled || fail "no enabled Secure Enclave device"
+check_policy
+check_parameters
+
+udevadm wait --timeout=20 "$root/dev/disk/by-partlabel/iBootSystemContainer" ||
+  fail "the iBoot System Container is missing"
+
+acquire_lock
+check_locked_request
+check_policy
+# A binding alone can turn a microphone request into real deep sleep.
+# Keep s2idle through the probe, including on failure or a timeout.
+hold_s2idle
+env -i PATH="$PATH" modprobe -C /dev/null --first-time --ignore-install apple-sep keystore_only=1 trusted_keys=0 filevault_api=0 xart_guard=2 ||
+  fail "the driver did not load"
+loaded_module=$(module_identity) || fail "cannot identify the loaded driver"
+
+# Probe returns before the handshake completes and keystore_only alone
+# cannot rule out complete_attach.
+[[ -r $module/parameters/keystore_only && $(<"$module/parameters/keystore_only") == "1" ]] ||
+  fail "the driver is not in keystore-only mode"
+
+deadline=$((SECONDS + ready_timeout))
+for ((attempt = 0; attempt < 200 && SECONDS < deadline; attempt++)); do
+  for diag in "$driver"/*.sep/diag; do
+    if [[ -r $diag/attach && $(<"$diag/attach") == "failed" ]]; then
+      fail "the Secure Enclave attach failed"
+    fi
+    [[ -r $diag/keystore && $(<"$diag/keystore") == "open" ]] || continue
+    if [[ $sleep_decision == "allow" ]]; then
+      [[ -r $diag/sleep && $(<"$diag/sleep") == "awake" ]] || continue
+    fi
+    check_readback "$diag"
+    device_dir=${diag%/diag}
+    write_stamp "${device_dir##*/}" "$loaded_module"
+    if [[ $sleep_decision == "allow" ]] && sleep_opted_in; then
+      printf 'deep\n' >"$mode" || fail "cannot restore deep sleep"
+    fi
+    echo "Secure Enclave ready with xART writes disabled."
+    exit 0
+  done
+  sleep 0.1
+done
+fail "the Secure Enclave did not become ready"

@@ -64,7 +64,7 @@ STUB
 printf '#!/bin/sh\necho systemctl "$@" >>"%s"\n[ "$1" = start ] && printf "%%s\\n" "$(cat "%s")" >"%s"\nexit 0\n' \
   "$fixture/calls" "$fixture/activation" "$fixture/run/touchid" >"$fixture/bin/systemctl"
 printf '#!/bin/sh\n[ -e "%s" ] || echo /usr/lib/omarchy/mac/enable-fingerprint\n' "$fixture/no-hook" >"$fixture/bin/omarchy-lifecycle-dispatch"
-printf '#!/bin/sh\nexit 0\n' >"$fixture/bin/sleep"
+printf '#!/bin/sh\necho sleep >>"%s"\n' "$fixture/calls" >"$fixture/bin/sleep"
 printf '#!/bin/sh\necho calibration >>"%s"\nprintf calibration >"$2"\n' "$fixture/calls" >"$fixture/extractors/extract-mesa-calibration"
 cat >"$fixture/bin/modinfo" <<'STUB'
 #!/bin/sh
@@ -589,7 +589,15 @@ echo not-ready >"$fixture/activation"
 ! out=$(run touchid-enable 2>&1) && [[ -e $fixture/etc/touchid-on && -e $fixture/etc/modprobe.conf && $out == *"turns on when this Mac restarts"* ]] ||
   fail 'a driver loaded before it could write keeps the agreement for the next boot' "$out"
 machine apple,j414c apple,t6021 apple,arm-platform
-mkdir -p "$fixture/module"
+mkdir -p "$fixture/module/parameters"
+echo 1 >"$fixture/module/parameters/keystore_only"
+! out=$(run touchid-enable 2>&1) && [[ $out == *"turns on when this Mac restarts"* && -e $fixture/etc/touchid-on ]] &&
+  grep -Fxq 'options apple_sep xart_writes=1 provision_keybag=1' "$fixture/etc/modprobe.conf" &&
+  ! grep -Eq '^(sleep|systemctl|modprobe)' "$fixture/calls" ||
+  fail 'a keystore-only attach still saves the write options an older kernel needs at restart' "$out"
+machine apple,j414c apple,t6021 apple,arm-platform
+mkdir -p "$fixture/module/parameters"
+echo 0 >"$fixture/module/parameters/keystore_only"
 echo ready >"$fixture/activation"
 run touchid-enable >/dev/null 2>&1 || fail 'a driver already running that writes by default turns on now'
 machine apple,j414c apple,t6021 apple,arm-platform
@@ -889,6 +897,28 @@ pass 'the 16-inch M4 Max rebuilds its calibration and sensor key from its own fa
 # xart_writes and provision_keybag and writes by default; only xart_guard stays.
 printf 'xart_guard:Guard xART records (i8)\nkeystore_only:Initrd attach (byte)\n' >"$work/sep-parms-73"
 export SEP_PARMS_FILE="$work/sep-parms-73"
+
+# A driver loaded for sleep or initrd unlock has no reader, even on a kernel
+# that needs no options for a full attach. A stale status must not activate.
+for keystore_mode in 1 2; do
+  neo
+  mkdir -p "$fixture/module/parameters"
+  echo "$keystore_mode" >"$fixture/module/parameters/keystore_only"
+  touch "$fixture/no-node" "$fixture/no-keybag"
+  echo ready >"$fixture/run/touchid"
+  ! out=$(run touchid-enable 2>&1) && [[ $out == *"turns on when this Mac restarts"* &&
+    -e $fixture/etc/touchid-on && ! -e $fixture/etc/modprobe.conf && ! -e $fixture/run/touchid-loaded ]] &&
+    ! grep -Eq '^(sleep|systemctl|modprobe)' "$fixture/calls" ||
+    fail "a keystore-only ($keystore_mode) attach keeps consent and asks for a restart without waiting or activating" "$out"
+done
+
+# Once a full attach has published the reader, the initial module parameter
+# alone must not suppress activation.
+touch "$fixture/sep-bio" "$fixture/keybag"
+echo ready >"$fixture/activation"
+run touchid-enable >/dev/null 2>&1 && grep -q '^systemctl start omarchy-mac-touchid-activate.service' "$fixture/calls" ||
+  fail 'an existing reader can activate after a keystore-only start'
+pass 'a keystore-only start defers Touch ID setup only while the reader is absent'
 
 # Non-J616c Mac on 7.3+: touchid-enable writes no modprobe options file.
 machine apple,j414c apple,t6021 apple,arm-platform
