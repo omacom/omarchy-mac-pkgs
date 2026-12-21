@@ -465,6 +465,21 @@ check(res.returncode == 1 and data["cause"] == "bootloader_gpu_disabled", data)
 check(any("sudo update-m1n1" in step for step in data["steps"]), data)
 check(all("omarchy-mac-boot-ctxr" not in step for step in data["steps"]), data)
 
+# M5 linux-aurora 7.3.0.aurora1-84 binds the GPU as drm_aurora (card0/renderD128).
+m5_drm_aurora = make_fixture(
+    "m5-drm-aurora",
+    compatible=("apple,j704", "apple,t8142", "apple,arm-platform"),
+    cards=(("card0", "drm_aurora", True), ("card1", "apple-drm", True)),
+    renders=(("renderD128", "drm_aurora", True),),
+)
+res = run_tool(["--json", "--root", str(m5_drm_aurora), "--dmesg", str(empty_dmesg), "--renderer", "Apple M5 (G17G C0)"])
+data = json.loads(res.stdout)
+check(res.returncode == 0 and data["cause"] == "hardware_gpu", data)
+res = run_tool(["--json", "--root", str(m5_drm_aurora), "--dmesg", str(empty_dmesg), "--renderer", "llvmpipe"])
+data = json.loads(res.stdout)
+check(res.returncode == 1 and data["cause"] == "mesa_software_override", data)
+check(any("drm_aurora" in line for line in [data["summary"], *data.get("steps", [])]), data)
+
 # 6. display_handoff_missing: simple-framebuffer driver + recovered PMP must not trigger.
 disp_simplefb = make_fixture("disp-simplefb", cards=(("card0", "simple-framebuffer", True),), renders=())
 res = run_tool(["--json", "--root", str(disp_simplefb), "--dmesg", str(empty_dmesg), "--renderer", "llvmpipe"])

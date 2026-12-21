@@ -37,6 +37,7 @@ APPLE_GPU_DRIVERS = (
     "aurora-g16",
     "aurora-g17",
     "aurora-g18",
+    "drm_aurora",
 )
 SIMPLEDRM_DRIVERS = ("simple-framebuffer", "simpledrm")
 M1_M2_M3_SOCS = frozenset(
@@ -56,7 +57,7 @@ M1_M2_M3_SOCS = frozenset(
         "t6034",
     }
 )
-BASE_GPU_DISABLE_MODULES = frozenset({"asahi", "aurora", "apple_drm"})
+BASE_GPU_DISABLE_MODULES = frozenset({"asahi", "aurora", "drm_aurora", "apple_drm"})
 
 
 def relevant_gpu_modules(soc):
