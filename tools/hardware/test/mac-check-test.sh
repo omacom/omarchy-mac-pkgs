@@ -104,9 +104,12 @@ stub systemctl <<'SH'
 case "$*" in
   "--failed --no-legend --plain") printf '%s' "${TEST_FAILED_UNITS:-}" ;;
   "--user --failed --no-legend --plain") printf '%s' "${TEST_FAILED_USER_UNITS:-}" ;;
-  "show -p LoadState --value omarchy-vendor-firmware.service") echo loaded ;;
-  "show -p ActiveState --value omarchy-vendor-firmware.service") echo active ;;
-  "show -p Result --value omarchy-vendor-firmware.service") echo success ;;
+  "show -p LoadState --value omarchy-vendor-firmware.service") echo "${TEST_VENDOR_FIRMWARE_LOAD:-loaded}" ;;
+  "show -p ActiveState --value omarchy-vendor-firmware.service") echo "${TEST_VENDOR_FIRMWARE_STATE:-active}" ;;
+  "show -p Result --value omarchy-vendor-firmware.service") echo "${TEST_VENDOR_FIRMWARE_RESULT:-success}" ;;
+  "show -p LoadState --value aurora-peripherals.service") echo "${TEST_AURORA_FIRMWARE_LOAD:-not-found}" ;;
+  "show -p ActiveState --value aurora-peripherals.service") echo "${TEST_AURORA_FIRMWARE_STATE:-inactive}" ;;
+  "show -p Result --value aurora-peripherals.service") echo "${TEST_AURORA_FIRMWARE_RESULT:-success}" ;;
   "is-active speakersafetyd.service") echo "${TEST_SPEAKER_STATE:-active}" ;;
   "is-active speakerguardd-v2.service") echo "${TEST_GUARD_V2_STATE:-inactive}" ;;
   "show -p StatusText --value speakerguardd-v2.service") echo "${TEST_GUARD_V2_STATUS:-}" ;;
@@ -293,6 +296,45 @@ TEST_SPEAKER_STATE=inactive TEST_SPEAKER_RESULT=exec-condition TEST_GUARD_STATE=
 grep -Fxq "FAIL  speakersafetyd   speakerguardd is failed" "$test_tmp/out" ||
   fail "a failed speakerguardd is named" "$(cat "$test_tmp/out")"
 pass "speakerguardd-v2 (supervising) and speakerguardd pass, while degraded or failed ones fail"
+
+mkdir -p "$fixture/run/aurora-firmware/vendorfw"
+printf 'apple/firmware.bin\n' >"$fixture/run/aurora-firmware/vendorfw/.vendorfw.manifest"
+TEST_AURORA_FIRMWARE_LOAD=loaded TEST_AURORA_FIRMWARE_STATE=active TEST_AURORA_FIRMWARE_RESULT=success run_check ||
+  fail "omarchy-vendor-firmware.service passes when loaded" "$(cat "$test_tmp/out")"
+grep -Fxq "PASS  vendor-firmware  omarchy-vendor-firmware.service finished in this boot" "$test_tmp/out" ||
+  fail "omarchy-vendor-firmware.service takes precedence when loaded" "$(cat "$test_tmp/out")"
+TEST_VENDOR_FIRMWARE_STATE=failed TEST_VENDOR_FIRMWARE_RESULT=exit-code \
+  TEST_AURORA_FIRMWARE_LOAD=loaded TEST_AURORA_FIRMWARE_STATE=active TEST_AURORA_FIRMWARE_RESULT=success run_check &&
+  fail "a failing omarchy-vendor-firmware.service is not hidden by aurora-peripherals.service"
+grep -Fxq "FAIL  vendor-firmware  omarchy-vendor-firmware.service is failed/exit-code" "$test_tmp/out" ||
+  fail "a failing omarchy-vendor-firmware.service is named" "$(cat "$test_tmp/out")"
+TEST_VENDOR_FIRMWARE_LOAD=not-found TEST_AURORA_FIRMWARE_LOAD=loaded \
+  TEST_AURORA_FIRMWARE_STATE=active TEST_AURORA_FIRMWARE_RESULT=success run_check ||
+  fail "aurora-peripherals.service with a manifest passes when omarchy-vendor-firmware.service is absent" "$(cat "$test_tmp/out")"
+grep -Fxq "PASS  vendor-firmware  aurora-peripherals.service finished in this boot" "$test_tmp/out" ||
+  fail "aurora-peripherals.service pass is named" "$(cat "$test_tmp/out")"
+TEST_VENDOR_FIRMWARE_LOAD=not-found TEST_AURORA_FIRMWARE_LOAD=loaded \
+  TEST_AURORA_FIRMWARE_STATE=failed TEST_AURORA_FIRMWARE_RESULT=exit-code run_check &&
+  fail "a failed aurora-peripherals.service fails"
+grep -Fxq "FAIL  vendor-firmware  aurora-peripherals.service is failed/exit-code" "$test_tmp/out" ||
+  fail "a failed aurora-peripherals.service is named" "$(cat "$test_tmp/out")"
+: >"$fixture/run/aurora-firmware/vendorfw/.vendorfw.manifest"
+TEST_VENDOR_FIRMWARE_LOAD=not-found TEST_AURORA_FIRMWARE_LOAD=loaded \
+  TEST_AURORA_FIRMWARE_STATE=active TEST_AURORA_FIRMWARE_RESULT=success run_check &&
+  fail "aurora-peripherals.service with an empty manifest fails"
+grep -Fxq "FAIL  vendor-firmware  aurora-peripherals.service ran but vendor firmware manifest is missing" "$test_tmp/out" ||
+  fail "an empty aurora vendor firmware manifest is named" "$(cat "$test_tmp/out")"
+rm "$fixture/run/aurora-firmware/vendorfw/.vendorfw.manifest"
+TEST_VENDOR_FIRMWARE_LOAD=not-found TEST_AURORA_FIRMWARE_LOAD=loaded \
+  TEST_AURORA_FIRMWARE_STATE=active TEST_AURORA_FIRMWARE_RESULT=success run_check &&
+  fail "aurora-peripherals.service without a manifest fails"
+grep -Fxq "FAIL  vendor-firmware  aurora-peripherals.service ran but vendor firmware manifest is missing" "$test_tmp/out" ||
+  fail "a missing aurora vendor firmware manifest is named" "$(cat "$test_tmp/out")"
+TEST_VENDOR_FIRMWARE_LOAD=not-found run_check && fail "missing both vendor firmware units fails"
+grep -Fxq "FAIL  vendor-firmware  omarchy-vendor-firmware.service is not installed" "$test_tmp/out" ||
+  fail "neither vendor firmware unit installed keeps the legacy failure message" "$(cat "$test_tmp/out")"
+pass "vendor-firmware checks omarchy-vendor-firmware.service first, falls back to aurora-peripherals.service with a manifest, and fails when missing"
+make_fixture
 
 TEST_USER_MANAGER_DOWN=1 run_check && fail "a user manager that does not answer fails"
 grep -Fxq "FAIL  units            failed: user manager did not answer" "$test_tmp/out" || fail "an unanswered user manager is named" "$(cat "$test_tmp/out")"
