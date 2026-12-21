@@ -203,6 +203,7 @@ check_policy() {
   for dir in "$root/etc/systemd/system" "$root/run/systemd/system" \
     "$root/usr/local/lib/systemd/system" "$root/usr/lib/systemd/system"; do
     for file in "$dir"/aurora-sep*; do
+      [[ ! -d $file ]] || continue
       [[ -e $file || -L $file ]] || continue
       name=${file##*/}
       [[ -z ${seen_units[$name]+x} ]] || continue

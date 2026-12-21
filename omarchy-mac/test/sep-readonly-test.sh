@@ -677,8 +677,9 @@ done
 for mask_kind in devnull empty; do
   fixture
   touch "$settings/m1-microphone"
-  mkdir -p "$root/etc/systemd/system" "$root/usr/lib/systemd/system" \
+  mkdir -p "$root/etc/systemd/system/aurora-sep.service.d" "$root/usr/lib/systemd/system" \
     "$root/etc/modules-load.d" "$root/usr/lib/modules-load.d"
+  printf '[Service]\nRestart=no\n' >"$root/etc/systemd/system/aurora-sep.service.d/override.conf"
   printf '[Unit]\nDescription=Vendor Aurora loader\n' >"$root/usr/lib/systemd/system/aurora-sep.service"
   echo 'apple-sep' >"$root/usr/lib/modules-load.d/sep.conf"
   if [[ $mask_kind == "devnull" ]]; then
@@ -690,7 +691,7 @@ for mask_kind in devnull empty; do
   fi
   echo 'softdep apple_sep pre: apple_rtkit' >"$root/config"
   printf '# apple_sep\napple_separator\n' >"$root/etc/modules-load.d/other.conf"
-  one_load "masked vendor units ($mask_kind), kernel softdep and unrelated modules-load entries"
+  one_load "masked vendor units with a drop-in ($mask_kind), kernel softdep and unrelated modules-load entries"
 done
 pass 'competing loaders and module policy honor systemd masks and fail before waiting without mutating mem_sleep'
 
