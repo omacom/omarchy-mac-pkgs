@@ -19,6 +19,7 @@ aurora-audio
 aurora-bless
 aurora-fwextract
 aurora-scripts
+aurora-speaker-upgrade
 aurora-userpages
 bankstown
 fex-emu
@@ -37,6 +38,7 @@ omarchy-mlx-vulkan
 omarchy-steam-fex
 opencl-aurora
 speakerguardd
+speakerguardd-v2
 speakersafetyd
 tiny-dfr
 triforce-lv2

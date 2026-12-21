@@ -299,6 +299,33 @@ grep -q '<cset>' "$calls" ||
 rm "$split_gate" "$split_prov"
 pass 'preserves active Speaker Protection leases and skips under speakerguardd v2'
 
+# Distribution gate for the older daemons (speakerguardd-legacy-gate) comes first:
+# it decides on its own, and the split gate's legacy is not asked.
+helper="$work/audio/usr/lib/speakerguardd-v2/speakerguardd-legacy-gate"
+mkdir -p "${helper%/*}"
+printf '#!/bin/sh\nexit 0\n' >"$split_prov"
+cat >"$helper" <<'STUB'
+#!/bin/bash
+exit "$(( LEGACY_GATE_ALLOWS == 1 ? 0 : 1 ))"
+STUB
+cat >"$split_gate" <<'STUB'
+#!/bin/bash
+exit 0
+STUB
+chmod +x "$split_prov" "$split_gate" "$helper"
+: >"$calls"
+LEGACY_GATE_ALLOWS=0 AMIXER_MODE=dual run_selector 2>"$work/err" ||
+  fail 'legacy gate withholding the older daemons exits cleanly' "$(cat "$work/err")"
+[[ ! -s $calls && ! -s $work/err ]] ||
+  fail 'legacy gate withholding the older daemons makes no amixer calls' "$(cat "$calls")"
+: >"$calls"
+LEGACY_GATE_ALLOWS=1 AMIXER_MODE=dual run_selector 2>"$work/err" ||
+  fail 'legacy gate allowing the older daemons selects Speaker Volume Unlock' "$(cat "$work/err")"
+grep -q '<cset>' "$calls" ||
+  fail 'legacy gate allowing the older daemons still writes Speaker Volume Unlock' "$(cat "$calls")"
+rm "$helper" "$split_gate" "$split_prov"
+pass 'honors speakerguardd-legacy-gate before the split gate'
+
 # Inverse: kernel or spk_v2_only card without Speaker Protection Interface is a clean no-op.
 : >"$calls"
 AMIXER_MODE=legacy run_selector 2>"$work/err" || fail 'absent Speaker Protection Interface exits cleanly' "$(cat "$work/err")"

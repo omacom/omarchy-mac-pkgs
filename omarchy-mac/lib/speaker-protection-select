@@ -27,13 +27,18 @@ if [[ -x $usr_root/libexec/speakerguardd/speakerguardd-gate ||
   exit 0
 fi
 
-# Split speakerguardd-v2 packages may still authorize legacy on unswitched Macs.
+# Split speakerguardd-v2 packages may still authorize legacy on unswitched Macs:
+# their own gate for the older daemons first, then the split gate's legacy.
 split_gate=""
-if [[ -x $usr_root/libexec/speakerguardd-v2/speakerguardd-gate ]]; then
-  split_gate="$usr_root/libexec/speakerguardd-v2/speakerguardd-gate"
-elif [[ -x $usr_root/lib/speakerguardd-v2/speakerguardd-gate ]]; then
-  split_gate="$usr_root/lib/speakerguardd-v2/speakerguardd-gate"
-fi
+for gate in "$usr_root/lib/speakerguardd-v2/speakerguardd-legacy-gate" \
+  "$usr_root/libexec/speakerguardd-v2/speakerguardd-legacy-gate" \
+  "$usr_root/lib/speakerguardd-v2/speakerguardd-gate" \
+  "$usr_root/libexec/speakerguardd-v2/speakerguardd-gate"; do
+  if [[ -x $gate ]]; then
+    split_gate=$gate
+    break
+  fi
+done
 if [[ -n $split_gate ]]; then
   if ! "$split_gate" legacy >/dev/null 2>&1; then
     exit 0
