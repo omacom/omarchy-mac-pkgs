@@ -15,7 +15,6 @@ lock_wait=${OMARCHY_MAC_SEP_LOCK_WAIT:-5}
 ready_timeout=${OMARCHY_MAC_SEP_READY_TIMEOUT:-20}
 lock_fd=""
 pinned_s2idle=0
-deep_sleep=0
 sleep_decision=none
 normalized=""
 
@@ -154,11 +153,16 @@ release_lock() {
   fi
 }
 
-refuse_preloaded_driver() {
-  if [[ -d $module ]] || compgen -G "$driver/*.sep" >/dev/null; then
-    hold_s2idle
-    fail "a preloaded apple-sep driver is unsupported because its requested guard level is unknown. Disable any other loader and reboot."
-  fi
+driver_loaded() {
+  [[ -d $module ]] || compgen -G "$driver/*.sep" >/dev/null
+}
+
+has_opt_in() {
+  [[ -f $settings/sep-deep-sleep || -f $settings/m1-microphone ]]
+}
+
+unstamped_start_needed() {
+  [[ $sleep_decision != "none" ]] || microphone_requested || { has_opt_in && driver_loaded; }
 }
 
 # Match kmod's alias_normalize(): map - to _ outside [...] character ranges.
@@ -287,7 +291,7 @@ write_stamp() {
 
 stamp_needs_s2idle() {
   [[ $sleep_decision == "refuse-kernel" ]] ||
-    { (( ! deep_sleep )) && mem_sleep_is_deep && microphone_requested; }
+    { [[ $sleep_decision != "allow" ]] && mem_sleep_is_deep && microphone_requested; }
 }
 
 stamp_still_healthy() {
@@ -298,7 +302,7 @@ stamp_still_healthy() {
   diag=$driver/$device/diag
   [[ -r $module/parameters/keystore_only && $(<"$module/parameters/keystore_only") == "1" ]] || return 1
   [[ -r $diag/keystore && $(<"$diag/keystore") == "open" ]] || return 1
-  if (( deep_sleep )) || mem_sleep_is_deep; then
+  if [[ $sleep_decision == "allow" ]] || mem_sleep_is_deep; then
     [[ -r $diag/sleep && $(<"$diag/sleep") == "awake" ]] || return 1
   fi
   ( check_readback "$diag" ) >/dev/null 2>&1
@@ -315,7 +319,7 @@ verify_existing_stamp() {
     hold_s2idle
     fail "invalid read-only Secure Enclave state file"
   fi
-  if [[ ! -d $module ]] && ! compgen -G "$driver/*.sep" >/dev/null; then
+  if ! driver_loaded; then
     rm -f -- "$stamp" || fail "cannot remove stale read-only Secure Enclave state file"
     return 0
   fi
@@ -340,10 +344,6 @@ verify_existing_stamp() {
   # saw a temporary s2idle during probe never undoes a verified deep restore.
   mem_sleep_is_deep && live_deep=1
   evaluate_sleep_request "$live_deep"
-  deep_sleep=0
-  if [[ $sleep_decision == "allow" ]]; then
-    deep_sleep=1
-  fi
   if stamp_needs_s2idle; then
     if [[ $sleep_decision == "refuse-kernel" ]]; then
       echo "Secure Enclave sleep needs linux-aurora 7.3.0.aurora15 or newer. Keeping suspend-to-idle." >&2
@@ -351,12 +351,32 @@ verify_existing_stamp() {
     hold_s2idle
     exit 0
   fi
-  if { (( deep_sleep )) || (( live_deep )); } && [[ ! -r $diag/sleep || $(<"$diag/sleep") != "awake" ]]; then
+  if (( live_deep )) && [[ ! -r $diag/sleep || $(<"$diag/sleep") != "awake" ]]; then
     hold_s2idle
     fail "the Secure Enclave sleep state is no longer awake"
   fi
   echo "Secure Enclave already ready with xART writes disabled."
   exit 0
+}
+
+check_locked_request() {
+  local deep_available=$pinned_s2idle
+  verify_existing_stamp
+  has_opt_in || exit 0
+  if driver_loaded; then
+    hold_s2idle
+    fail "a preloaded apple-sep driver is unsupported because its requested guard level is unknown. Disable any other loader and reboot."
+  fi
+
+  mem_sleep_is_deep && deep_available=1
+  evaluate_sleep_request "$deep_available"
+  if [[ $sleep_decision == "refuse-kernel" ]]; then
+    echo "Secure Enclave sleep needs linux-aurora 7.3.0.aurora15 or newer. Keeping suspend-to-idle." >&2
+    hold_s2idle
+  fi
+  if [[ $sleep_decision != "allow" ]] && ! microphone_requested; then
+    exit 0
+  fi
 }
 
 if [[ ${1:-} == "--needed" ]]; then
@@ -365,9 +385,6 @@ if [[ ${1:-} == "--needed" ]]; then
   initial_deep=0
   mem_sleep_is_deep && initial_deep=1
   evaluate_sleep_request "$initial_deep"
-  if [[ $sleep_decision == "allow" ]]; then
-    deep_sleep=1
-  fi
   if [[ -e $stamp || -L $stamp ]]; then
     if stamp_needs_s2idle; then
       exit 0
@@ -377,9 +394,7 @@ if [[ ${1:-} == "--needed" ]]; then
     fi
     exit 0
   fi
-  if [[ $sleep_decision == "none" ]] && ! microphone_requested; then
-    exit 1
-  fi
+  unstamped_start_needed || exit 1
   exit 0
 fi
 
@@ -391,33 +406,15 @@ omarchy-hw-apple-silicon || exit 0
 initial_deep=0
 mem_sleep_is_deep && initial_deep=1
 evaluate_sleep_request "$initial_deep"
-if [[ $sleep_decision == "allow" ]]; then
-  deep_sleep=1
-fi
 
 # Always revalidate an existing stamp first so a later writable attach cannot
 # hide behind an s2idle switch or an ineligible sleep request.
-if [[ -e $stamp || -L $stamp ]]; then
-  acquire_lock
-  verify_existing_stamp
-  release_lock
-fi
-
-if [[ $sleep_decision == "refuse-kernel" ]]; then
-  echo "Secure Enclave sleep needs linux-aurora 7.3.0.aurora15 or newer. Keeping suspend-to-idle." >&2
-  if ! microphone_requested; then
-    hold_s2idle
-    exit 0
-  fi
-elif [[ $sleep_decision == "none" ]] && ! microphone_requested; then
+if [[ ! -e $stamp && ! -L $stamp ]] && ! unstamped_start_needed; then
   exit 0
 fi
 
-# Serialize stamp, consent, preload and T6000 protection under touchid.lock
-# before policy checks or the up-to-20s partition wait.
 acquire_lock
-verify_existing_stamp
-refuse_preloaded_driver
+check_locked_request
 if compatible "$tree" t6000; then
   hold_s2idle
   pinned_s2idle=1
@@ -432,32 +429,7 @@ udevadm wait --timeout=20 "$root/dev/disk/by-partlabel/iBootSystemContainer" ||
   fail "the iBoot System Container is missing"
 
 acquire_lock
-# Permission or the sleep choice may have changed during the wait.
-verify_existing_stamp
-
-if (( pinned_s2idle )); then
-  deep_available=$initial_deep
-else
-  deep_available=0
-  mem_sleep_is_deep && deep_available=1
-fi
-evaluate_sleep_request "$deep_available"
-if [[ $sleep_decision == "refuse-kernel" ]]; then
-  if ! microphone_requested; then
-    hold_s2idle
-    exit 0
-  fi
-  deep_sleep=0
-elif [[ $sleep_decision == "allow" ]]; then
-  deep_sleep=1
-else
-  deep_sleep=0
-  if ! microphone_requested; then
-    exit 0
-  fi
-fi
-
-refuse_preloaded_driver
+check_locked_request
 check_policy
 # A binding alone can turn a microphone request into real deep sleep.
 # Keep s2idle through the probe, including on failure or a timeout.
@@ -477,13 +449,13 @@ for ((attempt = 0; attempt < 200 && SECONDS < deadline; attempt++)); do
       fail "the Secure Enclave attach failed"
     fi
     [[ -r $diag/keystore && $(<"$diag/keystore") == "open" ]] || continue
-    if (( deep_sleep )); then
+    if [[ $sleep_decision == "allow" ]]; then
       [[ -r $diag/sleep && $(<"$diag/sleep") == "awake" ]] || continue
     fi
     check_readback "$diag"
     device_dir=${diag%/diag}
     write_stamp "${device_dir##*/}"
-    if (( deep_sleep )) && sleep_opted_in; then
+    if [[ $sleep_decision == "allow" ]] && sleep_opted_in; then
       printf 'deep\n' >"$mode" || fail "cannot restore deep sleep"
     fi
     echo "Secure Enclave ready with xART writes disabled."
