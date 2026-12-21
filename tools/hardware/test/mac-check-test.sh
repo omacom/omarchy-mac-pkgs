@@ -108,6 +108,9 @@ case "$*" in
   "show -p ActiveState --value omarchy-vendor-firmware.service") echo active ;;
   "show -p Result --value omarchy-vendor-firmware.service") echo success ;;
   "is-active speakersafetyd.service") echo "${TEST_SPEAKER_STATE:-active}" ;;
+  "is-active speakerguardd-v2.service") echo "${TEST_GUARD_V2_STATE:-inactive}" ;;
+  "show -p StatusText --value speakerguardd-v2.service") echo "${TEST_GUARD_V2_STATUS:-}" ;;
+  "is-active speakerguardd.service") echo "${TEST_GUARD_STATE:-inactive}" ;;
   "show -p LoadState --value speakersafetyd.service") echo "${TEST_SPEAKER_LOAD:-loaded}" ;;
   "show -p Result --value speakersafetyd.service") echo "${TEST_SPEAKER_RESULT:-success}" ;;
   *) exit 1 ;;
@@ -256,7 +259,7 @@ pass "an unanswered systemctl and PipeWire's dummy sink fail"
 
 TEST_SPEAKER_STATE=inactive TEST_SPEAKER_RESULT=exec-condition run_check ||
   fail "a speakersafetyd skipped for want of a profile is not a failure" "$(cat "$test_tmp/out")"
-grep -Fxq "SKIP  speakersafetyd   speakersafetyd was skipped: it has no profile for this Mac" "$test_tmp/out" ||
+grep -Fxq "SKIP  speakersafetyd   speakersafetyd was skipped: it has no usable profile for this Mac" "$test_tmp/out" ||
   fail "a skipped speakersafetyd is reported as skipped" "$(cat "$test_tmp/out")"
 TEST_SPEAKER_STATE=inactive run_check && fail "a speakersafetyd that met its condition but is not running fails"
 grep -Fxq "FAIL  speakersafetyd   speakersafetyd is inactive" "$test_tmp/out" || fail "a stopped speakersafetyd is named" "$(cat "$test_tmp/out")"
@@ -268,6 +271,28 @@ done
 TEST_SPEAKER_STATE=failed TEST_SPEAKER_RESULT=exit-code run_check && fail "a failed speakersafetyd fails"
 grep -Fxq "FAIL  speakersafetyd   speakersafetyd is failed" "$test_tmp/out" || fail "a failed speakersafetyd is named" "$(cat "$test_tmp/out")"
 pass "a speakersafetyd skipped for want of a profile is skipped, and a stopped, masked, missing or failed one fails"
+
+TEST_SPEAKER_STATE=inactive TEST_SPEAKER_RESULT=exec-condition TEST_GUARD_V2_STATE=active TEST_GUARD_V2_STATUS=supervising run_check ||
+  fail "a supervising speakerguardd-v2 passes" "$(cat "$test_tmp/out")"
+grep -Fxq "PASS  speakersafetyd   speakerguardd-v2 is active (in-graph speaker protection)" "$test_tmp/out" ||
+  fail "a supervising speakerguardd-v2 is reported" "$(cat "$test_tmp/out")"
+TEST_SPEAKER_STATE=inactive TEST_SPEAKER_RESULT=exec-condition TEST_GUARD_V2_STATE=active TEST_GUARD_V2_STATUS=degraded run_check &&
+  fail "a non-supervising speakerguardd-v2 fails"
+grep -Fxq "FAIL  speakersafetyd   speakerguardd-v2 is active but status is degraded (expected supervising)" "$test_tmp/out" ||
+  fail "a non-supervising speakerguardd-v2 status is named" "$(cat "$test_tmp/out")"
+TEST_SPEAKER_STATE=inactive TEST_SPEAKER_RESULT=exec-condition TEST_GUARD_V2_STATE=failed run_check &&
+  fail "a failed speakerguardd-v2 fails even when speakersafetyd was skipped"
+grep -Fxq "FAIL  speakersafetyd   speakerguardd-v2 is failed" "$test_tmp/out" ||
+  fail "a failed speakerguardd-v2 is named" "$(cat "$test_tmp/out")"
+TEST_SPEAKER_STATE=inactive TEST_SPEAKER_RESULT=exec-condition TEST_GUARD_STATE=active run_check ||
+  fail "an active speakerguardd passes" "$(cat "$test_tmp/out")"
+grep -Fxq "PASS  speakersafetyd   speakerguardd is active (feed-forward speaker protection)" "$test_tmp/out" ||
+  fail "an active speakerguardd is reported" "$(cat "$test_tmp/out")"
+TEST_SPEAKER_STATE=inactive TEST_SPEAKER_RESULT=exec-condition TEST_GUARD_STATE=failed run_check &&
+  fail "a failed speakerguardd fails even when speakersafetyd was skipped"
+grep -Fxq "FAIL  speakersafetyd   speakerguardd is failed" "$test_tmp/out" ||
+  fail "a failed speakerguardd is named" "$(cat "$test_tmp/out")"
+pass "speakerguardd-v2 (supervising) and speakerguardd pass, while degraded or failed ones fail"
 
 TEST_USER_MANAGER_DOWN=1 run_check && fail "a user manager that does not answer fails"
 grep -Fxq "FAIL  units            failed: user manager did not answer" "$test_tmp/out" || fail "an unanswered user manager is named" "$(cat "$test_tmp/out")"
@@ -324,6 +349,96 @@ pass "the boot check runs in the caller's locale, not the C locale"
 TEST_COREDUMPS=1 run_check || fail "coredumps are not a failure" "$(cat "$test_tmp/out")"
 grep -Fq "INFO  coredumps        this boot: Hyprland (uid 958)" "$test_tmp/out" || fail "coredumps are listed" "$(cat "$test_tmp/out")"
 pass "this boot's coredumps are listed for comparison"
+
+# Aurora Macs ship aurora-boot's update-verify and Omarchy's Limine gate files
+# instead of omarchy-mac-boot's commands. Use a test-only PATH (no host PATH)
+# so installed host omarchy-mac-boot helpers can never leak into the fallback.
+aurora_bin="$test_tmp/bin-aurora"
+mkdir -p "$aurora_bin"
+for tool in awk basename bash cat env find grep head id jq sed sha256sum sort stat tail tr true; do
+  target=$(type -P "$tool") || fail "missing utility $tool"
+  ln -sf "$target" "$aurora_bin/$tool"
+done
+for cmd in "$stub_bin"/*; do
+  name=${cmd##*/}
+  [[ $name == omarchy-apple-silicon-boot-check || $name == omarchy-mac-limine-active ]] && continue
+  ln -sf "$cmd" "$aurora_bin/$name"
+done
+run_aurora_check() {
+  TEST_LOG="$test_tmp/calls.log" OMARCHY_HARDWARE_ROOT="$fixture" PATH="$aurora_bin" \
+    bash "$TOOLS/mac-check" >"$test_tmp/out" 2>"$test_tmp/err"
+}
+mkdir -p "$fixture/boot/grub"
+printf 'vmlinuz\n' >"$fixture/boot/vmlinuz-linux-aurora"
+printf 'grub\n' >"$fixture/boot/grub/grub.cfg"
+run_aurora_check && fail "missing both boot checks fails"
+grep -Fxq "FAIL  boot-check       omarchy-apple-silicon-boot-check is not installed" "$test_tmp/out" ||
+  fail "missing both boot checks reports missing boot-check" "$(cat "$test_tmp/out")"
+grep -Fxq "INFO  boot-loader      GRUB, ESP $fixture/boot/efi" "$test_tmp/out" ||
+  fail "without limine gate files Aurora defaults to GRUB" "$(cat "$test_tmp/out")"
+
+mkdir -p "$fixture/usr/lib/omarchy/aurora-boot" "$fixture/etc/default"
+cat >"$fixture/usr/lib/omarchy/aurora-boot/update-verify" <<'SH'
+#!/bin/bash
+echo aurora-update-verify >>"$TEST_LOG"
+if (( ${TEST_AURORA_VERIFY_STATUS:-0} )); then
+  if [[ -n ${TEST_AURORA_VERIFY_MSG:-} ]]; then
+    echo "$TEST_AURORA_VERIFY_MSG" >&2
+  fi
+  exit 1
+fi
+if [[ -n ${TEST_AURORA_VERIFY_MSG:-} ]]; then
+  echo "$TEST_AURORA_VERIFY_MSG"
+fi
+exit 0
+SH
+chmod +x "$fixture/usr/lib/omarchy/aurora-boot/update-verify"
+: >"$fixture/var/lib/omarchy/limine.enabled"
+printf 'KERNEL_CMDLINE[default]="root=UUID=test rw rootflags=subvol=root"\n' >"$fixture/etc/default/limine"
+: >"$test_tmp/calls.log"
+run_aurora_check || fail "aurora-boot update-verify pass succeeds" "$(cat "$test_tmp/out")"
+grep -Fxq "PASS  boot-check       aurora-boot update-verify passed" "$test_tmp/out" ||
+  fail "silent aurora-boot update-verify reports pass" "$(cat "$test_tmp/out")"
+grep -Fxq "INFO  boot-loader      Limine, ESP $fixture/boot/efi" "$test_tmp/out" ||
+  fail "Aurora Limine gate files select Limine" "$(cat "$test_tmp/out")"
+grep -Fxq "aurora-update-verify" "$test_tmp/calls.log" || fail "aurora-boot update-verify was invoked"
+
+: >"$test_tmp/calls.log"
+TEST_SUDO=0 run_aurora_check || fail "aurora-boot update-verify skips without sudo" "$(cat "$test_tmp/out")"
+grep -Fxq "SKIP  boot-check       needs passwordless sudo" "$test_tmp/out" ||
+  fail "aurora-boot update-verify skips without passwordless sudo" "$(cat "$test_tmp/out")"
+! grep -q "aurora-update-verify" "$test_tmp/calls.log" || fail "aurora-boot update-verify does not run without sudo"
+
+TEST_AURORA_VERIFY_STATUS=1 TEST_AURORA_VERIFY_MSG="missing boot-ctxr.bin" run_aurora_check &&
+  fail "failing aurora-boot update-verify fails"
+grep -Fxq "FAIL  boot-check       missing boot-ctxr.bin" "$test_tmp/out" ||
+  fail "failing aurora-boot update-verify surfaces its last line" "$(cat "$test_tmp/out")"
+TEST_AURORA_VERIFY_STATUS=1 run_aurora_check && fail "silent failing aurora-boot update-verify fails"
+grep -Fxq "FAIL  boot-check       aurora-boot update-verify failed" "$test_tmp/out" ||
+  fail "silent failing aurora-boot update-verify has fallback message" "$(cat "$test_tmp/out")"
+
+# Installed omarchy-mac-boot helpers take precedence over Aurora fallbacks.
+prio_bin="$test_tmp/bin-prio"
+mkdir -p "$prio_bin"
+ln -sf "$aurora_bin"/* "$prio_bin/"
+ln -sf "$stub_bin/omarchy-apple-silicon-boot-check" "$prio_bin/omarchy-apple-silicon-boot-check"
+cat >"$prio_bin/omarchy-mac-limine-active" <<'SH'
+#!/bin/bash
+exit 1
+SH
+chmod +x "$prio_bin/omarchy-mac-limine-active"
+: >"$test_tmp/calls.log"
+TEST_LOG="$test_tmp/calls.log" OMARCHY_HARDWARE_ROOT="$fixture" PATH="$prio_bin" \
+  bash "$TOOLS/mac-check" >"$test_tmp/out" 2>"$test_tmp/err" ||
+  fail "installed helpers take precedence over Aurora fallbacks" "$(cat "$test_tmp/out" "$test_tmp/err")"
+grep -Fxq "PASS  boot-check       running linux-aurora 7.1.12-2-7-ARCH from aurora-packages-3caea46 (lane=rc)" "$test_tmp/out" ||
+  fail "omarchy-apple-silicon-boot-check takes precedence over aurora-boot" "$(cat "$test_tmp/out")"
+! grep -q "aurora-update-verify" "$test_tmp/calls.log" ||
+  fail "aurora-boot update-verify does not run when omarchy-apple-silicon-boot-check is installed"
+grep -Fxq "INFO  boot-loader      GRUB, ESP $fixture/boot/efi" "$test_tmp/out" ||
+  fail "omarchy-mac-limine-active nonzero overrides Limine gate files" "$(cat "$test_tmp/out")"
+pass "aurora-boot update-verify and Aurora Limine gate files work when omarchy-mac-boot is absent, while installed helpers take precedence"
+make_fixture
 
 printf 'qcom,x1e80100\0' >"$fixture/proc/device-tree/compatible"
 status=0

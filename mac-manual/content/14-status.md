@@ -17,7 +17,7 @@ The move for existing Macs is switched on once it has been accepted for each kin
 
 ## Not in the first release
 
-- M4 Macs and Secure Enclave disk encryption. Each is separate work.
+- M4 and M5 Macs and Secure Enclave disk encryption. Each is separate work.
 - MLX, which is not supported. An optional `omarchy-mac-ml` package exists, but it is not part of the release.
 - Encrypting an unencrypted Mac in place while moving it from an earlier install. It may come later as an opt-in.
 - The Asahi kernel as a supported choice. Every Mac runs Aurora.
