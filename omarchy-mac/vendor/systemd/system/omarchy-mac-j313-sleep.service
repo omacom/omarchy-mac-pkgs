@@ -1,0 +1,15 @@
+[Unit]
+Description=Prepare the M1 MacBook Air Secure Enclave for deep sleep
+ConditionFirmware=device-tree-compatible(apple,j313)
+ConditionPathExists=!/etc/omarchy-mac/touchid-on
+After=local-fs.target omarchy-mac-touchid-load.service
+Before=sleep.target
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/bin/omarchy-hw-apple-silicon
+ExecStart=/usr/lib/omarchy-mac/j313-sleep
+TimeoutStartSec=45s
+
+[Install]
+WantedBy=multi-user.target

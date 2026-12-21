@@ -1,0 +1,32 @@
+#!/bin/bash
+# Opt-in only. A J313 can select deep but fall back to s2idle without SEP.
+set -euo pipefail
+omarchy-hw-apple-silicon || exit 0
+
+root=${OMARCHY_MAC_SLEEP_ROOT:-}
+tree=$root/proc/device-tree
+mode=$root/sys/power/mem_sleep
+partition=$root/dev/disk/by-partlabel/iBootSystemContainer
+
+eligible() {
+  [[ ! -e $root/etc/omarchy-mac/touchid-on && ! -d $root/sys/module/apple_sep ]] &&
+    grep -Fzxq 'apple,j313' "$tree/compatible" &&
+    grep -Fzxq 'apple,t8103' "$tree/compatible" &&
+    grep -Fzxq '13.5' "$tree/chosen/asahi,os-fw-version" &&
+    grep -Fq '[deep]' "$mode"
+}
+
+if eligible; then
+  parameters=$(modinfo -F parm apple-sep)
+  for name in keystore_only xart_guard trusted_keys filevault_api; do
+    if ! grep -q "^$name:" <<<"$parameters"; then
+      echo "Skipping J313 sleep setup: apple-sep lacks $name" >&2
+      exit 0
+    fi
+  done
+  # The driver looks up the partition once during probe.
+  udevadm wait --timeout=20 "$partition"
+  if eligible; then
+    modprobe apple-sep keystore_only=1 xart_guard=2 trusted_keys=0 filevault_api=0
+  fi
+fi

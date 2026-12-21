@@ -79,6 +79,22 @@ Everything below the desktop is the Asahi Linux project's work, and the authorit
 - [M2 feature support](https://asahilinux.org/docs/platform/feature-support/m2/)
 - [Overview across chips](https://asahilinux.org/docs/platform/feature-support/overview/)
 
+### M1 MacBook Air deep sleep
+
+On the 2020 MacBook Air (`apple,j313`) with 13.5 OS firmware, the kernel can select deep sleep and then fall back to suspend-to-idle. Check the journal after opening the lid.
+
+```bash
+journalctl -b -k -g 'SEP has no prepared|PM: suspend entry|back from sleep, boot object'
+```
+
+If the kernel reports a missing SEP sleep request followed by `s2idle`, you can opt in to loading the Secure Enclave driver at boot for sleep. The service requests a restricted attachment with Touch ID deferred. Save your work before testing. One lid wake succeeded on Aurora 7.3.0-18 with this driver configuration.
+
+```bash
+sudo systemctl enable omarchy-mac-j313-sleep.service
+```
+
+Restart, close the lid briefly, open it and check the journal again. A successful hardware wake increments the boot object resume counter. To undo the change, run `sudo systemctl disable omarchy-mac-j313-sleep.service` and restart.
+
 ### M1 Pro MacBooks: suspend-to-idle
 
 On the 14-inch and 16-inch M1 Pro MacBook Pro (`apple,j314s` and `apple,j316s`), entering deep sleep can restart the Mac and lose unsaved work. Omarchy puts these Macs to sleep with suspend-to-idle (`s2idle`) instead. It sets this at every boot, and when `omarchy-mac` is installed or updated. The Mac sleeps and wakes the same way, but uses more battery while asleep. M1 Max, M1 and later Macs keep their kernel's sleep mode.
