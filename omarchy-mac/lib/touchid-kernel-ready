@@ -38,6 +38,9 @@ disk_ready() {
   # The original ABI 1 board table only covered the 16-inch M1 Max.
   if compatible apple,j314c; then
     [[ $("$modinfo" -F xart_guard_pins_j314c "$image") == "1" ]] || return 1
+  elif compatible apple,j293; then
+    # Without its own rule, the 13-inch M1 MacBook Pro cannot pin a new record.
+    [[ $("$modinfo" -F xart_guard_pins_j293 "$image") == "1" ]] || return 1
   fi
   parameters=$("$modinfo" -p "$image") || return 1
   for parameter in xart_guard xart_guard_pins; do

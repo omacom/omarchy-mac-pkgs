@@ -1,6 +1,7 @@
 #!/bin/bash
 # Check recovery before a guarded load. Only the loader may move a failed
 # attempt's unused guard list, under the Touch ID lock and before driver probe.
+# Exit 3 when a committed keybag has no guard list to go with it.
 helpers=${OMARCHY_MAC_TOUCHID_HELPERS:-/usr/lib/omarchy-mac}
 keybag=${OMARCHY_MAC_TOUCHID_KEYBAG:-/var/lib/aurora-sep-keybag.bin}
 guard_list=${OMARCHY_MAC_TOUCHID_GUARD_LIST:-/var/lib/aurora-sep-xart-owned.bin}
@@ -23,7 +24,13 @@ fi
 read -r version state < <(od -An -tu4 --endian=little -j16 -N8 "$keybag") || exit 1
 [[ $(head -c16 "$keybag") == "APPLE-SEP-KBAG01" && $version == "2" ]] || exit 1
 case $state in
-  1|3) exit 0 ;; # Keep committed keybags and their complete lists.
+  1|3)
+    # Keep committed keybags and their complete lists. A guarded setup here
+    # always lists its spent window, so no list means the guard was off or the
+    # list was lost. The guard would refuse that keybag's records.
+    [[ -s $guard_list ]] && exit 0
+    exit 3
+    ;;
   2) ;;
   *) exit 1 ;;
 esac

@@ -47,10 +47,13 @@ if guarded_m1; then
     2) echo unsupported:restart; exit 0 ;;
     *) echo unsupported:kernel; exit 0 ;;
   esac
-  if [[ ! -d ${OMARCHY_MAC_TOUCHID_MODULE:-/sys/module/apple_sep} ]] &&
-    ! "$helpers/touchid-retry-aside" --check 2>/dev/null; then
-    echo unsupported:recovery
-    exit 0
+  if [[ ! -d ${OMARCHY_MAC_TOUCHID_MODULE:-/sys/module/apple_sep} ]]; then
+    "$helpers/touchid-retry-aside" --check 2>/dev/null
+    case $? in
+      0) ;;
+      3) echo unsupported:unguarded; exit 0 ;;
+      *) echo unsupported:recovery; exit 0 ;;
+    esac
   fi
 elif m1_family; then
   echo unsupported:m1-family
