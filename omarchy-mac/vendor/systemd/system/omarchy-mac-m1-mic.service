@@ -1,0 +1,12 @@
+[Unit]
+Description=Enable the built-in microphone on M1 MacBooks
+ConditionPathExists=/etc/omarchy-mac/m1-microphone
+ConditionPathExists=!/etc/omarchy-mac/touchid-on
+After=local-fs.target systemd-modules-load.service
+Before=display-manager.service sleep.target
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/bin/omarchy-hw-apple-silicon
+ExecStart=/usr/lib/omarchy-mac/m1-mic
+TimeoutStartSec=40s

@@ -71,6 +71,17 @@ This is the status on the reference Macs. <span class="status ok">works</span> i
 | Fourth external display after HDMI unplug | <span class="status wip">known issue</span> | A stale DisplayPort link on the M2 Max after unplugging HDMI; replug or reboot |
 | Text console between Plymouth and the greeter | <span class="status wip">known issue</span> | Cosmetic, a few seconds |
 
+### Microphone on M1 MacBooks
+
+On the M1 MacBook Air and 13-inch M1 MacBook Pro, the built-in microphone stays silent until the Secure Enclave driver is loaded. To allow Omarchy to load it in read-only mode at every boot, run these commands and restart the Mac. This leaves Touch ID off.
+
+```bash
+sudo install -d /etc/omarchy-mac
+sudo touch /etc/omarchy-mac/m1-microphone
+```
+
+To withdraw permission, remove `/etc/omarchy-mac/m1-microphone` and restart. If the microphone stays silent, `journalctl -u omarchy-mac-m1-mic` says why.
+
 ## What Asahi supports on your chip
 
 Everything below the desktop is the Asahi Linux project's work, and the authoritative, current list of what each Apple chip supports is theirs:
