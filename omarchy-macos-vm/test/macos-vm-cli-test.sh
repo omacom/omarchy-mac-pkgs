@@ -252,12 +252,14 @@ stub omvm-gui 'echo "omvm-gui $*" >>"$TEST_LOG"'
 stub hyprctl 'echo "hyprctl $*" >>"$TEST_LOG"'
 stub gum 'case $1 in
   choose) echo "8G" ;;
-  input) if [[ $* == *CPU* ]]; then echo "4"; elif [[ $* == *password* ]]; then echo ""; else echo "jdoe"; fi ;;
+  input) if [[ $* == *CPU* ]]; then echo "4"; elif [[ $* == *password* ]]; then echo "fixture="; else echo "jdoe"; fi ;;
   confirm) exit 0 ;;
 esac'
 OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible" OMARCHY_MACOS_VM_HYPR_BINDINGS="$hypr_fixture" \
   HYPRLAND_INSTANCE_SIGNATURE=sig-install-1 run_cmd install
 (( status == 0 )) || fail "install succeeds" "$(cat "$test_tmp/out")"
+[[ $(<"$home/.local/share/omvm/guest-password") == "fixture=" ]] ||
+  fail "install preserves a trailing equals sign"
 grep -Fxq -- '-- omarchy-macos-vm: hypr-macos-vm.lua' "$home/.config/hypr/bindings.lua" &&
   grep -Fq 'CTRL + ALT + M' "$home/.config/hypr/bindings.lua" ||
   fail "install wires hypr-macos-vm.lua into bindings.lua" "$(cat "$home/.config/hypr/bindings.lua")"
@@ -293,7 +295,12 @@ OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible-other" OMARCHY_MACOS_VM_HYPR_BIND
   fail "install on a non-Apple board refuses" "status=$status $(cat "$test_tmp/out")"
 pass "install warns and goes on for an M3, and for a later chip only when the kernel offers both capabilities"
 
-stub omarchy-pkg-missing 'echo "stack checked" >>"$TEST_LOG"; exit 1'
+stub omarchy-pkg-missing 'if flock -n "$XDG_STATE_HOME/omarchy-macos-vm.create.lock" true; then
+  echo "stack unlocked" >>"$TEST_LOG"
+else
+  echo "stack checked" >>"$TEST_LOG"
+fi
+exit 1'
 OMARCHY_APPLE_COMPATIBLE="$test_tmp/compatible" OMVM_APPLE_SERVICES_SUPPORT="$test_tmp/no-support-table" \
   run_cmd install --apple-services
 (( status == 1 )) && grep -Fxq 'stack checked' "$log" && grep -Fq 'without --apple-services' "$test_tmp/out" ||

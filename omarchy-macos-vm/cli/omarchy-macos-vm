@@ -255,10 +255,10 @@ write_credentials() {
 }
 
 read_credential() {
-  local key value
+  local line
   [[ -f $credentials_file ]] || return 1
-  while IFS='=' read -r key value; do
-    [[ $key == "$1" ]] && { printf '%s' "$value"; return 0; }
+  while IFS= read -r line; do
+    [[ $line == "$1="* ]] && { printf '%s' "${line#*=}"; return 0; }
   done <"$credentials_file"
   return 1
 }
@@ -958,6 +958,12 @@ install_macos() {
     exit 1
   fi
 
+  # Setup can start create --auto before install_stack returns. Keep the
+  # confirmed settings and account under the same lock through creation.
+  with_create_lock install_macos_locked
+}
+
+install_macos_locked() {
   if ((defer_support)); then
     install_stack && check_install_support "$chip" || exit 1
   fi
@@ -981,7 +987,7 @@ install_macos() {
     exit 1
   }
   wire_desktop_ui --ui
-  with_create_lock finish_install "$selected_ram" "$selected_cores"
+  finish_install "$selected_ram" "$selected_cores"
 }
 
 finish_install() {
