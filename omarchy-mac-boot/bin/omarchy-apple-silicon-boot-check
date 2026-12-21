@@ -725,9 +725,17 @@ if aurora_update_m1n1 "$script"; then
   report_running_release
   exit 0
 fi
-for step in 'cat "$M1N1" $DTBS >"${TARGET}.new"' 'gzip -c "$U_BOOT" >>"${TARGET}.new"' 'chosen.*=*|display=*|mitigations=*)'; do
+for step in 'cat "$M1N1" $DTBS >"${TARGET}.new"' 'chosen.*=*|display=*|mitigations=*)'; do
   grep -Fq -- "$step" "$script" || fail "/usr/bin/update-m1n1 does not build m1n1/boot.bin the way this check rebuilds it"
 done
+# asahi-scripts 20261212 gzips U-Boot with -n, leaving its name and timestamp out.
+if grep -Fq -- 'gzip -nc "$U_BOOT" >>"${TARGET}.new"' "$script"; then
+  u_boot_gzip=-nc
+elif grep -Fq -- 'gzip -c "$U_BOOT" >>"${TARGET}.new"' "$script"; then
+  u_boot_gzip=-c
+else
+  fail "/usr/bin/update-m1n1 does not build m1n1/boot.bin the way this check rebuilds it"
+fi
 # Newer asahi-scripts expand a DTBS that is one directory; anything else that
 # looks at a directory is not something this check can reproduce.
 expands_directory=0
@@ -912,19 +920,19 @@ m1n1_options() {
 }
 
 build_image() {
-  local image=$1 dtb paths=()
-  shift
+  local image=$1 gzip_flags=$2 dtb paths=()
+  shift 2
   for dtb; do
     paths+=("${dtb_file[$dtb]}")
   done
   {
     cat "$root$M1N1" "${paths[@]}"
-    gzip -c "$root$U_BOOT"
+    gzip "$gzip_flags" "$root$U_BOOT"
     m1n1_options
   } >"$image"
 }
 
-build_image "$workdir/boot.bin" "${dtbs[@]}"
+build_image "$workdir/boot.bin" "$u_boot_gzip" "${dtbs[@]}"
 
 # The device trees in IMAGE from byte OFFSET on, one per flattened device tree
 # header (magic, then its big-endian total size), named by the expected device
@@ -972,9 +980,16 @@ esp_image_matches() {
       fail "cannot read $relative on the system ESP ($esp)"
     if esp_order=$(dtb_order "$workdir/esp-$name" "$(stat -L -c %s "$root$M1N1")") && [[ -n $esp_order ]]; then
       mapfile -t esp_dtbs <<<"$esp_order"
-      build_image "$workdir/esp-order-$name" "${esp_dtbs[@]}"
+      build_image "$workdir/esp-order-$name" "$u_boot_gzip" "${esp_dtbs[@]}"
       if cmp -s "$workdir/esp-order-$name" "$workdir/esp-$name"; then
         image_matches=1
+      elif [[ $u_boot_gzip == -nc ]]; then
+        # Upgrading asahi-scripts alone does not rebuild the installed image.
+        # Require an exact match with the previous writer, including its gzip header.
+        build_image "$workdir/esp-order-$name" -c "${esp_dtbs[@]}"
+        if cmp -s "$workdir/esp-order-$name" "$workdir/esp-$name"; then
+          image_matches=1
+        fi
       fi
     fi
   fi
