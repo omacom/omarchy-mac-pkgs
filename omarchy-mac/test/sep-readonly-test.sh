@@ -97,6 +97,10 @@ fi
 if [[ -f $root/revoke ]]; then rm "$root/etc/omarchy-mac/sep-deep-sleep"; fi
 if [[ -f $root/agree ]]; then touch "$root/etc/omarchy-mac/touchid-on"; fi
 if [[ -f $root/idle ]]; then echo '[s2idle] deep' >"$root/sys/power/mem_sleep"; fi
+if [[ -f $root/deep-conflict ]]; then
+  echo 's2idle [deep]' >"$root/sys/power/mem_sleep"
+  echo 'options apple-sep trusted_keys=1' >"$root/config"
+fi
 if [[ -f $root/revoke-mic ]]; then rm "$root/etc/omarchy-mac/m1-microphone"; fi
 if [[ -f $root/preload ]]; then mkdir -p "$root/sys/module/apple_sep"; fi
 STUB
@@ -286,9 +290,19 @@ cat >"$work/flock-wrap/flock" <<'STUB'
 if [[ -f $OMARCHY_MAC_SEP_ROOT/consent-on-flock ]]; then
   touch "$OMARCHY_MAC_SEP_ROOT/etc/omarchy-mac/touchid-on"
 fi
+if [[ -f $OMARCHY_MAC_SEP_ROOT/unload-on-flock ]]; then
+  rmdir "$OMARCHY_MAC_SEP_ROOT/sys/module/apple_sep"
+fi
 exec "$REAL_FLOCK" "$@"
 STUB
 chmod +x "$work/flock-wrap/flock"
+fixture
+touch "$settings/sep-deep-sleep" "$root/unload-on-flock"
+echo '[s2idle] deep' >"$mode"
+mkdir -p "$module"
+PATH="$work/flock-wrap:$PATH" "$helper" >"$work/log" 2>&1 || fail 'an unloaded driver no longer needs refusal'
+[[ ! -d $module && ! -s $root/calls ]] || fail 'an unload under the lock must not trigger a wait or probe'
+
 for with_consent in yes no; do
   fixture
   touch "$settings/sep-deep-sleep"
@@ -350,6 +364,30 @@ touch "$settings/m1-microphone"
 echo '[deep]' >"$mode"
 if "$helper" >"$work/log" 2>&1 || grep -q apple-sep "$root/calls"; then fail 'no microphone load if s2idle is unavailable'; fi
 pass 'microphone startup alone or with a refused sleep choice never enables deep sleep'
+
+for conflict in before-wait during-wait supported-kernel; do
+  fixture
+  touch "$settings/sep-deep-sleep" "$settings/m1-microphone"
+  echo mem_sleep_default=deep >"$root/proc/cmdline"
+  if [[ $conflict != "supported-kernel" ]]; then kernel 7.3.0-14-2-ARCH; fi
+  if [[ $conflict == "during-wait" ]]; then
+    echo '[s2idle] deep' >"$mode"
+    touch "$root/deep-conflict"
+  else
+    echo 'options apple-sep trusted_keys=1' >"$root/config"
+  fi
+  if "$helper" >"$work/log" 2>&1; then fail "reject custom settings with both opt-ins ($conflict)"; fi
+  if [[ $conflict == "during-wait" ]]; then
+    [[ $(<"$root/calls") == "wait" ]] || fail 'recheck module policy after the wait without probing'
+  else
+    [[ ! -s $root/calls ]] || fail 'reject custom settings before waiting'
+  fi
+  if [[ $conflict == "supported-kernel" ]]; then
+    [[ $(<"$mode") == 's2idle [deep]' ]] || fail 'an ordinary conflict must leave deep selected'
+  else
+    [[ $(<"$mode") == "s2idle" ]] || fail "kernel refusal must hold s2idle before the microphone policy fails ($conflict)"
+  fi
+done
 
 for release in 7.2.0-99-1-ARCH 7.3.0-14-9-ARCH 7.3.0-9-1-ARCH unknown 7.3.0-18-2-ARCH; do
   fixture
@@ -509,6 +547,22 @@ if "$helper" >"$work/log" 2>&1; then fail 'a failed attach must fail'; fi
 [[ ! -s $root/sleeps && $(<"$mode") == "s2idle" ]] || fail 'a failed attach must fail fast and keep s2idle'
 pass 'failed sleep readbacks leave the Air and Neo in s2idle and attach failures fail fast'
 
+show_mode
+: >"$root/calls"
+"$helper" --needed || fail 'a failed sleep-only attach must still pass ExecCondition in s2idle'
+if "$helper" >"$work/log" 2>&1; then fail 'refuse the unstamped driver after a failed sleep-only attach'; fi
+grep -q 'preloaded.*reboot' "$work/log" || fail 'explain how to recover from a failed attach'
+[[ ! -s $root/calls && ! -e $stamp && $(<"$mode") == '[s2idle] deep' ]] ||
+  fail 'an unstamped retry must keep s2idle without waiting or loading again'
+touch "$settings/touchid-on"
+if "$helper" --needed; then fail 'Touch ID takes precedence over an unstamped driver'; fi
+"$helper" || fail 'defer to Touch ID after a failed attach'
+rm "$settings/touchid-on" "$settings/sep-deep-sleep"
+if "$helper" --needed; then fail 'an unstamped driver alone is not an opt-in'; fi
+"$helper" || fail 'skip an unstamped driver without either opt-in'
+[[ ! -s $root/calls ]] || fail 'skipping an unstamped driver must not wait or probe'
+pass 'a failed sleep-only attach still needs refusal in s2idle while an opt-in exists'
+
 # Consistent guard=2 in both diag/xart_guard and diag/policy with xart=disabled
 # is accepted for forward compatibility; level 1 and mismatches are refused.
 fixture
@@ -539,12 +593,17 @@ for scenario in trusted_keys filevault_api xart_writes partial duplicate missing
 done
 pass 'read-only startup requires a consistent policy with xart_guard 0 or 2 and writes disabled'
 
-for scenario in module binding read-only during-wait with-modules-load with-custom-config; do
+for scenario in module binding unsupported-mic read-only during-wait idle-during-wait with-modules-load with-custom-config; do
   fixture
   touch "$settings/sep-deep-sleep"
   case $scenario in
     module) mkdir -p "$module" ;;
     binding) mkdir -p "${diag%/*}" ;;
+    unsupported-mic)
+      fixture j700 t8140
+      touch "$settings/m1-microphone"
+      mkdir -p "${diag%/*}"
+      ;;
     read-only)
       # A read-only preload has the same diagnostics as our own load.
       mkdir -p "$module/parameters" "${diag%/*}"
@@ -552,6 +611,7 @@ for scenario in module binding read-only during-wait with-modules-load with-cust
       cp -R "$root/diag" "$diag"
       ;;
     during-wait) touch "$root/preload" ;;
+    idle-during-wait) touch "$root/preload" "$root/idle" ;;
     with-modules-load)
       mkdir -p "$module" "$root/etc/modules-load.d"
       echo 'apple_sep' >"$root/etc/modules-load.d/sep.conf"
@@ -561,10 +621,12 @@ for scenario in module binding read-only during-wait with-modules-load with-cust
       echo 'options apple_sep xart_writes=1' >"$root/config"
       ;;
   esac
+  "$helper" --needed || fail "ExecCondition must allow preload checks ($scenario)"
   if "$helper" >"$work/log" 2>&1; then fail "refuse a preloaded driver ($scenario)"; fi
   grep -q 'preloaded.*reboot' "$work/log" || fail "explain how to recover from a preload ($scenario)"
-  [[ $(<"$mode") == "s2idle" ]] || fail "a preload must keep s2idle ($scenario)"
-  if [[ $scenario == "during-wait" ]]; then
+  show_mode
+  [[ $(<"$mode") == '[s2idle] deep' ]] || fail "a preload must keep s2idle ($scenario)"
+  if [[ $scenario == *"during-wait" ]]; then
     [[ $(<"$root/calls") == "wait" ]] || fail 'a driver loaded during the wait must prevent a probe'
   else
     [[ ! -s $root/calls ]] || fail "a preload must prevent both the wait and the probe ($scenario)"
