@@ -616,13 +616,366 @@ expect_pass "an m1n1 image update-m1n1 built with the overlaid device tree"
 run_check
 expect_pass "an m1n1 image with the overlaid device tree, in the full check"
 [[ -z $(ls -A "$root/run") ]] || fail "the rebuild writes the overlaid device tree only to its own work directory"
-# A DTBS the administrator added to the packaged configuration: update-m1n1
-# leaves the overlays out, and so does the rebuild.
+# A DTBS set before dtb_overlays_update_m1n1 gets overlaid byte-for-byte the
+# same way update-m1n1 overlays it; a DTBS set after the call overrides it.
+{
+  printf 'DTBS="%s"\n' "${dtbs[*]}"
+  cat "$ROOT/files/etc/default/update-m1n1"
+} >"$root/etc/default/update-m1n1"
+run_check --boot-chain
+expect_pass "a preset explicit DTBS before the overlay call, built with the overlaid device tree"
+# Verify direct parity with dtb_overlays_update_m1n1 on preset explicit DTBS.
+preset_out=$(
+  PATH="$stub_bin:$PATH"
+  export OMARCHY_DTB_OVERLAYS_ROOT=$root
+  unset OMARCHY_DTB_OVERLAYS
+  # shellcheck source=../lib/dtb-overlays.sh
+  source "$ROOT/lib/dtb-overlays.sh"
+  DTBS="${dtbs[*]}"
+  dtb_overlays_update_m1n1
+  printf '%s' "$DTBS"
+)
+read -r -a preset_paths <<<"$preset_out"
+{
+  cat "$root/usr/lib/asahi-boot/m1n1.bin" "${preset_paths[@]}"
+  gzip -c "$root/usr/lib/asahi-boot/u-boot-nodtb.bin"
+  printf 'chosen.asahi,efi-system-partition=1234\ndisplay=2560x1600\nmitigations=off\n'
+} >"$test_tmp/update-m1n1-boot.bin"
+cmp -s "$esp/m1n1/boot.bin" "$test_tmp/update-m1n1-boot.bin" ||
+  fail "boot check image does not match dtb_overlays_update_m1n1 output for preset DTBS"
+rm -rf "$root/run/omarchy-dtb-overlays"
+write_boot_bin "${dtbs[@]}"
+run_check --boot-chain
+expect_fail "a preset DTBS before the overlay call built without overlays" "m1n1/boot.bin on the system ESP (/boot/efi) is not m1n1"
+# Preset glob DTBS before the overlay call still applies even when
+# update-m1n1's default DTBS line does not match.
+{
+  printf 'DTBS="/usr/lib/modules/%s/dtbs/*.dtb"\n' "$kver"
+  cat "$ROOT/files/etc/default/update-m1n1"
+} >"$root/etc/default/update-m1n1"
+sed -i 's|sort -rV|sort -r|' "$root/usr/bin/update-m1n1"
+{
+  cat "$root/usr/lib/asahi-boot/m1n1.bin" "$root${dtbs[0]}" "$root${dtbs[1]}" "$overlaid"
+  gzip -c "$root/usr/lib/asahi-boot/u-boot-nodtb.bin"
+  printf 'chosen.asahi,efi-system-partition=1234\ndisplay=2560x1600\nmitigations=off\n'
+} >"$esp/m1n1/boot.bin"
+run_check --boot-chain
+expect_pass "a preset DTBS glob before the overlay call, even with a non-standard update-m1n1 default"
+sed -i 's|sort -r|sort -rV|' "$root/usr/bin/update-m1n1"
+# Mixed valid + unmatched glob in preset DTBS fails in both update-m1n1 and boot-check.
+{
+  printf 'DTBS="/usr/lib/modules/%s/dtbs/t9*.dtb /usr/lib/modules/%s/dtbs/*.dtb"\n' "$kver" "$kver"
+  cat "$ROOT/files/etc/default/update-m1n1"
+} >"$root/etc/default/update-m1n1"
+mixed_out=$(
+  PATH="$stub_bin:$PATH"
+  export OMARCHY_DTB_OVERLAYS_ROOT=$root
+  unset OMARCHY_DTB_OVERLAYS
+  # shellcheck source=../lib/dtb-overlays.sh
+  source "$ROOT/lib/dtb-overlays.sh"
+  DTBS="/usr/lib/modules/$kver/dtbs/t9*.dtb /usr/lib/modules/$kver/dtbs/*.dtb"
+  dtb_overlays_update_m1n1
+  printf '%s' "$DTBS"
+)
+[[ $mixed_out == "/usr/lib/modules/$kver/dtbs/t9*.dtb "* ]] ||
+  fail "dtb_overlays_update_m1n1 drops unmatched glob literal: $mixed_out"
+rm -rf "$root/run/omarchy-dtb-overlays"
+run_check --boot-chain
+expect_fail "mixed valid and unmatched glob in preset DTBS" "t9*.dtb does not exist"
+# A newest *-ARCH directory lacking dtbs/, or whose dtbs/ has only a directory
+# named *.dtb (not a regular file), falls back when an overlay applies.
+cp "$ROOT/files/etc/default/update-m1n1" "$root/etc/default/update-m1n1"
+{
+  cat "$root/usr/lib/asahi-boot/m1n1.bin" "$root${dtbs[0]}" "$root${dtbs[1]}" "$overlaid"
+  gzip -c "$root/usr/lib/asahi-boot/u-boot-nodtb.bin"
+  printf 'chosen.asahi,efi-system-partition=1234\ndisplay=2560x1600\nmitigations=off\n'
+} >"$esp/m1n1/boot.bin"
+mkdir -p "$root/usr/lib/modules/9.9.9-headers-ARCH"
+run_check --boot-chain
+expect_pass "a newest *-ARCH directory without dtbs/ falls back when an overlay applies"
+mkdir -p "$root/usr/lib/modules/9.9.9-headers-ARCH/dtbs/dir.dtb"
+run_check --boot-chain
+expect_pass "a newest *-ARCH directory with only a *.dtb subdirectory falls back when an overlay applies"
+rm -rf "$root/usr/lib/modules/9.9.9-headers-ARCH"
+# A stray *.dtb subdirectory beside regular *.dtb files in the chosen kernel
+# fails in both update-m1n1 and boot-check.
+mkdir -p "$root/usr/lib/modules/$kver/dtbs/extra.dtb"
+mixed_dir_out=$(
+  PATH="$stub_bin:$PATH"
+  export OMARCHY_DTB_OVERLAYS_ROOT=$root
+  unset OMARCHY_DTB_OVERLAYS DTBS
+  # shellcheck source=../lib/dtb-overlays.sh
+  source "$ROOT/lib/dtb-overlays.sh"
+  dtb_overlays_update_m1n1
+  printf '%s' "$DTBS"
+)
+[[ $mixed_dir_out == *"/dtbs/extra.dtb "* ]] ||
+  fail "dtb_overlays_update_m1n1 drops stray *.dtb directory from chosen kernel: $mixed_dir_out"
+rm -rf "$root/run/omarchy-dtb-overlays"
+run_check --boot-chain
+expect_fail "a stray *.dtb subdirectory beside regular *.dtb files fails" "extra.dtb does not exist"
+rmdir "$root/usr/lib/modules/$kver/dtbs/extra.dtb"
+# Chained call (. ... && dtb_overlays_update_m1n1) and equivalent library paths
+# (/lib/..., //, ..) are recognised without building into /run/omarchy-dtb-overlays.
+for lib_path in \
+  "/usr/lib/omarchy-mac/boot/dtb-overlays.sh" \
+  "/lib/omarchy-mac/boot/dtb-overlays.sh" \
+  "/usr/lib//omarchy-mac/boot/dtb-overlays.sh"; do
+  printf 'if [ -r %s ]; then . %s && dtb_overlays_update_m1n1; fi\n' "$lib_path" "$lib_path" >"$root/etc/default/update-m1n1"
+  rm -rf "$root/run/omarchy-dtb-overlays"
+  run_check --boot-chain
+  expect_pass "a chained && dtb_overlays_update_m1n1 call via $lib_path applies overlays"
+  [[ ! -e $root/run/omarchy-dtb-overlays ]] ||
+    fail "inspecting $lib_path must not write /run/omarchy-dtb-overlays"
+done
+printf 'if [ -r /usr/lib/omarchy-mac/boot/dtb-overlays.sh ]; then . /usr/lib/omarchy-mac/boot/dtb-overlays.sh && dtb_overlays_update_m1n1; fi\n' >"$root/etc/default/update-m1n1"
+write_boot_bin "${dtbs[@]}"
+run_check --boot-chain
+expect_fail "a chained && dtb_overlays_update_m1n1 call rejects un-overlaid boot.bin" "m1n1/boot.bin on the system ESP (/boot/efi) is not m1n1"
+# Non-overriding statements after dtb_overlays_update_m1n1 still apply overlays.
+{
+  cat "$ROOT/files/etc/default/update-m1n1"
+  printf '[ -f /nonexistent-omarchy-custom.dtb ] && DTBS=/ignored.dtb\n'
+  printf 'echo DTBS=/ignored.dtb\n'
+  printf 'DTBS=/ignored.dtb true\n'
+  printf 'if false; then DTBS=/ignored.dtb; fi\n'
+  printf 'if true; then :; else DTBS=/ignored.dtb; fi\n'
+} >"$root/etc/default/update-m1n1"
+{
+  cat "$root/usr/lib/asahi-boot/m1n1.bin" "$root${dtbs[0]}" "$root${dtbs[1]}" "$overlaid"
+  gzip -c "$root/usr/lib/asahi-boot/u-boot-nodtb.bin"
+  printf 'chosen.asahi,efi-system-partition=1234\ndisplay=2560x1600\nmitigations=off\n'
+} >"$esp/m1n1/boot.bin"
+run_check --boot-chain
+expect_pass "non-executed conditionals, echo DTBS=, and inline env prefixes do not override overlays"
+write_boot_bin "${dtbs[@]}"
+run_check --boot-chain
+expect_fail "non-overriding DTBS= mentions still reject un-overlaid boot.bin" "m1n1/boot.bin on the system ESP (/boot/efi) is not m1n1"
+# Overriding statements after dtb_overlays_update_m1n1 leave overlays out.
+for override in \
+  "$(printf 'dtb_overlays_update_m1n1; DTBS="%s"' "${dtbs[*]}")" \
+  "$(printf 'dtb_overlays_update_m1n1 && DTBS="%s"' "${dtbs[*]}")" \
+  "$(printf 'dtb_overlays_update_m1n1\nDTBS=$(printf "%%s " %s | cat)' "${dtbs[*]}")" \
+  "$(printf 'dtb_overlays_update_m1n1\nif true; then DTBS="%s"; fi' "${dtbs[*]}")" \
+  "$(printf 'dtb_overlays_update_m1n1\nunset DTBS')"; do
+  printf '. /usr/lib/omarchy-mac/boot/dtb-overlays.sh\n%s\n' "$override" >"$root/etc/default/update-m1n1"
+  run_check --boot-chain
+  expect_pass "override after call ($override) warns and leaves overlays out"
+  grep -Fq "DTBS is set in /etc/default/update-m1n1" "$test_tmp/err" ||
+    fail "override after call warns" "$(cat "$test_tmp/err")"
+done
+# Post-call unset DTBS does not use dtb-overlays's dtbs/-less fallback.
+mkdir -p "$root/usr/lib/modules/9.9.9-headers-ARCH"
+printf '. /usr/lib/omarchy-mac/boot/dtb-overlays.sh\ndtb_overlays_update_m1n1\nunset DTBS\n' >"$root/etc/default/update-m1n1"
+run_check --boot-chain
+expect_fail "unset DTBS after call does not take the dtbs/-less fallback" "9.9.9-headers-ARCH/dtbs/*.dtb does not exist"
+rm -rf "$root/usr/lib/modules/9.9.9-headers-ARCH"
+# Appending after dtb_overlays_update_m1n1 preserves overlaid pre-call entries
+# while leaving newly appended entries un-overlaid.
+{
+  printf 'DTBS="%s"\n' "${dtbs[2]}"
+  cat "$ROOT/files/etc/default/update-m1n1"
+  printf 'DTBS="$DTBS %s %s"\n' "${dtbs[0]}" "${dtbs[1]}"
+} >"$root/etc/default/update-m1n1"
+{
+  cat "$root/usr/lib/asahi-boot/m1n1.bin" "$overlaid" "$root${dtbs[0]}" "$root${dtbs[1]}"
+  gzip -c "$root/usr/lib/asahi-boot/u-boot-nodtb.bin"
+  printf 'chosen.asahi,efi-system-partition=1234\ndisplay=2560x1600\nmitigations=off\n'
+} >"$esp/m1n1/boot.bin"
+run_check --boot-chain
+expect_pass "appending to DTBS after the call keeps overlaid pre-call device trees"
+write_boot_bin "${dtbs[2]}" "${dtbs[0]}" "${dtbs[1]}"
+run_check --boot-chain
+expect_fail "appending to DTBS after the call rejects un-overlaid pre-call device trees" "m1n1/boot.bin on the system ESP (/boot/efi) is not m1n1"
+{
+  printf 'DTBS="%s"\n' "${dtbs[0]}"
+  cat "$ROOT/files/etc/default/update-m1n1"
+  printf 'DTBS+=" %s %s"\n' "${dtbs[1]}" "${dtbs[2]}"
+} >"$root/etc/default/update-m1n1"
+write_boot_bin "${dtbs[@]}"
+run_check --boot-chain
+expect_pass "appending an overlay-matching board after the call leaves it un-overlaid"
+grep -Fq "DTBS is set in /etc/default/update-m1n1" "$test_tmp/err" ||
+  fail "append after call warns about post-call entries" "$(cat "$test_tmp/err")"
+# Overlapping append: preset a board, call the helper, then append a glob with
+# the same board. Keep the overlaid pre-call copy distinct from the raw one,
+# including when reordered via dtb_order.
+{
+  printf 'DTBS="%s"\n' "${dtbs[2]}"
+  cat "$ROOT/files/etc/default/update-m1n1"
+  printf 'DTBS="$DTBS /usr/lib/modules/%s/dtbs/*.dtb"\n' "$kver"
+} >"$root/etc/default/update-m1n1"
+{
+  cat "$root/usr/lib/asahi-boot/m1n1.bin" "$overlaid" "$root${dtbs[0]}" "$root${dtbs[1]}" "$root${dtbs[2]}"
+  gzip -c "$root/usr/lib/asahi-boot/u-boot-nodtb.bin"
+  printf 'chosen.asahi,efi-system-partition=1234\ndisplay=2560x1600\nmitigations=off\n'
+} >"$esp/m1n1/boot.bin"
+run_check --boot-chain
+expect_pass "overlapping append keeps overlaid pre-call copy distinct from appended original"
+# Reordered ESP image exercises dtb_order with one overlaid and one original copy.
+{
+  cat "$root/usr/lib/asahi-boot/m1n1.bin" "$root${dtbs[2]}" "$root${dtbs[0]}" "$overlaid" "$root${dtbs[1]}"
+  gzip -c "$root/usr/lib/asahi-boot/u-boot-nodtb.bin"
+  printf 'chosen.asahi,efi-system-partition=1234\ndisplay=2560x1600\nmitigations=off\n'
+} >"$esp/m1n1/boot.bin"
+run_check --boot-chain
+expect_pass "reordered overlapping append passes via dtb_order"
+# Two un-overlaid copies of the same board must still be rejected.
+write_boot_bin "${dtbs[2]}" "${dtbs[0]}" "${dtbs[1]}" "${dtbs[2]}"
+run_check --boot-chain
+expect_fail "overlapping append rejects two un-overlaid copies" "m1n1/boot.bin on the system ESP (/boot/efi) is not m1n1"
+# Post-call filename filters keep individual tree names available after the
+# overlay call for both preset DTBS globs and unset default DTBS.
+{
+  printf 'DTBS="/usr/lib/modules/%s/dtbs/*.dtb"\n' "$kver"
+  cat "$ROOT/files/etc/default/update-m1n1"
+  printf "DTBS=\$(printf '%%s\\n' \$DTBS | grep 't8103-')\n"
+} >"$root/etc/default/update-m1n1"
+{
+  cat "$root/usr/lib/asahi-boot/m1n1.bin" "$overlaid"
+  gzip -c "$root/usr/lib/asahi-boot/u-boot-nodtb.bin"
+  printf 'chosen.asahi,efi-system-partition=1234\ndisplay=2560x1600\nmitigations=off\n'
+} >"$esp/m1n1/boot.bin"
+rm -rf "$root/run/omarchy-dtb-overlays"
+run_check --boot-chain
+expect_pass "post-call grep filter on preset DTBS glob keeps matching overlaid tree"
+[[ ! -s $test_tmp/err ]] || fail "post-call grep filter emits no override warning" "$(cat "$test_tmp/err")"
+[[ ! -e $root/run/omarchy-dtb-overlays ]] || fail "post-call grep filter probe does not write /run/omarchy-dtb-overlays"
+write_boot_bin "${dtbs[2]}"
+run_check --boot-chain
+expect_fail "post-call grep filter on preset DTBS rejects un-overlaid boot.bin" "m1n1/boot.bin on the system ESP (/boot/efi) is not m1n1"
+{
+  cat "$root/usr/lib/asahi-boot/m1n1.bin" "$root${dtbs[0]}" "$root${dtbs[1]}" "$overlaid"
+  gzip -c "$root/usr/lib/asahi-boot/u-boot-nodtb.bin"
+  printf 'chosen.asahi,efi-system-partition=1234\ndisplay=2560x1600\nmitigations=off\n'
+} >"$esp/m1n1/boot.bin"
+run_check --boot-chain
+expect_fail "post-call grep filter on preset DTBS rejects unfiltered boot.bin" "m1n1/boot.bin on the system ESP (/boot/efi) is not m1n1"
+# Multi-line grep output (newline-separated DTBS) splits cleanly into tokens.
+{
+  printf 'DTBS="/usr/lib/modules/%s/dtbs/*.dtb"\n' "$kver"
+  cat "$ROOT/files/etc/default/update-m1n1"
+  printf "DTBS=\$(printf '%%s\\n' \$DTBS | grep -E 't6000-|t8103-')\n"
+} >"$root/etc/default/update-m1n1"
+{
+  cat "$root/usr/lib/asahi-boot/m1n1.bin" "$root${dtbs[0]}" "$overlaid"
+  gzip -c "$root/usr/lib/asahi-boot/u-boot-nodtb.bin"
+  printf 'chosen.asahi,efi-system-partition=1234\ndisplay=2560x1600\nmitigations=off\n'
+} >"$esp/m1n1/boot.bin"
+run_check --boot-chain
+expect_pass "post-call multi-match grep filter keeps newline-separated overlaid trees"
+# Post-call grep filter on unset default DTBS (including with set -e).
+for prefix in "" $'set -e\n'; do
+  {
+    printf '%s' "$prefix"
+    cat "$ROOT/files/etc/default/update-m1n1"
+    printf "DTBS=\$(printf '%%s\\n' \$DTBS | grep 't8103-')\n"
+  } >"$root/etc/default/update-m1n1"
+  {
+    cat "$root/usr/lib/asahi-boot/m1n1.bin" "$overlaid"
+    gzip -c "$root/usr/lib/asahi-boot/u-boot-nodtb.bin"
+    printf 'chosen.asahi,efi-system-partition=1234\ndisplay=2560x1600\nmitigations=off\n'
+  } >"$esp/m1n1/boot.bin"
+  run_check --boot-chain
+  expect_pass "post-call grep filter on unset default DTBS keeps matching overlaid tree"
+  [[ ! -s $test_tmp/err ]] || fail "post-call grep filter on unset DTBS emits no warning" "$(cat "$test_tmp/err")"
+  write_boot_bin "${dtbs[2]}"
+  run_check --boot-chain
+  expect_fail "post-call grep filter on unset default DTBS rejects un-overlaid boot.bin" "m1n1/boot.bin on the system ESP (/boot/efi) is not m1n1"
+done
+# Post-call grep filter on unset DTBS keeping only a non-overlaid tree still
+# matches when an overlay applied during dtb_overlays_update_m1n1.
+{
+  cat "$ROOT/files/etc/default/update-m1n1"
+  printf "DTBS=\$(printf '%%s\\n' \$DTBS | grep 't6000-')\n"
+} >"$root/etc/default/update-m1n1"
+write_boot_bin "${dtbs[0]}"
+run_check --boot-chain
+expect_pass "post-call grep filter keeping a non-overlaid default tree matches boot.bin"
+# Post-call grep filter combined with a raw append overlays only the filtered
+# entry and warns about the entry added after the call.
+{
+  printf 'DTBS="/usr/lib/modules/%s/dtbs/*.dtb"\n' "$kver"
+  cat "$ROOT/files/etc/default/update-m1n1"
+  printf "DTBS=\"\$(printf '%%s\\n' \$DTBS | grep 't8103-') %s\"\n" "${dtbs[2]}"
+} >"$root/etc/default/update-m1n1"
+{
+  cat "$root/usr/lib/asahi-boot/m1n1.bin" "$overlaid" "$root${dtbs[2]}"
+  gzip -c "$root/usr/lib/asahi-boot/u-boot-nodtb.bin"
+  printf 'chosen.asahi,efi-system-partition=1234\ndisplay=2560x1600\nmitigations=off\n'
+} >"$esp/m1n1/boot.bin"
+run_check --boot-chain
+expect_pass "post-call grep filter plus raw append keeps filtered copy overlaid and appended copy raw"
+grep -Fq "DTBS is set in /etc/default/update-m1n1" "$test_tmp/err" ||
+  fail "post-call grep filter plus raw append warns" "$(cat "$test_tmp/err")"
+# Repeated dtb_overlays_update_m1n1 call matches an overlaid image.
+{
+  printf 'DTBS="%s"\n' "${dtbs[*]}"
+  cat "$ROOT/files/etc/default/update-m1n1"
+  printf 'dtb_overlays_update_m1n1\n'
+} >"$root/etc/default/update-m1n1"
+{
+  cat "$root/usr/lib/asahi-boot/m1n1.bin" "$root${dtbs[0]}" "$root${dtbs[1]}" "$overlaid"
+  gzip -c "$root/usr/lib/asahi-boot/u-boot-nodtb.bin"
+  printf 'chosen.asahi,efi-system-partition=1234\ndisplay=2560x1600\nmitigations=off\n'
+} >"$esp/m1n1/boot.bin"
+run_check --boot-chain
+expect_pass "repeated dtb_overlays_update_m1n1 call matches overlaid image"
+# Unset DTBS -> call 1 -> append -> call 2 keeps default kernel trees plus the
+# appended tree, all overlaid.
+{
+  cat "$ROOT/files/etc/default/update-m1n1"
+  printf 'DTBS="$DTBS %s"\n' "${dtbs[2]}"
+  printf 'dtb_overlays_update_m1n1\n'
+} >"$root/etc/default/update-m1n1"
+{
+  cat "$root/usr/lib/asahi-boot/m1n1.bin" "$root${dtbs[0]}" "$root${dtbs[1]}" "$overlaid" "$overlaid"
+  gzip -c "$root/usr/lib/asahi-boot/u-boot-nodtb.bin"
+  printf 'chosen.asahi,efi-system-partition=1234\ndisplay=2560x1600\nmitigations=off\n'
+} >"$esp/m1n1/boot.bin"
+run_check --boot-chain
+expect_pass "unset DTBS -> call -> append -> call keeps overlaid default trees and appended tree"
+# Unset DTBS -> call 1 -> append -> call 2 -> append keeps overlaid default
+# trees and pre-call-2 entry while leaving the post-call-2 entry un-overlaid.
+{
+  cat "$ROOT/files/etc/default/update-m1n1"
+  printf 'DTBS="$DTBS %s"\n' "${dtbs[0]}"
+  printf 'dtb_overlays_update_m1n1\n'
+  printf 'DTBS="$DTBS %s"\n' "${dtbs[2]}"
+} >"$root/etc/default/update-m1n1"
+{
+  cat "$root/usr/lib/asahi-boot/m1n1.bin" "$root${dtbs[0]}" "$root${dtbs[1]}" "$overlaid" "$root${dtbs[0]}" "$root${dtbs[2]}"
+  gzip -c "$root/usr/lib/asahi-boot/u-boot-nodtb.bin"
+  printf 'chosen.asahi,efi-system-partition=1234\ndisplay=2560x1600\nmitigations=off\n'
+} >"$esp/m1n1/boot.bin"
+run_check --boot-chain
+expect_pass "unset DTBS -> call -> append -> call -> append keeps pre-call-2 overlaid and post-call-2 un-overlaid"
+# Explicit OMARCHY_DTB_OVERLAYS=0 opt-out in /etc/default/update-m1n1 leaves
+# overlays out for both unset and preset DTBS.
+for optout in \
+  "$(printf 'OMARCHY_DTB_OVERLAYS=0\n%s' "$(cat "$ROOT/files/etc/default/update-m1n1")")" \
+  "$(printf 'DTBS="%s"\nOMARCHY_DTB_OVERLAYS=0\n%s' "${dtbs[*]}" "$(cat "$ROOT/files/etc/default/update-m1n1")")"; do
+  printf '%s\n' "$optout" >"$root/etc/default/update-m1n1"
+  write_boot_bin "${dtbs[@]}"
+  run_check --boot-chain
+  expect_pass "OMARCHY_DTB_OVERLAYS=0 in config leaves overlays out"
+  grep -Fq "OMARCHY_DTB_OVERLAYS=0 is set in /etc/default/update-m1n1" "$test_tmp/err" ||
+    fail "OMARCHY_DTB_OVERLAYS=0 opt-out warns" "$(cat "$test_tmp/err")"
+done
+# Calling dtb_overlays_update_m1n1 in a subshell does not export DTBS to update-m1n1.
+printf '. /usr/lib/omarchy-mac/boot/dtb-overlays.sh\n(dtb_overlays_update_m1n1)\n' >"$root/etc/default/update-m1n1"
+write_boot_bin "${dtbs[@]}"
+run_check --boot-chain
+expect_pass "a subshell dtb_overlays_update_m1n1 call leaves overlays out"
+grep -Fq "does not apply the device tree overlays" "$test_tmp/err" ||
+  fail "subshell call warns" "$(cat "$test_tmp/err")"
+# A DTBS the administrator added after dtb_overlays_update_m1n1: update-m1n1
+# overwrites the overlaid DTBS and leaves the overlays out, and so does the rebuild.
 cp "$ROOT/files/etc/default/update-m1n1" "$root/etc/default/update-m1n1"
 printf 'DTBS="%s"\n' "${dtbs[*]}" >>"$root/etc/default/update-m1n1"
 write_boot_bin "${dtbs[@]}"
 run_check --boot-chain
-expect_pass "an administrator's DTBS, which update-m1n1 builds without the overlays"
+expect_pass "an administrator's DTBS after the overlay call, which update-m1n1 builds without the overlays"
 grep -Fq "DTBS is set in /etc/default/update-m1n1" "$test_tmp/err" ||
   fail "the check says an administrator's DTBS leaves the overlays out" "$(cat "$test_tmp/err")"
 # An edited configuration kept over the packaged one's .pacnew, and no
@@ -638,6 +991,35 @@ done
 cp "$ROOT/files/etc/default/update-m1n1" "$root/etc/default/update-m1n1"
 run_check --boot-chain
 expect_fail "an m1n1 image built without the overlays the packaged configuration applies" "m1n1/boot.bin on the system ESP (/boot/efi) is not m1n1"
+# Inverse: with no overlays installed, preset DTBS before the call stays untouched.
+rm -rf "$root/usr/lib/omarchy-mac-boot/dtb-overlays"/*
+{
+  printf 'DTBS="%s"\n' "${dtbs[*]}"
+  cat "$ROOT/files/etc/default/update-m1n1"
+} >"$root/etc/default/update-m1n1"
+write_boot_bin "${dtbs[@]}"
+run_check --boot-chain
+expect_pass "with no overlays installed, preset DTBS stays untouched"
+# Inverse: with no overlays installed, a dtbs/-less newest *-ARCH still fails.
+mkdir -p "$root/usr/lib/modules/9.9.9-headers-ARCH"
+cp "$ROOT/files/etc/default/update-m1n1" "$root/etc/default/update-m1n1"
+run_check --boot-chain
+expect_fail "with no overlays, a dtbs/-less newest *-ARCH still fails" "does not exist"
+rm -rf "$root/usr/lib/modules/9.9.9-headers-ARCH"
+# Restore overlay for unowned-overlay check and fallback-without-applying check.
+mkdir -p "$root/usr/lib/omarchy-mac-boot/dtb-overlays/t8103"
+printf 'overlay\n' >"$root/usr/lib/omarchy-mac-boot/dtb-overlays/t8103/omarchy-ane.dtbo"
+printf '/usr/lib/omarchy-mac-boot/dtb-overlays/t8103/omarchy-ane.dtbo omarchy-ane\n' >"$test_tmp/files/owners"
+mkdir -p "$root/usr/lib/omarchy-mac-boot/dtb-overlays/t9999"
+printf 'overlay\n' >"$root/usr/lib/omarchy-mac-boot/dtb-overlays/t9999/unused.dtbo"
+printf '/usr/lib/omarchy-mac-boot/dtb-overlays/t9999/unused.dtbo omarchy-unused\n' >>"$test_tmp/files/owners"
+rm -rf "$root/usr/lib/omarchy-mac-boot/dtb-overlays/t8103"
+mkdir -p "$root/usr/lib/modules/9.9.9-headers-ARCH"
+run_check --boot-chain
+expect_fail "when no overlay applies, a dtbs/-less newest *-ARCH still fails" "does not exist"
+rm -rf "$root/usr/lib/modules/9.9.9-headers-ARCH" "$root/usr/lib/omarchy-mac-boot/dtb-overlays/t9999"
+mkdir -p "$root/usr/lib/omarchy-mac-boot/dtb-overlays/t8103"
+printf 'overlay\n' >"$root/usr/lib/omarchy-mac-boot/dtb-overlays/t8103/omarchy-ane.dtbo"
 rm "$root/etc/default/update-m1n1"
 : >"$test_tmp/files/owners"
 run_check --boot-chain
@@ -695,6 +1077,19 @@ grep -Fq 'DTBS="${DTBS}/apple/t6*.dtb ${DTBS}/apple/t81*.dtb"' "$root/usr/bin/up
 write_boot_bin "${dtbs[0]}" "${dtbs[1]}"
 run_check
 expect_pass "a directory expanded to its t6 and t81 device trees"
+{
+  printf 'DTBS=/usr/lib/modules/%s/dtbs\n' "$kver"
+  cat "$ROOT/files/etc/default/update-m1n1"
+} >"$root/etc/default/update-m1n1"
+mkdir -p "$root/usr/lib/omarchy-mac-boot/dtb-overlays/t8103"
+printf 'overlay\n' >"$root/usr/lib/omarchy-mac-boot/dtb-overlays/t8103/omarchy-ane.dtbo"
+printf '/usr/lib/omarchy-mac-boot/dtb-overlays/t8103/omarchy-ane.dtbo omarchy-ane\n' >"$test_tmp/files/owners"
+run_check
+expect_pass "a DTBS directory before dtb_overlays_update_m1n1 leaves overlays out with a warning"
+grep -Fq "DTBS names a directory in /etc/default/update-m1n1" "$test_tmp/err" ||
+  fail "a DTBS directory before dtb_overlays_update_m1n1 warns" "$(cat "$test_tmp/err")"
+rm -rf "$root/usr/lib/omarchy-mac-boot/dtb-overlays"
+printf 'DTBS=/usr/lib/modules/%s/dtbs\n' "$kver" >"$root/etc/default/update-m1n1"
 write_boot_bin "${dtbs[@]}"
 run_check
 expect_fail "an image with a device tree the expansion leaves out" "is not m1n1"

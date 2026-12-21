@@ -755,40 +755,6 @@ for name in SOURCE M1N1 U_BOOT CONFIG; do
   [[ -n ${seen[$name]:-} ]] || fail "/usr/bin/update-m1n1 has no $name default this check recognises"
 done
 
-# Only what update-m1n1 takes from its configuration, read in a clean shell.
-SOURCE="" M1N1="" U_BOOT="" CONFIG="" DTBS="" disabled=""
-config_file=$(path /etc/default/update-m1n1)
-if [[ -e $config_file ]]; then
-  env -i PATH=/usr/bin:/bin OMARCHY_DTB_OVERLAYS=0 bash --noprofile --norc -c '
-    unset DTBS SOURCE M1N1 U_BOOT CONFIG M1N1_UPDATE_DISABLED
-    . "$1" >/dev/null 2>&1 || exit 1
-    for name in DTBS SOURCE M1N1 U_BOOT CONFIG M1N1_UPDATE_DISABLED; do
-      printf "%s=%s\0" "$name" "${!name-}"
-    done
-  ' _ "$config_file" >"$workdir/config" || fail "/etc/default/update-m1n1 cannot be read"
-  while IFS= read -r -d '' entry; do
-    value=${entry#*=}
-    case "${entry%%=*}" in
-      SOURCE) SOURCE=$value ;;
-      M1N1) M1N1=$value ;;
-      U_BOOT) U_BOOT=$value ;;
-      CONFIG) CONFIG=$value ;;
-      DTBS) DTBS=$value ;;
-      M1N1_UPDATE_DISABLED) disabled=$value ;;
-    esac
-  done <"$workdir/config"
-fi
-# dtb-overlays.sh leaves a DTBS the administrator set alone, overlays and all.
-config_dtbs=$DTBS
-# update-m1n1 applies overlays only where its configuration calls for them,
-# which an edited copy kept over the packaged one's .pacnew does not.
-overlays_called=0
-if [[ -e $config_file ]] && grep -Eq '^[[:space:]]*dtb_overlays_update_m1n1([[:space:];|&]|$)' "$config_file"; then
-  overlays_called=1
-fi
-[[ -z $disabled ]] || (( boot_chain )) ||
-  fail "M1N1_UPDATE_DISABLED is set in /etc/default/update-m1n1, so m1n1 does not follow the kernel and its device trees cannot be vouched for; remove it, run sudo update-m1n1, then omarchy update"
-
 # ls -d prints what matches, and nothing at all when nothing does.
 newest_match() {
   local match
@@ -799,13 +765,402 @@ newest_match() {
   done | sort -rV | sed -n 1p
 }
 
+# Like newest_match, but picks the newest directory whose suffix matches a file.
+newest_dtb_match() {
+  local LC_ALL=C pattern=$1 suffix=$2 match file matches=()
+  mapfile -t matches < <(
+    for match in "$root"$pattern; do
+      if [[ -d $match ]]; then
+        printf '%s\n' "${match#"$root"}"
+      fi
+    done | LC_ALL=C sort -rV
+  )
+  for match in "${matches[@]}"; do
+    for file in "$root$match"$suffix; do
+      if [[ -f $file ]]; then
+        printf '%s\n' "$match"
+        return 0
+      fi
+    done
+  done
+}
+
+# Split and globbed the way update-m1n1's unquoted $DTBS is, in the C collation
+# /etc/default/update-m1n1 pins.
+dtb_list() {
+  local LC_ALL=$1 value=${2-$DTBS} words word matches
+  set -f
+  IFS=$' \t\n' read -r -d '' -a words <<<"$value" || true
+  set +f
+  for word in "${words[@]}"; do
+    matches=("$root"$word)
+    printf '%s\n' "${matches[@]#"$root"}"
+  done
+}
+
+# True when at least one overlay applies to any of the given device tree paths.
+probe_overlays_applied() {
+  local item rooted=()
+  (( overlays_available )) || return 1
+  for item in "$@"; do
+    if [[ $item == /* ]]; then
+      rooted+=("$root$item")
+    else
+      rooted+=("$item")
+    fi
+  done
+  (( ${#rooted[@]} )) || return 1
+  rm -rf "$workdir/dtbs-probe"
+  mkdir -p "$workdir/dtbs-probe"
+  dtb_overlays_apply "$workdir/dtbs-probe" "${rooted[@]}" >/dev/null 2>&1
+  [[ -n $(ls -A "$workdir/dtbs-probe") ]]
+}
+
+export OMARCHY_DTB_OVERLAYS_ROOT=$root
+mapfile -t overlays < <(dtb_overlays_list)
+overlays_available=0
+if (( ${#overlays[@]} )) && dtb_overlays_tools; then
+  overlays_available=1
+fi
 simple_path='^/[A-Za-z0-9._/+-]*$'
 source_path='^\$SOURCE(/[A-Za-z0-9._/+-]*)$'
 newest_dtbs='^\$\((/usr)?(/bin/)?ls -d (/[A-Za-z0-9._/*+-]+) \| sort -rV \| head -1\)(/[A-Za-z0-9._/*+-]*)$'
+unset_call_default_dtbs=""
+if (( overlays_available )) && dtb_overlays_supported "$script"; then
+  for entry in "${defaults[@]}"; do
+    if [[ ${entry%%=*} == "DTBS" ]]; then
+      default_value=${entry#*=}
+      [[ ! $default_value =~ ^\"(.*)\"$ ]] || default_value=${BASH_REMATCH[1]}
+      if [[ $default_value =~ $newest_dtbs ]]; then
+        fallback_match=$(newest_dtb_match "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}")
+        [[ -z $fallback_match ]] || unset_call_default_dtbs=$fallback_match${BASH_REMATCH[4]}
+      fi
+    fi
+  done
+fi
+
+# Read /etc/default/update-m1n1 in a clean shell without building: once with
+# overlays off, and once with per-token filename-preserving sentinels so later
+# filters, appends and overrides follow exact shell semantics.
+SOURCE="" M1N1="" U_BOOT="" CONFIG="" DTBS="" disabled=""
+pass1_ok=1 pass2_ok=1
+pass1_source="" pass1_m1n1="" pass1_u_boot="" pass1_config="" pass1_dtbs="" pass1_disabled=""
+pass2_source="" pass2_m1n1="" pass2_u_boot="" pass2_config="" pass2_dtbs="" pass2_disabled=""
+overlays_called=0 overlays_disabled=0 overlays_mode=none overlays_called_with_unset=0
+overlays_call_dtbs=()
+overlays_final_entries=()
+overlay_sentinel_prefix="/__omarchy_dtb_sentinel_${BASHPID:-$$}__"
+config_file=$(path /etc/default/update-m1n1)
+if [[ -e $config_file ]]; then
+  pass1_ok=0
+  pass2_ok=0
+  mkdir -p "$workdir/probe-root"
+  env -i PATH=/usr/bin:/bin bash --noprofile --norc -c '
+    __omarchy_config=$1
+    __omarchy_overlay_lib=$2
+    __omarchy_sentinel_prefix=$3
+    __omarchy_probe_root=$4
+    __omarchy_root=$5
+    __omarchy_default_dtbs=$6
+    __omarchy_overlays_available=$7
+    shift 7
+    unset DTBS SOURCE M1N1 U_BOOT CONFIG M1N1_UPDATE_DISABLED OMARCHY_DTB_OVERLAYS
+    export OMARCHY_DTB_OVERLAYS_ROOT=$__omarchy_probe_root
+    __omarchy_is_overlay_lib() {
+      local __p=${1:-} __canon=""
+      [[ -n $__p ]] || return 1
+      case "$__p" in
+        /usr/lib/omarchy-mac/boot/dtb-overlays.sh | /lib/omarchy-mac/boot/dtb-overlays.sh | "$__omarchy_overlay_lib")
+          return 0
+          ;;
+      esac
+      [[ -e $__p && -e $__omarchy_overlay_lib && $__p -ef $__omarchy_overlay_lib ]] && return 0
+      [[ -e $__p && -e /usr/lib/omarchy-mac/boot/dtb-overlays.sh && $__p -ef /usr/lib/omarchy-mac/boot/dtb-overlays.sh ]] && return 0
+      __canon=$(realpath -m -- "$__p" 2>/dev/null) || return 1
+      case "$__canon" in
+        /usr/lib/omarchy-mac/boot/dtb-overlays.sh | /lib/omarchy-mac/boot/dtb-overlays.sh)
+          return 0
+          ;;
+      esac
+      return 1
+    }
+    __omarchy_rewrite_test() {
+      local __cmd=$1 __arg
+      local -a __args=()
+      shift
+      for __arg in "$@"; do
+        if __omarchy_is_overlay_lib "$__arg"; then
+          __args+=("$__omarchy_overlay_lib")
+        else
+          __args+=("$__arg")
+        fi
+      done
+      if (( ${#__args[@]} )); then
+        builtin "$__cmd" "${__args[@]}"
+      else
+        builtin "$__cmd"
+      fi
+    }
+    [() { __omarchy_rewrite_test "[" "$@"; }
+    test() { __omarchy_rewrite_test test "$@"; }
+    __omarchy_source() {
+      local __cmd=$1
+      shift
+      if __omarchy_is_overlay_lib "${1:-}"; then
+        dtb_overlays_update_m1n1() { __omarchy_overlay_hook; }
+        return 0
+      fi
+      builtin "$__cmd" "$@"
+    }
+    .() { __omarchy_source "." "$@"; }
+    source() { __omarchy_source source "$@"; }
+
+    (
+      OMARCHY_DTB_OVERLAYS=0
+      __omarchy_overlay_hook() { :; }
+      __omarchy_pass1_ok=1
+      builtin . "$__omarchy_config" >/dev/null 2>&1 || __omarchy_pass1_ok=0
+      set +eu
+      printf "PASS1_OK=%s\0" "$__omarchy_pass1_ok"
+      for __omarchy_name in DTBS SOURCE M1N1 U_BOOT CONFIG M1N1_UPDATE_DISABLED; do
+        printf "PASS1_%s=%s\0" "$__omarchy_name" "${!__omarchy_name-}"
+      done
+    ) || true
+
+    (
+      __omarchy_called=0
+      __omarchy_disabled=0
+      __omarchy_emitted=0
+      __omarchy_called_with_unset=0
+      __omarchy_called_with_dir=""
+      __omarchy_next_id=0
+      declare -A __omarchy_token_source=()
+      declare -A __omarchy_token_default=()
+      __omarchy_call_dtbs=()
+
+      __omarchy_expand_words() {
+        local LC_ALL=C __value=$1 __word __pattern __matched __entry
+        local -a __words=()
+        set -f
+        IFS=$'"'"' \t\n'"'"' read -r -d "" -a __words <<<"$__value" || true
+        set +f
+        for __word in "${__words[@]}"; do
+          if [[ -n ${__omarchy_token_source[$__word]+x} ]]; then
+            printf "%s\n" "$__word"
+            continue
+          fi
+          case "$__word" in
+            /*) __pattern=$__omarchy_root$__word ;;
+            *) __pattern=$__word ;;
+          esac
+          __matched=0
+          for __entry in $__pattern; do
+            if [[ -e $__entry || -L $__entry ]]; then
+              if [[ -n $__omarchy_root && $__entry == "$__omarchy_root"/* ]]; then
+                printf "%s\n" "${__entry#"$__omarchy_root"}"
+              else
+                printf "%s\n" "$__entry"
+              fi
+              __matched=1
+            fi
+          done
+          if (( ! __matched )); then
+            printf "%s\n" "$__word"
+          fi
+        done
+      }
+
+      __omarchy_overlay_hook() {
+        local __entry __src __is_default __token __has_default=0 __new_dtbs=""
+        local -a __expanded=()
+        if [[ ${OMARCHY_DTB_OVERLAYS:-1} == "0" ]]; then
+          if (( ! __omarchy_called )); then
+            __omarchy_disabled=1
+          fi
+          return 0
+        fi
+        __omarchy_called=1
+        __omarchy_disabled=0
+        if [[ -z ${DTBS-} ]]; then
+          __omarchy_called_with_unset=1
+          if (( ! __omarchy_overlays_available )) || [[ -z $__omarchy_default_dtbs ]]; then
+            return 0
+          fi
+          mapfile -t __expanded < <(__omarchy_expand_words "$__omarchy_default_dtbs")
+          __is_default=1
+        else
+          if [[ -d $__omarchy_root$DTBS ]]; then
+            __omarchy_called_with_dir=$DTBS
+            return 0
+          fi
+          __omarchy_called_with_dir=""
+          if (( ! __omarchy_overlays_available )); then
+            __omarchy_called_with_unset=0
+            return 0
+          fi
+          mapfile -t __expanded < <(__omarchy_expand_words "$DTBS")
+          __is_default=0
+        fi
+        if (( ${#__expanded[@]} == 0 )); then
+          return 0
+        fi
+        for __entry in "${__expanded[@]}"; do
+          if [[ -n ${__omarchy_token_source[$__entry]+x} ]]; then
+            __src=${__omarchy_token_source[$__entry]}
+            __token=$__entry
+            if (( __omarchy_token_default[$__entry] )); then
+              __has_default=1
+            fi
+          else
+            __src=$__entry
+            __token="$__omarchy_sentinel_prefix/$__omarchy_next_id/${__src#/}"
+            __omarchy_next_id=$(( __omarchy_next_id + 1 ))
+            __omarchy_token_source[$__token]=$__src
+            __omarchy_token_default[$__token]=$__is_default
+            if (( __is_default )); then
+              __has_default=1
+            fi
+          fi
+          __omarchy_call_dtbs+=("$__src")
+          __new_dtbs+="${__new_dtbs:+ }$__token"
+        done
+        if (( ! __has_default )); then
+          __omarchy_called_with_unset=0
+        fi
+        __omarchy_emitted=1
+        DTBS=$__new_dtbs
+      }
+
+      __omarchy_pass2_ok=1
+      builtin . "$__omarchy_config" >/dev/null 2>&1 || __omarchy_pass2_ok=0
+      set +eu
+      __omarchy_mode=none
+      __omarchy_final_entries=()
+      if (( __omarchy_called && __omarchy_emitted )); then
+        if [[ -z ${DTBS+x} ]]; then
+          __omarchy_mode=overridden
+        else
+          __omarchy_seen_sentinel=0
+          __omarchy_seen_raw=0
+          set -f
+          IFS=$'"'"' \t\n'"'"' read -r -d "" -a __omarchy_words <<<"$DTBS" || true
+          for __omarchy_word in "${__omarchy_words[@]}"; do
+            if [[ -n ${__omarchy_token_source[$__omarchy_word]+x} ]]; then
+              __omarchy_seen_sentinel=1
+              __omarchy_final_entries+=("S${__omarchy_token_default[$__omarchy_word]}:${__omarchy_token_source[$__omarchy_word]}")
+            else
+              __omarchy_seen_raw=1
+              __omarchy_final_entries+=("R0:$__omarchy_word")
+            fi
+          done
+          if (( ! __omarchy_seen_sentinel )); then
+            __omarchy_mode=overridden
+          elif (( __omarchy_seen_raw )); then
+            __omarchy_mode=partial
+          else
+            __omarchy_mode=full
+          fi
+        fi
+      elif (( __omarchy_called )) && [[ -n $__omarchy_called_with_dir ]]; then
+        if [[ ${DTBS-} == "$__omarchy_called_with_dir" ]]; then
+          __omarchy_mode=dir
+        else
+          __omarchy_mode=overridden
+        fi
+      fi
+      printf "PASS2_OK=%s\0" "$__omarchy_pass2_ok"
+      for __omarchy_name in DTBS SOURCE M1N1 U_BOOT CONFIG M1N1_UPDATE_DISABLED; do
+        printf "PASS2_%s=%s\0" "$__omarchy_name" "${!__omarchy_name-}"
+      done
+      printf "OVERLAYS_CALLED=%s\0OVERLAYS_DISABLED=%s\0OVERLAYS_MODE=%s\0OVERLAYS_CALLED_WITH_UNSET=%s\0" \
+        "$__omarchy_called" "$__omarchy_disabled" "$__omarchy_mode" "$__omarchy_called_with_unset"
+      for __omarchy_entry in "${__omarchy_call_dtbs[@]}"; do
+        printf "OVERLAYS_CALL_DTB=%s\0" "$__omarchy_entry"
+      done
+      for __omarchy_entry in "${__omarchy_final_entries[@]}"; do
+        printf "OVERLAYS_FINAL_ENTRY=%s\0" "$__omarchy_entry"
+      done
+    ) || true
+  ' _ "$config_file" "$overlay_lib" "$overlay_sentinel_prefix" "$workdir/probe-root" "$root" "$unset_call_default_dtbs" "$overlays_available" >"$workdir/config" || fail "/etc/default/update-m1n1 cannot be read"
+  while IFS= read -r -d '' entry; do
+    value=${entry#*=}
+    case "${entry%%=*}" in
+      PASS1_OK) pass1_ok=$value ;;
+      PASS1_SOURCE) pass1_source=$value ;;
+      PASS1_M1N1) pass1_m1n1=$value ;;
+      PASS1_U_BOOT) pass1_u_boot=$value ;;
+      PASS1_CONFIG) pass1_config=$value ;;
+      PASS1_DTBS) pass1_dtbs=$value ;;
+      PASS1_M1N1_UPDATE_DISABLED) pass1_disabled=$value ;;
+      PASS2_OK) pass2_ok=$value ;;
+      PASS2_SOURCE) pass2_source=$value ;;
+      PASS2_M1N1) pass2_m1n1=$value ;;
+      PASS2_U_BOOT) pass2_u_boot=$value ;;
+      PASS2_CONFIG) pass2_config=$value ;;
+      PASS2_DTBS) pass2_dtbs=$value ;;
+      PASS2_M1N1_UPDATE_DISABLED) pass2_disabled=$value ;;
+      OVERLAYS_CALLED) overlays_called=$value ;;
+      OVERLAYS_DISABLED) overlays_disabled=$value ;;
+      OVERLAYS_MODE) overlays_mode=$value ;;
+      OVERLAYS_CALLED_WITH_UNSET) overlays_called_with_unset=$value ;;
+      OVERLAYS_CALL_DTB) overlays_call_dtbs+=("$value") ;;
+      OVERLAYS_FINAL_ENTRY) overlays_final_entries+=("$value") ;;
+    esac
+  done <"$workdir/config"
+fi
+
+default_overlays_applied=0
+if (( overlays_called_with_unset && ! overlays_disabled )) && [[ -n $unset_call_default_dtbs ]]; then
+  mapfile -t default_probe_dtbs < <(dtb_list C "$unset_call_default_dtbs")
+  if probe_overlays_applied "${default_probe_dtbs[@]}"; then
+    default_overlays_applied=1
+  fi
+fi
+overlays_applied=0
+if (( overlays_called && ! overlays_disabled )); then
+  if (( default_overlays_applied )); then
+    overlays_applied=1
+  elif (( ${#overlays_call_dtbs[@]} )) && probe_overlays_applied "${overlays_call_dtbs[@]}"; then
+    overlays_applied=1
+  fi
+fi
+
+if (( overlays_applied )); then
+  (( pass2_ok )) || fail "/etc/default/update-m1n1 cannot be read"
+  SOURCE=$pass2_source
+  M1N1=$pass2_m1n1
+  U_BOOT=$pass2_u_boot
+  CONFIG=$pass2_config
+  DTBS=$pass2_dtbs
+  disabled=$pass2_disabled
+else
+  (( pass1_ok )) || fail "/etc/default/update-m1n1 cannot be read"
+  SOURCE=$pass1_source
+  M1N1=$pass1_m1n1
+  U_BOOT=$pass1_u_boot
+  CONFIG=$pass1_config
+  DTBS=$pass1_dtbs
+  disabled=$pass1_disabled
+fi
+[[ -z $disabled ]] || (( boot_chain )) ||
+  fail "M1N1_UPDATE_DISABLED is set in /etc/default/update-m1n1, so m1n1 does not follow the kernel and its device trees cannot be vouched for; remove it, run sudo update-m1n1, then omarchy update"
+
+use_final_entries=0
+if [[ $overlays_mode == "full" || $overlays_mode == "partial" ]] && (( ${#overlays_final_entries[@]} )); then
+  if (( overlays_applied )); then
+    use_final_entries=1
+  elif [[ $overlays_mode == "partial" ]]; then
+    use_final_entries=1
+  fi
+fi
+
 for entry in "${defaults[@]}"; do
   name=${entry%%=*}
   value=${entry#*=}
   # := fills a setting that is unset or empty alike.
+  if [[ $name == "DTBS" ]] && (( use_final_entries )); then
+    continue
+  fi
   [[ -z ${!name} ]] || continue
   [[ ! $value =~ ^\"(.*)\"$ ]] || value=${BASH_REMATCH[1]}
   expanded=""
@@ -822,19 +1177,20 @@ for entry in "${defaults[@]}"; do
       ;;
     DTBS)
       if [[ $value =~ $newest_dtbs ]]; then
-        suffix=${BASH_REMATCH[4]}
-        expanded=$(newest_match "${BASH_REMATCH[3]}")$suffix
+        expanded=$(newest_match "${BASH_REMATCH[3]}")${BASH_REMATCH[4]}
       fi
       ;;
   esac
   [[ -n $expanded ]] || fail "/usr/bin/update-m1n1 has a $name default this check does not recognise: $value"
   printf -v "$name" '%s' "$expanded"
 done
-[[ -n $DTBS ]] || fail "DTBS is unset or empty, and update-m1n1 would refuse to run; see /etc/default/update-m1n1"
-if [[ -d $root$DTBS ]]; then
-  (( expands_directory )) ||
-    fail "DTBS names the directory $DTBS, which this update-m1n1 does not expand; name the device tree files instead"
-  DTBS="$DTBS/apple/t6*.dtb $DTBS/apple/t81*.dtb"
+if (( ! use_final_entries )); then
+  [[ -n $DTBS ]] || fail "DTBS is unset or empty, and update-m1n1 would refuse to run; see /etc/default/update-m1n1"
+  if [[ -d $root$DTBS ]]; then
+    (( expands_directory )) ||
+      fail "DTBS names the directory $DTBS, which this update-m1n1 does not expand; name the device tree files instead"
+    DTBS="$DTBS/apple/t6*.dtb $DTBS/apple/t81*.dtb"
+  fi
 fi
 
 for part in M1N1 U_BOOT; do
@@ -842,27 +1198,43 @@ for part in M1N1 U_BOOT; do
 done
 m1n1_file=$(realpath -e "$root$M1N1")
 root_real=$(realpath -m "${root:-/}")
-[[ $root_real == / ]] || m1n1_file=${m1n1_file#"$root_real"}
+[[ $root_real == "/" ]] || m1n1_file=${m1n1_file#"$root_real"}
 grep -Fxq -- "$m1n1_file" "$workdir/bootloader-files" || fail "M1N1 $M1N1 is not owned by $bootloader"
 
-# Split and globbed the way update-m1n1's unquoted $DTBS is, in the C collation
-# /etc/default/update-m1n1 pins.
-dtb_list() {
-  local LC_ALL=$1 words word matches
-  set -f
-  read -r -d '' -a words <<<"$DTBS" || true
-  set +f
-  for word in "${words[@]}"; do
-    matches=("$root"$word)
-    printf '%s\n' "${matches[@]#"$root"}"
+dtbs=()
+dtb_overlaid=()
+if (( use_final_entries )); then
+  for entry in "${overlays_final_entries[@]}"; do
+    kind=${entry:0:2}
+    item=${entry:3}
+    case "$kind" in
+      S0)
+        dtbs+=("$item")
+        dtb_overlaid+=(1)
+        ;;
+      S1)
+        if (( default_overlays_applied )); then
+          dtbs+=("$item")
+          dtb_overlaid+=(1)
+        fi
+        ;;
+      R0)
+        mapfile -t extra_dtbs < <(dtb_list C "$item")
+        for extra in "${extra_dtbs[@]}"; do
+          dtbs+=("$extra")
+          dtb_overlaid+=(0)
+        done
+        ;;
+    esac
   done
-}
-mapfile -t dtbs < <(dtb_list C)
+else
+  mapfile -t dtbs < <(dtb_list C "$DTBS")
+fi
 (( ${#dtbs[@]} )) || fail "DTBS names no device tree"
 for dtb in "${dtbs[@]}"; do
   [[ -f $root$dtb ]] || fail "device tree $dtb does not exist"
   owned=$(realpath -e "$root$dtb")
-  [[ $root_real == / ]] || owned=${owned#"$root_real"}
+  [[ $root_real == "/" ]] || owned=${owned#"$root_real"}
   [[ $owned == /usr/lib/modules/$kver/* ]] || fail "device tree $dtb is not one of $kernel $kver's"
   grep -Fxq -- "$owned" "$workdir/kernel-files" || fail "device tree $dtb is not owned by $kernel"
 done
@@ -873,31 +1245,45 @@ paths=()
 for dtb in "${dtbs[@]}"; do
   paths+=("$root$dtb")
 done
-export OMARCHY_DTB_OVERLAYS_ROOT=$root
-mapfile -t overlays < <(dtb_overlays_list)
 if (( ${#overlays[@]} )); then
   for overlay in "${overlays[@]}"; do
     pacman -Qoq "${overlay#"$root"}" >/dev/null 2>&1 ||
       fail "device tree overlay ${overlay#"$root"} is not owned by a package"
   done
-  if (( ! overlays_called )); then
+  if (( overlays_disabled )); then
+    echo "Apple Silicon boot check: warning: OMARCHY_DTB_OVERLAYS=0 is set in /etc/default/update-m1n1, so update-m1n1 leaves the device tree overlays out" >&2
+  elif (( ! overlays_called )); then
     echo "Apple Silicon boot check: warning: /etc/default/update-m1n1 does not apply the device tree overlays, so update-m1n1 leaves them out; merge its .pacnew if there is one" >&2
-  elif [[ -n $config_dtbs ]]; then
-    echo "Apple Silicon boot check: warning: DTBS is set in /etc/default/update-m1n1, so update-m1n1 leaves the device tree overlays out" >&2
-  elif ! dtb_overlays_supported "$script"; then
+  elif [[ $overlays_mode == "overridden" ]]; then
+    echo "Apple Silicon boot check: warning: DTBS is set in /etc/default/update-m1n1 after dtb_overlays_update_m1n1, so update-m1n1 leaves the device tree overlays out" >&2
+  elif [[ $overlays_mode == "dir" ]]; then
+    echo "Apple Silicon boot check: warning: DTBS names a directory in /etc/default/update-m1n1, so update-m1n1 leaves the device tree overlays out" >&2
+  elif (( overlays_called_with_unset )) && ! dtb_overlays_supported "$script"; then
     echo "Apple Silicon boot check: warning: /usr/bin/update-m1n1 has a DTBS default the device tree overlays do not follow, so it leaves them out" >&2
   elif ! dtb_overlays_tools; then
     echo "Apple Silicon boot check: warning: device tree overlays are installed, but update-m1n1 leaves them out without dtc 1.7.1 or newer (dtc, fdtoverlay and fdtget); install or update dtc" >&2
+  elif [[ $overlays_mode == "partial" ]]; then
+    mkdir "$workdir/dtbs"
+    eligible_indices=()
+    eligible_paths=()
+    for i in "${!paths[@]}"; do
+      if (( dtb_overlaid[i] )); then
+        eligible_indices+=("$i")
+        eligible_paths+=("${paths[$i]}")
+      fi
+    done
+    if (( ${#eligible_paths[@]} )); then
+      mapfile -t overlaid_paths < <(dtb_overlays_apply "$workdir/dtbs" "${eligible_paths[@]}")
+      for j in "${!eligible_indices[@]}"; do
+        paths[${eligible_indices[$j]}]=${overlaid_paths[$j]}
+      done
+    fi
+    echo "Apple Silicon boot check: warning: DTBS is set in /etc/default/update-m1n1 after dtb_overlays_update_m1n1, so update-m1n1 leaves device tree overlays out of entries added after the call" >&2
   else
     mkdir "$workdir/dtbs"
     mapfile -t paths < <(dtb_overlays_apply "$workdir/dtbs" "${paths[@]}")
   fi
 fi
-declare -A dtb_file=()
-for i in "${!dtbs[@]}"; do
-  dtb_file[${dtbs[$i]}]=${paths[$i]}
-done
-
 m1n1_options() {
   local line
   [[ -e $root$CONFIG ]] || return 0
@@ -912,31 +1298,28 @@ m1n1_options() {
 }
 
 build_image() {
-  local image=$1 dtb paths=()
+  local image=$1
   shift
-  for dtb; do
-    paths+=("${dtb_file[$dtb]}")
-  done
   {
-    cat "$root$M1N1" "${paths[@]}"
+    cat "$root$M1N1" "$@"
     gzip -c "$root$U_BOOT"
     m1n1_options
   } >"$image"
 }
 
-build_image "$workdir/boot.bin" "${dtbs[@]}"
+build_image "$workdir/boot.bin" "${paths[@]}"
 
 # The device trees in IMAGE from byte OFFSET on, one per flattened device tree
 # header (magic, then its big-endian total size), named by the expected device
-# tree with the same bytes. Fails unless they are exactly the expected ones,
-# each as often, in whatever order.
+# tree path with the same bytes. Fails unless they are exactly the expected
+# ones, each as often, in whatever order.
 dtb_order() {
-  local image=$1 offset=$2 end magic size hash dtb
+  local image=$1 offset=$2 end magic size hash path
   local -A by_hash=() left=()
-  for dtb in "${dtbs[@]}"; do
-    hash=$(sha256sum <"${dtb_file[$dtb]}")
+  for path in "${paths[@]}"; do
+    hash=$(sha256sum <"$path")
     hash=${hash%% *}
-    by_hash[$hash]=$dtb
+    by_hash[$hash]=$path
     left[$hash]=$(( ${left[$hash]:-0} + 1 ))
   done
   end=$(stat -c %s "$image")

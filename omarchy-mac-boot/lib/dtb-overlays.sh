@@ -23,14 +23,23 @@
 # OMARCHY_DTB_OVERLAYS_ROOT prefixes every path read or written (tests, and the
 # boot check's root).
 
+dtb_overlays_root() {
+  local root="${OMARCHY_DTB_OVERLAYS_ROOT:-}"
+  while [ "${root%/}" != "$root" ]; do
+    root=${root%/}
+  done
+  printf '%s\n' "$root"
+}
+
 dtb_overlays_dir() {
-  printf '%s\n' "${OMARCHY_DTB_OVERLAYS_ROOT:-}/usr/lib/omarchy-mac-boot/dtb-overlays"
+  printf '%s/usr/lib/omarchy-mac-boot/dtb-overlays\n' "$(dtb_overlays_root)"
 }
 
 # The overlays, one path per line, in the order they apply.
 dtb_overlays_list() {
   (
-    LC_ALL=C
+    export LC_ALL=C
+    set +f
     for overlay in "$(dtb_overlays_dir)"/*/*.dtbo; do
       if [ -f "$overlay" ]; then
         printf '%s\n' "$overlay"
@@ -52,6 +61,20 @@ dtb_overlays_tools() {
   set -- $version
   [ $# = 3 ] || return 1
   [ "$1" -gt 1 ] || { [ "$1" = 1 ] && { [ "$2" -gt 7 ] || { [ "$2" = 7 ] && [ "$3" -ge 1 ]; }; }; }
+}
+
+# True when UPDATE_M1N1 is Aurora's bootchain.py wrapper, which validates
+# custom DTBS byte-for-byte against installed kernel trees and does not accept
+# generated copies in /run/omarchy-dtb-overlays.
+dtb_overlays_aurora() {
+  grep -Fq 'AURORA_BOOTCHAIN' "$1" 2>/dev/null
+}
+
+# True when UPDATE_M1N1 concatenates $DTBS into m1n1/boot.bin the way
+# asahi-scripts does.
+dtb_overlays_uses_dtbs() {
+  # shellcheck disable=SC2016 # literal assembly line in asahi-scripts
+  grep -Fq -- 'cat "$M1N1" $DTBS >"${TARGET}.new"' "$1" 2>/dev/null
 }
 
 # True when UPDATE_M1N1 has the DTBS default dtb_overlays_update_m1n1
@@ -95,8 +118,8 @@ dtb_overlays_has_compatible() {
 # Writes OUT: DTB with every overlay in OVERLAYS (newline-separated) that
 # applies to it. Returns 1, and writes nothing, when none applies or one fails.
 dtb_overlays_build() {
-  local dtb="$1" out="$2" overlays="$3" name="${1##*/}" applied=0 overlay prefix skip compatible key
-  local opt_in="${OMARCHY_DTB_OVERLAYS_ROOT:-}/etc/omarchy-mac-boot/dtb-overlays.opt-in"
+  local dtb="$1" out="$2" overlays="$3" name="${1##*/}" applied=0 overlay prefix skip compatible key opt_in
+  opt_in="$(dtb_overlays_root)/etc/omarchy-mac-boot/dtb-overlays.opt-in"
   cp -- "$dtb" "$out.base" || return 1
   for overlay in $overlays; do
     prefix=${overlay%/*}
@@ -132,33 +155,79 @@ dtb_overlays_build() {
   mv -f -- "$out.base" "$out"
 }
 
-# Prints each DTB, or the copy of it in OUTDIR that carries its overlays, one
-# per line and in the same order.
-dtb_overlays_apply() {
-  local outdir="$1" overlays dtb
-  shift
+# Prints each DTB, or its overlaid copy in OUTDIR, one per line in order.
+# Regular files already inside PRESERVE_DIR are copied into OUTDIR as-is rather
+# than re-overlayed.
+dtb_overlays_apply_with_preserve() {
+  local outdir="$1" preserve_dir="$2" overlays dtb base out n nl seen
+  shift 2
   overlays=$(dtb_overlays_list)
   if [ -z "$overlays" ] || ! dtb_overlays_tools; then
     overlays=""
   fi
+  nl='
+'
+  seen="$nl"
   for dtb in "$@"; do
-    if [ -n "$overlays" ] && dtb_overlays_build "$dtb" "$outdir/${dtb##*/}" "$overlays"; then
-      printf '%s\n' "$outdir/${dtb##*/}"
+    base=${dtb##*/}
+    case "$seen" in
+      *"$nl$base$nl"*)
+        n=2
+        while :; do
+          case "$seen" in
+            *"$nl$n-$base$nl"*) n=$((n + 1)) ;;
+            *) break ;;
+          esac
+        done
+        base="$n-$base"
+        ;;
+    esac
+    out=$outdir/$base
+    if [ -n "$preserve_dir" ] && [ -f "$dtb" ]; then
+      case "$dtb" in
+        "$preserve_dir"/*)
+          if cp -f -- "$dtb" "$out"; then
+            seen="${seen}${base}${nl}"
+            printf '%s\n' "$out"
+            continue
+          fi
+          ;;
+      esac
+    fi
+    if [ -n "$overlays" ] && [ -f "$dtb" ] && dtb_overlays_build "$dtb" "$out" "$overlays"; then
+      seen="${seen}${base}${nl}"
+      printf '%s\n' "$out"
     else
       printf '%s\n' "$dtb"
     fi
   done
 }
 
-# Sets DTBS for update-m1n1 when an overlay applies to one of the newest
-# kernel's device trees; otherwise leaves DTBS as it was.
+# Prints each DTB, or the copy of it in OUTDIR that carries its overlays, one
+# per line and in the same order.
+dtb_overlays_apply() {
+  local outdir="$1"
+  shift
+  dtb_overlays_apply_with_preserve "$outdir" "" "$@"
+}
+
+# Sets DTBS for update-m1n1 when an overlay applies to one of the configured
+# or newest kernel's device trees; otherwise leaves DTBS as it was.
 dtb_overlays_update_m1n1() {
-  local root="${OMARCHY_DTB_OVERLAYS_ROOT:-}" modules outdir list="" path
+  local root outdir stage list="" path raw_dtbs="" noglob=0 built=0
+  root=$(dtb_overlays_root)
   outdir=$root/run/omarchy-dtb-overlays
   [ "${OMARCHY_DTB_OVERLAYS:-1}" != 0 ] || return 0
-  [ -z "${DTBS:-}" ] || return 0
   [ -n "$(dtb_overlays_list)" ] || return 0
-  if ! dtb_overlays_supported "$root/usr/bin/update-m1n1"; then
+  if dtb_overlays_aurora "$root/usr/bin/update-m1n1"; then
+    return 0
+  fi
+  if [ -n "${DTBS:-}" ]; then
+    if ! dtb_overlays_uses_dtbs "$root/usr/bin/update-m1n1"; then
+      echo "dtb-overlays: /usr/bin/update-m1n1 does not build m1n1/boot.bin from DTBS the way this expects; device tree overlays are not applied" >&2
+      return 0
+    fi
+  elif ! dtb_overlays_supported "$root/usr/bin/update-m1n1"; then
     echo "dtb-overlays: /usr/bin/update-m1n1 has a DTBS default this does not reproduce; device tree overlays are not applied" >&2
     return 0
   fi
@@ -166,13 +235,96 @@ dtb_overlays_update_m1n1() {
     echo "dtb-overlays: device tree overlays need dtc 1.7.1 or newer (dtc, fdtoverlay and fdtget); install or update dtc" >&2
     return 0
   fi
-  modules=$(/bin/ls -d "$root"/lib/modules/*-ARCH | sort -rV | head -1)
-  rm -rf -- "$outdir"
-  mkdir -p -- "$outdir" || return 0
-  for path in $(dtb_overlays_apply "$outdir" "$modules"/dtbs/*.dtb); do
-    list="$list $path"
-  done
-  case "$list" in
-    *" $outdir/"*) DTBS=${list# } ;;
+  if [ -n "${DTBS:-}" ]; then
+    # Expand globs under LC_ALL=C like update-m1n1; preserve unmatched literals.
+    raw_dtbs=$(
+      export LC_ALL=C
+      set -f
+      # shellcheck disable=SC2086 # match update-m1n1's unquoted $DTBS split
+      set -- $DTBS
+      set +f
+      for word in "$@"; do
+        case "$word" in
+          "$root" | "$root"/*) pattern=$word ;;
+          /*) pattern=$root$word ;;
+          *) pattern=$word ;;
+        esac
+        matched=0
+        # shellcheck disable=SC2086 # match update-m1n1's glob expansion
+        for entry in $pattern; do
+          if [ -e "$entry" ] || [ -L "$entry" ]; then
+            printf '%s\n' "$entry"
+            matched=1
+          fi
+        done
+        if [ "$matched" = 0 ]; then
+          printf '%s\n' "$word"
+        fi
+      done
+    )
+  else
+    # Pick the newest *-ARCH dir with a regular dtbs/*.dtb, then expand its
+    # full dtbs/*.dtb glob so update-m1n1 and the boot check see the same entries.
+    raw_dtbs=$(
+      export LC_ALL=C
+      set +f
+      modules=$(
+        for dir in "$root"/lib/modules/*-ARCH; do
+          if [ -d "$dir" ]; then
+            printf '%s\n' "${dir##*/}"
+          fi
+        done | sort -rV | {
+          found=""
+          while IFS= read -r entry; do
+            if [ -n "$found" ]; then
+              continue
+            fi
+            for dtb in "$root/lib/modules/$entry/dtbs"/*.dtb; do
+              if [ -f "$dtb" ]; then
+                found=$root/lib/modules/$entry
+                break
+              fi
+            done
+          done
+          printf '%s\n' "$found"
+        }
+      )
+      [ -n "$modules" ] || exit 0
+      for dtb in "$modules"/dtbs/*.dtb; do
+        if [ -e "$dtb" ] || [ -L "$dtb" ]; then
+          printf '%s\n' "$dtb"
+        fi
+      done
+    )
+  fi
+  [ -n "$raw_dtbs" ] || return 0
+  mkdir -p -- "${outdir%/*}" || return 0
+  stage=$(mktemp -d "${outdir}.tmp.XXXXXX") || return 0
+  case $- in
+    *f*) noglob=1 ;;
   esac
+  set -f
+  # shellcheck disable=SC2086 # raw_dtbs is newline-separated paths
+  for path in $(dtb_overlays_apply_with_preserve "$stage" "$outdir" $raw_dtbs); do
+    case "$path" in
+      "$stage"/*)
+        built=1
+        list="$list $outdir/${path#"$stage"/}"
+        ;;
+      *)
+        list="$list $path"
+        ;;
+    esac
+  done
+  [ "$noglob" = 1 ] || set +f
+  if [ "$built" = 1 ]; then
+    rm -rf -- "$outdir"
+    if mv -- "$stage" "$outdir"; then
+      DTBS=${list# }
+    else
+      rm -rf -- "$stage"
+    fi
+  else
+    rm -rf -- "$stage"
+  fi
 }
