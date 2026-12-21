@@ -5,11 +5,13 @@
 # order them, and a wait that looked first would find no device.
 [Unit]
 Description=Wait for Touch ID's device
-After=omarchy-mac-touchid-load.service
+After=omarchy-mac-touchid-load.service omarchy-mac-sep-readonly.service
 
 [Service]
 Type=oneshot
 ExecCondition=/usr/bin/omarchy-hw-apple-silicon
+# A keystore-only attach skips the wait unless touchid-on and diag/xart=enabled suggest a completed attach (conservative heuristic since keystore_only is immutable).
+ExecCondition=/usr/bin/sh -c 'file=/sys/module/apple_sep/parameters/keystore_only; [ ! -r "$file" ] || ! read -r mode <"$file" || [ "$mode" = 0 ] || { [ -e /etc/omarchy-mac/touchid-on ] && for xart in /sys/bus/platform/drivers/apple_sep/*.sep/diag/xart; do [ -r "$xart" ] && read -r state <"$xart" && [ "$state" = enabled ] && exit 0; done; exit 1; }'
 # At most 15 s, and only where the driver has a device, so a USB reader is never held up.
 ExecStart=/usr/bin/sh -c 'for device in /sys/bus/platform/drivers/apple_sep/*.sep; do [ -e "$device" ] || exit 0; done; attempt=0; while [ ! -e /dev/sep-bio ] && [ "$attempt" -lt 150 ]; do sleep 0.1; attempt=$((attempt + 1)); done; exit 0'
 TimeoutStartSec=20s
