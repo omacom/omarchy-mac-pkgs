@@ -19,7 +19,7 @@ touchid_sensor() {
 }
 
 guarded_m1() {
-  { compatible apple,t8103 && compatible apple,j313; } || guarded_m1_max
+  { compatible apple,t8103 && { compatible apple,j313 || compatible apple,j293; }; } || guarded_m1_max
 }
 
 # The 14-inch and 16-inch M1 Max share the T6000 sensor profile.
