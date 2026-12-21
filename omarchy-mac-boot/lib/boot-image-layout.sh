@@ -88,7 +88,7 @@ boot_image_layout_missing() {
   if [[ -e $dir/usr/bin/plymouthd && -n $layout ]]; then
     IFS=, read -r -a xkb_layouts <<<"$layout"
     for xkb_layout in "${xkb_layouts[@]}"; do
-      [[ -z $xkb_layout || -e $dir/usr/share/X11/xkb/symbols/$xkb_layout ]] ||
+      [[ -z $xkb_layout || -e $dir/usr/share/X11/xkb/symbols/$xkb_layout || -e $dir/etc/xkb/symbols/$xkb_layout ]] ||
         echo "the XKB symbols for $xkb_layout"
     done
   fi
@@ -102,7 +102,11 @@ boot_image_layout_missing() {
 # libxkbcommon, which Plymouth depends on.
 boot_image_layout_loads() {
   local dir=$1 keymap setting value names=""
-  local -a xkb=(--test --include "$dir/usr/share/X11/xkb" --rules evdev)
+  local -a xkb=(--test)
+  if [[ -d $dir/etc/xkb ]]; then
+    xkb+=(--include "$dir/etc/xkb")
+  fi
+  xkb+=(--include "$dir/usr/share/X11/xkb" --rules evdev)
   for keymap in "$(vconsole_value KEYMAP "$2")" "$(vconsole_value KEYMAP_TOGGLE "$2")"; do
     [[ -n $keymap && $keymap != @kernel ]] || continue
     chroot "$dir" /usr/bin/loadkeys -q -b "$keymap" >/dev/null 2>&1 || {
