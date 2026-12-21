@@ -23,7 +23,7 @@ Omarchy keeps no Mac code of its own. It knows which platform it runs on and giv
 
 - Platform detection: `omarchy-hw-platform`, which names an Apple Silicon Mac `aarch64-apple`, and the `omarchy-hw-aarch64-apple` predicate. The packages here call it by its old name, `omarchy-hw-apple-silicon`, which every runtime they support ships.
 - The places a platform plugs in: the lifecycle dispatch operations (`setup-boot`, `setup-system`, `setup-user`, provisioning, reset, `update-verify`, `update-takeover`, the app install hooks), the platform root `/usr/share/omarchy-platform` and what Omarchy reads from it, the mkinitcpio HOOKS baseline, and the pacman platform guard.
-- The default package lists, including `install/omarchy-aarch64-apple.packages`, only for removable, owner-optional defaults that are already published on every channel (such as `aurora-bless`, `avd-fw`, `libva-v4l2_request-avd`, `widevine` and `wf-recorder`). Do not add Apple Silicon drivers, hardware daemons or `edge`-only packages there: `omacom/omarchy` serves `edge`, `rc` and `stable` together, so a package that has not been promoted everywhere breaks other channels' image builds and a waiting migration (`exit 75`) holds back later migrations.
+- The default package lists, including `install/omarchy-aarch64-apple.packages`, for removable, owner-optional defaults (such as `aurora-bless`, `avd-fw`, `libva-v4l2_request-avd`, `widevine` and `wf-recorder`). Because the `omarchy` package is pinned per release, changes to this list reach `rc` and `stable` only with an `omarchy` release; promote any newly added package to a channel before a release carrying it ships there so image builds resolve cleanly and an upgrade migration's channel check does not wait (`exit 75`).
 - Skipping a PC or Intel Mac quirk that misfires on Apple Silicon, behind `omarchy-hw-aarch64-apple`.
 - Fixes found during Mac work that help every machine, such as the battery, LUKS and keyboard-layout fixes in [#14431](https://github.com/omacom/omarchy/pull/14431), which superseded #13362.
 
@@ -34,7 +34,7 @@ Omarchy keeps no Mac code of its own. It knows which platform it runs on and giv
 
 **In omacom/omarchy-pkgs (`pkgbuilds/omarchy-mac/PKGBUILD`):**
 
-- Runtime `depends` of `omarchy-mac`: Apple Silicon hardware drivers, support daemons and Mac-only packages that every Mac should pull on both fresh installs and upgrades, especially packages staging on `edge/aarch64` before `rc` and `stable` (such as `mesa-aurora`, `vulkan-aurora`, `aurora-touchid-rearm`, `tiny-dfr` and the speaker stack). Because `omarchy-mac` publishes to `edge` first, Macs pick them up through `pacman -Syu` with no `omacom/omarchy` migration. `tools/release/mac-release` does not read `depends` (its default set is fixed), so include any new dependency in the promotion set explicitly (for example via `--package` or a scoped promotion in `omacom/omarchy-pkgs`) before or alongside advancing `omarchy-mac` to `rc` or `stable`. Register any new Apple Silicon-only package in `tools/package-resolution/mac-only` here as well.
+- Runtime `depends` of `omarchy-mac`: packages a Mac cannot work without, so fresh installs get them offline and no owner can remove them (such as `mesa-aurora`, `vulkan-aurora`, `aurora-touchid-rearm`, `tiny-dfr` and the speaker stack). Macs pick up new dependencies on upgrade through `pacman -Syu` with no `omacom/omarchy` migration. Channel promotions go through `omacom/omarchy-pkgs`'s Promote channel workflow (`.github/workflows/promote.yml`): a scoped `omarchy-mac` promotion must explicitly list any new dependencies in its `packages` input (for example, when an `omarchy-mac` release adds a dependency such as `tiny-dfr`, a scoped promotion must list both). Register any new Apple Silicon-only package in `tools/package-resolution/mac-only` here as well.
 
 **Some examples:**
 
@@ -43,8 +43,8 @@ Omarchy keeps no Mac code of its own. It knows which platform it runs on and giv
 | The built-in keyboard lacks a key Omarchy binds | `omarchy-mac`, as a udev hwdb remap for the built-in keyboard only |
 | A bind or gesture behaves wrongly | Upstream, the same on every machine (the Apple SMC lid switch is the one Apple bind core keeps) |
 | Wi-Fi drops after resume on one Broadcom chip | `omarchy-mac` |
-| A new Apple Silicon driver, hardware daemon or `edge`-staged Mac package | [omacom/omarchy-pkgs](https://github.com/omacom/omarchy-pkgs), in `omarchy-mac`'s `depends` (`pkgbuilds/omarchy-mac/PKGBUILD`), included explicitly in the promotion set before or with `omarchy-mac` (plus `tools/package-resolution/mac-only` here if it is a new Mac-only package) |
-| A removable, optional default already published on every channel for every Mac | Upstream, in `install/omarchy-aarch64-apple.packages` |
+| A package a Mac cannot work without (driver, speaker stack, hardware daemon) | [omacom/omarchy-pkgs](https://github.com/omacom/omarchy-pkgs), in `omarchy-mac`'s `depends` (`pkgbuilds/omarchy-mac/PKGBUILD`), listed alongside `omarchy-mac` in any scoped promotion via `promote.yml` (plus `tools/package-resolution/mac-only` here if it is a new Mac-only package) |
+| A removable, optional default for every Mac | Upstream, in `install/omarchy-aarch64-apple.packages` |
 | A PC-only quirk also fires on Macs | Upstream, skipped behind `omarchy-hw-aarch64-apple` |
 | Encrypted first boot fails on every machine, Macs included | Upstream |
 | The Mac's boot chain needs checking after an update | `omarchy-mac-boot`, in its `update-verify` entrypoint |
