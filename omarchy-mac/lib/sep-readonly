@@ -92,7 +92,8 @@ t8103_13_5_kernel_supported() {
 }
 
 microphone_requested() {
-  [[ -f $settings/m1-microphone ]] && compatible "$tree" j313 && compatible "$tree" t8103
+  [[ -f $settings/m1-microphone ]] && compatible "$tree" t8103 &&
+    { compatible "$tree" j313 || compatible "$tree" j293; }
 }
 
 # Board sleep policy lives here so each Mac carries its own firmware, core

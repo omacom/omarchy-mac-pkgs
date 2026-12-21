@@ -81,11 +81,12 @@ Everything below the desktop is the Asahi Linux project's work, and the authorit
 
 ### Read-only Secure Enclave startup
 
-On some MacBooks the kernel can select `deep` but fall back to suspend-to-idle because the Secure Enclave did not prepare for sleep. On the M1 MacBook Air the built-in microphone can also record silence until the enclave starts. If Touch ID is off, you can try [starting the enclave read-only]({{page:security}}#read-only-secure-enclave-startup). This is experimental. Back up macOS and save your work before testing.
+On some MacBooks the kernel can select `deep` but fall back to suspend-to-idle because the Secure Enclave did not prepare for sleep. On the M1 MacBook Air and the 13-inch M1 MacBook Pro the built-in microphone can also record silence until the enclave starts. If Touch ID is off, you can try [starting the enclave read-only]({{page:security}}#read-only-secure-enclave-startup). This is experimental. Back up macOS and save your work before testing.
 
 | Mac | Deep sleep | Microphone |
 | --- | --- | --- |
 | 2020 M1 MacBook Air (`apple,j313`) | 13.5 OS firmware, linux-aurora 7.3.0.aurora15 or newer | No firmware version check |
+| 2020 13-inch M1 MacBook Pro (`apple,j293`) | — | No firmware version check |
 | MacBook Neo (`apple,j700`) | With deep sleep available | — |
 | 14-inch 8-core M1 Pro (`apple,j314s`) | 13.5 OS firmware, also requires the [M1 Pro sleep opt-in](#m1-pro-macbooks-suspend-to-idle) | — |
 
@@ -99,7 +100,7 @@ sudo touch /etc/omarchy-mac/sep-deep-sleep
 sudo touch /etc/omarchy-mac/m1-microphone
 ```
 
-Both options share one driver. On the Air, a microphone-only load keeps the Mac in suspend-to-idle (`s2idle`). If you choose both options on a 13.5 Air and the kernel fails the version check, Omarchy selects `s2idle` even if a conflicting loader prevents microphone startup. Choosing sleep can also bring the microphone to life. The service restores `deep` only after it verifies that the enclave key store is open and xART writes are disabled. A custom `MemorySleepMode=` in systemd can override that choice when you suspend.
+Both options share one driver. On the Air and the 13-inch M1 MacBook Pro, a microphone-only load keeps the Mac in suspend-to-idle (`s2idle`), which uses more battery while asleep. If you choose both options on a 13.5 Air and the kernel fails the version check, Omarchy selects `s2idle` even if a conflicting loader prevents microphone startup. Choosing sleep can also bring the microphone to life. The service restores `deep` only after it verifies that the enclave key store is open and xART writes are disabled. A custom `MemorySleepMode=` in systemd can override that choice when you suspend.
 
 Check the startup result with `journalctl -b -u omarchy-mac-sep-readonly`. To check a lid cycle, run `journalctl -b -k -g 'PM: suspend entry|SEP has no prepared|back from sleep, boot object'` after waking. Look for an increased resume count. Seeing `[deep]` in the mode file alone does not confirm a deep sleep.
 

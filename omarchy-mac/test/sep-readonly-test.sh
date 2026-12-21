@@ -377,6 +377,21 @@ echo '[deep]' >"$mode"
 if "$helper" >"$work/log" 2>&1 || grep -q apple-sep "$root/calls"; then fail 'no microphone load if s2idle is unavailable'; fi
 pass 'microphone startup alone or with a refused sleep choice never enables deep sleep'
 
+# The 13-inch MacBook Pro takes the microphone option only: a sleep choice made
+# with it is ignored, on kernels before and after the Air's sleep cutoff.
+for scenario in alone both both-old-kernel; do
+  fixture j293 t8103
+  touch "$settings/m1-microphone"
+  if [[ $scenario != "alone" ]]; then touch "$settings/sep-deep-sleep"; fi
+  if [[ $scenario == "both-old-kernel" ]]; then kernel 7.3.0-14-1-ARCH; fi
+  "$helper" --needed || fail "J293 microphone ($scenario) must pass ExecCondition before load"
+  one_load "J293 microphone ($scenario)"
+  [[ $(<"$mode") == "s2idle" ]] || fail "J293 microphone ($scenario) must stay in s2idle"
+  show_mode
+  if "$helper" --needed; then fail "J293 microphone ($scenario) must skip ExecCondition once healthy"; fi
+done
+pass 'the 13-inch M1 MacBook Pro loads for the microphone and never gains deep sleep'
+
 for conflict in before-wait during-wait supported-kernel; do
   fixture
   touch "$settings/sep-deep-sleep" "$settings/m1-microphone"
@@ -450,14 +465,15 @@ for release in 7.3.0-15-1.1-ARCH 7.3.0-18-2-ARCH; do
 done
 pass 'Air sleep checks the running Aurora release (including decimal pkgrel and forced deep)'
 
-for scenario in platform none touchid wrong-chip wrong-board mic-chip mic-board neo-chip neo-mic idle firmware mailbox ten-cores bad-cpus reversed-cpus trailing-comma dup-cpus no-policy no-consent pro-firmware pro-board; do
+for scenario in platform none touchid wrong-chip wrong-board mic-chip pro-mic-chip mic-board neo-chip neo-mic idle firmware mailbox ten-cores bad-cpus reversed-cpus trailing-comma dup-cpus no-policy no-consent pro-firmware pro-board; do
   fixture
   case $scenario in
     platform) export PLATFORM=x86 ;;
     wrong-chip) fixture j313 t81030 ;;
     wrong-board) fixture j293 t8103 ;;
     mic-chip) fixture j313 t81030; touch "$settings/m1-microphone" ;;
-    mic-board) fixture j293 t8103; touch "$settings/m1-microphone" ;;
+    pro-mic-chip) fixture j293 t81030; touch "$settings/m1-microphone" ;;
+    mic-board) fixture j274 t8103; touch "$settings/m1-microphone" ;;
     neo-chip) fixture j700 t81400 ;;
     neo-mic) fixture j700 t8140; touch "$settings/m1-microphone" ;;
     idle) echo '[s2idle] deep' >"$mode" ;;
@@ -476,7 +492,7 @@ for scenario in platform none touchid wrong-chip wrong-board mic-chip mic-board 
       if [[ $scenario == "dup-cpus" ]]; then echo '0-3,0-3' >"$root/sys/devices/system/cpu/present"; fi
       ;;
   esac
-  case $scenario in none | mic-chip | mic-board | neo-mic | no-consent) ;; *) touch "$settings/sep-deep-sleep" ;; esac
+  case $scenario in none | mic-chip | pro-mic-chip | mic-board | neo-mic | no-consent) ;; *) touch "$settings/sep-deep-sleep" ;; esac
   original=$(<"$mode")
   if "$helper" --needed; then fail "$scenario must be skipped by ExecCondition"; fi
   "$helper"
