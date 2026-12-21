@@ -202,7 +202,7 @@ check_policy() {
   # /dev/null symlink or 0-byte regular file masks lower-priority files.
   for dir in "$root/etc/systemd/system" "$root/run/systemd/system" \
     "$root/usr/local/lib/systemd/system" "$root/usr/lib/systemd/system"; do
-    for file in "$dir"/aurora-sep*; do
+    for file in "$dir"/aurora-sep*.{service,mount,swap,socket,target,device,automount,timer,path,slice,scope}; do
       [[ ! -d $file ]] || continue
       [[ -e $file || -L $file ]] || continue
       name=${file##*/}

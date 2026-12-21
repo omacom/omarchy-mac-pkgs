@@ -647,6 +647,7 @@ done
 pass 'preloaded drivers are refused with reboot guidance and s2idle even alongside conflicting config'
 
 for path in usr/lib/aurora-sep/aurora-sep-load usr/lib/systemd/system/aurora-sep.service \
+  etc/systemd/system/aurora-sep.timer \
   run/systemd/system/aurora-sep-attach.service etc/modules-load.d/local.conf usr/lib/modules-load.d/sep.conf; do
   fixture
   touch "$settings/m1-microphone"
@@ -681,6 +682,7 @@ for mask_kind in devnull empty; do
     "$root/etc/modules-load.d" "$root/usr/lib/modules-load.d"
   printf '[Service]\nRestart=no\n' >"$root/etc/systemd/system/aurora-sep.service.d/override.conf"
   printf '[Unit]\nDescription=Vendor Aurora loader\n' >"$root/usr/lib/systemd/system/aurora-sep.service"
+  cp "$root/usr/lib/systemd/system/aurora-sep.service" "$root/etc/systemd/system/aurora-sep.service.bak"
   echo 'apple-sep' >"$root/usr/lib/modules-load.d/sep.conf"
   if [[ $mask_kind == "devnull" ]]; then
     ln -s /dev/null "$root/etc/systemd/system/aurora-sep.service"
@@ -691,7 +693,7 @@ for mask_kind in devnull empty; do
   fi
   echo 'softdep apple_sep pre: apple_rtkit' >"$root/config"
   printf '# apple_sep\napple_separator\n' >"$root/etc/modules-load.d/other.conf"
-  one_load "masked vendor units with a drop-in ($mask_kind), kernel softdep and unrelated modules-load entries"
+  one_load "masked vendor units with a drop-in and backup ($mask_kind), kernel softdep and unrelated modules-load entries"
 done
 pass 'competing loaders and module policy honor systemd masks and fail before waiting without mutating mem_sleep'
 
