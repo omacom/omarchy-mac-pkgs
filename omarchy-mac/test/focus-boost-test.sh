@@ -172,6 +172,7 @@ assert t_max.other_p_cpus == {4, 5, 6, 7, 8}
 assert t_max.all_p_cpus == {4, 5, 6, 7, 8, 10, 11, 12, 13, 14}
 assert t_max.default_boost == 819
 assert t_max.stage1_min_boost == 512
+assert focus.compositor_active_uclamp_min(t_max) == 384, focus.compositor_active_uclamp_min(t_max)
 
 t_air = make_topo_fixture("air", [
     (0, [0, 1, 2, 3], 290),
@@ -185,6 +186,21 @@ assert t_air.tier3_uclamp_max_pct == "25.98"
 assert t_air.solo_cpu is None
 assert t_air.solo_cluster == set()
 assert t_air.all_p_cpus == {4, 5, 6, 7}
+assert focus.compositor_active_uclamp_min(t_air) == 291, focus.compositor_active_uclamp_min(t_air)
+
+t_m1 = make_topo_fixture("m1", [
+    (0, [0, 1, 2, 3], 460),
+    (4, [4, 5, 6, 7], 1024),
+])
+assert t_m1.asymmetric is True and t_m1.e_cap == 460
+assert focus.compositor_active_uclamp_min(t_m1) == 461, focus.compositor_active_uclamp_min(t_m1)
+
+t_m2 = make_topo_fixture("m2", [
+    (0, [0, 1, 2, 3], 523),
+    (4, [4, 5, 6, 7], 1024),
+])
+assert t_m2.asymmetric is True and t_m2.e_cap == 523
+assert focus.compositor_active_uclamp_min(t_m2) == 524, focus.compositor_active_uclamp_min(t_m2)
 
 t_sym = make_topo_fixture("sym", [
     (0, [0, 1, 2, 3], 1024),
@@ -195,6 +211,7 @@ assert t_sym.e_cpus == set()
 assert t_sym.solo_cpu is None
 assert t_sym.tier3_uclamp_max == 1024
 assert t_sym.tier3_uclamp_max_pct == "max"
+assert focus.compositor_active_uclamp_min(t_sym) == 512, focus.compositor_active_uclamp_min(t_sym)
 PY
 pass 'verifies ctypes ABI layout, mocked LinuxSyscallOps, and M4 Max / Air / symmetric topology discovery'
 
@@ -2195,7 +2212,13 @@ for rt_flag in (True, False):
         conn, _ = es.accept()
         try:
             time.sleep(0.15)
-            box["ok"] = (lops.attrs[self_pid].sched_policy == focus.SCHED_RR) if flag else (lops.attrs[self_pid].sched_policy == focus.SCHED_NORMAL)
+            if flag:
+                box["ok"] = (
+                    lops.attrs[self_pid].sched_policy == focus.SCHED_RR
+                    and lops.attrs[self_pid].sched_util_min == 384
+                )
+            else:
+                box["ok"] = lops.attrs[self_pid].sched_policy == focus.SCHED_NORMAL
         finally:
             conn.close()
             os.kill(os.getpid(), signal.SIGTERM)
@@ -2217,5 +2240,890 @@ for rt_flag in (True, False):
         assert live_ops.attrs[self_pid].sched_nice == -10
         assert live_ops.attrs[sibling_tid].sched_policy == focus.SCHED_NORMAL
         assert not os.path.exists(focus.STATE_FILE)
+
+# 11) Topology-aware CompositorRtManager active uclamp_min: T6041 (e_cap=383) -> 384 (not 512)
+make_hypr_proc(900, "Hyprland", uid, starttime=4242, exe_target=hypr_bin)
+ops.seed(900, policy=focus.SCHED_NORMAL, nice=-10, prio=0, umin=0, umax=1024)
+mgr_t6041 = focus.CompositorRtManager(uid, ops, topology=topo, state_store=focus.StateStore(), kernel_release="7.3.0-asahi")
+assert mgr_t6041.active_uclamp_min == 384
+assert mgr_t6041.attach(900, uclamp_min=mgr_t6041.active_uclamp_min, now=400.0) is True
+assert ops.attrs[900].sched_util_min == 384, f"T6041 RT compositor must use 384, got {ops.attrs[900].sched_util_min}"
+mgr_t6041.update(low_power=False, on_ac=False, active_input_or_workload=False, now=400.5)
+assert ops.attrs[900].sched_util_min == 0
+mgr_t6041.update(low_power=False, on_ac=False, active_input_or_workload=True, now=401.0)
+assert ops.attrs[900].sched_util_min == 384
+mgr_t6041.update(low_power=False, on_ac=True, active_input_or_workload=False, now=401.5)
+assert ops.attrs[900].sched_util_min == 384
+mgr_t6041.update(low_power=True, on_ac=True, active_input_or_workload=True, now=402.0)
+assert ops.attrs[900].sched_util_min == 0
+assert mgr_t6041.restore() is True
 PY
-pass 'verifies RT compositor fair_server/legacy/unthrottled checks, DRM render-node gate, /proc/<pid>/exe verify, schedstat runaway watchdog, zero RLIMIT_RTTIME, and unified crash recovery'
+pass 'verifies RT compositor fair_server/legacy/unthrottled checks, DRM render-node gate, /proc/<pid>/exe verify, schedstat runaway watchdog, zero RLIMIT_RTTIME, topology-aware uclamp_min (384 on T6041), and unified crash recovery'
+
+# ---------------------------------------------------------------------------
+# 8. Scroll/typing E-core efficiency, click-burst expiry, heavy JS burst,
+#    fullscreen game preservation, and evdev event classification
+# ---------------------------------------------------------------------------
+python3 -B -I - "$ROOT/bin/omarchy-mac-focus-boost" "$work" <<'PY'
+import ctypes
+import importlib.machinery
+import importlib.util
+import json
+import os
+import signal
+import socket
+import struct
+import sys
+import threading
+import time
+
+bin_path, work = sys.argv[1], sys.argv[2]
+loader = importlib.machinery.SourceFileLoader("focus", bin_path)
+spec = importlib.util.spec_from_loader(loader.name, loader)
+focus = importlib.util.module_from_spec(spec)
+sys.modules["focus"] = focus
+loader.exec_module(focus)
+
+t_max = focus.Topology(
+    all_cpus=set(range(14)), p_policies=[], e_policies=[], solo_cpu=9,
+    solo_cluster={9, 10, 11, 12, 13}, other_cpus=set(range(9)), other_p_cpus={4, 5, 6, 7, 8},
+    all_p_cpus=set(range(4, 14)), e_cpus={0, 1, 2, 3}, e_cap=383, max_cap=1024,
+    asymmetric=True, tier3_uclamp_max=352, tier3_uclamp_max_pct="34.38",
+    default_boost=819, stage1_min_boost=512,
+)
+
+def ev(ev_type, code, value, sec=0, usec=0):
+    return struct.pack(focus.INPUT_EVENT_FMT, sec, usec, ev_type, code, value)
+
+# 1) evdev classification: scroll, trackpad touch, typing -> saw_burst=False; click/Enter/tap -> saw_burst=True
+scroll_wheel = ev(0x02, 8, -1) + ev(0x02, 11, -120) + ev(0x00, 0, 0)
+mouse_motion = ev(0x02, 0, 5) + ev(0x02, 1, -3) + ev(0x00, 0, 0)
+assert focus.classify_input_bytes(scroll_wheel) == (True, False)
+assert focus.classify_input_bytes(mouse_motion) == (True, False)
+trackpad_scroll = ev(0x01, 330, 1) + ev(0x01, 333, 1) + ev(0x03, 54, 400) + ev(0x00, 0, 0)
+assert focus.classify_input_bytes(trackpad_scroll) == (True, False)
+typing_keys = ev(0x01, 30, 1) + ev(0x01, 30, 2) + ev(0x01, 30, 0) + ev(0x01, 57, 1) + ev(0x01, 108, 1)
+assert focus.classify_input_bytes(typing_keys) == (True, False)
+click_press = ev(0x01, 272, 1) + ev(0x00, 0, 0)
+assert focus.classify_input_bytes(click_press) == (True, True)
+click_release = ev(0x01, 272, 0) + ev(0x00, 0, 0)
+assert focus.classify_input_bytes(click_release) == (True, False)
+enter_press = ev(0x01, 28, 1) + ev(0x00, 0, 0)
+assert focus.classify_input_bytes(enter_press) == (True, True)
+assert focus.classify_input_bytes(b"") == (False, False)
+
+# 1b) S1: Touchpad tap-to-click detection (short 1-finger tap bursts; 2-finger scroll, long drag, big travel do NOT)
+ts_tap = focus.TouchTapState()
+assert focus.classify_input_bytes(ev(0x01, 330, 1, 10, 0) + ev(0x01, 325, 1, 10, 0) + ev(0x03, 53, 500, 10, 0), tap_state=ts_tap) == (True, False)
+assert focus.classify_input_bytes(ev(0x03, 53, 510, 10, 50000) + ev(0x01, 330, 0, 10, 100000), tap_state=ts_tap) == (True, True), "short 1-finger tap must burst"
+
+# 1-finger tap on EVIOCSMASK key fd (no EV_ABS)
+ts_masked = focus.TouchTapState()
+assert focus.classify_input_bytes(ev(0x01, 330, 1, 20, 0) + ev(0x01, 325, 1, 20, 0), tap_state=ts_masked) == (True, False)
+assert focus.classify_input_bytes(ev(0x01, 330, 0, 20, 120000) + ev(0x01, 325, 0, 20, 120000), tap_state=ts_masked) == (True, True)
+
+# 2-finger scroll (even short <= 250ms) must NEVER burst
+ts_scroll = focus.TouchTapState()
+assert focus.classify_input_bytes(ev(0x01, 330, 1, 30, 0) + ev(0x01, 333, 1, 30, 0), tap_state=ts_scroll) == (True, False)
+assert focus.classify_input_bytes(ev(0x01, 330, 0, 30, 100000) + ev(0x01, 333, 0, 30, 100000), tap_state=ts_scroll) == (True, False), "2-finger scroll must not tap-burst"
+# 2-finger tool arriving before BTN_TOUCH must also suppress tap
+ts_scroll2 = focus.TouchTapState()
+assert focus.classify_input_bytes(ev(0x01, 333, 1, 31, 0) + ev(0x01, 330, 1, 31, 0) + ev(0x01, 330, 0, 31, 80000) + ev(0x01, 333, 0, 31, 80000), tap_state=ts_scroll2) == (True, False)
+
+# Long 1-finger drag (> 250ms) must NOT burst
+ts_drag = focus.TouchTapState()
+assert focus.classify_input_bytes(ev(0x01, 330, 1, 40, 0) + ev(0x01, 330, 0, 40, 400000), tap_state=ts_drag) == (True, False)
+
+# Short 1-finger flick with large ABS_MT_POSITION travel must NOT burst
+ts_flick = focus.TouchTapState()
+assert focus.classify_input_bytes(
+    ev(0x01, 330, 1, 50, 0) + ev(0x03, 53, 100, 50, 0) + ev(0x03, 53, 400, 50, 80000) + ev(0x01, 330, 0, 50, 100000),
+    tap_state=ts_flick,
+) == (True, False)
+
+# Physical click during touch already bursts on press, must NOT double-burst on touch release
+ts_phys = focus.TouchTapState()
+assert focus.classify_input_bytes(ev(0x01, 330, 1, 60, 0) + ev(0x01, 272, 1, 60, 20000), tap_state=ts_phys) == (True, True)
+assert focus.classify_input_bytes(ev(0x01, 272, 0, 60, 60000) + ev(0x01, 330, 0, 60, 80000), tap_state=ts_phys) == (True, False)
+
+# 1c) S6: EVIOCSMASK ioctl construction & bitmap layout (EV_SYN allows only EV_KEY; EV_KEY filters typing/motion)
+ioctl_records = []
+def _fake_ioctl(fd, req, mask):
+    raw = ctypes.string_at(mask.codes_ptr, mask.codes_size)
+    ioctl_records.append((fd, req, mask.type, mask.codes_size, raw))
+    return 0
+
+assert focus.apply_evdev_key_mask(99, ioctl_fn=_fake_ioctl) is True
+assert len(ioctl_records) == 2
+word_sz = ctypes.sizeof(ctypes.c_ulong)
+syn_rec, key_rec = ioctl_records
+assert syn_rec[1] == focus.EVIOCSMASK and syn_rec[2] == focus.EV_SYN and (syn_rec[3] % word_sz == 0)
+assert (syn_rec[4][0] & (1 << focus.EV_KEY)) != 0
+assert (syn_rec[4][0] & (1 << focus.EV_REL)) == 0 and (syn_rec[4][0] & (1 << focus.EV_ABS)) == 0
+assert key_rec[1] == focus.EVIOCSMASK and key_rec[2] == focus.EV_KEY and (key_rec[3] % word_sz == 0)
+def _bit_set(buf, code):
+    return bool(buf[code // 8] & (1 << (code % 8)))
+assert _bit_set(key_rec[4], 272) and _bit_set(key_rec[4], 28) and _bit_set(key_rec[4], 330) and _bit_set(key_rec[4], 333)
+assert not _bit_set(key_rec[4], 30) and not _bit_set(key_rec[4], 57), "ordinary typing keys must be filtered out of key fd"
+
+# 1c2) Inputs.refresh() pairs act_fd + EVIOCSMASK key_fd, keeps key_fd watched when activity_muted=True, and falls back on ENOTTY
+ev_fake_dir = f"{work}/ev-refresh"
+os.makedirs(ev_fake_dir, exist_ok=True)
+ev_node_ok = f"{ev_fake_dir}/event0"
+ev_node_fb = f"{ev_fake_dir}/event1"
+open(ev_node_ok, "wb").close()
+open(ev_node_fb, "wb").close()
+orig_input_devices = focus.input_devices
+try:
+    focus.input_devices = lambda: {ev_node_ok}
+    inp_ok = focus.Inputs(ioctl_fn=lambda fd, req, mask: 0)
+    inp_ok.refresh()
+    assert ev_node_ok in inp_ok.descriptors and ev_node_ok in inp_ok.key_descriptors
+    kfd = inp_ok.key_descriptors[ev_node_ok]
+    afd = inp_ok.descriptors[ev_node_ok]
+    assert set(inp_ok.watch_fds(activity_muted=False)) == {afd, kfd}
+    assert set(inp_ok.watch_fds(activity_muted=True)) == {kfd}, "key_fd must remain watched while activity_fd is muted"
+    focus.input_devices = lambda: set()
+    inp_ok.checked = 0.0
+    inp_ok.refresh()
+    assert not inp_ok.descriptors and not inp_ok.key_descriptors
+    inp_ok.close()
+
+    focus.input_devices = lambda: {ev_node_fb}
+    def _enotty(fd, req, mask):
+        raise OSError(25, "Inappropriate ioctl for device")
+    inp_fb = focus.Inputs(ioctl_fn=_enotty)
+    inp_fb.refresh()
+    assert ev_node_fb in inp_fb.descriptors and ev_node_fb not in inp_fb.key_descriptors
+    assert set(inp_fb.watch_fds(activity_muted=True, fallback_muted=False)) == {inp_fb.descriptors[ev_node_fb]}
+    inp_fb.close()
+finally:
+    focus.input_devices = orig_input_devices
+
+# 1d) M1: Broadened NON_GAME_CLASSES covers common browsers, web apps (any profile), chat, and file managers
+for cls_ok in (
+    "brave-browser", "vivaldi-stable", "org.mozilla.firefox",
+    "org.telegram.desktop", "org.gnome.Nautilus",
+    "chrome-agimnkijcaahngcdmfeangaknmldooml-Default",
+    "chrome-agimnkijcaahngcdmfeangaknmldooml-Profile_1",
+    "chrome-mail.google.com__-Work",
+    "chrome-foo-Default",
+):
+    assert focus.NON_GAME_CLASSES.match(cls_ok), f"NON_GAME_CLASSES must match {cls_ok}"
+for cls_game in ("demo-3d", "steam_app_1234", "custom-editor"):
+    assert not focus.NON_GAME_CLASSES.match(cls_game), f"NON_GAME_CLASSES must not match {cls_game}"
+
+# 1e) N2: Masked key_fd reads ABS_X/ABS_Y via EVIOCGABS on BTN_TOUCH press/release (0 motion wakeups)
+abs_mock = {"x": 200, "y": 300, "calls": 0}
+def _mock_abs_ioctl(fd, req, buf):
+    if req == focus.EVIOCGABS_BASE + focus.ABS_X:
+        abs_mock["calls"] += 1
+        struct.pack_into(focus.INPUT_ABSINFO_FMT, buf, 0, abs_mock["x"], 0, 1000, 0, 0, 0)
+        return 0
+    if req == focus.EVIOCGABS_BASE + focus.ABS_Y:
+        abs_mock["calls"] += 1
+        struct.pack_into(focus.INPUT_ABSINFO_FMT, buf, 0, abs_mock["y"], 0, 1000, 0, 0, 0)
+        return 0
+    return 0
+
+r_n2, w_n2 = os.pipe()
+os.set_blocking(r_n2, False)
+inp_n2 = focus.Inputs(ioctl_fn=_mock_abs_ioctl)
+inp_n2.key_descriptors["/dev/input/fake-tp"] = r_n2
+try:
+    # Short (<250ms) 1-finger swipe on masked key_fd (NO EV_ABS events!): X moves 200 -> 500 (> 150) => NO burst!
+    abs_mock["x"], abs_mock["y"], abs_mock["calls"] = 200, 300, 0
+    os.write(w_n2, ev(0x01, 330, 1, 70, 0) + ev(0x01, 325, 1, 70, 0))
+    assert inp_n2.drain_events(r_n2) == (True, False)
+    abs_mock["x"] = 500
+    os.write(w_n2, ev(0x01, 330, 0, 70, 100000) + ev(0x01, 325, 0, 70, 100000))
+    assert inp_n2.drain_events(r_n2) == (True, False), "N2: short 1-finger swipe on masked key_fd must NOT tap-burst"
+    assert abs_mock["calls"] == 4, f"expected 2 EVIOCGABS pairs (down+up), got {abs_mock['calls']}"
+
+    # Short (<250ms) stationary 1-finger tap on masked key_fd: X moves 200 -> 210 (<= 150) => bursts!
+    abs_mock["x"], abs_mock["y"], abs_mock["calls"] = 200, 300, 0
+    os.write(w_n2, ev(0x01, 330, 1, 71, 0) + ev(0x01, 325, 1, 71, 0))
+    assert inp_n2.drain_events(r_n2) == (True, False)
+    abs_mock["x"], abs_mock["y"] = 210, 305
+    os.write(w_n2, ev(0x01, 330, 0, 71, 100000) + ev(0x01, 325, 0, 71, 100000))
+    assert inp_n2.drain_events(r_n2) == (True, True), "N2: stationary 1-finger tap on masked key_fd must tap-burst"
+    assert abs_mock["calls"] == 4
+finally:
+    inp_n2.close()
+    os.close(w_n2)
+
+# 2) Browser scrolling (helium, 0.25 cores, scroll events) -> eff_boost == 0 on BOTH AC and battery
+for on_ac in (True, False):
+    active_app = focus.evaluate_active_app(False, 0.25, low_power=False, boost=819, on_ac=on_ac)
+    hf, hh, im, ga = focus.evaluate_heavy_focus(
+        False, 0, 0, 0.25, 0.07, True, True, False, is_non_game=True, on_ac=on_ac, recent_input=True
+    )
+    assert hf is False and ga is False
+    saw_any, saw_burst = focus.classify_input_bytes(scroll_wheel + trackpad_scroll)
+    eff = focus.compute_eff_boost(
+        t_max, 819, low_power=False, heavy_focus=hf, active_app=active_app,
+        is_non_game=bool(focus.NON_GAME_CLASSES.match("helium")),
+        fullscreen=False, click_burst_active=saw_burst, input_hold_active=saw_any,
+    )
+    assert eff == 0, f"browser scroll (on_ac={on_ac}) must stay at uclamp_min=0, got {eff}"
+
+# 2b) B2 + M5: AC long hands-off browser/terminal runs (> 60s, recent_input=False) stay boosted at 0.8 cores!
+hf, hh, im, ga = focus.evaluate_heavy_focus(
+    False, 0, 0, 0.80, 0.0, True, False, False, is_non_game=True, on_ac=True, recent_input=False
+)
+assert hf is True, "AC hands-off run at 0.8 cores must latch heavy_focus even with recent_input=False"
+hf2, hh2, im2, ga2 = focus.evaluate_heavy_focus(
+    hf, hh, im, 0.40, 0.0, True, False, False, is_non_game=True, on_ac=True, recent_input=False
+)
+assert hf2 is True, "AC hands-off run must keep 0.35 exit threshold regardless of input age"
+# Battery hands-off at 0.80 cores still requires 1.50 cores
+hf_bat, _, _, _ = focus.evaluate_heavy_focus(
+    False, 0, 0, 0.80, 0.0, True, False, False, is_non_game=True, on_ac=False, recent_input=False
+)
+assert hf_bat is False, "battery hands-off run at 0.80 cores must stay unboosted"
+
+# 2c) B3 + N1: AC WebGL/GPU non-games enter at >=25% GPU and stay boosted down to >=12% GPU;
+#     battery non-games NEVER use GPU signals; CPU-triggered bursts MUST exit at 0.25 cores + 15% GPU on BOTH AC and battery!
+hf_gl, hh_gl, im_gl, ga_gl = focus.evaluate_heavy_focus(
+    False, 0, 0, 0.40, 0.90, True, True, False, is_non_game=True, on_ac=True, recent_input=True, gpu_latched=False
+)
+assert hf_gl is True and ga_gl is True, "AC WebGL/GPU non-game must enter heavy_focus + gpu_active"
+# GPU-triggered heavy_focus on AC stays boosted down to >= 12% GPU (15% holds!)
+hf_gl2, hh_gl2, im_gl2, ga_gl2 = focus.evaluate_heavy_focus(
+    hf_gl, hh_gl, im_gl, 0.25, 0.15, True, True, False, is_non_game=True, on_ac=True, recent_input=True, gpu_latched=ga_gl
+)
+assert hf_gl2 is True and ga_gl2 is True, "AC GPU-latched non-game must stay boosted at 15% GPU"
+# Drops after 2 misses at 5% GPU + 0.10 cores
+hf_gl3, hh_gl3, im_gl3, ga_gl3 = focus.evaluate_heavy_focus(
+    hf_gl2, hh_gl2, im_gl2, 0.10, 0.05, True, True, False, is_non_game=True, on_ac=True, recent_input=True, gpu_latched=ga_gl2
+)
+assert hf_gl3 is True and im_gl3 == 1
+hf_gl4, hh_gl4, im_gl4, ga_gl4 = focus.evaluate_heavy_focus(
+    hf_gl3, hh_gl3, im_gl3, 0.10, 0.05, True, True, False, is_non_game=True, on_ac=True, recent_input=True, gpu_latched=ga_gl3
+)
+assert hf_gl4 is False and ga_gl4 is False
+# AC fallback without fdinfo when gpu_full=True and cores >= 0.50
+hf_fb, _, _, ga_fb = focus.evaluate_heavy_focus(
+    False, 0, 0, 0.55, 0.0, True, False, True, is_non_game=True, on_ac=True, recent_input=False, gpu_latched=False
+)
+assert hf_fb is True and ga_fb is True, "AC non-game gpu_full fallback must get heavy_focus + gpu_active"
+# N1: On battery, GPU signals NEVER trigger heavy_focus for NON_GAME_CLASSES (even at 90% GPU)
+hf_bat_gpu, _, _, ga_bat_gpu = focus.evaluate_heavy_focus(
+    False, 0, 0, 0.40, 0.90, True, True, True, is_non_game=True, on_ac=False, recent_input=True, gpu_latched=False
+)
+assert hf_bat_gpu is False and ga_bat_gpu is False, "N1: battery non-game must ignore GPU signals"
+# N1: CPU entry (>=0.65 cores) followed by 0.25 cores + 15% GPU MUST exit after 2 misses on BOTH AC and battery!
+for on_ac in (True, False):
+    hf_c, hh_c, im_c, ga_c = focus.evaluate_heavy_focus(
+        False, 0, 0, 0.70, 0.15, True, True, False, is_non_game=True, on_ac=on_ac, recent_input=True, gpu_latched=False
+    )
+    assert hf_c is True and ga_c is False, f"CPU-only entry (on_ac={on_ac}) must not set gpu_latched"
+    hf_c, hh_c, im_c, ga_c = focus.evaluate_heavy_focus(
+        hf_c, hh_c, im_c, 0.25, 0.15, True, True, False, is_non_game=True, on_ac=on_ac, recent_input=True, gpu_latched=ga_c
+    )
+    assert hf_c is True and im_c == 1, f"1st miss at 0.25 cores + 15% GPU (on_ac={on_ac}) should increment idle_misses"
+    hf_c, hh_c, im_c, ga_c = focus.evaluate_heavy_focus(
+        hf_c, hh_c, im_c, 0.25, 0.15, True, True, False, is_non_game=True, on_ac=on_ac, recent_input=True, gpu_latched=ga_c
+    )
+    assert hf_c is False and ga_c is False, f"N1: CPU entry followed by 0.25 cores + 15% GPU must exit after 2 misses (on_ac={on_ac})"
+
+# 3) Windowed Electron / editor typing (0.24 cores, AC, even with latched active_app) -> eff_boost == 0
+for wcls in ("electron", "custom-editor"):
+    active_fresh = focus.evaluate_active_app(False, 0.24, low_power=False, boost=819, on_ac=True)
+    assert active_fresh is False
+    active_latched = focus.evaluate_active_app(True, 0.24, low_power=False, boost=819, on_ac=True)
+    assert active_latched is True
+    saw_any, saw_burst = focus.classify_input_bytes(typing_keys)
+    for act in (active_fresh, active_latched):
+        eff = focus.compute_eff_boost(
+            t_max, 819, low_power=False, heavy_focus=False, active_app=act,
+            is_non_game=bool(focus.NON_GAME_CLASSES.match(wcls)),
+            fullscreen=False, click_burst_active=saw_burst, input_hold_active=saw_any,
+        )
+        assert eff == 0, f"typing in {wcls} (active_app={act}) at 0.24 cores AC must stay at 0, got {eff}"
+
+# 3b) S3: Lighter windowed games with GPU activity (0.8 cores / 20% GPU) keep Stage-1 floor (512), NOT 0!
+assert focus.is_windowed_gpu_active(0.20, True, True, False, cores=0.80) is True
+assert focus.is_windowed_gpu_active(0.02, True, True, False, cores=0.24) is False
+assert focus.is_windowed_gpu_active(0.0, True, False, False, cores=0.80) is True
+assert focus.is_windowed_gpu_active(0.0, True, False, False, cores=0.24) is False
+assert focus.compute_eff_boost(
+    t_max, 819, low_power=False, heavy_focus=False, active_app=True,
+    is_non_game=False, fullscreen=False, click_burst_active=False,
+    input_hold_active=False, windowed_gpu_active=True,
+) == 512, "windowed GPU-active game must keep bounded Stage-1 floor 512 on AC"
+assert focus.compute_eff_boost(
+    t_max, 819, low_power=False, heavy_focus=False, active_app=True,
+    is_non_game=True, fullscreen=False, click_burst_active=False,
+    input_hold_active=False, windowed_gpu_active=True,
+) == 0, "NON_GAME_CLASSES must not get windowed Stage-1 floor"
+
+# 3c) S4: Fullscreen browser/video must NEVER trigger AC fullscreen game isolation
+assert focus.is_fullscreen_game_isolation(True, True, False, is_non_game=True) is False
+assert focus.is_fullscreen_game_isolation(True, True, False, is_non_game=False) is True
+assert focus.is_fullscreen_game_isolation(True, True, True, is_non_game=False) is False
+
+# 4) Heavy browser benchmark (helium, 1.2 cores, active, AC & battery) -> immediate heavy_focus & eff_boost == 819
+for on_ac in (True, False):
+    hf, hh, im, ga = focus.evaluate_heavy_focus(
+        False, 0, 0, 1.2, 0.0, True, False, False, is_non_game=True, on_ac=on_ac, recent_input=True
+    )
+    assert hf is True, f"heavy browser benchmark must latch heavy_focus immediately (on_ac={on_ac})"
+    eff = focus.compute_eff_boost(
+        t_max, 819, low_power=False, heavy_focus=hf, active_app=True,
+        is_non_game=True, fullscreen=False, click_burst_active=False, input_hold_active=True,
+    )
+    assert eff == 819, f"heavy browser benchmark must get full 819 boost, got {eff}"
+assert focus.P_BUSY_BOOST_US == 10000, "P-cluster busy_boost_us must stay 10000 us"
+
+# 5) Click burst: brief responsive window (819 while active), drops to 0 after CLICK_BURST_HOLD_SECONDS even during scroll
+assert 0.15 <= focus.CLICK_BURST_HOLD_SECONDS <= 0.30
+assert focus.compute_eff_boost(
+    t_max, 819, low_power=False, heavy_focus=False, active_app=True,
+    is_non_game=True, fullscreen=False, click_burst_active=True, input_hold_active=True,
+) == 819
+assert focus.compute_eff_boost(
+    t_max, 819, low_power=False, heavy_focus=False, active_app=True,
+    is_non_game=True, fullscreen=False, click_burst_active=False, input_hold_active=True,
+) == 0
+
+# 5b) N4: Expired click/input burst forces immediate 0.0s timeout instead of up to 1s overrun
+assert abs(focus.compute_boost_expiry_timeout(
+    now=10.10, boost_active=True, applied_boost_val=819, desired_boost_val=819,
+    heavy_focus=False, fullscreen=False, is_non_game=True,
+    last_input=10.0, hold_seconds=3.0, last_burst_input=10.0, click_burst_hold=0.25,
+) - 0.15) < 1e-6
+assert focus.compute_boost_expiry_timeout(
+    now=10.30, boost_active=True, applied_boost_val=819, desired_boost_val=0,
+    heavy_focus=False, fullscreen=False, is_non_game=True,
+    last_input=10.0, hold_seconds=3.0, last_burst_input=10.0, click_burst_hold=0.25,
+) == 0.0, "N4: expired burst with boost still applied must force immediate 0.0s timeout"
+assert focus.compute_boost_expiry_timeout(
+    now=10.30, boost_active=False, applied_boost_val=0, desired_boost_val=0,
+    heavy_focus=False, fullscreen=False, is_non_game=True,
+    last_input=10.0, hold_seconds=3.0, last_burst_input=10.0, click_burst_hold=0.25,
+) is None, "N4: once boost is dropped, timeout must return None (no busy spin)"
+assert focus.compute_boost_expiry_timeout(
+    now=13.10, boost_active=True, applied_boost_val=819, desired_boost_val=512,
+    heavy_focus=False, fullscreen=True, is_non_game=False,
+    last_input=10.0, hold_seconds=3.0, last_burst_input=10.0, click_burst_hold=0.25,
+) == 0.0, "N4: expired fullscreen hold (819 -> 512) must force immediate 0.0s timeout"
+assert focus.compute_boost_expiry_timeout(
+    now=13.10, boost_active=True, applied_boost_val=512, desired_boost_val=512,
+    heavy_focus=False, fullscreen=True, is_non_game=False,
+    last_input=10.0, hold_seconds=3.0, last_burst_input=10.0, click_burst_hold=0.25,
+) is None
+
+# 6) Fullscreen game (non-NON_GAME_CLASSES): unchanged full 819 boost on input/heavy, bounded 512 on hands-off active_app
+assert not focus.NON_GAME_CLASSES.match("demo-3d")
+assert focus.compute_eff_boost(
+    t_max, 819, low_power=False, heavy_focus=True, active_app=True,
+    is_non_game=False, fullscreen=True, click_burst_active=False, input_hold_active=False,
+) == 819
+assert focus.compute_eff_boost(
+    t_max, 819, low_power=False, heavy_focus=False, active_app=False,
+    is_non_game=False, fullscreen=True, click_burst_active=False, input_hold_active=True,
+) == 819
+assert focus.compute_eff_boost(
+    t_max, 819, low_power=False, heavy_focus=False, active_app=True,
+    is_non_game=False, fullscreen=True, click_burst_active=False, input_hold_active=False,
+) == 512, "active_app floor must use min(base_boost, stage1_min_boost) = 512, not dead-code max = 819"
+assert focus.compute_eff_boost(
+    t_max, 400, low_power=False, heavy_focus=False, active_app=True,
+    is_non_game=False, fullscreen=True, click_burst_active=False, input_hold_active=False,
+) == 400
+
+# 6b) B4: Inherited uclamp_min on forked renderer threads must record orig=0 (NOT 819) across unfocus, exit, and --recover!
+uid = os.getuid()
+b4_dir = f"{work}/b4-uclamp"
+b4_proc = f"{b4_dir}/proc"
+os.makedirs(b4_proc, exist_ok=True)
+focus.PROC_ROOT = b4_proc
+focus.STATE_FILE = f"{b4_dir}/state.json"
+
+def _mk_proc_tid(tgid, tid, ppid, st_time):
+    os.makedirs(f"{b4_proc}/{tgid}/task/{tid}", exist_ok=True)
+    with open(f"{b4_proc}/{tgid}/status", "w") as f:
+        f.write(f"Tgid:\t{tgid}\nPPid:\t{ppid}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n")
+    with open(f"{b4_proc}/{tgid}/task/{tid}/status", "w") as f:
+        f.write(f"Tgid:\t{tgid}\nPPid:\t{ppid}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n")
+    sline = f"{tid} (renderer) S {ppid} 1 1 0 0 0 0 0 0 0 0 0 0 0 20 0 1 0 {st_time}\n"
+    if tgid == tid:
+        with open(f"{b4_proc}/{tgid}/stat", "w") as f:
+            f.write(sline)
+    with open(f"{b4_proc}/{tgid}/task/{tid}/stat", "w") as f:
+        f.write(sline)
+
+_mk_proc_tid(600, 600, 1, 1001)
+_mk_proc_tid(600, 601, 1, 1002)    # thread forked from 600 during 819 burst
+_mk_proc_tid(602, 602, 600, 1003)  # child process forked from 600 during 819 burst
+_mk_proc_tid(603, 603, 999, 1004)  # orphan child born at 819 whose parent is untracked
+_mk_proc_tid(610, 610, 1, 1005)    # user process with genuine custom uclamp_min=200
+_mk_proc_tid(610, 611, 1, 1006)    # thread forked from 610 during 819 burst
+
+class E2EOps(focus.SyscallOps):
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.attrs = {}
+        self.ioprios = {}
+        self.affs = {}
+        self.history = []
+
+    def _get(self, tid):
+        if tid not in self.attrs:
+            a = focus.SchedAttr()
+            a.size = 56
+            a.sched_policy = focus.SCHED_NORMAL
+            a.sched_util_min = 0
+            a.sched_util_max = 1024
+            self.attrs[tid] = a
+        return self.attrs[tid]
+
+    def seed(self, tid, umin=0, umax=1024):
+        with self.lock:
+            a = self._get(tid)
+            a.sched_util_min = umin
+            a.sched_util_max = umax
+
+    def sched_getattr(self, tid):
+        with self.lock:
+            a = self._get(tid)
+            c = focus.SchedAttr()
+            c.size = 56
+            c.sched_policy = a.sched_policy
+            c.sched_nice = a.sched_nice
+            c.sched_priority = a.sched_priority
+            c.sched_util_min = a.sched_util_min
+            c.sched_util_max = a.sched_util_max
+            return c
+
+    def sched_setattr(self, tid, policy, nice, priority, flags, util_min, util_max):
+        with self.lock:
+            a = self._get(tid)
+            if not (flags & focus.SCHED_FLAG_KEEP_POLICY):
+                a.sched_policy = policy
+            if not (flags & focus.SCHED_FLAG_KEEP_PARAMS):
+                a.sched_nice = nice
+                a.sched_priority = priority
+            if flags & focus.SCHED_FLAG_UTIL_CLAMP_MIN:
+                a.sched_util_min = 0 if util_min == focus.UCLAMP_RESET else util_min
+            if flags & focus.SCHED_FLAG_UTIL_CLAMP_MAX:
+                a.sched_util_max = 1024 if util_max == focus.UCLAMP_RESET else util_max
+            self.history.append((time.monotonic(), tid, a.sched_util_min, a.sched_util_max))
+
+    def ioprio_get(self, tid):
+        return self.ioprios.get(tid, 0)
+
+    def ioprio_set(self, tid, ioprio):
+        self.ioprios[tid] = ioprio
+
+    def sched_getaffinity(self, tid):
+        return set(self.affs.get(tid, set(range(14))))
+
+    def sched_setaffinity(self, tid, cpus):
+        self.affs[tid] = set(cpus)
+
+b4_ops = E2EOps()
+b4_ops.seed(600, umin=0)
+b4_ops.seed(601, umin=819)  # inherited from 600 via uclamp_fork()
+b4_ops.seed(602, umin=819)  # inherited child process
+b4_ops.seed(603, umin=819)  # inherited orphan
+b4_ops.seed(610, umin=200)  # genuine custom user uclamp_min
+b4_ops.seed(611, umin=819)  # forked from 610 while boosted
+b4_store = focus.StateStore()
+b4_aff = focus.AffinityManager(b4_ops, t_max, proc_root=b4_proc, state_store=b4_store)
+b4_enf = focus.QosEnforcer(uid, b4_ops, t_max, b4_aff, focus.MemoryLowController(uid), proc_root=b4_proc, state_store=b4_store)
+
+b4_enf._apply_tid_tier1(600, 819, tgid=600, flush_state=True)
+b4_enf._apply_tid_tier1(601, 819, tgid=600, flush_state=True)
+b4_enf._apply_tid_tier1(602, 0, tgid=602, flush_state=True)  # captured on burst expiry
+b4_enf._apply_tid_tier1(603, 819, tgid=603, flush_state=True)
+b4_enf._apply_tid_tier1(610, 819, tgid=610, flush_state=True)
+b4_enf._apply_tid_tier1(611, 819, tgid=610, flush_state=True)
+
+assert b4_enf.saved_tids[601].util_min == 0, f"forked thread 601 saved orig {b4_enf.saved_tids[601].util_min} != 0"
+assert b4_enf.saved_tids[602].util_min == 0, f"forked child 602 saved orig {b4_enf.saved_tids[602].util_min} != 0"
+assert b4_enf.saved_tids[603].util_min == 0, f"inherited orphan 603 saved orig {b4_enf.saved_tids[603].util_min} != 0"
+assert b4_enf.saved_tids[610].util_min == 200 and b4_enf.saved_tids[611].util_min == 200, "custom parent orig 200 must be preserved"
+assert b4_ops.attrs[602].sched_util_min == 0, "602 captured at boost=0 must be reset to 0"
+
+# Check persisted state.json before unfocus/restore, and verify --recover restores 603 to 0!
+with open(focus.STATE_FILE) as f:
+    st_json = json.load(f)
+assert st_json["tids"]["601"]["orig_util_min"] == 0
+assert st_json["tids"]["603"]["orig_util_min"] == 0
+
+# Unfocus 601 -> must restore to 0, NOT 819!
+assert b4_enf._apply_tid_tier2(601, flush_state=True) is True
+assert b4_ops.attrs[601].sched_util_min == 0, f"unfocus left 601 stuck at {b4_ops.attrs[601].sched_util_min}"
+
+# Simulate crash recovery (--recover) on 603 while it is still at 819!
+assert b4_ops.attrs[603].sched_util_min == 819
+assert focus.recover_state(b4_ops, state_path=focus.STATE_FILE, proc_root=b4_proc) is True
+assert b4_ops.attrs[603].sched_util_min == 0, f"--recover left 603 stuck at {b4_ops.attrs[603].sched_util_min}"
+assert b4_ops.attrs[610].sched_util_min == 200 and b4_ops.attrs[611].sched_util_min == 200
+
+# Clean daemon exit restore_all() also restores newly boosted forked thread to 0
+b4_ops.seed(600, umin=0)
+b4_ops.seed(601, umin=819)
+b4_enf2 = focus.QosEnforcer(uid, b4_ops, t_max, b4_aff, focus.MemoryLowController(uid), proc_root=b4_proc)
+b4_enf2._apply_tid_tier1(600, 819, tgid=600, flush_state=False)
+b4_enf2._apply_tid_tier1(601, 819, tgid=600, flush_state=False)
+b4_enf2.restore_all()
+assert b4_ops.attrs[600].sched_util_min == 0 and b4_ops.attrs[601].sched_util_min == 0
+
+# 6c) N3: Threads/children spawned while hidden (inheriting SCHED_BATCH / nice>=10 / IDLE ioprio)
+#     must resolve parent originals and promote cleanly to SCHED_NORMAL / nice 0 / BE ioprio on focus!
+_mk_proc_tid(700, 700, 1, 2001)
+_mk_proc_tid(700, 701, 1, 2002)    # thread spawned while 700 was demoted in Tier-3
+_mk_proc_tid(702, 702, 700, 2003)  # child process spawned while 700 was demoted in Tier-3
+_mk_proc_tid(710, 710, 1, 2004)    # unrelated app voluntarily running SCHED_BATCH + nice 15 + IDLE io
+_mk_proc_tid(720, 720, 1, 2005)    # parent with genuine custom nice=4
+_mk_proc_tid(720, 721, 1, 2006)    # thread spawned while 720 was demoted in Tier-3
+
+n3_ops = E2EOps()
+n3_ops.seed(700, umin=0, umax=1024)
+n3_ops.attrs[700].sched_policy = focus.SCHED_NORMAL
+n3_ops.attrs[700].sched_nice = 0
+n3_ops.ioprios[700] = 0
+
+n3_ops.seed(710, umin=0, umax=1024)
+n3_ops.attrs[710].sched_policy = focus.SCHED_BATCH
+n3_ops.attrs[710].sched_nice = 15
+n3_ops.ioprios[710] = focus.ioprio_value(focus.IOPRIO_CLASS_IDLE, 0)
+
+n3_ops.seed(720, umin=0, umax=1024)
+n3_ops.attrs[720].sched_policy = focus.SCHED_NORMAL
+n3_ops.attrs[720].sched_nice = 4
+n3_ops.ioprios[720] = 0
+
+n3_enf = focus.QosEnforcer(uid, n3_ops, t_max, b4_aff, focus.MemoryLowController(uid), proc_root=b4_proc)
+# Demote 700 and 720 to Tier-3
+n3_enf._apply_tid_tier3(700, tgid=700, flush_state=False)
+n3_enf._apply_tid_tier3(720, tgid=720, flush_state=False)
+assert n3_ops.attrs[700].sched_policy == focus.SCHED_BATCH and n3_ops.attrs[700].sched_nice == 10
+
+# Now 701, 702 inherit Tier-3 scheduling from 700; 721 inherits Tier-3 scheduling from 720
+for tid_inh in (701, 702, 721):
+    n3_ops.seed(tid_inh, umin=0, umax=t_max.tier3_uclamp_max)
+    n3_ops.attrs[tid_inh].sched_policy = focus.SCHED_BATCH
+    n3_ops.attrs[tid_inh].sched_nice = 10
+    n3_ops.ioprios[tid_inh] = focus.ioprio_value(focus.IOPRIO_CLASS_IDLE, 0)
+
+# Focus app 700: promote parent 700 first, then newly spawned 701 and child 702
+n3_enf._apply_tid_tier1(700, 819, tgid=700, flush_state=False)
+n3_enf._apply_tid_tier1(701, 819, tgid=700, flush_state=False)
+n3_enf._apply_tid_tier1(702, 819, tgid=702, flush_state=False)
+for tid_chk in (700, 701, 702):
+    assert n3_enf.saved_tids[tid_chk].policy == focus.SCHED_NORMAL, f"N3: {tid_chk} saved policy wrong"
+    assert n3_enf.saved_tids[tid_chk].nice == 0, f"N3: {tid_chk} saved nice wrong"
+    assert n3_enf.saved_tids[tid_chk].ioprio == 0, f"N3: {tid_chk} saved ioprio wrong"
+    assert n3_ops.attrs[tid_chk].sched_policy == focus.SCHED_NORMAL, f"N3: {tid_chk} stuck in SCHED_BATCH on focus"
+    assert n3_ops.attrs[tid_chk].sched_nice == 0, f"N3: {tid_chk} stuck at nice {n3_ops.attrs[tid_chk].sched_nice}"
+    assert n3_ops.ioprios[tid_chk] == focus.ioprio_value(focus.IOPRIO_CLASS_BE, 0), f"N3: {tid_chk} stuck in IDLE ioprio"
+
+# Focus app 720: custom parent nice=4 preserved on spawned 721
+n3_enf._apply_tid_tier1(720, 819, tgid=720, flush_state=False)
+n3_enf._apply_tid_tier1(721, 819, tgid=720, flush_state=False)
+assert n3_enf.saved_tids[721].policy == focus.SCHED_NORMAL and n3_enf.saved_tids[721].nice == 4
+assert n3_ops.attrs[721].sched_policy == focus.SCHED_NORMAL and n3_ops.attrs[721].sched_nice == 4
+
+# Unrelated app 710 voluntarily running SCHED_BATCH + nice 15 + IDLE io must NOT be altered!
+n3_enf._apply_tid_tier1(710, 819, tgid=710, flush_state=False)
+assert n3_ops.attrs[710].sched_policy == focus.SCHED_BATCH
+assert n3_ops.attrs[710].sched_nice == 15
+assert n3_ops.ioprios[710] == focus.ioprio_value(focus.IOPRIO_CLASS_IDLE, 0)
+n3_enf.restore_all()
+
+# N3 regression guard: app-owned SCHED_NORMAL nice-15 worker inside a demoted process
+# must preserve its nice=15 across hide -> focus -> hide -> focus -> restore_all()
+# AND a nice-15 worker spawned after refocus must also stay nice=15 (demoted_tgids cleared).
+_mk_proc_tid(730, 730, 1, 2010)
+_mk_proc_tid(730, 731, 1, 2011)
+n3w_ops = E2EOps()
+n3w_ops.seed(730, umin=0, umax=1024)
+n3w_ops.attrs[730].sched_policy = focus.SCHED_NORMAL
+n3w_ops.attrs[730].sched_nice = 0
+n3w_ops.ioprios[730] = 0
+n3w_ops.seed(731, umin=0, umax=1024)
+n3w_ops.attrs[731].sched_policy = focus.SCHED_NORMAL
+n3w_ops.attrs[731].sched_nice = 15
+n3w_ops.ioprios[731] = 0
+n3w_enf = focus.QosEnforcer(uid, n3w_ops, t_max, b4_aff, focus.MemoryLowController(uid), proc_root=b4_proc)
+grp_hide = {("pid", 730): focus.AppGroup(key=("pid", 730), tier=3, dedicated_scopes=(), writable_scopes=(), member_pids={730})}
+grp_focus = {("pid", 730): focus.AppGroup(key=("pid", 730), tier=1, dedicated_scopes=(), writable_scopes=(), member_pids={730})}
+# Cycle 1: grace (Tier 2) -> hide (Tier 3) -> focus (Tier 1)
+n3w_enf.reconcile(grp_hide, {}, set(), now=100.0, tier1_boost=819, qos_enabled=True, on_ac=False)
+n3w_enf.reconcile(grp_hide, {}, set(), now=102.0, tier1_boost=819, qos_enabled=True, on_ac=False)
+assert n3w_ops.attrs[731].sched_policy == focus.SCHED_BATCH and n3w_ops.attrs[731].sched_nice == 15
+n3w_enf.reconcile(grp_focus, {}, set(), now=103.0, tier1_boost=819, qos_enabled=True, on_ac=False)
+assert n3w_ops.attrs[731].sched_policy == focus.SCHED_NORMAL and n3w_ops.attrs[731].sched_nice == 15, f"cycle 1 broke nice-15 worker: {n3w_ops.attrs[731].sched_nice}"
+assert 730 not in n3w_enf.demoted_tgids, "promoted tgid must be removed from demoted_tgids"
+# Cycle 2: grace -> hide -> focus again
+n3w_enf.reconcile(grp_hide, {}, set(), now=104.0, tier1_boost=819, qos_enabled=True, on_ac=False)
+n3w_enf.reconcile(grp_hide, {}, set(), now=106.0, tier1_boost=819, qos_enabled=True, on_ac=False)
+n3w_enf.reconcile(grp_focus, {}, set(), now=107.0, tier1_boost=819, qos_enabled=True, on_ac=False)
+assert n3w_ops.attrs[731].sched_policy == focus.SCHED_NORMAL and n3w_ops.attrs[731].sched_nice == 15, f"cycle 2 broke nice-15 worker: {n3w_ops.attrs[731].sched_nice}"
+# Late worker spawned after refocus with nice=15 must stay nice=15
+_mk_proc_tid(730, 732, 1, 2012)
+n3w_ops.seed(732, umin=819, umax=1024)
+n3w_ops.attrs[732].sched_policy = focus.SCHED_NORMAL
+n3w_ops.attrs[732].sched_nice = 15
+n3w_ops.ioprios[732] = 0
+n3w_enf.reconcile(grp_focus, {}, set(), now=108.0, tier1_boost=819, qos_enabled=True, on_ac=False)
+assert n3w_ops.attrs[732].sched_policy == focus.SCHED_NORMAL and n3w_ops.attrs[732].sched_nice == 15, f"post-refocus nice-15 worker broken: {n3w_ops.attrs[732].sched_nice}"
+n3w_enf.restore_all()
+assert n3w_ops.attrs[731].sched_policy == focus.SCHED_NORMAL and n3w_ops.attrs[731].sched_nice == 15, "restore_all broke nice-15 worker"
+assert n3w_ops.attrs[732].sched_policy == focus.SCHED_NORMAL and n3w_ops.attrs[732].sched_nice == 15 and n3w_ops.attrs[732].sched_util_min == 0, "restore_all broke late nice-15 worker"
+
+# 7) End-to-end follow() tests:
+#    7a) B1 + S1 + S6 + M2: paired key_fd/act_fd & unmasked pipe motion->click latency < 30ms,
+#        tap-to-click burst, scroll stays 0, and ZERO full reconcile() calls on isolated click!
+e2e = f"{work}/e2e-scroll"
+os.makedirs(e2e, exist_ok=True)
+focus.CGROUP_ROOT = f"{e2e}/cg"
+focus.PROC_ROOT = f"{e2e}/proc"
+focus.POWER_SUPPLY_GLOB = f"{e2e}/ps/*"
+focus.PLATFORM_PROFILE_GLOB = f"{e2e}/pp/*/profile"
+focus.ACPI_PLATFORM_PROFILE = f"{e2e}/acpi-pp"
+focus.GPU_IDLE_GLOB = f"{e2e}/gpu/*.gpu/idle_off_delay_ms"
+focus.GPU_POWER_DEBUG = f"{e2e}/g17-power"
+focus.SCHED_BORE_PATH = f"{e2e}/sched-bore"
+focus.WQ_CPUMASK = f"{e2e}/wq-cpumask"
+focus.STATE_FILE = f"{e2e}/state.json"
+focus.INPUT_LIST = f"{e2e}/input-devices"
+focus.INPUT_ROOT = f"{e2e}/input"
+focus.PW_DUMP_BIN = "/nonexistent-pw-dump"
+
+os.makedirs(f"{e2e}/ps/ac", exist_ok=True)
+with open(f"{e2e}/ps/ac/type", "w") as f:
+    f.write("Mains\n")
+with open(f"{e2e}/ps/ac/online", "w") as f:
+    f.write("1\n")
+
+app_sc = f"/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/app-helium-e2e.scope"
+os.makedirs(f"{focus.CGROUP_ROOT}{app_sc}", exist_ok=True)
+for fname, val in (("cgroup.procs", "550"), ("cpu.uclamp.max", "max"), ("cpu.weight", "100"), ("io.weight", "100"), ("cpu.stat", "usage_usec 0")):
+    with open(f"{focus.CGROUP_ROOT}{app_sc}/{fname}", "w") as f:
+        f.write(f"{val}\n")
+
+os.makedirs(f"{focus.PROC_ROOT}/550/task/550", exist_ok=True)
+with open(f"{focus.PROC_ROOT}/550/status", "w") as f:
+    f.write(f"Tgid:\t550\nPPid:\t1\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n")
+with open(f"{focus.PROC_ROOT}/550/comm", "w") as f:
+    f.write("helium\n")
+with open(f"{focus.PROC_ROOT}/550/cgroup", "w") as f:
+    f.write(f"0::{app_sc}\n")
+st_line = "550 (helium) S 1 1 1 0 0 0 0 0 0 0 0 0 0 0 20 0 1 0 100\n"
+with open(f"{focus.PROC_ROOT}/550/stat", "w") as f:
+    f.write(st_line)
+with open(f"{focus.PROC_ROOT}/550/task/550/stat", "w") as f:
+    f.write(st_line)
+
+sdir = f"{e2e}/sess"
+os.makedirs(sdir, exist_ok=True)
+req_s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+req_s.bind(f"{sdir}/.socket.sock")
+req_s.listen()
+ev_s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+ev_s.bind(f"{sdir}/.socket2.sock")
+ev_s.listen()
+
+win_state = {"class": "helium", "fullscreen": 0}
+
+def _ans_scroll():
+    while True:
+        try:
+            c, _ = req_s.accept()
+        except OSError:
+            return
+        with c:
+            cmd = c.recv(64)
+            wcls = win_state["class"]
+            wfs = win_state["fullscreen"]
+            if cmd == b"j/activewindow":
+                resp = {"address": "0x55", "pid": 550, "fullscreen": wfs, "class": wcls}
+            elif cmd == b"j/monitors":
+                resp = [{"id": 0, "activeWorkspace": {"id": 1}, "specialWorkspace": {"id": 0}}]
+            else:
+                resp = [{"address": "0x55", "mapped": True, "hidden": False, "pinned": False, "pid": 550, "workspace": {"id": 1}, "fullscreen": wfs, "class": wcls}]
+            c.sendall(json.dumps(resp).encode())
+
+r_act, w_act = os.pipe()
+r_key, w_key = os.pipe()
+r_fb, w_fb = os.pipe()
+for fd_r in (r_act, r_key, r_fb):
+    os.set_blocking(fd_r, False)
+e2e_abs = {"x": 200, "y": 300}
+def _e2e_ioctl(fd, req, buf):
+    if req == focus.EVIOCGABS_BASE + focus.ABS_X:
+        struct.pack_into(focus.INPUT_ABSINFO_FMT, buf, 0, e2e_abs["x"], 0, 1000, 0, 0, 0)
+        return 0
+    if req == focus.EVIOCGABS_BASE + focus.ABS_Y:
+        struct.pack_into(focus.INPUT_ABSINFO_FMT, buf, 0, e2e_abs["y"], 0, 1000, 0, 0, 0)
+        return 0
+    return 0
+inp = focus.Inputs(ioctl_fn=_e2e_ioctl)
+inp.descriptors["/dev/input/fake-paired"] = r_act
+inp.key_descriptors["/dev/input/fake-paired"] = r_key
+inp.descriptors["/dev/input/fake-fallback"] = r_fb
+inp.checked = time.monotonic() + 3600.0
+
+e2e_ops = E2EOps()
+e2e_store = focus.StateStore()
+e2e_aff = focus.AffinityManager(e2e_ops, t_max, state_store=e2e_store)
+e2e_mem = focus.MemoryLowController(uid, state_store=e2e_store)
+e2e_enf = focus.QosEnforcer(uid, e2e_ops, t_max, e2e_aff, e2e_mem, state_store=e2e_store)
+reconcile_calls = {"n": 0}
+_orig_reconcile = e2e_enf.reconcile
+def _counting_reconcile(*args, **kwargs):
+    reconcile_calls["n"] += 1
+    return _orig_reconcile(*args, **kwargs)
+e2e_enf.reconcile = _counting_reconcile
+
+e2e_gb = focus.GameBoost(uid, t_max, e2e_aff, state_store=e2e_store)
+e2e_su = focus.SchedutilTuner(t_max, state_store=e2e_store)
+e2e_gt = focus.AppGpuTracker()
+e2e_gp = focus.GpuPowerMonitor()
+
+def wait_val(pred, timeout=1.5, step=0.002):
+    dl = time.monotonic() + timeout
+    while time.monotonic() < dl:
+        if pred():
+            return True
+        time.sleep(step)
+    return pred()
+
+obs = {}
+
+def _drive_scroll():
+    conn, _ = ev_s.accept()
+    try:
+        # Wait for initial startup burst (0.25s) to expire cleanly to 0
+        obs["initial_zero"] = wait_val(lambda: 550 in e2e_ops.attrs and e2e_ops.attrs[550].sched_util_min == 0, timeout=1.0)
+        # Feed continuous scroll + high-rate motion on paired act_fd -> must STAY at uclamp_min == 0!
+        for _ in range(5):
+            os.write(w_act, scroll_wheel + mouse_motion * 10)
+            time.sleep(0.03)
+        obs["after_scroll"] = e2e_ops.attrs[550].sched_util_min
+
+        # B1 + S6 + M2: Motion on paired act_fd immediately followed by click on key_fd -> latency < 30 ms, 0 full reconciles!
+        rec_before = reconcile_calls["n"]
+        os.write(w_act, mouse_motion * 20)
+        t_click = time.monotonic()
+        os.write(w_key, click_press)
+        obs["click_burst"] = wait_val(lambda: e2e_ops.attrs[550].sched_util_min == 819, timeout=0.2, step=0.001)
+        obs["click_latency_ms"] = (time.monotonic() - t_click) * 1000.0
+        os.write(w_act, scroll_wheel)
+        obs["burst_dropped"] = wait_val(lambda: e2e_ops.attrs[550].sched_util_min == 0, timeout=0.6, step=0.005)
+        obs["drop_elapsed"] = time.monotonic() - t_click
+        obs["reconcile_delta_click"] = reconcile_calls["n"] - rec_before
+
+        # S1 + N2: Touchpad short 1-finger swipe on masked key_fd must NOT burst; stationary tap MUST burst < 30 ms!
+        e2e_abs["x"], e2e_abs["y"] = 100, 200
+        os.write(w_key, ev(0x01, 330, 1) + ev(0x01, 325, 1))
+        time.sleep(0.04)
+        e2e_abs["x"] = 450  # |dx|=350 > TAP_MAX_TRAVEL (150)
+        os.write(w_key, ev(0x01, 330, 0) + ev(0x01, 325, 0))
+        time.sleep(0.05)
+        obs["swipe_stayed_zero"] = (e2e_ops.attrs[550].sched_util_min == 0)
+
+        e2e_abs["x"], e2e_abs["y"] = 200, 300
+        os.write(w_key, ev(0x01, 330, 1) + ev(0x01, 325, 1))
+        time.sleep(0.04)
+        e2e_abs["x"], e2e_abs["y"] = 205, 302
+        t_tap = time.monotonic()
+        os.write(w_key, ev(0x01, 330, 0) + ev(0x01, 325, 0))
+        obs["tap_burst"] = wait_val(lambda: e2e_ops.attrs[550].sched_util_min == 819, timeout=0.2, step=0.001)
+        obs["tap_latency_ms"] = (time.monotonic() - t_tap) * 1000.0
+        obs["tap_dropped"] = wait_val(lambda: e2e_ops.attrs[550].sched_util_min == 0, timeout=0.6, step=0.005)
+
+        # B1 fallback pipe: motion immediately followed by click on unmasked fd -> latency < 30 ms!
+        os.write(w_fb, mouse_motion)
+        time.sleep(0.01)
+        t_fb = time.monotonic()
+        os.write(w_fb, click_press)
+        obs["fb_click_burst"] = wait_val(lambda: e2e_ops.attrs[550].sched_util_min == 819, timeout=0.2, step=0.001)
+        obs["fb_click_latency_ms"] = (time.monotonic() - t_fb) * 1000.0
+        obs["fb_dropped"] = wait_val(lambda: e2e_ops.attrs[550].sched_util_min == 0, timeout=0.6, step=0.005)
+
+        # M3: Leaving fullscreen game without focus change clears stale mute immediately!
+        win_state["class"] = "demo-3d"
+        win_state["fullscreen"] = 1
+        conn.sendall(b"fullscreen>>1\n")
+        obs["fs_boost"] = wait_val(lambda: e2e_ops.attrs[550].sched_util_min == 819, timeout=0.4)
+        # Arm fallback_mute_until (~1.5s) via motion on unmasked fallback pipe
+        os.write(w_fb, mouse_motion)
+        time.sleep(0.03)
+        # Exit fullscreen WITHOUT focus change -> mute must clear immediately!
+        win_state["fullscreen"] = 0
+        win_state["class"] = "helium"
+        conn.sendall(b"fullscreen>>0\n")
+        obs["fs_exit_zero"] = wait_val(lambda: e2e_ops.attrs[550].sched_util_min == 0, timeout=0.6)
+        t_m3 = time.monotonic()
+        os.write(w_fb, click_press)
+        obs["m3_click_burst"] = wait_val(lambda: e2e_ops.attrs[550].sched_util_min == 819, timeout=0.2, step=0.001)
+        obs["m3_click_latency_ms"] = (time.monotonic() - t_m3) * 1000.0
+        obs["m3_dropped"] = wait_val(lambda: e2e_ops.attrs[550].sched_util_min == 0, timeout=0.6, step=0.005)
+
+        # S2: Seamless 0 ms gap handoff from 0.25s click burst -> heavy_focus at t=200ms!
+        # Sit idle 0.25s first so pre-click idle time would dilute a naive 1s sample.
+        time.sleep(0.25)
+        hist_start = len(e2e_ops.history)
+        t_s2 = time.monotonic()
+        os.write(w_key, click_press)
+        obs["s2_burst"] = wait_val(lambda: e2e_ops.attrs[550].sched_util_min == 819, timeout=0.2, step=0.001)
+        # Burn 1.0 core continuously in cpu.stat across t=0..0.42s (past the 0.25s burst expiry!)
+        usec = 0
+        for _ in range(21):
+            time.sleep(0.02)
+            usec += 20000
+            with open(f"{focus.CGROUP_ROOT}{app_sc}/cpu.stat", "w") as f:
+                f.write(f"usage_usec {usec}\n")
+        obs["s2_still_819"] = (e2e_ops.attrs[550].sched_util_min == 819)
+        obs["s2_elapsed"] = time.monotonic() - t_s2
+        s2_vals = [umin for _ts, tid, umin, _umax in e2e_ops.history[hist_start:] if tid == 550]
+        obs["s2_vals"] = s2_vals
+    finally:
+        conn.close()
+        os.kill(os.getpid(), signal.SIGTERM)
+
+threading.Thread(target=_ans_scroll, daemon=True).start()
+threading.Thread(target=_drive_scroll, daemon=True).start()
+ev_cli = focus.connect_events(uid, sdir)
+assert ev_cli is not None
+focus.stop_on_signals()
+try:
+    focus.follow(
+        uid=uid, directory=sdir, events=ev_cli, topology=t_max,
+        enforcer=e2e_enf, gboost=e2e_gb, schedutil=e2e_su,
+        gpu_tracker=e2e_gt, gpu_power=e2e_gp, inputs=inp, pw_monitor=None,
+        base_boost=819, hold_seconds=3.0, qos_enabled=True, compositor_rt=None,
+    )
+except SystemExit:
+    pass
+finally:
+    ev_cli.close()
+    req_s.close()
+    ev_s.close()
+    inp.close()
+    for fd_w in (w_act, w_key, w_fb):
+        os.close(fd_w)
+    e2e_enf.restore_all()
+    e2e_aff.restore_all()
+
+assert obs.get("initial_zero"), f"initial burst did not expire to 0: {obs}"
+assert obs.get("after_scroll") == 0, f"scrolling boosted helium to {obs.get('after_scroll')}"
+assert obs.get("click_burst"), f"click press did not trigger responsive burst: {obs}"
+assert obs.get("click_latency_ms", 999) < 30.0, f"B1: paired click latency too high: {obs}"
+assert obs.get("burst_dropped") and obs["drop_elapsed"] < 1.0, f"click burst held too long ({obs})"
+assert obs.get("reconcile_delta_click") == 0, f"M2: isolated click must not trigger full reconcile(): {obs}"
+assert obs.get("swipe_stayed_zero"), f"N2: short 1-finger swipe on masked key_fd boosted to 819: {obs}"
+assert obs.get("tap_burst") and obs.get("tap_latency_ms", 999) < 30.0 and obs.get("tap_dropped"), f"S1: tap-to-click failed: {obs}"
+assert obs.get("fb_click_burst") and obs.get("fb_click_latency_ms", 999) < 30.0 and obs.get("fb_dropped"), f"B1 fallback click latency failed: {obs}"
+assert obs.get("fs_boost") and obs.get("fs_exit_zero"), f"M3 setup failed: {obs}"
+assert obs.get("m3_click_burst") and obs.get("m3_click_latency_ms", 999) < 30.0, f"M3 fullscreen exit stale mute delayed click: {obs}"
+assert obs.get("s2_burst") and obs.get("s2_still_819") and obs.get("s2_elapsed", 0) > 0.35, f"S2 handoff failed: {obs}"
+assert obs.get("s2_vals") and all(v == 819 for v in obs["s2_vals"]), f"S2 had a drop/gap to 0 during handoff: {obs}"
+PY
+pass 'verifies EVIOCSMASK zero-latency clicks (<30ms), tap-to-click, zero-gap 200ms burst->heavy handoff, AC hands-off & WebGL GPU boost, inherited uclamp cleanup, windowed GPU Stage-1 floor, fullscreen non-game isolation exclusion, and M1/M2/T6041 compositor RT uclamp_min'

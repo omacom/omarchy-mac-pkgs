@@ -8,6 +8,7 @@ from collections import deque
 import ctypes
 from dataclasses import dataclass, field
 import errno
+import fcntl
 import glob
 import json
 import os
@@ -78,6 +79,8 @@ SYSCALL_NUMBERS = {
 # Timing, thresholds, and hysteresis parameters.
 PF_KTHREAD = 0x00200000
 HOLD_SECONDS = 3.0
+CLICK_BURST_HOLD_SECONDS = 0.25
+BURST_FOLLOWUP_SAMPLE_SECONDS = 0.20
 RESCAN_SECONDS = 1.0
 IDLE_TELEMETRY_SECONDS = 5.0
 TIER1_CHILD_RESCAN_SECONDS = 3.0
@@ -108,6 +111,7 @@ GPU_GAME_CORES = 0.50
 GPU_GAME_CORES_EXIT = 0.30
 GPU_BUSY_ENTER = 0.25
 GPU_BUSY_EXIT = 0.12
+WINDOWED_GAME_GPU_FRAC = 0.05
 GPU_FALLBACK_CORES = 0.05
 GPU_FALLBACK_CORES_EXIT = 0.02
 GPU_SUBMISSION_RECENT_NS = 500_000_000
@@ -143,6 +147,45 @@ COMPOSITOR_WATCHDOG_POLL_S = 1.0
 COMPOSITOR_WATCHDOG_WINDOW_S = 2.0
 COMPOSITOR_WATCHDOG_CPU_NS = 1_500_000_000
 COMPOSITOR_WATCHDOG_MIN_RATIO = 0.75
+
+# Linux uapi/linux/input.h struct input_event, EVIOCSMASK, and event codes.
+INPUT_EVENT_FMT = "llHHi"
+INPUT_EVENT_SIZE = struct.calcsize(INPUT_EVENT_FMT)
+EVIOCSMASK = 0x40104593  # _IOW('E', 0x93, struct input_mask)
+EVIOCGABS_BASE = 0x80184540  # _IOR('E', 0x40 + code, struct input_absinfo)
+INPUT_ABSINFO_FMT = "iiiiii"
+INPUT_ABSINFO_SIZE = struct.calcsize(INPUT_ABSINFO_FMT)
+EV_SYN = 0x00
+EV_KEY = 0x01
+EV_REL = 0x02
+EV_ABS = 0x03
+BTN_MOUSE_FIRST = 0x110  # BTN_LEFT
+BTN_MOUSE_LAST = 0x117   # BTN_TASK
+BTN_TOOL_FINGER = 0x145
+BTN_TOOL_QUINTTAP = 0x148
+BTN_TOUCH = 0x14A
+BTN_TOOL_DOUBLETAP = 0x14D
+BTN_TOOL_TRIPLETAP = 0x14E
+BTN_TOOL_QUADTAP = 0x14F
+MULTI_FINGER_TOOLS = frozenset({
+    BTN_TOOL_DOUBLETAP,
+    BTN_TOOL_TRIPLETAP,
+    BTN_TOOL_QUADTAP,
+    BTN_TOOL_QUINTTAP,
+})
+ABS_X = 0x00
+ABS_Y = 0x01
+ABS_MT_POSITION_X = 0x35
+ABS_MT_POSITION_Y = 0x36
+TAP_MAX_DURATION_SECONDS = 0.25
+TAP_MAX_TRAVEL = 150
+BURST_ACTION_KEYS = frozenset({1, 15, 28, 96})  # KEY_ESC, KEY_TAB, KEY_ENTER, KEY_KPENTER
+KEY_FD_ALLOWED_CODES = frozenset(
+    set(range(BTN_MOUSE_FIRST, BTN_MOUSE_LAST + 1))
+    | set(BURST_ACTION_KEYS)
+    | {BTN_TOUCH, BTN_TOOL_FINGER}
+    | set(MULTI_FINGER_TOOLS)
+)
 
 REPLY_BYTES = 65536
 CLIENTS_REPLY_BYTES = 1024 * 1024
@@ -180,9 +223,14 @@ CLK_TCK = os.sysconf("SC_CLK_TCK")
 WANTED_INPUT = re.compile(r"keyboard|touch|trackpad|touchpad|mouse", re.I)
 SKIPPED_INPUT = re.compile(r"jack|lid|power|button|switch|accel|als", re.I)
 NON_GAME_CLASSES = re.compile(
-    r"^(helium|chromium|google-chrome|firefox|zen|brave|vivaldi|"
-    r"discord|vesktop|slack|telegram|code|kitty|"
-    r"alacritty|ghostty|foot|wezterm|mpv|vlc|obsidian)$",
+    r"^(helium|chromium|google-chrome|chrome-[a-z0-9._-]+-.*|"
+    r"firefox|org\.mozilla\.firefox|zen|brave|brave-browser|"
+    r"vivaldi|vivaldi-stable|discord|vesktop|slack|"
+    r"telegram|org\.telegram\.desktop|signal|element|"
+    r"code|code-oss|codium|electron|"
+    r"kitty|alacritty|ghostty|com\.mitchellh\.ghostty|foot|footclient|"
+    r"wezterm|org\.wezfurlong\.wezterm|mpv|vlc|obsidian|spotify|folio|"
+    r"nautilus|org\.gnome\.Nautilus)$",
     re.I,
 )
 TERMINAL_CLASSES = re.compile(
@@ -552,6 +600,13 @@ def discover_topology(cpufreq_root=None, cpu_root=None):
         default_boost=default_boost,
         stage1_min_boost=stage1_min_boost,
     )
+
+
+def compositor_active_uclamp_min(topology):
+    """Return active Hyprland RT uclamp_min just above E-core capacity on asymmetric topologies."""
+    if topology is not None and topology.asymmetric and topology.e_cap > 0:
+        return min(UCLAMP_MAX_VALUE, topology.e_cap + 1)
+    return COMPOSITOR_ACTIVE_UCLAMP_MIN
 
 
 def owned(pid, uid, proc_root=None):
@@ -2133,24 +2188,38 @@ def evaluate_heavy_focus(
     is_non_game,
     on_ac,
     recent_input=True,
+    gpu_latched=False,
 ):
     """Update (heavy_focus, heavy_hits, idle_misses, gpu_active) hysteresis state."""
-    if is_non_game and not on_ac:
-        enter_thr = NON_GAME_BURST_CORES if recent_input else NON_GAME_BURST_IDLE_CORES
-        exit_thr = NON_GAME_BURST_CORES_EXIT if recent_input else NON_GAME_BURST_IDLE_CORES
+    fdinfo_enter = saw_engine_stat and app_gpu_frac >= GPU_BUSY_ENTER
+    fdinfo_exit = saw_engine_stat and app_gpu_frac >= GPU_BUSY_EXIT
+
+    if is_non_game:
+        use_active_thr = on_ac or recent_input
+        enter_thr = NON_GAME_BURST_CORES if use_active_thr else NON_GAME_BURST_IDLE_CORES
+        exit_thr = NON_GAME_BURST_CORES_EXIT if use_active_thr else NON_GAME_BURST_IDLE_CORES
+        if on_ac:
+            if saw_engine_stat:
+                gpu_enter = fdinfo_enter
+                gpu_exit = fdinfo_exit
+            else:
+                gpu_enter = gpu_full and cores >= GPU_GAME_CORES
+                gpu_exit = gpu_full and cores >= GPU_GAME_CORES_EXIT
+        else:
+            gpu_enter = False
+            gpu_exit = False
         if heavy_focus:
-            if cores >= exit_thr:
-                return True, 1, 0, False
+            latched = on_ac and (bool(gpu_latched) or gpu_enter)
+            gpu_holds = latched and gpu_exit
+            if (cores >= exit_thr) or gpu_holds:
+                return True, 1, 0, gpu_holds
             idle_misses += 1
             if idle_misses >= GAME_EXIT_MISSES:
                 return False, 0, 0, False
-            return True, 1, idle_misses, False
-        if cores >= enter_thr:
-            return True, 1, 0, False
+            return True, 1, idle_misses, latched
+        if (cores >= enter_thr) or gpu_enter:
+            return True, 1, 0, gpu_enter
         return False, 0, 0, False
-
-    fdinfo_enter = saw_engine_stat and app_gpu_frac >= GPU_BUSY_ENTER
-    fdinfo_exit = saw_engine_stat and app_gpu_frac >= GPU_BUSY_EXIT
 
     if not saw_engine_stat:
         fallback_enter = gpu_full and (
@@ -2186,6 +2255,18 @@ def evaluate_heavy_focus(
     return heavy_focus, heavy_hits, idle_misses, gpu_active
 
 
+def is_windowed_gpu_active(app_gpu_frac, has_render_node, saw_engine_stat, gpu_full, cores=0.0):
+    """Whether a windowed app outside NON_GAME_CLASSES shows active 3D/GPU usage."""
+    if saw_engine_stat:
+        return app_gpu_frac >= WINDOWED_GAME_GPU_FRAC
+    return bool(has_render_node and (gpu_full or cores >= GPU_GAME_CORES))
+
+
+def is_fullscreen_game_isolation(fullscreen, heavy_focus, low_power, is_non_game):
+    """Whether AC fullscreen game isolation (performance governor, sched_bore=0, P-pinning) applies."""
+    return bool(fullscreen and heavy_focus and not low_power and not is_non_game)
+
+
 def evaluate_active_app(active_app, cores, low_power, boost, on_ac=True):
     """Update Stage-1 active-app P-core hold hysteresis state (AC only)."""
     if low_power or boost <= 0 or not on_ac:
@@ -2193,6 +2274,45 @@ def evaluate_active_app(active_app, cores, low_power, boost, on_ac=True):
     if active_app:
         return cores >= ACTIVE_APP_CORES_EXIT
     return cores >= ACTIVE_APP_CORES
+
+
+def compute_eff_boost(
+    topology,
+    base_boost,
+    low_power=False,
+    heavy_focus=False,
+    active_app=False,
+    is_non_game=False,
+    fullscreen=False,
+    click_burst_active=False,
+    input_hold_active=False,
+    windowed_gpu_active=False,
+):
+    """Compute effective Tier-1 uclamp_min boost.
+
+    Heavy workloads (heavy_focus) always receive full boost. Fullscreen games
+    (not in NON_GAME_CLASSES) keep the full input hold and bounded Stage-1 floor
+    (min(base_boost, stage1_min_boost)). Windowed games with active GPU usage
+    also keep the bounded Stage-1 floor on AC. Non-game apps and light windowed
+    apps stay at uclamp_min=0 during continuous scrolling and typing so EAS keeps
+    light UI threads on E-cores, while receiving a brief click/tap/focus-switch
+    responsiveness burst (<= CLICK_BURST_HOLD_SECONDS).
+    """
+    if low_power or base_boost <= 0:
+        return 0
+    if heavy_focus:
+        return max(base_boost, topology.default_boost)
+    if not is_non_game and fullscreen:
+        if input_hold_active:
+            return base_boost
+        if active_app:
+            return min(base_boost, topology.stage1_min_boost)
+        return 0
+    if click_burst_active:
+        return base_boost
+    if not is_non_game and windowed_gpu_active and active_app:
+        return min(base_boost, topology.stage1_min_boost)
+    return 0
 
 
 class SchedutilTuner:
@@ -3416,6 +3536,9 @@ class QosEnforcer:
 
         self.saved_tids = {}       # {tid: SavedTidState}
         self.applied_tids = {}     # {tid: (tier, uclamp_min, uclamp_max)}
+        self.applied_boost_values = set()
+        self.demoted_tgids = set()
+        self.inherited_demoted_tids = set()
         self.saved_scopes = {}     # {scope: SavedScopeState}
         self.applied_scopes = {}   # {scope: (uclamp_max_str, cpu_weight, io_weight)}
         self.pending_demote = {}   # {group_key: deadline_mono}
@@ -3504,6 +3627,87 @@ class QosEnforcer:
             self._write_text(f"{base}/io.weight", target[2])
         self.applied_scopes[scope] = target
 
+    def _daemon_applied_uclamp_mins(self):
+        vals = set(self.applied_boost_values)
+        for _tier, umin, _umax in self.applied_tids.values():
+            if umin > 0:
+                vals.add(int(umin))
+        if self.topology is not None:
+            if self.topology.default_boost > 0:
+                vals.add(int(self.topology.default_boost))
+            if self.topology.stage1_min_boost > 0:
+                vals.add(int(self.topology.stage1_min_boost))
+        return vals
+
+    def _is_daemon_demoted_ioprio(self, val):
+        if val is None:
+            return False
+        cls = ioprio_class(val)
+        return cls == IOPRIO_CLASS_IDLE or (cls == IOPRIO_CLASS_BE and ioprio_data(val) == 7)
+
+    def _resolve_orig_sched(self, tid, live_attr, io_val, tgid=None):
+        orig_policy = int(live_attr.sched_policy)
+        orig_nice = int(live_attr.sched_nice)
+        orig_umin = int(live_attr.sched_util_min)
+        orig_umax = int(live_attr.sched_util_max) if live_attr.sched_util_max > 0 else UCLAMP_MAX_VALUE
+        orig_ioprio = io_val
+        if live_attr.sched_policy not in CFS_POLICIES:
+            return orig_policy, orig_nice, orig_umin, orig_umax, orig_ioprio, False
+
+        inherited_umin = orig_umin > 0 and orig_umin in self._daemon_applied_uclamp_mins()
+        inherited_umax = (
+            self.topology is not None
+            and self.topology.asymmetric
+            and self.topology.tier3_uclamp_max < UCLAMP_MAX_VALUE
+            and orig_umax == int(self.topology.tier3_uclamp_max)
+        )
+        maybe_demoted_sched = (
+            orig_policy == SCHED_BATCH
+            and orig_nice >= TIER3_NICE_FLOOR
+            and self._is_daemon_demoted_ioprio(io_val)
+        )
+        if not inherited_umin and not inherited_umax and not maybe_demoted_sched:
+            return orig_policy, orig_nice, orig_umin, orig_umax, orig_ioprio, False
+
+        found_tgid, ppid = _read_tid_tgid_ppid(tid, proc_root=self._p_root())
+        if tgid is None:
+            tgid = found_tgid
+        parent_saved = None
+        if tgid is not None and tgid in self.saved_tids:
+            parent_saved = self.saved_tids[tgid]
+        elif ppid is not None and ppid in self.saved_tids:
+            parent_saved = self.saved_tids[ppid]
+
+        if inherited_umin:
+            orig_umin = int(parent_saved.util_min) if parent_saved is not None else 0
+        if inherited_umax:
+            orig_umax = int(parent_saved.util_max) if parent_saved is not None else UCLAMP_MAX_VALUE
+
+        parent_was_demoted = (
+            (tgid is not None and tgid in self.demoted_tgids)
+            or (ppid is not None and ppid in self.demoted_tgids)
+            or (tgid is not None and self.applied_tids.get(tgid, (0,))[0] == 3)
+            or (ppid is not None and self.applied_tids.get(ppid, (0,))[0] == 3)
+        )
+        parent_nice = int(parent_saved.nice) if parent_saved is not None else 0
+        expected_demoted_nice = max(parent_nice, TIER3_NICE_FLOOR)
+        exact_demoted_sched = maybe_demoted_sched and orig_nice == expected_demoted_nice
+        inherited_demoted = False
+        if exact_demoted_sched and (parent_was_demoted or inherited_umax):
+            orig_policy = int(parent_saved.policy) if parent_saved is not None else SCHED_NORMAL
+            orig_nice = parent_nice
+            orig_ioprio = (
+                parent_saved.ioprio
+                if parent_saved is not None
+                else ioprio_value(IOPRIO_CLASS_NONE, 0)
+            )
+            inherited_demoted = (
+                orig_policy != int(live_attr.sched_policy)
+                or orig_nice != int(live_attr.sched_nice)
+                or orig_ioprio != io_val
+            )
+        return orig_policy, orig_nice, orig_umin, orig_umax, orig_ioprio, inherited_demoted
+
     def _capture_tid(self, tid, tgid=None, live_attr=None, flush_state=True):
         saved = self.saved_tids.get(tid)
         if saved is not None:
@@ -3522,14 +3726,18 @@ class QosEnforcer:
         if tgid is None:
             tgid, _ = _read_tid_tgid_ppid(tid, proc_root=self._p_root())
         starttime = _read_tid_starttime(tid, proc_root=self._p_root(), tgid=tgid)
-        orig_umax = int(live_attr.sched_util_max) if live_attr.sched_util_max > 0 else UCLAMP_MAX_VALUE
+        orig_policy, orig_nice, orig_umin, orig_umax, orig_ioprio, inherited_demoted = (
+            self._resolve_orig_sched(tid, live_attr, io_val, tgid=tgid)
+        )
+        if inherited_demoted:
+            self.inherited_demoted_tids.add(tid)
         saved = SavedTidState(
-            policy=int(live_attr.sched_policy),
-            nice=int(live_attr.sched_nice),
+            policy=orig_policy,
+            nice=orig_nice,
             priority=int(live_attr.sched_priority),
-            util_min=int(live_attr.sched_util_min),
+            util_min=orig_umin,
             util_max=orig_umax,
-            ioprio=io_val,
+            ioprio=orig_ioprio,
             tgid=tgid,
             starttime=starttime,
         )
@@ -3568,11 +3776,14 @@ class QosEnforcer:
     def _drop_tid_tracking(self, tid, flush_state=True):
         self.saved_tids.pop(tid, None)
         self.applied_tids.pop(tid, None)
+        self.inherited_demoted_tids.discard(tid)
         if self.state_store is not None:
             self.state_store.clear_tid_sched(tid, flush=flush_state)
 
     def _apply_tid_tier1(self, tid, uclamp_min, tgid=None, flush_state=True):
         boost_val = int(uclamp_min)
+        if boost_val > 0:
+            self.applied_boost_values.add(boost_val)
         state_key = (1, boost_val, UCLAMP_MAX_VALUE)
         if self.applied_tids.get(tid) == state_key:
             return
@@ -3588,7 +3799,7 @@ class QosEnforcer:
         saved = self._capture_tid(tid, tgid=tgid, live_attr=live, flush_state=flush_state)
         if saved is None:
             return
-        was_demoted = self.applied_tids.get(tid, (0,))[0] == 3
+        was_demoted = (self.applied_tids.get(tid, (0,))[0] == 3) or (tid in self.inherited_demoted_tids)
         target_umin = boost_val if boost_val > 0 else UCLAMP_RESET
         target_umax = UCLAMP_RESET
         try:
@@ -3617,6 +3828,7 @@ class QosEnforcer:
                 )
         except OSError:
             return
+        self.inherited_demoted_tids.discard(tid)
         if self._is_default_ioprio(saved.ioprio):
             try:
                 self.ops.ioprio_set(tid, ioprio_value(IOPRIO_CLASS_BE, 0))
@@ -3646,7 +3858,7 @@ class QosEnforcer:
             self._drop_tid_tracking(tid, flush_state=flush_state)
             return True
         umin, umax = _uclamp_restore_values(saved.util_min, saved.util_max, saved.policy)
-        was_demoted = self.applied_tids.get(tid, (0,))[0] == 3
+        was_demoted = (self.applied_tids.get(tid, (0,))[0] == 3) or (tid in self.inherited_demoted_tids)
         try:
             if was_demoted and saved.policy in CFS_POLICIES:
                 self.ops.sched_setattr(
@@ -3710,6 +3922,10 @@ class QosEnforcer:
         except OSError:
             return
         self._set_ioprio_idle(tid)
+        self.demoted_tgids.add(tid)
+        if saved.tgid is not None:
+            self.demoted_tgids.add(saved.tgid)
+        self.inherited_demoted_tids.discard(tid)
         self.applied_tids[tid] = state_key
 
     def promote_fast(self, raw_addr, eff_boost, low_power=False):
@@ -3737,6 +3953,8 @@ class QosEnforcer:
                     continue
                 for tid in tids:
                     self._apply_tid_tier1(tid, boost_val, tgid=pid, flush_state=False)
+                self.demoted_tgids.discard(pid)
+                self.demoted_tgids.difference_update(tids)
 
             for sc in group.writable_scopes:
                 self._apply_scope(sc, "max", TIER1_CPU_WEIGHT, TIER1_IO_WEIGHT)
@@ -3859,6 +4077,8 @@ class QosEnforcer:
                     continue
                 for tid in ptids:
                     self._apply_tid_tier1(tid, t1_boost, tgid=pid, flush_state=False)
+                self.demoted_tgids.discard(pid)
+                self.demoted_tgids.difference_update(ptids)
 
         # Apply Tier 2.
         for grp in tier2_groups:
@@ -3882,6 +4102,8 @@ class QosEnforcer:
                     continue
                 for tid in ptids:
                     self._apply_tid_tier2(tid, flush_state=False)
+                self.demoted_tgids.discard(pid)
+                self.demoted_tgids.difference_update(ptids)
 
         # Apply Tier 3.
         for grp in tier3_active_groups:
@@ -4134,6 +4356,8 @@ class QosEnforcer:
             self.state_store.flush()
         self.pending_demote.clear()
         self.demoted_groups.clear()
+        self.demoted_tgids.clear()
+        self.inherited_demoted_tids.clear()
         self.contention_active = False
         self.contention_enter_hits = 0
         self.contention_exit_misses = 0
@@ -4688,10 +4912,201 @@ def input_devices():
     return found
 
 
+class InputMask(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_uint32),
+        ("codes_size", ctypes.c_uint32),
+        ("codes_ptr", ctypes.c_uint64),
+    ]
+
+
+def _build_evdev_mask_bytes(codes, min_bytes=8):
+    word_size = ctypes.sizeof(ctypes.c_ulong)
+    max_code = max(codes) if codes else 0
+    nbytes = max(min_bytes, (max_code // 8) + 1)
+    nbytes = ((nbytes + word_size - 1) // word_size) * word_size
+    buf = (ctypes.c_ubyte * nbytes)()
+    for code in codes:
+        buf[code // 8] |= 1 << (code % 8)
+    return buf
+
+
+def apply_evdev_key_mask(fd, ioctl_fn=None):
+    """Filter an evdev fd in-kernel via EVIOCSMASK to burst/tap EV_KEY codes only."""
+    ioctl_call = fcntl.ioctl if ioctl_fn is None else ioctl_fn
+    ev_buf = _build_evdev_mask_bytes((EV_KEY,), min_bytes=8)
+    key_buf = _build_evdev_mask_bytes(KEY_FD_ALLOWED_CODES, min_bytes=96)
+    for ev_type, buf in ((EV_SYN, ev_buf), (EV_KEY, key_buf)):
+        mask = InputMask(
+            type=ev_type,
+            codes_size=ctypes.sizeof(buf),
+            codes_ptr=ctypes.addressof(buf),
+        )
+        ioctl_call(fd, EVIOCSMASK, mask)
+    return True
+
+
+def read_evdev_abs_xy(fd, ioctl_fn=None):
+    """Read current (ABS_X, ABS_Y) via EVIOCGABS without enabling EV_ABS motion wakeups."""
+    if fd is None:
+        return None, None
+    ioctl_call = fcntl.ioctl if ioctl_fn is None else ioctl_fn
+    vals = []
+    for code in (ABS_X, ABS_Y):
+        buf = bytearray(INPUT_ABSINFO_SIZE)
+        try:
+            ioctl_call(fd, EVIOCGABS_BASE + code, buf)
+        except OSError:
+            vals.append(None)
+            continue
+        vals.append(struct.unpack_from(INPUT_ABSINFO_FMT, buf, 0)[0])
+    return vals[0], vals[1]
+
+
+@dataclass
+class TouchTapState:
+    down_ts: object = None
+    multi: bool = False
+    moved: bool = False
+    had_button: bool = False
+    active_multi: set = field(default_factory=set)
+    start_x: object = None
+    start_y: object = None
+    start_mt_x: object = None
+    start_mt_y: object = None
+
+
+def classify_input_bytes(data, tap_state=None, now=None, abs_reader=None):
+    """Classify raw evdev struct input_event bytes into (saw_any, saw_burst).
+
+    saw_any is True whenever any bytes were read (scroll, motion, typing, clicks).
+    saw_burst is True on discrete pointer button presses (BTN_LEFT..BTN_TASK,
+    value == 1), navigation/submit action key presses (Esc/Tab/Enter, value == 1),
+    or short single-finger touchpad taps (BTN_TOUCH 1 -> 0 within
+    TAP_MAX_DURATION_SECONDS without multi-finger tools or large ABS travel),
+    so continuous scrolling, pointer/trackpad motion, key repeats, and ordinary
+    typing never trigger a P-core burst floor.
+    """
+    if not data:
+        return False, False
+    if tap_state is None:
+        tap_state = TouchTapState()
+    fallback_ts = time.monotonic() if now is None else now
+    saw_burst = False
+    n = len(data) - (len(data) % INPUT_EVENT_SIZE)
+    for off in range(0, n, INPUT_EVENT_SIZE):
+        sec, usec, ev_type, code, value = struct.unpack_from(INPUT_EVENT_FMT, data, off)
+        ev_ts = (sec + usec * 1e-6) if (sec or usec) else fallback_ts
+        if ev_type == EV_KEY:
+            if code in MULTI_FINGER_TOOLS:
+                if value != 0:
+                    tap_state.active_multi.add(code)
+                    if tap_state.down_ts is not None:
+                        tap_state.multi = True
+                else:
+                    tap_state.active_multi.discard(code)
+            elif code == BTN_TOUCH:
+                if value == 1:
+                    tap_state.down_ts = ev_ts
+                    tap_state.multi = bool(tap_state.active_multi)
+                    tap_state.moved = False
+                    tap_state.had_button = False
+                    tap_state.start_x = None
+                    tap_state.start_y = None
+                    tap_state.start_mt_x = None
+                    tap_state.start_mt_y = None
+                    if abs_reader is not None:
+                        ax, ay = abs_reader()
+                        if ax is not None:
+                            tap_state.start_x = ax
+                        if ay is not None:
+                            tap_state.start_y = ay
+                elif value == 0:
+                    if tap_state.down_ts is not None:
+                        if (
+                            not tap_state.moved
+                            and abs_reader is not None
+                            and (tap_state.start_x is not None or tap_state.start_y is not None)
+                        ):
+                            ax, ay = abs_reader()
+                            if (
+                                ax is not None
+                                and tap_state.start_x is not None
+                                and abs(ax - tap_state.start_x) > TAP_MAX_TRAVEL
+                            ):
+                                tap_state.moved = True
+                            if (
+                                ay is not None
+                                and tap_state.start_y is not None
+                                and abs(ay - tap_state.start_y) > TAP_MAX_TRAVEL
+                            ):
+                                tap_state.moved = True
+                        dt = ev_ts - tap_state.down_ts
+                        if (
+                            0.0 <= dt <= TAP_MAX_DURATION_SECONDS
+                            and not tap_state.multi
+                            and not tap_state.moved
+                            and not tap_state.had_button
+                        ):
+                            saw_burst = True
+                    tap_state.down_ts = None
+                    tap_state.multi = False
+                    tap_state.moved = False
+                    tap_state.had_button = False
+                    tap_state.start_x = None
+                    tap_state.start_y = None
+                    tap_state.start_mt_x = None
+                    tap_state.start_mt_y = None
+            elif value == 1:
+                if (BTN_MOUSE_FIRST <= code <= BTN_MOUSE_LAST) or (code in BURST_ACTION_KEYS):
+                    saw_burst = True
+                    if BTN_MOUSE_FIRST <= code <= BTN_MOUSE_LAST and tap_state.down_ts is not None:
+                        tap_state.had_button = True
+        elif ev_type == EV_ABS and tap_state.down_ts is not None:
+            if code == ABS_MT_POSITION_X:
+                if tap_state.start_mt_x is None:
+                    tap_state.start_mt_x = value
+                elif abs(value - tap_state.start_mt_x) > TAP_MAX_TRAVEL:
+                    tap_state.moved = True
+            elif code == ABS_MT_POSITION_Y:
+                if tap_state.start_mt_y is None:
+                    tap_state.start_mt_y = value
+                elif abs(value - tap_state.start_mt_y) > TAP_MAX_TRAVEL:
+                    tap_state.moved = True
+            elif code == ABS_X:
+                if tap_state.start_x is None:
+                    tap_state.start_x = value
+                elif abs(value - tap_state.start_x) > TAP_MAX_TRAVEL:
+                    tap_state.moved = True
+            elif code == ABS_Y:
+                if tap_state.start_y is None:
+                    tap_state.start_y = value
+                elif abs(value - tap_state.start_y) > TAP_MAX_TRAVEL:
+                    tap_state.moved = True
+    return True, saw_burst
+
+
 class Inputs:
-    def __init__(self):
-        self.descriptors = {}
+    def __init__(self, ioctl_fn=None):
+        self.descriptors = {}      # {path: activity_fd (unmasked)}
+        self.key_descriptors = {}  # {path: key_fd (EVIOCSMASK-filtered, never muted)}
+        self.tap_states = {}       # {fd: TouchTapState}
+        self.ioctl_fn = ioctl_fn
         self.checked = 0.0
+
+    def _close_fd(self, fd):
+        self.tap_states.pop(fd, None)
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+    def _remove_fd(self, descriptor):
+        for mapping in (self.descriptors, self.key_descriptors):
+            for path, open_descriptor in list(mapping.items()):
+                if open_descriptor == descriptor:
+                    mapping.pop(path, None)
+                    self._close_fd(open_descriptor)
 
     def refresh(self):
         if time.monotonic() - self.checked < DEVICE_RESCAN_SECONDS:
@@ -4699,43 +5114,134 @@ class Inputs:
         self.checked = time.monotonic()
         wanted = input_devices()
         for path in set(self.descriptors) - wanted:
-            os.close(self.descriptors.pop(path))
+            self._close_fd(self.descriptors.pop(path))
+            if path in self.key_descriptors:
+                self._close_fd(self.key_descriptors.pop(path))
+        for path in set(self.key_descriptors) - wanted:
+            self._close_fd(self.key_descriptors.pop(path))
         for path in wanted - set(self.descriptors):
             try:
                 self.descriptors[path] = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
             except OSError:
-                pass
+                continue
+            try:
+                key_fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            except OSError:
+                continue
+            try:
+                apply_evdev_key_mask(key_fd, ioctl_fn=self.ioctl_fn)
+                self.drain_discard(key_fd)
+                self.key_descriptors[path] = key_fd
+            except OSError:
+                self._close_fd(key_fd)
 
-    def drain(self, descriptor):
-        saw_data = False
+    def is_key_fd(self, descriptor):
+        return descriptor in self.key_descriptors.values()
+
+    def is_paired_activity_fd(self, descriptor):
+        for path, fd in self.descriptors.items():
+            if fd == descriptor:
+                return path in self.key_descriptors
+        return False
+
+    def watch_fds(self, activity_muted=False, fallback_muted=False):
+        fds = list(self.key_descriptors.values())
+        for path, fd in self.descriptors.items():
+            if path in self.key_descriptors:
+                if not activity_muted:
+                    fds.append(fd)
+            elif not fallback_muted:
+                fds.append(fd)
+        return fds
+
+    def drain_discard(self, descriptor):
+        saw_any = False
         try:
             while True:
                 chunk = os.read(descriptor, 4096)
                 if not chunk:
                     break
-                saw_data = True
+                saw_any = True
         except BlockingIOError:
             pass
         except OSError:
-            for path, open_descriptor in list(self.descriptors.items()):
-                if open_descriptor == descriptor:
-                    os.close(self.descriptors.pop(path))
-        return saw_data
+            self._remove_fd(descriptor)
+        return saw_any
+
+    def drain_events(self, descriptor, now=None):
+        saw_any = False
+        saw_burst = False
+        tap_state = self.tap_states.setdefault(descriptor, TouchTapState())
+        abs_reader = (
+            (lambda fd=descriptor: read_evdev_abs_xy(fd, ioctl_fn=self.ioctl_fn))
+            if self.is_key_fd(descriptor)
+            else None
+        )
+        try:
+            while True:
+                chunk = os.read(descriptor, 4096)
+                if not chunk:
+                    break
+                chunk_any, chunk_burst = classify_input_bytes(
+                    chunk, tap_state=tap_state, now=now, abs_reader=abs_reader
+                )
+                saw_any = saw_any or chunk_any
+                saw_burst = saw_burst or chunk_burst
+        except BlockingIOError:
+            pass
+        except OSError:
+            self._remove_fd(descriptor)
+        return saw_any, saw_burst
+
+    def drain(self, descriptor):
+        return self.drain_events(descriptor)[0]
+
+    def drain_paired_activity(self, now=None):
+        saw_any = False
+        for path, fd in list(self.descriptors.items()):
+            if path in self.key_descriptors:
+                if self.drain_discard(fd):
+                    saw_any = True
+        return saw_any
+
+    def drain_fallback_events(self, now=None):
+        saw_any = False
+        saw_burst = False
+        for path, fd in list(self.descriptors.items()):
+            if path not in self.key_descriptors:
+                fd_any, fd_burst = self.drain_events(fd, now=now)
+                saw_any = saw_any or fd_any
+                saw_burst = saw_burst or fd_burst
+        return saw_any, saw_burst
+
+    def drain_all_events(self, now=None):
+        saw_any = False
+        saw_burst = False
+        for fd in list(self.key_descriptors.values()):
+            fd_any, fd_burst = self.drain_events(fd, now=now)
+            saw_any = saw_any or fd_any
+            saw_burst = saw_burst or fd_burst
+        for path, fd in list(self.descriptors.items()):
+            if path in self.key_descriptors:
+                if self.drain_discard(fd):
+                    saw_any = True
+            else:
+                fd_any, fd_burst = self.drain_events(fd, now=now)
+                saw_any = saw_any or fd_any
+                saw_burst = saw_burst or fd_burst
+        return saw_any, saw_burst
 
     def drain_all(self):
-        saw_any = False
-        for fd in list(self.descriptors.values()):
-            if self.drain(fd):
-                saw_any = True
-        return saw_any
+        return self.drain_all_events()[0]
 
     def close(self):
         for fd in list(self.descriptors.values()):
-            try:
-                os.close(fd)
-            except OSError:
-                pass
+            self._close_fd(fd)
+        for fd in list(self.key_descriptors.values()):
+            self._close_fd(fd)
         self.descriptors.clear()
+        self.key_descriptors.clear()
+        self.tap_states.clear()
 
 
 def _reset_user_uclamp(uid, ops, proc_root=None):
@@ -4850,6 +5356,7 @@ class CompositorRtManager:
         self,
         uid,
         ops,
+        topology=None,
         state_store=None,
         rt_runtime_path=None,
         rt_period_path=None,
@@ -4863,6 +5370,8 @@ class CompositorRtManager:
     ):
         self.uid = uid
         self.ops = ops
+        self.topology = topology
+        self.active_uclamp_min = compositor_active_uclamp_min(topology)
         self.state_store = state_store
         self.rt_runtime_path = rt_runtime_path
         self.rt_period_path = rt_period_path
@@ -5197,7 +5706,7 @@ class CompositorRtManager:
             return
         if self.check_watchdog(time.monotonic() if now is None else now):
             return
-        want_umin = 0 if (low_power or (not on_ac and not active_input_or_workload)) else COMPOSITOR_ACTIVE_UCLAMP_MIN
+        want_umin = 0 if (low_power or (not on_ac and not active_input_or_workload)) else self.active_uclamp_min
         if want_umin == self.applied_uclamp_min:
             return
         try:
@@ -5293,7 +5802,11 @@ def run(
     gpu_tracker = AppGpuTracker()
     gpu_power = GpuPowerMonitor()
     inputs = Inputs()
-    compositor_rt = CompositorRtManager(uid, ops, state_store=state_store) if rt_compositor else None
+    compositor_rt = (
+        CompositorRtManager(uid, ops, topology=topology, state_store=state_store)
+        if rt_compositor
+        else None
+    )
     runtime_dir = os.path.dirname(os.path.dirname(directory))
     pw_monitor = PipeWireMonitor(uid, runtime_dir=runtime_dir) if qos_enabled else None
 
@@ -5303,7 +5816,7 @@ def run(
         _reset_user_uclamp(uid, ops)
         if compositor_rt is not None:
             init_low_power = is_low_power_profile()
-            init_umin = 0 if (init_low_power or not ac_online()) else COMPOSITOR_ACTIVE_UCLAMP_MIN
+            init_umin = 0 if (init_low_power or not ac_online()) else compositor_rt.active_uclamp_min
             if not compositor_rt.adopt_from_state(peer_pid=hypr_peer_pid):
                 compositor_rt.attach(hypr_peer_pid, uclamp_min=init_umin)
         if pw_monitor is not None:
@@ -5342,6 +5855,33 @@ def run(
     return True
 
 
+def compute_boost_expiry_timeout(
+    now,
+    boost_active,
+    applied_boost_val,
+    desired_boost_val,
+    heavy_focus,
+    fullscreen,
+    is_non_game,
+    last_input,
+    hold_seconds,
+    last_burst_input,
+    click_burst_hold,
+):
+    """Return timeout (s) until a time-bounded boost expires, 0.0 if already expired, or None."""
+    if desired_boost_val != applied_boost_val:
+        return 0.0
+    if not boost_active or heavy_focus:
+        return None
+    if fullscreen and not is_non_game:
+        if now < last_input + hold_seconds:
+            return max(0.05, last_input + hold_seconds - now)
+        return None
+    if click_burst_hold > 0.0 and now < last_burst_input + click_burst_hold:
+        return max(0.02, last_burst_input + click_burst_hold - now)
+    return None
+
+
 def follow(
     uid,
     directory,
@@ -5374,7 +5914,9 @@ def follow(
     win_class = ""
     active_app = False
     heavy_focus = False
+    heavy_focus_gpu_latched = False
     gpu_active = False
+    windowed_gpu_active = False
     heavy_hits = 0
     idle_misses = 0
     cpu_sample = None
@@ -5382,12 +5924,19 @@ def follow(
     boost_active = False
     applied_boost_val = 0
     last_input = time.monotonic()
+    last_burst_input = last_input
     last_scan = last_input
     last_t1_refresh = last_input
     last_tier3_telemetry = last_input
     last_wd_check = last_input
     last_rt_state = None
-    input_mute_until = 0.0
+    activity_mute_until = 0.0
+    fallback_mute_until = 0.0
+    burst_sample_due = 0.0
+    click_burst_hold = min(hold_seconds, CLICK_BURST_HOLD_SECONDS) if hold_seconds > 0 else 0.0
+    burst_followup_delay = (
+        min(BURST_FOLLOWUP_SAMPLE_SECONDS, click_burst_hold * 0.8) if click_burst_hold > 0.0 else 0.0
+    )
     input_mute_interval = min(hold_seconds * 0.5, INPUT_MUTE_MAX_SECONDS) if hold_seconds > 0 else 0.0
     low_power = is_low_power_profile()
     on_ac_cached = ac_online()
@@ -5397,25 +5946,62 @@ def follow(
     dirty = True
     self_pid = os.getpid()
 
-    def current_eff_boost():
-        if low_power or base_boost <= 0:
-            return 0
-        if heavy_focus:
-            return max(base_boost, topology.default_boost)
-        if active_app:
-            return max(base_boost, topology.stage1_min_boost)
-        return base_boost
+    def schedule_burst_followup(ts):
+        nonlocal burst_sample_due, cpu_sample, pid_ticks_sample
+        if burst_followup_delay <= 0.0 or heavy_focus or focus_group is None:
+            return
+        if burst_sample_due > 0.0:
+            return
+        if focus_cgs:
+            cpu_sample = (ts, app_cpu_usec(focus_cgs))
+        else:
+            cpu_sample = (ts, 0)
+        cur_pids = set(focus_group.member_pids)
+        if focus_cgs:
+            cur_pids |= app_pids(focus_cgs)
+        pid_ticks_sample = (ts, sample_pid_ticks(cur_pids))
+        burst_sample_due = ts + burst_followup_delay
+
+    def current_eff_boost(ts):
+        return compute_eff_boost(
+            topology=topology,
+            base_boost=base_boost,
+            low_power=low_power,
+            heavy_focus=heavy_focus,
+            active_app=active_app,
+            is_non_game=bool(NON_GAME_CLASSES.match(win_class)),
+            fullscreen=fullscreen,
+            click_burst_active=(ts - last_burst_input) < click_burst_hold,
+            input_hold_active=(ts - last_input) < hold_seconds,
+            windowed_gpu_active=windowed_gpu_active,
+        )
 
     while True:
         now = time.monotonic()
         if now - inputs.checked >= DEVICE_RESCAN_SECONDS:
             inputs.refresh()
-        if input_mute_until > 0.0 and now >= input_mute_until:
-            if inputs.drain_all():
+        immediate_boost = False
+        if activity_mute_until > 0.0 and now >= activity_mute_until:
+            if inputs.drain_paired_activity(now=now):
                 last_input = now
-                input_mute_until = now + input_mute_interval if input_mute_interval > 0.0 else 0.0
+                activity_mute_until = now + input_mute_interval if input_mute_interval > 0.0 else 0.0
             else:
-                input_mute_until = 0.0
+                activity_mute_until = 0.0
+        if fallback_mute_until > 0.0 and now >= fallback_mute_until:
+            saw_any, saw_burst = inputs.drain_fallback_events(now=now)
+            if saw_any:
+                last_input = now
+                if saw_burst:
+                    last_burst_input = now
+                    schedule_burst_followup(now)
+                    immediate_boost = True
+                is_fs_game = fullscreen and not bool(NON_GAME_CLASSES.match(win_class))
+                if is_fs_game and boost_active and input_mute_interval > 0.0:
+                    fallback_mute_until = now + input_mute_interval
+                else:
+                    fallback_mute_until = 0.0
+            else:
+                fallback_mute_until = 0.0
         if pw_monitor is not None and pw_monitor.proc is None:
             pw_monitor.start(now)
 
@@ -5435,10 +6021,27 @@ def follow(
             timeout = min(timeout, max(0.05, cpu_sample[0] + telemetry_interval - now))
         if tier3_active_groups:
             timeout = min(timeout, max(0.05, last_tier3_telemetry + telemetry_interval - now))
-        if input_mute_until > 0.0:
-            timeout = min(timeout, max(0.05, input_mute_until - now))
-        if boost_active and not heavy_focus and not active_app:
-            timeout = min(timeout, max(0.05, last_input + hold_seconds - now))
+        if activity_mute_until > 0.0:
+            timeout = min(timeout, max(0.05, activity_mute_until - now))
+        if fallback_mute_until > 0.0:
+            timeout = min(timeout, max(0.05, fallback_mute_until - now))
+        if burst_sample_due > 0.0:
+            timeout = min(timeout, max(0.01, burst_sample_due - now))
+        boost_expiry_timeout = compute_boost_expiry_timeout(
+            now=now,
+            boost_active=boost_active,
+            applied_boost_val=applied_boost_val,
+            desired_boost_val=current_eff_boost(now),
+            heavy_focus=heavy_focus,
+            fullscreen=fullscreen,
+            is_non_game=bool(NON_GAME_CLASSES.match(win_class)),
+            last_input=last_input,
+            hold_seconds=hold_seconds,
+            last_burst_input=last_burst_input,
+            click_burst_hold=click_burst_hold,
+        )
+        if boost_expiry_timeout is not None:
+            timeout = min(timeout, boost_expiry_timeout)
         demote_dl = enforcer.next_demote_deadline(now)
         if demote_dl is not None:
             timeout = min(timeout, max(0.02, demote_dl - now))
@@ -5448,12 +6051,16 @@ def follow(
                 timeout = min(timeout, max(0.05, pw_dl - now))
         if compositor_rt is not None and compositor_rt.active:
             timeout = min(timeout, max(0.05, last_wd_check + COMPOSITOR_WATCHDOG_POLL_S - now))
-        if dirty:
+        if dirty or immediate_boost:
             timeout = 0
 
         watch_fds = [events]
-        if input_mute_until == 0.0:
-            watch_fds.extend(inputs.descriptors.values())
+        watch_fds.extend(
+            inputs.watch_fds(
+                activity_muted=(activity_mute_until > 0.0),
+                fallback_muted=(fallback_mute_until > 0.0),
+            )
+        )
         if pw_monitor is not None and pw_monitor.fd is not None:
             watch_fds.append(pw_monitor.fd)
 
@@ -5474,11 +6081,11 @@ def follow(
                     if line.startswith(b"activewindowv2>>"):
                         raw_addr = line.split(b">>", 1)[1].decode("utf-8", "replace").strip()
                         last_input = now
-                        if input_mute_interval > 0.0:
-                            input_mute_until = now + input_mute_interval
-                        eff = current_eff_boost() if not low_power else 0
+                        last_burst_input = now
+                        eff = current_eff_boost(now) if not low_power else 0
                         if enforcer.promote_fast(raw_addr, eff, low_power=low_power):
                             boost_active = eff > 0
+                            applied_boost_val = eff
                         dirty = True
                     elif line.startswith(HYPR_TOPOLOGY_EVENTS):
                         if line.startswith(b"closewindow>>"):
@@ -5488,10 +6095,30 @@ def follow(
                 if pw_monitor.read_ready(now, owned):
                     dirty = True
             else:
-                inputs.drain(source)
-                last_input = now
-                if input_mute_interval > 0.0:
-                    input_mute_until = now + input_mute_interval
+                if inputs.is_key_fd(source):
+                    saw_any, saw_burst = inputs.drain_events(source, now=now)
+                    if saw_any:
+                        last_input = now
+                        if saw_burst:
+                            last_burst_input = now
+                            schedule_burst_followup(now)
+                        if input_mute_interval > 0.0 and activity_mute_until == 0.0:
+                            activity_mute_until = now + input_mute_interval
+                elif inputs.is_paired_activity_fd(source):
+                    if inputs.drain_discard(source):
+                        last_input = now
+                        if input_mute_interval > 0.0:
+                            activity_mute_until = now + input_mute_interval
+                else:
+                    saw_any, saw_burst = inputs.drain_events(source, now=now)
+                    if saw_any:
+                        last_input = now
+                        if saw_burst:
+                            last_burst_input = now
+                            schedule_burst_followup(now)
+                        is_fs_game = fullscreen and not bool(NON_GAME_CLASSES.match(win_class))
+                        if is_fs_game and boost_active and input_mute_interval > 0.0:
+                            fallback_mute_until = now + input_mute_interval
 
         if now - profile_checked >= PROFILE_RESCAN_SECONDS:
             low_power, on_ac_cached, profile_checked = is_low_power_profile(), ac_online(), now
@@ -5529,8 +6156,17 @@ def follow(
             new_key = new_focus.key if new_focus is not None else None
             new_cgs = list(new_focus.dedicated_scopes) if new_focus is not None else []
             new_pid = new_focus.focus_pid if new_focus is not None else None
+            prev_is_fs_game = fullscreen and not bool(NON_GAME_CLASSES.match(win_class))
             fullscreen = new_focus.is_fullscreen if new_focus is not None else False
             win_class = new_focus.win_class if new_focus is not None else ""
+            cur_is_fs_game = fullscreen and not bool(NON_GAME_CLASSES.match(win_class))
+            if prev_is_fs_game and not cur_is_fs_game and fallback_mute_until > 0.0:
+                fallback_mute_until = 0.0
+                saw_any, saw_burst = inputs.drain_fallback_events(now=now)
+                if saw_any:
+                    last_input = now
+                    if saw_burst:
+                        last_burst_input = now
 
             if new_key != focus_key:
                 old_cgs = list(focus_cgs)
@@ -5546,9 +6182,12 @@ def follow(
                     enforcer.reset_cgroups_uclamp(old_cgs, exclude_pids=new_members)
                 active_app = False
                 heavy_focus = False
+                heavy_focus_gpu_latched = False
                 gpu_active = False
+                windowed_gpu_active = False
                 heavy_hits = 0
                 idle_misses = 0
+                burst_sample_due = 0.0
                 if focus_group is not None:
                     cpu_sample = (now, app_cpu_usec(focus_cgs)) if focus_cgs else (now, 0)
                     init_ticks = {
@@ -5559,13 +6198,15 @@ def follow(
                     pid_ticks_sample = (now, init_ticks)
                     gpu_tracker.sample(focus_group.member_pids, now)
                     gpu_power.sample()
+                    if burst_followup_delay > 0.0 and (now - last_burst_input) < click_burst_hold:
+                        burst_sample_due = now + burst_followup_delay
                 else:
                     cpu_sample = None
                     pid_ticks_sample = None
             else:
                 focus_group = new_focus
                 focus_cgs = new_cgs
-                if not fullscreen:
+                if not cur_is_fs_game:
                     gboost.release_ac_isolation()
                 if focus_group is not None and cpu_sample is None:
                     cpu_sample = (now, app_cpu_usec(focus_cgs)) if focus_cgs else (now, 0)
@@ -5577,11 +6218,11 @@ def follow(
                     }
                     pid_ticks_sample = (now, init_ticks)
                 focus_pid = new_pid
+                if prev_is_fs_game and not cur_is_fs_game and (now - last_burst_input) < click_burst_hold:
+                    schedule_burst_followup(now)
 
-            want_boost = (not low_power) and (
-                (now - last_input < hold_seconds) or active_app or heavy_focus
-            )
-            eff = current_eff_boost() if want_boost else 0
+            eff = current_eff_boost(now)
+            want_boost = eff > 0
             tier3_active_groups = enforcer.reconcile(
                 groups=groups,
                 window_cache=window_cache,
@@ -5601,12 +6242,21 @@ def follow(
             last_t1_refresh = now
 
         # Periodic lightweight telemetry & workload/contention evaluation (zero full /proc walks).
-        focus_telemetry_due = bool(focus_group and cpu_sample and now - cpu_sample[0] >= telemetry_interval)
+        burst_followup_due = bool(
+            focus_group and cpu_sample and burst_sample_due > 0.0 and now >= burst_sample_due
+        )
+        focus_telemetry_due = bool(
+            focus_group
+            and cpu_sample
+            and ((now - cpu_sample[0] >= telemetry_interval) or burst_followup_due)
+        )
         tier3_telemetry_due = bool(tier3_active_groups and now - last_tier3_telemetry >= telemetry_interval)
         if focus_telemetry_due or tier3_telemetry_due:
             cores = 0.0
             if focus_telemetry_due:
-                dt = now - cpu_sample[0]
+                if burst_followup_due:
+                    burst_sample_due = 0.0
+                dt = max(1e-6, now - cpu_sample[0])
                 cg_cores = 0.0
                 if focus_cgs:
                     usec = app_cpu_usec(focus_cgs)
@@ -5645,6 +6295,17 @@ def follow(
                 on_ac = on_ac_cached
                 active_app = evaluate_active_app(active_app, cores, low_power, base_boost, on_ac=on_ac)
                 is_non_game = bool(NON_GAME_CLASSES.match(win_class))
+                windowed_gpu_active = (
+                    (not is_non_game)
+                    and (not fullscreen)
+                    and is_windowed_gpu_active(
+                        app_gpu_frac=app_gpu_frac,
+                        has_render_node=has_render_node,
+                        saw_engine_stat=saw_engine_stat,
+                        gpu_full=gpu_full,
+                        cores=cores,
+                    )
+                )
                 heavy_focus, heavy_hits, idle_misses, gpu_active = evaluate_heavy_focus(
                     heavy_focus=heavy_focus,
                     heavy_hits=heavy_hits,
@@ -5657,9 +6318,13 @@ def follow(
                     is_non_game=is_non_game,
                     on_ac=on_ac,
                     recent_input=(now - last_input) < NON_GAME_INPUT_WINDOW,
+                    gpu_latched=heavy_focus_gpu_latched,
                 )
+                heavy_focus_gpu_latched = bool(heavy_focus and gpu_active)
+                if heavy_focus:
+                    burst_sample_due = 0.0
                 gboost.update_gpu_idle(gpu_active, low_power=low_power)
-                fs_game = fullscreen and heavy_focus and not low_power
+                fs_game = is_fullscreen_game_isolation(fullscreen, heavy_focus, low_power, is_non_game)
                 gboost.update(fs_game, cur_pids if fs_game else set(), now, session_cores=cores)
 
             if tier3_telemetry_due:
@@ -5683,9 +6348,6 @@ def follow(
             ):
                 dirty = True
 
-        want_boost = (not low_power) and (
-            (now - last_input < hold_seconds) or active_app or heavy_focus
-        )
         if compositor_rt is not None and compositor_rt.active:
             wd_now = time.monotonic()
             rt_active_now = (wd_now - last_input < hold_seconds) or active_app or heavy_focus
@@ -5699,23 +6361,11 @@ def follow(
                 )
                 last_rt_state = rt_state
                 last_wd_check = wd_now
-        eff = current_eff_boost() if want_boost else 0
+        eff = current_eff_boost(now)
+        want_boost = eff > 0
         if want_boost:
             if not boost_active or eff != applied_boost_val:
-                if focus_group is not None and focus_cgs:
-                    focus_group.member_pids |= app_pids(focus_cgs)
-                tier3_active_groups = enforcer.reconcile(
-                    groups=groups,
-                    window_cache=window_cache,
-                    tier0_pids=tier0_pids,
-                    now=now,
-                    tier1_boost=eff,
-                    low_power=low_power,
-                    qos_enabled=qos_enabled,
-                    foreground_busy=active_app or heavy_focus or gboost.evac_active,
-                    on_ac=on_ac_cached,
-                )
-                last_tier3_cap_state = (active_app or heavy_focus or gboost.evac_active, on_ac_cached)
+                enforcer.refresh_tier1_group(focus_group, eff, low_power=low_power)
                 boost_active = eff > 0
                 applied_boost_val = eff
                 last_scan = now
@@ -5724,25 +6374,15 @@ def follow(
                 enforcer.refresh_tier1_group(focus_group, eff, low_power=low_power)
                 last_t1_refresh = now
         elif boost_active:
+            was_evac = gboost.evac_active
             gboost.release()
-            if focus_group is not None and focus_cgs:
-                focus_group.member_pids |= app_pids(focus_cgs)
-            tier3_active_groups = enforcer.reconcile(
-                groups=groups,
-                window_cache=window_cache,
-                tier0_pids=tier0_pids,
-                now=now,
-                tier1_boost=0,
-                low_power=low_power,
-                qos_enabled=qos_enabled,
-                foreground_busy=active_app or heavy_focus or gboost.evac_active,
-                on_ac=on_ac_cached,
-            )
-            last_tier3_cap_state = (active_app or heavy_focus or gboost.evac_active, on_ac_cached)
+            enforcer.refresh_tier1_group(focus_group, 0, low_power=low_power)
             boost_active = False
             applied_boost_val = 0
             last_scan = now
             last_t1_refresh = now
+            if was_evac:
+                dirty = True
 
 
 def stop(_signum, _frame):
@@ -5804,6 +6444,7 @@ def print_status(topology):
         "tier3_uclamp_max_pct": topology.tier3_uclamp_max_pct,
         "default_boost": topology.default_boost,
         "stage1_min_boost": topology.stage1_min_boost,
+        "compositor_active_uclamp_min": compositor_active_uclamp_min(topology),
     }
     print(json.dumps(payload, indent=2))
 
