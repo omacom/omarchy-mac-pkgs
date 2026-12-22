@@ -3125,5 +3125,286 @@ assert obs.get("fs_boost") and obs.get("fs_exit_zero"), f"M3 setup failed: {obs}
 assert obs.get("m3_click_burst") and obs.get("m3_click_latency_ms", 999) < 30.0, f"M3 fullscreen exit stale mute delayed click: {obs}"
 assert obs.get("s2_burst") and obs.get("s2_still_819") and obs.get("s2_elapsed", 0) > 0.35, f"S2 handoff failed: {obs}"
 assert obs.get("s2_vals") and all(v == 819 for v in obs["s2_vals"]), f"S2 had a drop/gap to 0 during handoff: {obs}"
+
+# =====================================================================
+# Wave 2: Per-TID decay-on-idle uclamp_min & idle polling elimination
+# =====================================================================
+w2 = f"{work}/wave2"
+w2_proc = f"{w2}/proc"
+os.makedirs(w2_proc, exist_ok=True)
+
+def _w2_write_tid(pid, tid, ticks, stime=0):
+    os.makedirs(f"{w2_proc}/{pid}/task/{tid}", exist_ok=True)
+    with open(f"{w2_proc}/{pid}/status", "w") as f:
+        f.write(f"Tgid:\t{pid}\nPPid:\t1\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n")
+    with open(f"{w2_proc}/{pid}/task/{tid}/status", "w") as f:
+        f.write(f"Tgid:\t{pid}\nPPid:\t1\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n")
+    # fields[11]=utime, fields[12]=stime, fields[19]=starttime (after ") ")
+    stat_txt = f"{tid} (app) S 1 1 1 0 0 0 0 0 0 0 {ticks} {stime} 0 0 20 0 1 0 500\n"
+    if tid == pid:
+        with open(f"{w2_proc}/{pid}/stat", "w") as f:
+            f.write(stat_txt)
+    with open(f"{w2_proc}/{pid}/task/{tid}/stat", "w") as f:
+        f.write(stat_txt)
+
+# 1. Per-TID decay-on-idle: main tid 800, busy worker 801, sleeping helpers 802 & 803
+_w2_write_tid(800, 800, 100)
+_w2_write_tid(800, 801, 100)
+_w2_write_tid(800, 802, 100)
+_w2_write_tid(800, 803, 100)
+
+w2_ops = E2EOps()
+for tid in (800, 801, 802, 803):
+    w2_ops.seed(tid, umin=0, umax=1024)
+w2_aff = focus.AffinityManager(w2_ops, t_max)
+w2_mem = focus.MemoryLowController(uid)
+w2_enf = focus.QosEnforcer(uid, w2_ops, t_max, w2_aff, w2_mem, proc_root=w2_proc)
+w2_grp = focus.AppGroup(
+    key=("pid", 800),
+    tier=1,
+    dedicated_scopes=(),
+    writable_scopes=(),
+    member_pids={800},
+    focus_pid=800,
+    is_fullscreen=False,
+    win_class="chromium",
+)
+
+# Sample 0 (baseline): all threads start boosted
+w2_enf.refresh_tier1_group(w2_grp, 819, low_power=False, now=100.0, sample_decay=True)
+assert all(w2_ops.attrs[t].sched_util_min == 819 for t in (800, 801, 802, 803))
+
+# Samples 1 & 2: main 800 idle (0 ticks), worker 801 busy (20% CPU), helpers 802/803 idle (0 ticks)
+# Must NOT decay before 3 consecutive cold samples.
+clk = focus.CLK_TCK
+_w2_write_tid(800, 801, 100 + int(0.20 * clk * 3.0))
+w2_enf.refresh_tier1_group(w2_grp, 819, low_power=False, now=103.0, sample_decay=True)
+assert all(w2_ops.attrs[t].sched_util_min == 819 for t in (800, 801, 802, 803))
+
+_w2_write_tid(800, 801, 100 + int(0.20 * clk * 6.0))
+w2_enf.refresh_tier1_group(w2_grp, 819, low_power=False, now=106.0, sample_decay=True)
+assert all(w2_ops.attrs[t].sched_util_min == 819 for t in (800, 801, 802, 803))
+
+# Sample 3: helpers 802/803 reach 3 cold samples -> decay to uclamp_min=0!
+# Main thread 800 (even at 0% CPU) and busy worker 801 stay at 819!
+_w2_write_tid(800, 801, 100 + int(0.20 * clk * 9.0))
+w2_enf.refresh_tier1_group(w2_grp, 819, low_power=False, now=109.0, sample_decay=True)
+assert w2_ops.attrs[800].sched_util_min == 819, "main thread must never decay"
+assert w2_ops.attrs[801].sched_util_min == 819, "busy worker must stay boosted"
+assert w2_ops.attrs[802].sched_util_min == 0, "cold helper 802 must decay to 0"
+assert w2_ops.attrs[803].sched_util_min == 0, "cold helper 803 must decay to 0"
+
+# Hysteresis: 2% CPU on decayed helper 802 stays decayed (<5% wake threshold);
+# 8% CPU on decayed helper 803 immediately re-boosts to 819!
+_w2_write_tid(800, 801, 100 + int(0.20 * clk * 12.0))
+_w2_write_tid(800, 802, 100 + int(0.02 * clk * 3.0))
+_w2_write_tid(800, 803, 100 + int(0.08 * clk * 3.0))
+w2_enf.refresh_tier1_group(w2_grp, 819, low_power=False, now=112.0, sample_decay=True)
+assert w2_ops.attrs[802].sched_util_min == 0, "2% CPU helper should stay decayed (hysteresis)"
+assert w2_ops.attrs[803].sched_util_min == 819, "8% CPU helper must immediately re-boost"
+
+# Click/burst wake_all_decayed_tids() immediately re-boosts decayed helper 802!
+assert w2_enf.wake_all_decayed_tids() is True
+w2_enf.refresh_tier1_group(w2_grp, 819, low_power=False, now=112.1, sample_decay=False)
+assert w2_ops.attrs[802].sched_util_min == 819, "click/burst must immediately wake decayed helpers"
+
+# Newly spawned helper 804 starts boosted immediately
+_w2_write_tid(800, 804, 0)
+w2_ops.seed(804, umin=0, umax=1024)
+w2_enf.refresh_tier1_group(w2_grp, 819, low_power=False, now=115.0, sample_decay=True)
+assert w2_ops.attrs[804].sched_util_min == 819, "newly seen helper must start boosted"
+
+# #5a: Samples with dt < 0.5s must be ignored (cannot decay helper 804 in 0.45s!)
+for dt_step in (115.15, 115.30, 115.45):
+    w2_enf.refresh_tier1_group(w2_grp, 819, low_power=False, now=dt_step, sample_decay=True)
+assert w2_ops.attrs[804].sched_util_min == 819, "dt < 0.5s samples must not decay helper"
+assert w2_enf.tid_cold_samples.get(804, 0) == 0, "dt < 0.5s must not increment cold samples"
+
+# #5b: >= 3.0s cumulative cold time required (3 samples of 0.6s = 1.8s must NOT decay yet)
+for ts in (115.6, 116.2, 116.8):
+    w2_enf.refresh_tier1_group(w2_grp, 819, low_power=False, now=ts, sample_decay=True)
+assert w2_enf.tid_cold_samples.get(804) == 3
+assert w2_ops.attrs[804].sched_util_min == 819, "1.8s cold time (<3.0s) must not decay helper yet"
+# Reaching >= 3.0s cumulative cold time (115.0 -> 118.0) decays helper 804
+w2_enf.refresh_tier1_group(w2_grp, 819, low_power=False, now=117.4, sample_decay=True)
+assert w2_ops.attrs[804].sched_util_min == 819, "2.4s cold time (<3.0s) must not decay yet"
+w2_enf.refresh_tier1_group(w2_grp, 819, low_power=False, now=118.0, sample_decay=True)
+assert w2_ops.attrs[804].sched_util_min == 0, "helper must decay once >=3 samples AND >=3.0s cold time"
+
+# #5c: TID reuse (ticks < prev_ticks) immediately clears decayed state on reused TID 802
+# First decay 802 with non-zero ticks, then simulate TID reuse with lower ticks=1
+_w2_write_tid(800, 802, 500)
+w2_enf.refresh_tier1_group(w2_grp, 819, low_power=False, now=120.0, sample_decay=True)
+for ts in (121.0, 122.0, 123.0):
+    w2_enf.refresh_tier1_group(w2_grp, 819, low_power=False, now=ts, sample_decay=True)
+assert w2_ops.attrs[802].sched_util_min == 0, "setup: 802 must be decayed"
+_w2_write_tid(800, 802, 1)  # new thread reusing TID 802 with ticks < prev_ticks (500)
+w2_enf.refresh_tier1_group(w2_grp, 819, low_power=False, now=123.2, sample_decay=True)
+assert 802 not in w2_enf.decayed_tids, "TID reuse must clear decayed state"
+assert w2_ops.attrs[802].sched_util_min == 819, "reused TID must immediately re-boost"
+w2_enf.restore_all()
+
+# 2. Idle polling overhead elimination
+# 2a. Compositor watchdog interval: 5s when idle (rt_active_now=False), 1s on AC active, 3s on steady battery
+assert focus.compute_compositor_wd_poll_interval(False, 5.0) == focus.IDLE_TELEMETRY_SECONDS == 5.0
+assert focus.compute_compositor_wd_poll_interval(False, 1.0) == focus.IDLE_TELEMETRY_SECONDS == 5.0
+assert focus.compute_compositor_wd_poll_interval(True, 1.0) == focus.COMPOSITOR_WATCHDOG_POLL_S == 1.0
+assert focus.compute_compositor_wd_poll_interval(True, 3.0) == 3.0
+
+# 2b. Steady battery poll interval relaxation: (3.0s, 10.0s) vs AC (1.0s, 3.0s) vs idle (5.0s, 3.0s)
+assert focus.compute_poll_intervals(
+    short_poll=True, on_ac=False, low_power=False, heavy_focus=True,
+    fullscreen=False, gboost_pinning_active=False, boost_stable=True, burst_pending=False,
+) == (3.0, 10.0)
+assert focus.compute_poll_intervals(
+    short_poll=True, on_ac=False, low_power=False, heavy_focus=False,
+    fullscreen=True, gboost_pinning_active=False, boost_stable=True, burst_pending=False,
+) == (3.0, 10.0)
+assert focus.compute_poll_intervals(
+    short_poll=True, on_ac=True, low_power=False, heavy_focus=True,
+    fullscreen=True, gboost_pinning_active=False, boost_stable=True, burst_pending=False,
+) == (1.0, 3.0)
+assert focus.compute_poll_intervals(
+    short_poll=True, on_ac=False, low_power=False, heavy_focus=True,
+    fullscreen=True, gboost_pinning_active=True, boost_stable=True, burst_pending=False,
+) == (1.0, 3.0)
+assert focus.compute_poll_intervals(
+    short_poll=True, on_ac=False, low_power=False, heavy_focus=True,
+    fullscreen=False, gboost_pinning_active=False, boost_stable=False, burst_pending=False,
+) == (1.0, 3.0)
+assert focus.compute_poll_intervals(
+    short_poll=False, on_ac=False, low_power=False, heavy_focus=False,
+    fullscreen=False, gboost_pinning_active=False, boost_stable=True, burst_pending=False,
+) == (5.0, 3.0)
+# #5d: While ANY thread is decayed, keep Tier-1 sampling at 1.0s (even on steady battery or AC)
+assert focus.compute_poll_intervals(
+    short_poll=True, on_ac=False, low_power=False, heavy_focus=True,
+    fullscreen=False, gboost_pinning_active=False, boost_stable=True, burst_pending=False,
+    has_decayed_tids=True, idle_misses=0,
+) == (3.0, 1.0)
+assert focus.compute_poll_intervals(
+    short_poll=True, on_ac=True, low_power=False, heavy_focus=True,
+    fullscreen=False, gboost_pinning_active=False, boost_stable=True, burst_pending=False,
+    has_decayed_tids=True, idle_misses=0,
+) == (1.0, 1.0)
+# #5e: Battery polling drops to 1.0s when idle_misses > 0 so leaving heavy_focus stays ~2s
+assert focus.compute_poll_intervals(
+    short_poll=True, on_ac=False, low_power=False, heavy_focus=True,
+    fullscreen=False, gboost_pinning_active=False, boost_stable=True, burst_pending=False,
+    has_decayed_tids=False, idle_misses=1,
+) == (1.0, 3.0)
+assert focus.compute_poll_intervals(
+    short_poll=True, on_ac=False, low_power=False, heavy_focus=True,
+    fullscreen=False, gboost_pinning_active=False, boost_stable=True, burst_pending=False,
+    has_decayed_tids=True, idle_misses=1,
+) == (1.0, 1.0)
+
+# 2c. GpuPowerMonitor caches ENOENT during 30s cooldown, retries after 30s, and retries immediately on reset()
+missing_path = f"{w2}/no-such-g17-power"
+gp_miss = focus.GpuPowerMonitor(power_path=missing_path)
+exists_calls = {"n": 0}
+_orig_exists = focus.os.path.exists
+def _counting_exists(p):
+    if p == missing_path:
+        exists_calls["n"] += 1
+    return _orig_exists(p)
+focus.os.path.exists = _counting_exists
+try:
+    for i in range(10):
+        assert gp_miss.sample(now=100.0 + i * 2.0) is False
+    assert exists_calls["n"] == 1, f"GpuPowerMonitor spun during cooldown ({exists_calls['n']} checks)"
+    # After 30s cooldown, must retry and pick up a newly appearing power file
+    with open(missing_path, "w") as f:
+        f.write("effort_full=true cores_powered=true direct_submissions=3\n")
+    assert gp_miss.sample(now=129.0) is False, "must still respect 30s cooldown at +29s"
+    assert gp_miss.sample(now=130.0) is True, "must retry missing path after 30s cooldown"
+    assert exists_calls["n"] == 2
+    # If path vanishes again, reset() must force immediate retry without waiting 30s
+    os.unlink(missing_path)
+    assert gp_miss.sample(now=131.0) is False
+    with open(missing_path, "w") as f:
+        f.write("effort_full=true cores_powered=true direct_submissions=4\n")
+    assert gp_miss.sample(now=132.0) is False, "cached missing before reset"
+    gp_miss.reset()
+    assert gp_miss.sample(now=132.5) is True, "reset() must clear missing cache immediately"
+finally:
+    focus.os.path.exists = _orig_exists
+    if os.path.exists(missing_path):
+        os.unlink(missing_path)
+
+# Fallback to GPU_POWER_DEBUG_FALLBACK when default path is missing
+fb_power = f"{w2}/drm-aurora-power"
+with open(fb_power, "w") as f:
+    f.write("effort_full=true cores_powered=true direct_submissions=5\n")
+orig_gpd = focus.GPU_POWER_DEBUG
+orig_gpdf = focus.GPU_POWER_DEBUG_FALLBACK
+focus.GPU_POWER_DEBUG = "/sys/kernel/debug/aurora-g17/power"
+focus.GPU_POWER_DEBUG_FALLBACK = fb_power
+try:
+    if not os.path.exists("/sys/kernel/debug/aurora-g17/power"):
+        gp_fb = focus.GpuPowerMonitor()
+        assert gp_fb.sample() is True, "GpuPowerMonitor should fall back to drm-aurora power path"
+finally:
+    focus.GPU_POWER_DEBUG = orig_gpd
+    focus.GPU_POWER_DEBUG_FALLBACK = orig_gpdf
+
+# 2d. DRM_FD_RESCAN_SECONDS == 30.0 with early stale rescan intact
+assert focus.DRM_FD_RESCAN_SECONDS == 30.0
+drm_proc = f"{w2}/drm-proc"
+os.makedirs(f"{drm_proc}/901/fd", exist_ok=True)
+os.makedirs(f"{drm_proc}/901/fdinfo", exist_ok=True)
+os.symlink("/dev/dri/renderD128", f"{drm_proc}/901/fd/7")
+with open(f"{drm_proc}/901/fdinfo/7", "w") as f:
+    f.write("drm-driver:\tapple\ndrm-client-id:\t42\ndrm-engine-render:\t1000000 ns\n")
+gt = focus.AppGpuTracker(proc_root=drm_proc)
+scan_calls = {"n": 0}
+_orig_scan = gt._scan_pid_fds
+def _count_scan(pid, now):
+    scan_calls["n"] += 1
+    return _orig_scan(pid, now)
+gt._scan_pid_fds = _count_scan
+gt.sample({901}, 10.0)
+assert scan_calls["n"] == 1
+gt.sample({901}, 25.0)
+assert scan_calls["n"] == 1, "must not rescan DRM fds before 30s"
+gt.sample({901}, 39.0)
+assert scan_calls["n"] == 1, "must not rescan DRM fds at 29s"
+gt.sample({901}, 40.0)
+assert scan_calls["n"] == 2, "must rescan DRM fds at 30s"
+# Stale fd triggers immediate early rescan before 30s
+os.unlink(f"{drm_proc}/901/fdinfo/7")
+os.unlink(f"{drm_proc}/901/fd/7")
+os.symlink("/dev/dri/renderD128", f"{drm_proc}/901/fd/9")
+with open(f"{drm_proc}/901/fdinfo/9", "w") as f:
+    f.write("drm-driver:\tapple\ndrm-client-id:\t42\ndrm-engine-render:\t2000000 ns\n")
+gt.sample({901}, 45.0)
+assert scan_calls["n"] == 3, "stale DRM fd must trigger early rescan"
+
+# #6b: Process with empty DRM fd list must be rescanned every 6s (not 30s), then 30s once fd appears
+os.makedirs(f"{drm_proc}/902/fd", exist_ok=True)
+os.makedirs(f"{drm_proc}/902/fdinfo", exist_ok=True)
+empty_scans = {"n": 0}
+gt_empty = focus.AppGpuTracker(proc_root=drm_proc)
+_orig_scan2 = gt_empty._scan_pid_fds
+def _count_scan2(pid, now):
+    if pid == 902:
+        empty_scans["n"] += 1
+    return _orig_scan2(pid, now)
+gt_empty._scan_pid_fds = _count_scan2
+assert gt_empty.sample({902}, 10.0)[1] is False
+assert empty_scans["n"] == 1
+assert gt_empty.sample({902}, 15.0)[1] is False
+assert empty_scans["n"] == 1, "empty fd list should not rescan before 6s"
+# App opens DRM render node before t=16s
+os.symlink("/dev/dri/renderD128", f"{drm_proc}/902/fd/5")
+with open(f"{drm_proc}/902/fdinfo/5", "w") as f:
+    f.write("drm-driver:\tapple\ndrm-client-id:\t99\ndrm-engine-render:\t500000 ns\n")
+assert gt_empty.sample({902}, 16.0)[1] is True, "empty fd list must rescan at 6s and detect new DRM fd"
+assert empty_scans["n"] == 2
+# Now that a DRM fd was found, rescan interval switches to 30s
+assert gt_empty.sample({902}, 30.0)[1] is True
+assert empty_scans["n"] == 2, "once DRM fd found, must use 30s rescan (not 6s)"
+assert gt_empty.sample({902}, 46.0)[1] is True
+assert empty_scans["n"] == 3, "must rescan at +30s once DRM fd found"
 PY
-pass 'verifies EVIOCSMASK zero-latency clicks (<30ms), tap-to-click, zero-gap 200ms burst->heavy handoff, AC hands-off & WebGL GPU boost, inherited uclamp cleanup, windowed GPU Stage-1 floor, fullscreen non-game isolation exclusion, and M1/M2/T6041 compositor RT uclamp_min'
+pass 'verifies EVIOCSMASK zero-latency clicks (<30ms), tap-to-click, zero-gap 200ms burst->heavy handoff, AC hands-off & WebGL GPU boost, inherited uclamp cleanup, windowed GPU Stage-1 floor, fullscreen non-game isolation exclusion, M1/M2/T6041 compositor RT uclamp_min, and Wave 2 per-TID decay + idle polling elimination'

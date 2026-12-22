@@ -83,12 +83,22 @@ CLICK_BURST_HOLD_SECONDS = 0.25
 BURST_FOLLOWUP_SAMPLE_SECONDS = 0.20
 RESCAN_SECONDS = 1.0
 IDLE_TELEMETRY_SECONDS = 5.0
+BATTERY_STEADY_TELEMETRY_SECONDS = 3.0
 TIER1_CHILD_RESCAN_SECONDS = 3.0
+BATTERY_STEADY_TIER1_RESCAN_SECONDS = 10.0
 INPUT_MUTE_MAX_SECONDS = 1.5
 PROFILE_RESCAN_SECONDS = 5.0
 DEVICE_RESCAN_SECONDS = 10.0
 EVAC_RESCAN_SECONDS = 10.0
-DRM_FD_RESCAN_SECONDS = 6.0
+DRM_FD_RESCAN_SECONDS = 30.0
+DRM_FD_EMPTY_RESCAN_SECONDS = 6.0
+GPU_POWER_MISSING_RETRY_SECONDS = 30.0
+TID_DECAY_COLD_CPU_FRAC = 0.01
+TID_DECAY_WAKE_CPU_FRAC = 0.05
+TID_DECAY_COLD_SAMPLES = 3
+TID_DECAY_MIN_SAMPLE_DT = 0.5
+TID_DECAY_COLD_MIN_SECONDS = 3.0
+TID_DECAY_ACTIVE_RESCAN_SECONDS = 1.0
 DEMOTE_GRACE_SECONDS = 1.5
 PW_EOF_GRACE_SECONDS = 5.0
 PW_BACKOFF_SCHEDULE = (1.0, 2.0, 5.0, 10.0)
@@ -205,6 +215,7 @@ PLATFORM_PROFILE_GLOB = "/sys/class/platform-profile/*/profile"
 ACPI_PLATFORM_PROFILE = "/sys/firmware/acpi/platform_profile"
 GPU_IDLE_GLOB = "/sys/bus/platform/devices/*.gpu/idle_off_delay_ms"
 GPU_POWER_DEBUG = "/sys/kernel/debug/aurora-g17/power"
+GPU_POWER_DEBUG_FALLBACK = "/sys/kernel/debug/drm-aurora/power"
 SCHED_BORE_PATH = "/proc/sys/kernel/sched_bore"
 SCHED_RT_RUNTIME_PATH = "/proc/sys/kernel/sched_rt_runtime_us"
 SCHED_RT_PERIOD_PATH = "/proc/sys/kernel/sched_rt_period_us"
@@ -930,6 +941,20 @@ def sample_pid_ticks(pids, proc_root=None):
         parsed = _parse_proc_stat(f"{proc_root}/{pid}/stat")
         if parsed is not None:
             out[pid] = parsed[3]
+    return out
+
+
+def sample_tid_ticks(tids_map, proc_root=None):
+    """Read utime+stime ticks per TID for {pid: tids} without walking /proc."""
+    proc_root = PROC_ROOT if proc_root is None else proc_root
+    out = {}
+    for pid, tids in tids_map.items():
+        for tid in tids:
+            parsed = _parse_proc_stat(f"{proc_root}/{pid}/task/{tid}/stat")
+            if parsed is None and tid == pid:
+                parsed = _parse_proc_stat(f"{proc_root}/{pid}/stat")
+            if parsed is not None:
+                out[tid] = parsed[3]
     return out
 
 
@@ -2009,20 +2034,68 @@ def recover_state(ops, state_path=None, proc_root=None, cgroup_root=None):
 
 
 class GpuPowerMonitor:
-    """Tracks aurora-g17 power state including recent direct_submissions progress."""
+    """Tracks aurora-g17 / drm-aurora power state including recent direct_submissions progress."""
 
     def __init__(self, power_path=None):
         self.power_path = power_path
         self.prev_submissions = None
+        self._resolved_path = None
+        self._resolved_for = None
+        self._missing_for = None
+        self._missing_since = None
 
     def reset(self):
         self.prev_submissions = None
+        self._resolved_path = None
+        self._resolved_for = None
+        self._missing_for = None
+        self._missing_since = None
 
-    def sample(self):
-        path = GPU_POWER_DEBUG if self.power_path is None else self.power_path
+    def _resolve_path(self, now=None):
+        base = GPU_POWER_DEBUG if self.power_path is None else self.power_path
+        if self._missing_for == base:
+            ts = time.monotonic() if now is None else float(now)
+            if (
+                self._missing_since is not None
+                and (ts - self._missing_since) < GPU_POWER_MISSING_RETRY_SECONDS
+            ):
+                return None
+        if self._resolved_for == base and self._resolved_path is not None:
+            return self._resolved_path
+        candidates = [base]
+        if (
+            self.power_path is None
+            and base == "/sys/kernel/debug/aurora-g17/power"
+            and GPU_POWER_DEBUG_FALLBACK
+            and GPU_POWER_DEBUG_FALLBACK != base
+        ):
+            candidates.append(GPU_POWER_DEBUG_FALLBACK)
+        for cand in candidates:
+            if os.path.exists(cand):
+                self._resolved_for = base
+                self._resolved_path = cand
+                self._missing_for = None
+                self._missing_since = None
+                return cand
+        self._resolved_for = None
+        self._resolved_path = None
+        self._missing_for = base
+        self._missing_since = time.monotonic() if now is None else float(now)
+        return None
+
+    def sample(self, now=None):
+        path = self._resolve_path(now=now)
+        if path is None:
+            return False
         try:
             with open(path) as file:
                 txt = file.read()
+        except FileNotFoundError:
+            self._resolved_for = None
+            self._resolved_path = None
+            self._missing_for = GPU_POWER_DEBUG if self.power_path is None else self.power_path
+            self._missing_since = time.monotonic() if now is None else float(now)
+            return False
         except OSError:
             return False
         effort_full, subs, sampled_ns, last_sub_ns = parse_g17_power(txt)
@@ -2143,14 +2216,18 @@ class AppGpuTracker:
 
         for pid in live:
             last = self.fd_scanned.get(pid)
-            if last is None or (now - last) >= DRM_FD_RESCAN_SECONDS:
+            cached_fds = self.drm_fds.get(pid)
+            rescan_after = (
+                DRM_FD_RESCAN_SECONDS if cached_fds else DRM_FD_EMPTY_RESCAN_SECONDS
+            )
+            if last is None or (now - last) >= rescan_after:
                 fds = self._scan_pid_fds(pid, now)
             else:
-                fds = self.drm_fds.get(pid, [])
+                fds = cached_fds
             if not fds:
                 continue
             saw_eng, has_ren, stale = self._read_pid_fdinfo(pid, fds, cur_clients)
-            if stale and last is not None and (now - last) < DRM_FD_RESCAN_SECONDS:
+            if stale and last is not None and (now - last) < rescan_after:
                 fds = self._scan_pid_fds(pid, now)
                 if fds:
                     saw_eng2, has_ren2, _ = self._read_pid_fdinfo(pid, fds, cur_clients)
@@ -3539,6 +3616,10 @@ class QosEnforcer:
         self.applied_boost_values = set()
         self.demoted_tgids = set()
         self.inherited_demoted_tids = set()
+        self.tid_cpu_prev = {}     # {tid: (mono, ticks)}
+        self.tid_cold_samples = {} # {tid: consecutive_cold_count}
+        self.tid_cold_seconds = {} # {tid: cumulative_cold_seconds}
+        self.decayed_tids = set()  # helper TIDs decayed to uclamp_min=0 while sleeping
         self.saved_scopes = {}     # {scope: SavedScopeState}
         self.applied_scopes = {}   # {scope: (uclamp_max_str, cpu_weight, io_weight)}
         self.pending_demote = {}   # {group_key: deadline_mono}
@@ -3777,8 +3858,97 @@ class QosEnforcer:
         self.saved_tids.pop(tid, None)
         self.applied_tids.pop(tid, None)
         self.inherited_demoted_tids.discard(tid)
+        self.tid_cpu_prev.pop(tid, None)
+        self.tid_cold_samples.pop(tid, None)
+        self.tid_cold_seconds.pop(tid, None)
+        self.decayed_tids.discard(tid)
         if self.state_store is not None:
             self.state_store.clear_tid_sched(tid, flush=flush_state)
+
+    def reset_tid_decay(self):
+        """Clear all per-TID decay tracking (used on focus change, boost=0, or restore)."""
+        self.tid_cpu_prev.clear()
+        self.tid_cold_samples.clear()
+        self.tid_cold_seconds.clear()
+        self.decayed_tids.clear()
+
+    def wake_all_decayed_tids(self):
+        """Immediately clear decayed state so burst/click/focus re-boosts all helper threads."""
+        had_decayed = bool(self.decayed_tids)
+        self.decayed_tids.clear()
+        self.tid_cold_samples.clear()
+        self.tid_cold_seconds.clear()
+        return had_decayed
+
+    def effective_tid_boost(self, tid, pid, base_boost):
+        """Return effective uclamp_min for tid: main/active/new get base_boost; cold helpers decay to 0."""
+        boost = int(base_boost)
+        if boost <= 0 or tid == pid:
+            return boost
+        return 0 if tid in self.decayed_tids else boost
+
+    def sample_tier1_tid_activity(self, tids_map, now, base_boost):
+        """Update per-TID CPU deltas and decay long-sleeping helper threads (<1% CPU for >=3s)."""
+        if int(base_boost) <= 0 or not tids_map:
+            self.reset_tid_decay()
+            return
+        all_tids = set().union(*tids_map.values())
+        for dead in set(self.tid_cpu_prev) - all_tids:
+            self.tid_cpu_prev.pop(dead, None)
+        for dead in set(self.tid_cold_samples) - all_tids:
+            self.tid_cold_samples.pop(dead, None)
+        for dead in set(self.tid_cold_seconds) - all_tids:
+            self.tid_cold_seconds.pop(dead, None)
+        self.decayed_tids.intersection_update(all_tids)
+
+        cur_ticks = sample_tid_ticks(tids_map, proc_root=self._p_root())
+        for pid, ptids in tids_map.items():
+            for tid in ptids:
+                if tid == pid:
+                    self.decayed_tids.discard(tid)
+                    self.tid_cold_samples.pop(tid, None)
+                    self.tid_cold_seconds.pop(tid, None)
+                    continue
+                ticks = cur_ticks.get(tid)
+                if ticks is None:
+                    continue
+                prev = self.tid_cpu_prev.get(tid)
+                if prev is None:
+                    self.tid_cpu_prev[tid] = (now, ticks)
+                    self.tid_cold_samples[tid] = 0
+                    self.tid_cold_seconds[tid] = 0.0
+                    self.decayed_tids.discard(tid)
+                    continue
+                prev_ts, prev_ticks = prev
+                dt = now - prev_ts
+                if dt < 0.0:
+                    self.tid_cpu_prev[tid] = (now, ticks)
+                    continue
+                if ticks < prev_ticks:
+                    self.tid_cpu_prev[tid] = (now, ticks)
+                    self.tid_cold_samples[tid] = 0
+                    self.tid_cold_seconds[tid] = 0.0
+                    self.decayed_tids.discard(tid)
+                    continue
+                if dt < TID_DECAY_MIN_SAMPLE_DT:
+                    continue
+                self.tid_cpu_prev[tid] = (now, ticks)
+                cpu_frac = (ticks - prev_ticks) / (CLK_TCK * dt)
+                if tid in self.decayed_tids:
+                    if cpu_frac >= TID_DECAY_WAKE_CPU_FRAC:
+                        self.decayed_tids.discard(tid)
+                        self.tid_cold_samples[tid] = 0
+                        self.tid_cold_seconds[tid] = 0.0
+                elif cpu_frac < TID_DECAY_COLD_CPU_FRAC:
+                    hits = self.tid_cold_samples.get(tid, 0) + 1
+                    cold_s = self.tid_cold_seconds.get(tid, 0.0) + dt
+                    self.tid_cold_samples[tid] = hits
+                    self.tid_cold_seconds[tid] = cold_s
+                    if hits >= TID_DECAY_COLD_SAMPLES and cold_s >= TID_DECAY_COLD_MIN_SECONDS:
+                        self.decayed_tids.add(tid)
+                else:
+                    self.tid_cold_samples[tid] = 0
+                    self.tid_cold_seconds[tid] = 0.0
 
     def _apply_tid_tier1(self, tid, uclamp_min, tgid=None, flush_state=True):
         boost_val = int(uclamp_min)
@@ -3937,6 +4107,7 @@ class QosEnforcer:
 
         self.pending_demote.pop(group.key, None)
         self.demoted_groups.discard(group.key)
+        self.reset_tid_decay()
 
         if self.state_store is not None:
             self.state_store._batch_depth += 1
@@ -3972,24 +4143,33 @@ class QosEnforcer:
         deadlines = [ts for ts in self.pending_demote.values() if ts > now]
         return min(deadlines) if deadlines else None
 
-    def refresh_tier1_group(self, focus_group, tier1_boost, low_power=False):
-        """Lightweight Tier-1 check for late-spawned children/TIDs without touching Tier-2/3 groups."""
+    def refresh_tier1_group(self, focus_group, tier1_boost, low_power=False, now=None, sample_decay=False):
+        """Lightweight Tier-1 check for late-spawned children/TIDs and per-TID idle decay."""
         if focus_group is None:
             return
         if focus_group.dedicated_scopes:
             focus_group.member_pids |= app_pids(focus_group.dedicated_scopes, cgroup_root=self._cg_root())
         t1_boost = 0 if low_power else int(tier1_boost)
         tids_map = list_tids(focus_group.member_pids, proc_root=self._p_root())
-        state_key = (1, t1_boost, UCLAMP_MAX_VALUE)
+        if t1_boost <= 0:
+            self.reset_tid_decay()
+        elif sample_decay:
+            self.sample_tier1_tid_activity(
+                tids_map, time.monotonic() if now is None else float(now), t1_boost
+            )
         changed = False
         for pid, ptids in tids_map.items():
-            new_tids = [tid for tid in ptids if self.applied_tids.get(tid) != state_key]
-            if not new_tids:
+            to_apply = []
+            for tid in ptids:
+                tid_boost = self.effective_tid_boost(tid, pid, t1_boost)
+                if self.applied_tids.get(tid) != (1, tid_boost, UCLAMP_MAX_VALUE):
+                    to_apply.append((tid, tid_boost))
+            if not to_apply:
                 continue
             if not owned(pid, self.uid, proc_root=self._p_root()):
                 continue
-            for tid in new_tids:
-                self._apply_tid_tier1(tid, t1_boost, tgid=pid, flush_state=False)
+            for tid, tid_boost in to_apply:
+                self._apply_tid_tier1(tid, tid_boost, tgid=pid, flush_state=False)
                 changed = True
         if changed and self.state_store is not None:
             self.state_store.flush()
@@ -4057,6 +4237,8 @@ class QosEnforcer:
 
         # Apply Tier 1.
         t1_boost = 0 if low_power else int(tier1_boost)
+        if t1_boost <= 0:
+            self.reset_tid_decay()
         for grp in tier1_groups:
             if qos_enabled:
                 for sc in grp.writable_scopes:
@@ -4076,7 +4258,8 @@ class QosEnforcer:
                 ):
                     continue
                 for tid in ptids:
-                    self._apply_tid_tier1(tid, t1_boost, tgid=pid, flush_state=False)
+                    tid_boost = self.effective_tid_boost(tid, pid, t1_boost)
+                    self._apply_tid_tier1(tid, tid_boost, tgid=pid, flush_state=False)
                 self.demoted_tgids.discard(pid)
                 self.demoted_tgids.difference_update(ptids)
 
@@ -4308,6 +4491,7 @@ class QosEnforcer:
         """Restore every modified TID and cgroup scope back to exact pre-daemon state."""
         self.affinity_mgr.clear_layer(AFF_TIER3_GUARD)
         self.guarded_tids.clear()
+        self.reset_tid_decay()
         self.mem_low_ctrl.restore()
 
         for tid, saved in list(self.saved_tids.items()):
@@ -5759,6 +5943,57 @@ class CompositorRtManager:
         return True
 
 
+def compute_poll_intervals(
+    short_poll,
+    on_ac,
+    low_power,
+    heavy_focus,
+    fullscreen,
+    gboost_pinning_active,
+    boost_stable,
+    burst_pending=False,
+    has_decayed_tids=False,
+    idle_misses=0,
+):
+    """Return (telemetry_interval, tier1_rescan_interval) with battery steady-state relaxation."""
+    if not short_poll:
+        t1_rescan = (
+            TID_DECAY_ACTIVE_RESCAN_SECONDS
+            if has_decayed_tids
+            else TIER1_CHILD_RESCAN_SECONDS
+        )
+        return IDLE_TELEMETRY_SECONDS, t1_rescan
+    steady_battery = (
+        (not on_ac)
+        and (not low_power)
+        and (heavy_focus or fullscreen)
+        and (not gboost_pinning_active)
+        and boost_stable
+        and (not burst_pending)
+        and (idle_misses <= 0)
+    )
+    if steady_battery:
+        t1_rescan = (
+            TID_DECAY_ACTIVE_RESCAN_SECONDS
+            if has_decayed_tids
+            else BATTERY_STEADY_TIER1_RESCAN_SECONDS
+        )
+        return BATTERY_STEADY_TELEMETRY_SECONDS, t1_rescan
+    t1_rescan = (
+        TID_DECAY_ACTIVE_RESCAN_SECONDS
+        if has_decayed_tids
+        else TIER1_CHILD_RESCAN_SECONDS
+    )
+    return RESCAN_SECONDS, t1_rescan
+
+
+def compute_compositor_wd_poll_interval(rt_active_now, telemetry_interval):
+    """Never clamp idle select() to 1s when RT is inactive; follow steady telemetry interval when active."""
+    if not rt_active_now:
+        return IDLE_TELEMETRY_SECONDS
+    return max(COMPOSITOR_WATCHDOG_POLL_S, float(telemetry_interval))
+
+
 def run(
     uid,
     directory,
@@ -6006,6 +6241,19 @@ def follow(
             pw_monitor.start(now)
 
         pending_heavy = heavy_hits > 0
+        desired_boost_now = current_eff_boost(now)
+        boost_stable = (applied_boost_val == desired_boost_now) and (boost_active == (desired_boost_now > 0))
+        gboost_pinning_active = bool(
+            gboost.evac_active
+            or gboost.placement_mode is not None
+            or gboost.pinned_tid is not None
+            or gboost.p_pinned_pids
+        )
+        burst_pending = bool(
+            pending_heavy
+            or burst_sample_due > 0.0
+            or (now - last_burst_input) < click_burst_hold
+        )
         short_poll = (
             boost_active
             or heavy_focus
@@ -6015,10 +6263,23 @@ def follow(
             or bool(tier3_active_groups and (enforcer.contention_active or enforcer.contention_enter_hits > 0))
             or (bool(focus_group) and (now - last_input < 20.0))
         )
-        telemetry_interval = RESCAN_SECONDS if short_poll else IDLE_TELEMETRY_SECONDS
+        telemetry_interval, t1_rescan_interval = compute_poll_intervals(
+            short_poll=short_poll,
+            on_ac=on_ac_cached,
+            low_power=low_power,
+            heavy_focus=heavy_focus,
+            fullscreen=fullscreen,
+            gboost_pinning_active=gboost_pinning_active,
+            boost_stable=boost_stable,
+            burst_pending=burst_pending,
+            has_decayed_tids=bool(enforcer.decayed_tids),
+            idle_misses=idle_misses,
+        )
         timeout = telemetry_interval if (focus_group or tier3_active_groups) else DEVICE_RESCAN_SECONDS
         if focus_group and cpu_sample:
             timeout = min(timeout, max(0.05, cpu_sample[0] + telemetry_interval - now))
+        if boost_active and focus_group is not None and enforcer.decayed_tids:
+            timeout = min(timeout, max(0.05, last_t1_refresh + t1_rescan_interval - now))
         if tier3_active_groups:
             timeout = min(timeout, max(0.05, last_tier3_telemetry + telemetry_interval - now))
         if activity_mute_until > 0.0:
@@ -6031,7 +6292,7 @@ def follow(
             now=now,
             boost_active=boost_active,
             applied_boost_val=applied_boost_val,
-            desired_boost_val=current_eff_boost(now),
+            desired_boost_val=desired_boost_now,
             heavy_focus=heavy_focus,
             fullscreen=fullscreen,
             is_non_game=bool(NON_GAME_CLASSES.match(win_class)),
@@ -6050,7 +6311,9 @@ def follow(
             if pw_dl is not None:
                 timeout = min(timeout, max(0.05, pw_dl - now))
         if compositor_rt is not None and compositor_rt.active:
-            timeout = min(timeout, max(0.05, last_wd_check + COMPOSITOR_WATCHDOG_POLL_S - now))
+            rt_active_pre = (now - last_input < hold_seconds) or active_app or heavy_focus
+            wd_poll_pre = compute_compositor_wd_poll_interval(rt_active_pre, telemetry_interval)
+            timeout = min(timeout, max(0.05, last_wd_check + wd_poll_pre - now))
         if dirty or immediate_boost:
             timeout = 0
 
@@ -6070,6 +6333,9 @@ def follow(
             continue
 
         now = time.monotonic()
+        burst_woke_decayed = False
+        if immediate_boost and enforcer.wake_all_decayed_tids():
+            burst_woke_decayed = True
         for source in ready:
             if source is events:
                 chunk = events.recv(65536)
@@ -6102,6 +6368,8 @@ def follow(
                         if saw_burst:
                             last_burst_input = now
                             schedule_burst_followup(now)
+                            if enforcer.wake_all_decayed_tids():
+                                burst_woke_decayed = True
                         if input_mute_interval > 0.0 and activity_mute_until == 0.0:
                             activity_mute_until = now + input_mute_interval
                 elif inputs.is_paired_activity_fd(source):
@@ -6116,6 +6384,8 @@ def follow(
                         if saw_burst:
                             last_burst_input = now
                             schedule_burst_followup(now)
+                            if enforcer.wake_all_decayed_tids():
+                                burst_woke_decayed = True
                         is_fs_game = fullscreen and not bool(NON_GAME_CLASSES.match(win_class))
                         if is_fs_game and boost_active and input_mute_interval > 0.0:
                             fallback_mute_until = now + input_mute_interval
@@ -6173,6 +6443,7 @@ def follow(
                 gboost.release()
                 gpu_tracker.reset()
                 gpu_power.reset()
+                enforcer.reset_tid_decay()
                 focus_group = new_focus
                 focus_key = new_key
                 focus_cgs = new_cgs
@@ -6289,7 +6560,7 @@ def follow(
 
                 if short_poll or cores >= 0.05 or heavy_focus or gpu_active or fullscreen:
                     app_gpu_frac, has_render_node, saw_engine_stat = gpu_tracker.sample(cur_pids, now)
-                    gpu_full = gpu_power.sample()
+                    gpu_full = gpu_power.sample(now)
                 else:
                     app_gpu_frac, has_render_node, saw_engine_stat, gpu_full = 0.0, False, False, False
                 on_ac = on_ac_cached
@@ -6352,7 +6623,8 @@ def follow(
             wd_now = time.monotonic()
             rt_active_now = (wd_now - last_input < hold_seconds) or active_app or heavy_focus
             rt_state = (low_power, on_ac_cached, rt_active_now)
-            if rt_state != last_rt_state or (wd_now - last_wd_check) >= COMPOSITOR_WATCHDOG_POLL_S:
+            wd_poll_after = compute_compositor_wd_poll_interval(rt_active_now, telemetry_interval)
+            if rt_state != last_rt_state or (wd_now - last_wd_check) >= wd_poll_after:
                 compositor_rt.update(
                     low_power=low_power,
                     on_ac=on_ac_cached,
@@ -6364,14 +6636,22 @@ def follow(
         eff = current_eff_boost(now)
         want_boost = eff > 0
         if want_boost:
-            if not boost_active or eff != applied_boost_val:
-                enforcer.refresh_tier1_group(focus_group, eff, low_power=low_power)
+            if not boost_active or eff != applied_boost_val or burst_woke_decayed:
+                enforcer.refresh_tier1_group(
+                    focus_group,
+                    eff,
+                    low_power=low_power,
+                    now=now,
+                    sample_decay=not burst_woke_decayed,
+                )
                 boost_active = eff > 0
                 applied_boost_val = eff
                 last_scan = now
                 last_t1_refresh = now
-            elif focus_group is not None and (now - last_t1_refresh >= TIER1_CHILD_RESCAN_SECONDS):
-                enforcer.refresh_tier1_group(focus_group, eff, low_power=low_power)
+            elif focus_group is not None and (now - last_t1_refresh >= t1_rescan_interval):
+                enforcer.refresh_tier1_group(
+                    focus_group, eff, low_power=low_power, now=now, sample_decay=True
+                )
                 last_t1_refresh = now
         elif boost_active:
             was_evac = gboost.evac_active
