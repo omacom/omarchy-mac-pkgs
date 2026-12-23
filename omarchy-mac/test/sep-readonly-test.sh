@@ -417,6 +417,8 @@ for with_consent in yes no refuse-kernel t6000-unbound; do
     grep -q 'Touch ID setup is in progress' "$work/log" || fail 'lock timeout must explain why it failed'
     if [[ $with_consent == "refuse-kernel" || $with_consent == "t6000-unbound" ]]; then
       [[ $(<"$mode") == "s2idle" ]] || fail "lock timeout ($with_consent) must still pin s2idle"
+    else
+      [[ $(<"$mode") == 's2idle [deep]' ]] || fail 'Touch ID being set up keeps the sleep mode for its own driver'
     fi
   fi
   touch "$root/release-lock"
@@ -467,11 +469,7 @@ for conflict in before-wait during-wait failed-wait supported-kernel; do
   else
     [[ ! -s $root/calls ]] || fail 'reject custom settings before waiting'
   fi
-  if [[ $conflict == "supported-kernel" ]]; then
-    [[ $(<"$mode") == 's2idle [deep]' ]] || fail 'an ordinary conflict must leave deep selected'
-  else
-    [[ $(<"$mode") == "s2idle" ]] || fail "kernel refusal must hold s2idle before failing ($conflict)"
-  fi
+  [[ $(<"$mode") == "s2idle" ]] || fail "asking for sleep must end in s2idle when the policy fails ($conflict)"
 done
 
 for release in 7.2.0-99-1-ARCH 7.3.0-14-9-ARCH 7.3.0-9-1-ARCH unknown 7.3.0-18-2-ARCH; do
@@ -814,7 +812,7 @@ for board in j313 j700; do
     touch "$settings/sep-deep-sleep"
     echo "$rule" >"$root/config"
     if "$helper" >"$work/log" 2>&1 || [[ -s $root/calls ]]; then fail "$board must refuse ($rule) before waiting"; fi
-    [[ $(<"$mode") == 's2idle [deep]' ]] || fail "$board must leave mem_sleep untouched on ($rule)"
+    [[ $(<"$mode") == "s2idle" ]] || fail "$board must not keep trying deep sleep after ($rule)"
   done
 done
 for path in modules-load.d/sep.conf systemd/system/aurora-sep.service; do
@@ -858,7 +856,7 @@ for mask_kind in devnull empty; do
   printf '# apple_sep\napple_separator\n' >"$root/etc/modules-load.d/other.conf"
   one_load "masked vendor units with a drop-in and backup ($mask_kind), kernel softdep and unrelated modules-load entries"
 done
-pass 'competing loaders and module policy honor systemd masks and fail before waiting without mutating mem_sleep'
+pass 'competing loaders and module policy honor systemd masks and fail before waiting, and leave the sleep mode alone for the microphone only'
 
 for scenario in disabled custom cmdline terminator config-error loader service missing load-error unbound attach writes timeout held preloaded; do
   pro
@@ -994,3 +992,27 @@ for owner in no-opt-in touchid; do
   done
 done
 pass 'no Mac changes without the opt-in or once Touch ID is on'
+
+# An allowed Mac whose enclave cannot start must not try deep sleep, fail and
+# try again: the kernel offers it whether or not the driver is there.
+for name in t8103-j313 t8140-j700 t8122-j613 t8132-j713 t6040-j616s t6041-j616c; do
+  for broken in mailbox-node partition parameter config load unbound keystore; do
+    case $name in
+      t8103-*) mac "$name" 13.5 7.3.0-22-1-ARCH ;;
+      t8132-* | t6040-*) mac "$name" 26.6.2 7.3.0-22-1-ARCH ;;
+      *) mac "$name" 27.2 7.3.0-22-1-ARCH ;;
+    esac
+    case $broken in
+      mailbox-node) rm -r "$tree"/soc/mbox@* "$tree"/m*box@* "$tree"/soc/mailbox@* 2>/dev/null || true ;;
+      partition) touch "$root/missing" ;;
+      parameter) sed -i '/^xart_guard:/d' "$root/parameters" ;;
+      config) echo 'options apple_sep xart_guard=0' >"$root/config" ;;
+      load) touch "$root/load-error" ;;
+      unbound) touch "$root/unbound" ;;
+      keystore) echo closed >"$root/diag/keystore" ;;
+    esac
+    if "$helper" >"$work/log" 2>&1; then fail "$name with a broken $broken must fail"; fi
+    [[ $(<"$mode") == "s2idle" && ! -e $stamp ]] || fail "$name with a broken $broken must sleep lightly"
+  done
+done
+pass 'an enclave that cannot start leaves an opted-in Mac in s2idle'

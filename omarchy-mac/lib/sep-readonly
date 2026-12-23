@@ -188,6 +188,16 @@ hold_s2idle() {
   printf 's2idle\n' >"$mode" || fail "cannot select suspend-to-idle"
 }
 
+# A Mac that asked for deep sleep and didn't get the enclave would otherwise
+# keep trying it, fail, and only then sleep lightly.
+sleep_lightly_on_failure() {
+  local status=$?
+  if (( status != 0 )) && [[ $sleep_decision != "none" ]]; then
+    ( hold_s2idle ) || true
+  fi
+  exit "$status"
+}
+
 acquire_lock() {
   local timeout_deep
   [[ ! -e $settings/touchid-on ]] || exit 0
@@ -206,6 +216,8 @@ acquire_lock() {
     elif has_opt_in && driver_loaded && [[ ! -e $stamp && ! -L $stamp ]]; then
       hold_s2idle
     fi
+    # Otherwise Touch ID's driver may be about to make deep sleep work.
+    sleep_decision=none
     fail "Touch ID setup is in progress"
   fi
   [[ ! -e $settings/touchid-on ]] || exit 0
@@ -518,6 +530,7 @@ omarchy-hw-apple-silicon || exit 0
 [[ $lock_wait =~ ^[1-9][0-9]*$ ]] || fail "invalid lock timeout: $lock_wait"
 [[ $ready_timeout =~ ^[1-9][0-9]*$ ]] || fail "invalid readiness timeout: $ready_timeout"
 
+trap sleep_lightly_on_failure EXIT
 initial_deep=0
 mem_sleep_is_deep && initial_deep=1
 evaluate_sleep_request "$initial_deep"
