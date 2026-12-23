@@ -262,7 +262,7 @@ mkdir -p "$fixture/wait_sep/396400000.sep/of_node"
 touch "$fixture/wait_sep/396400000.sep/of_node/apple,no-biometric-sensor"
 [[ $(waits) == 0 ]] || fail 'on a Mac without a Touch ID sensor, fprintd starts at once'
 rm -rf "$fixture/wait_sep/396400000.sep/of_node"
-pass 'fprintd waits for Touch ID only on a Mac whose Secure Enclave driver has a device'
+pass 'fprintd waits for Touch ID only where the Secure Enclave driver has a device and the device tree does not rule out a sensor'
 
 # Verified inside the staged root, whose stub commands stand in for the
 # runtime's platform check, so the result never depends on the host.
