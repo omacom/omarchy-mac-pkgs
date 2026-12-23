@@ -624,7 +624,8 @@ sed -i '/^xart_guard_pins_abi=/d' "$fixture/apple-sep.ko.zst"
 echo 'alias=of:N*T*Capple,sep' >>"$fixture/apple-sep.ko.zst"
 cp "$fixture/apple-sep.ko.zst" "$fixture/expected-image"
 recovery_records
-run touchid-load --boot && grep -Fxq 'insmod xart_writes=0 provision_keybag=0' "$fixture/calls" &&
+out=$(run touchid-load --boot 2>&1) && [[ $out == *'Loading the Secure Enclave driver read-only'* ]] &&
+  grep -Fxq 'insmod xart_writes=0 provision_keybag=0' "$fixture/calls" &&
   [[ -s $fixture/guard-list && ! -e $fixture/run/touchid-guarded-build-id ]] && ! run touchid-kernel-ready activate ||
   fail 'an autoloading kernel without guarded setup can still boot SEP for the M1 microphones read-only'
 for control in xart_writes provision_keybag; do
@@ -1071,6 +1072,21 @@ mkdir -p "$fixture/etc"
 touch "$fixture/etc/touchid-on"
 ask ready '' && grep -Fxq 'options apple_sep xart_writes=0 provision_keybag=0' "$fixture/etc/modprobe.conf" ||
   fail 'an M1 Air turned on before the driver options existed gets passive boot options' "$(<"$fixture/out")"
+for owner_file in regular symlink; do
+  machine apple,j313 apple,t8103 apple,arm-platform
+  mkdir -p "$fixture/etc"
+  touch "$fixture/etc/touchid-on"
+  manual='options apple_sep xart_writes=0 provision_keybag=0'
+  if [[ $owner_file == "symlink" ]]; then
+    ln -s "$fixture/custom-options" "$fixture/etc/modprobe.conf"
+  fi
+  printf '%s\n' "$manual" >"$fixture/etc/modprobe.conf"
+  ask not-ready '' && grep -Fq 'manually managed' "$fixture/out" &&
+    grep -Fq 'journalctl -b -u omarchy-mac-touchid-load' "$fixture/out" &&
+    ! grep -Fq 'Restart this Mac' "$fixture/out" &&
+    [[ $(<"$fixture/etc/modprobe.conf") == "$manual" ]] ||
+    fail "revisiting Touch ID with a manual $owner_file file explains the boot-time skip" "$(<"$fixture/out")"
+done
 machine apple,j414c apple,t6021 apple,arm-platform
 mkdir -p "$fixture/etc"
 touch "$fixture/etc/touchid-on"
@@ -1244,7 +1260,8 @@ run touchid-options --sync && ask unsupported:kernel '' && [[ ! -e $fixture/etc/
 mkdir -p "$fixture/module" "$fixture/driver/test.sep/diag"
 touch "$fixture/sep-bio"
 echo enabled >"$fixture/driver/test.sep/diag/xart"
-run touchid-load --boot && ! run touchid-kernel-ready reader ||
+out=$(run touchid-load --boot 2>&1) && [[ $out == *'Leaving the already loaded Secure Enclave driver in place'* ]] &&
+  ! run touchid-kernel-ready reader ||
   fail 'a manual J314c preload leaves the service healthy and the unverified reader blocked'
 # The original combined guard and registration build had both read-only
 # controls but no J314c rule. Its microphone fallback must not adopt the

@@ -55,6 +55,13 @@ if [[ -e /etc/omarchy-mac/touchid-on ]]; then
     echo "This Mac's built-in reader is unsupported. Setup can continue with another fingerprint reader."
     can_enumerate
     exit $?
+  elif (( options_status == 4 )); then
+    if [[ $status != "ready" ]] || ! /usr/lib/omarchy-mac/touchid-kernel-ready activate; then
+      echo "Touch ID keeps your manually managed /etc/modprobe.d/omarchy-mac-touchid.conf in place." >&2
+      echo "Review those driver options and the boot log before trying again. See journalctl -b -u omarchy-mac-touchid-load." >&2
+      /usr/lib/omarchy-mac/touchid-kernel-ready reader
+      exit $?
+    fi
   elif (( options_status != 0 )); then
     echo "Touch ID's driver options could not be written." >&2
     exit 1
