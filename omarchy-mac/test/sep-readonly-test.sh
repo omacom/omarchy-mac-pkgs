@@ -990,8 +990,9 @@ for name in t8132-j604 t8132-j713 t6040-j616s t8122-j613 t6020-j416s t8142-j815;
 done
 pass 'no Mac changes without an opt-in or Touch ID'
 
-# Touch ID's driver makes deep sleep work, so the floor applies with it on, but
-# only to the sleep mode: the driver and every other file stay as they were.
+# Touch ID's driver makes deep sleep work, so a kernel with a known fault gets
+# s2idle with it on. Every other Mac, firmware and kernel keeps its sleep mode,
+# and the driver and every other file always stay as they were.
 snapshot() {
   find "$root" ! -path "$mode" ! -path "$root/run*" -printf '%P %y %i %T@ %s\n' | sort
 }
@@ -1003,15 +1004,35 @@ touchid_mac() {
   echo 0 >"$module/parameters/keystore_only"
   echo enabled >"$diag/xart"
 }
-for case in 't8132-j604 26.6.2 21 floor' 't8132-j713 26.6.2 21 floor' 't8132-j713 26.6.2 22 keep' \
-  't8132-j604 26.6.2 22 keep' 't6040-j616s 26.6.2 21 floor' 't6040-j616s 26.6.2 22 keep' \
-  't6041-j616c 26.6.2 21 floor' 't6041-j616c 26.6.2 22 keep' 't6041-j616c 27.2 22 keep' 't6041-j616c 14.8.3 22 firmware' \
-  't8122-j613 14.8.3 22 firmware' 't8122-j613 27.2 22 keep' 't6020-j416s 13.5 21 floor' 't6020-j416s 13.5 22 keep' \
-  't8140-j700 26.6.2 11 keep' 't8112-j413 13.5 21 keep' 't8132-j773g 26.6.2 21 keep' 't8142-j815 26.6.2 21 keep'; do
-  read -r name firmware release outcome <<<"$case"
+keyboard='keyboard and trackpad can stop working.*linux#6746' charger='charger change.*linux#5619'
+cases=()
+for name in t8132-j604 t8132-j713 t8132-j715; do
+  cases+=("$name 26.6.2 7.3.0-21-1-ARCH $keyboard" "$name 27.2 7.3.0-21-1-ARCH $keyboard" "$name 26.6.2 7.3.0-14-2-ARCH $keyboard")
+done
+for name in t6020-j414s t6020-j416s t6021-j414c; do
+  cases+=("$name 13.5 7.3.0-21-1-ARCH $charger" "$name 27.2 7.3.0-21-1-ARCH $charger")
+done
+for name in t8132-j604 t8132-j713 t8132-j715 t6020-j414s t6020-j416s t6021-j414c; do
+  for firmware in 13.5 26.6.2 27.2; do cases+=("$name $firmware 7.3.0-22-1-ARCH"); done
+  # A kernel that can't be compared is not limited, Aurora's own among them.
+  cases+=("$name 27.2 7.3.0-1-92-ARCH" "$name 27.2 7.3.0-0lab47a4-1-ARCH" "$name 27.2 7.3.0-21-1-ARCH linux-other")
+done
+for name in t6040-j614s t6040-j616s t6041-j614c t6041-j616c t8122-j613 t8122-j615 t8112-j413 t8112-j493 t6021-j416c t6030-j514s \
+  t8140-j700 t8132-j773g t6020-j474s t8142-j815; do
+  for firmware in 14.8.3 26.6.2 27.2 27.3; do cases+=("$name $firmware 7.3.0-21-1-ARCH"); done
+done
+for case in "${cases[@]}"; do
+  read -r name firmware release fault <<<"$case"
+  outcome=keep pkgbase=linux-aurora
+  if [[ $fault == "linux-other" ]]; then pkgbase=$fault; elif [[ -n $fault ]]; then outcome=light; fi
   for opt_in in no yes; do
-    touchid_mac "$name" "$firmware" "7.3.0-$release-1-ARCH"
-    if [[ $opt_in == "yes" ]]; then touch "$settings/sep-deep-sleep"; fi
+    touchid_mac "$name" "$firmware" "$release"
+    kernel "$release" "$pkgbase"
+    # The kernel's own deep default and the owner's explicit one count alike.
+    if [[ $opt_in == "yes" ]]; then
+      touch "$settings/sep-deep-sleep"
+      echo 'quiet mem_sleep_default=deep' >"$root/proc/cmdline"
+    fi
     before=$(snapshot)
     if [[ $outcome == "keep" ]]; then
       if "$helper" --needed; then fail "$case with Touch ID must be skipped"; fi
@@ -1021,8 +1042,7 @@ for case in 't8132-j604 26.6.2 21 floor' 't8132-j713 26.6.2 21 floor' 't8132-j71
       "$helper" --needed || fail "$case with Touch ID must run to select s2idle"
       "$helper" >"$work/log" 2>&1 || fail "$case with Touch ID must exit cleanly" "$(cat "$work/log")"
       [[ $(<"$mode") == "s2idle" ]] || fail "$case with Touch ID must sleep lightly"
-      if [[ $outcome == "floor" ]]; then reason='needs linux-aurora 7.3.0-22 or newer'; else reason='untested on this model with its startup firmware'; fi
-      grep -q "$reason" "$work/log" || fail "$case with Touch ID must say why" "$(cat "$work/log")"
+      grep -q "before linux-aurora 7.3.0-22, .*$fault" "$work/log" || fail "$case with Touch ID must say why" "$(cat "$work/log")"
       show_mode
       if "$helper" --needed; then fail "$case with Touch ID must run only once"; fi
     fi
@@ -1030,16 +1050,16 @@ for case in 't8132-j604 26.6.2 21 floor' 't8132-j713 26.6.2 21 floor' 't8132-j71
       fail "$case: Touch ID's driver must be left alone (opt-in: $opt_in)"
   done
 done
-# Consent that arrives while the helper waits for the lock gets the same floor,
+# Consent that arrives while the helper waits for the lock gets the same check,
 # whether it then gets the lock or times out.
 for lock in taken timeout; do
   mac t8132-j713 26.6.2 7.3.0-21-1-ARCH
   touch "$root/consent-on-flock"
   if [[ $lock == "timeout" ]]; then touch "$root/timeout-after-wait" "$root/wait-done"; fi
   PATH="$work/flock-wrap:$PATH" "$helper" >"$work/log" 2>&1 || fail "consent during the lock wait must exit cleanly ($lock)" "$(cat "$work/log")"
-  [[ $(<"$mode") == "s2idle" && ! -s $root/calls ]] || fail "consent during the lock wait must apply the floor without a load ($lock)"
+  [[ $(<"$mode") == "s2idle" && ! -s $root/calls ]] || fail "consent during the lock wait must select s2idle without a load ($lock)"
 done
-pass 'with Touch ID on, a Mac below its kernel or firmware floor sleeps lightly and its driver is left alone'
+pass 'with Touch ID on, only a kernel with a known fault loses deep sleep, and the driver is left alone'
 
 # An allowed Mac whose enclave cannot start must not try deep sleep, fail and
 # try again: the kernel offers it whether or not the driver is there.

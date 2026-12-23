@@ -123,14 +123,28 @@ j575c,j575d,j623,j624,j773g,j773s - - - - never desktop Macs use suspend-to-idle
 TABLE
 }
 
-# Whether the running kernel is linux-aurora $1 (such as 7.3.0-22) or newer.
-kernel_at_least() {
+# Prints the running release if it is linux-aurora's, such as 7.3.0-22-1-ARCH.
+aurora_release() {
   local release pkgbase
   [[ -r $root/proc/sys/kernel/osrelease ]] && read -r release <"$root/proc/sys/kernel/osrelease" || return 1
   [[ $release =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-[0-9]+(\.[0-9]+)*-ARCH$ ]] || return 1
   pkgbase=$root/usr/lib/modules/$release/pkgbase
-  [[ -r $pkgbase ]] && grep -Fxq linux-aurora "$pkgbase" &&
-    printf '%s\n' "$1-1-ARCH" "$release" | sort -VC
+  [[ -r $pkgbase ]] && grep -Fxq linux-aurora "$pkgbase" || return 1
+  echo "$release"
+}
+
+# Whether the running kernel is linux-aurora $1 (such as 7.3.0-22) or newer.
+kernel_at_least() {
+  local release
+  release=$(aurora_release) && printf '%s\n' "$1-1-ARCH" "$release" | sort -VC
+}
+
+# Whether it is known to be older. Aurora's own packages number builds of one
+# release (7.3.0-1-92), so their fixes can't be told from the number.
+kernel_older_than() {
+  local release
+  release=$(aurora_release) && [[ ! $release =~ ^[0-9.]+-1- ]] &&
+    ! printf '%s\n' "$1-1-ARCH" "$release" | sort -VC
 }
 
 one_of_boards() {
@@ -181,37 +195,36 @@ refuse_sleep() {
   hold_s2idle
 }
 
-# Whether this Mac meets the startup firmware and kernel of none of its rows;
-# sleep_refusal says which it lacks. A Mac the table doesn't list has no floor.
-below_model_floor() {
-  local boards chip cores firmware kernel floor=1
-  while read -r boards chip cores firmware kernel _; do
-    [[ $boards != "#" ]] && one_of_boards "$boards" || continue
-    [[ $chip == "-" ]] || compatible "$tree" "$chip" || continue
-    [[ $cores == "-" || $cores == "$(cpu_core_count)" ]] || continue
-    if [[ $firmware != "-" ]] && ! grep -Fzxq "$firmware" "$tree/chosen/asahi,os-fw-version" 2>/dev/null; then
-      (( floor == 0 )) || sleep_refusal="deep sleep is untested on this model with its startup firmware"
-    elif [[ $kernel != "-" ]] && ! kernel_at_least "$kernel"; then
-      sleep_refusal="it needs linux-aurora $kernel or newer"
-    else
-      return 1
-    fi
-    floor=0
-  done < <(sleep_models)
-  return $floor
+# Faults that Touch ID owners' deep sleep has in kernels before the one named.
+# Only a known fault belongs here: an untested Mac keeps its sleep mode.
+touchid_sleep_faults() {
+  cat <<'TABLE'
+# boards chip kernel fault
+j604,j713,j715 t8132 7.3.0-22 the keyboard and trackpad can stop working after a deep sleep (aurora-silicon/linux#6746)
+j414s,j416s t6020 7.3.0-22 a charger change while falling asleep can restart it (aurora-silicon/linux#5619)
+j414c t6021 7.3.0-22 a charger change while falling asleep can restart it (aurora-silicon/linux#5619)
+TABLE
 }
 
-# Touch ID owns the driver, so nothing here loads, checks or stops it. A deep
-# sleep its driver allows still needs the model's firmware and kernel.
-apply_sleep_floor() {
-  if mem_sleep_is_deep && below_model_floor; then
-    refuse_sleep
-  fi
+# Touch ID owns the driver, so nothing here loads, checks or stops it: only the
+# sleep mode changes, and only on a kernel known to have one of those faults.
+touchid_sleep_faulty() {
+  local boards chip kernel fault
+  mem_sleep_is_deep || return 1
+  while read -r boards chip kernel fault; do
+    [[ $boards != "#" ]] && one_of_boards "$boards" && compatible "$tree" "$chip" || continue
+    kernel_older_than "$kernel" || continue
+    sleep_refusal="before linux-aurora $kernel, $fault"
+    return 0
+  done < <(touchid_sleep_faults)
+  return 1
 }
 
 leave_to_touch_id() {
   [[ -e $settings/touchid-on ]] || return 0
-  apply_sleep_floor
+  if touchid_sleep_faulty; then
+    refuse_sleep
+  fi
   exit 0
 }
 
@@ -545,7 +558,7 @@ check_locked_request() {
 if [[ ${1:-} == "--needed" ]]; then
   omarchy-hw-apple-silicon || exit 1
   if [[ -e $settings/touchid-on ]]; then
-    mem_sleep_is_deep && below_model_floor || exit 1
+    touchid_sleep_faulty || exit 1
     exit 0
   fi
   initial_deep=0
@@ -566,8 +579,10 @@ fi
 
 omarchy-hw-apple-silicon || exit 0
 # lib/touchid-enable asks for this alone, just before it loads the driver.
-if [[ ${1:-} == "--sleep-floor" ]]; then
-  apply_sleep_floor
+if [[ ${1:-} == "--touchid-sleep" ]]; then
+  if touchid_sleep_faulty; then
+    refuse_sleep
+  fi
   exit 0
 fi
 leave_to_touch_id

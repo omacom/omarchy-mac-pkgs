@@ -102,7 +102,7 @@ On any other Mac, OS firmware or kernel, asking for deep sleep loads nothing and
 
 On an M4 Max, deep sleep has disconnected a mounted SD card and lost writes that were still pending, so eject the card first.
 
-With Touch ID on, its driver makes deep sleep available without this option, so the same OS firmware and kernel are needed. On an older kernel or other firmware, a Mac in the table uses suspend-to-idle, and so do the 14-inch and 16-inch M2 Pro and 14-inch M2 Max before 7.3.0-22 or on firmware other than 13.5. Touch ID itself is not affected.
+With Touch ID on, its driver makes deep sleep available without this option, and the table does not apply. Six models use suspend-to-idle until `uname -r` shows 7.3.0-22 or newer, even if you set `mem_sleep_default=deep`, because older kernels have a known fault in their deep sleep: the 13-inch and 15-inch M4 MacBook Air and 14-inch M4 MacBook Pro can lose the keyboard and trackpad, and the 14-inch and 16-inch M2 Pro and 14-inch M2 Max can restart if the charger changes while they fall asleep. Touch ID itself is not affected, and other Macs with Touch ID keep their sleep mode. If you run a kernel other than Omarchy's `linux-aurora`, Omarchy can't tell whether it has these fixes, so with Touch ID on it leaves your sleep mode alone, and without Touch ID the option above stays off on Macs that need a minimum kernel. To choose suspend-to-idle yourself, add `mem_sleep_default=s2idle` to the kernel command line.
 
 The microphone option is for the M1 MacBook Air only, with any OS firmware and kernel.
 
