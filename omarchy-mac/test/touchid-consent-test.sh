@@ -253,10 +253,15 @@ printf 'disabled\0' >"$tree/soc/spi@39b108000/fingerprint@0/status"
 [[ $(eligibility) == "none" ]] || fail 'a disabled sensor node is no Touch ID'
 machine apple,j314s apple,t6000 apple,arm-platform
 [[ $(eligibility) == "unsupported:m1-family" ]] || fail 'M1-family Macs wait for their xART guard path'
-machine apple,j504 apple,t8122 apple,arm-platform
+machine apple,j433 apple,t8122 apple,arm-platform
 [[ $(eligibility) == "unsupported:board" ]] || fail 'a T8122 board whose wiring the driver has not read is unsupported'
 machine apple,j613 apple,t8122 apple,arm-platform
 [[ $(eligibility) == "available" ]] || fail 'the M3 Air J613 is available'
+machine apple,j504 apple,t8122 apple,arm-platform
+printf 'apple/mesacal-j504.bin\0' >"$tree/soc/spi@39b108000/fingerprint@0/firmware-name"
+[[ $(eligibility) == "available" ]] || fail 'the 14-inch M3 MacBook Pro J504 is available'
+machine apple,j504 apple,t6030 apple,arm-platform
+[[ $(eligibility) == "unsupported:board" ]] || fail 'J504 is admitted only on T8122'
 run touchid-eligibility kernel-ready || fail 'kernel-ready passes on non-J604 Apple Silicon boards without a J604 DTB'
 # Compiles a real DTB when dtc is present (CI installs it); otherwise writes the bare string list.
 write_j604_dtb() {
