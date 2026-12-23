@@ -230,6 +230,9 @@ if (( ! admin_options )); then
     runtime_opts=""
   fi
 fi
+# The driver makes deep sleep work, so first select s2idle where this kernel
+# has a known fault in it.
+"$helpers/sep-readonly" --touchid-sleep || echo "The sleep mode could not be checked for this Mac." >&2
 mkdir -p -m 0755 "${loaded%/*}"
 if (( use_runtime_conf )); then
   if [[ -e $options && ! -f $options && ! -L $options ]]; then
