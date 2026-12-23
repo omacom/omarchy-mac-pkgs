@@ -16,6 +16,7 @@ ready_timeout=${OMARCHY_MAC_SEP_READY_TIMEOUT:-20}
 lock_fd=""
 pinned_s2idle=0
 sleep_decision=none
+sleep_refusal=""
 normalized=""
 stamp_device=""
 stamp_identity=""
@@ -93,49 +94,89 @@ sleep_opted_in() {
   ! compatible "$tree" t6000 || m1_pro_sleep_opted_in
 }
 
-# Pre-aurora15 kernels lack T8103's 13.5 display wake path, even when
-# mem_sleep_default=deep is forced on the command line.
-t8103_13_5_kernel_supported() {
+# Which Macs may start the enclave for deep sleep once the owner opts in. The
+# first row to match the board, chip, core count and startup (OS) firmware
+# decides; "-" matches any. The manual lists the same models.
+sleep_models() {
+  cat <<'TABLE'
+# boards chip cores firmware kernel state reason
+j313 t8103 - 13.5 7.3.0-15 opt-in
+j293 t8103 - 13.5 7.3.0-22 opt-in
+j314s t6000 8 13.5 - opt-in
+j700 t8140 - - - opt-in
+j613,j615 t8122 - 27.2 7.3.0-22 opt-in
+j516s t6030 - 27.2 7.3.0-22 opt-in
+j516c t6031 - 27.2 7.3.0-22 opt-in
+j604,j713,j715 t8132 - 26.6.2 7.3.0-22 opt-in
+j614s,j616s t6040 - 26.6.2 7.3.0-22 opt-in
+j614c,j616c t6041 - 27.2 7.3.0-22 opt-in
+j413,j415,j493 t8112 - - - not-yet the display can stay off after waking (aurora-silicon/linux#7344)
+j414s,j416s t6020 - - - not-yet a charger change while falling asleep can restart it (aurora-silicon/linux#5619)
+j414c t6021 - - - not-yet a charger change while falling asleep can restart it (aurora-silicon/linux#5619)
+j314c,j316c,j416c,j504,j514s,j514c,j514m,j516m - - - - not-yet the kernel's deep sleep is unfinished on this model
+j314s t6000 10 - - never 10-core M1 Pro Macs have restarted entering deep sleep
+j316s t6000 - - - never 10-core M1 Pro Macs have restarted entering deep sleep
+j274,j375c,j375d,j433,j434,j456,j457,j473,j474s,j475c,j475d,j180d - - - - never desktop Macs use suspend-to-idle
+j575c,j575d,j623,j624,j773g,j773s - - - - never desktop Macs use suspend-to-idle
+TABLE
+}
+
+# Whether the running kernel is linux-aurora $1 (such as 7.3.0-15) or newer.
+kernel_at_least() {
   local release pkgbase
   [[ -r $root/proc/sys/kernel/osrelease ]] && read -r release <"$root/proc/sys/kernel/osrelease" || return 1
   [[ $release =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-[0-9]+(\.[0-9]+)*-ARCH$ ]] || return 1
   pkgbase=$root/usr/lib/modules/$release/pkgbase
   [[ -r $pkgbase ]] && grep -Fxq linux-aurora "$pkgbase" &&
-    printf '%s\n' 7.3.0-15-1-ARCH "$release" | sort -VC
+    printf '%s\n' "$1-1-ARCH" "$release" | sort -VC
+}
+
+one_of_boards() {
+  local board boards
+  IFS=, read -ra boards <<<"$1"
+  for board in "${boards[@]}"; do
+    if compatible "$tree" "$board"; then
+      return 0
+    fi
+  done
+  return 1
 }
 
 microphone_requested() {
   [[ -f $settings/m1-microphone ]] && compatible "$tree" j313 && compatible "$tree" t8103
 }
 
-# Board sleep policy lives here so each Mac carries its own firmware, core
-# count and kernel rules. Sets sleep_decision to allow, refuse-kernel or none.
+# Sets sleep_decision to none (no choice to make), allow or refuse, and
+# sleep_refusal to why.
 evaluate_sleep_request() {
-  local deep_available=$1
+  local deep_available=$1 boards chip cores firmware kernel state reason
   sleep_decision=none
-  sleep_opted_in || return 0
-  (( deep_available )) && [[ -r $tree/chosen/aurora,s2r-mailbox ]] || return 0
-
-  if compatible "$tree" j700 && compatible "$tree" t8140; then
-    sleep_decision=allow
+  sleep_opted_in && (( deep_available )) || return 0
+  sleep_decision=refuse
+  if [[ ! -r $tree/chosen/aurora,s2r-mailbox ]]; then
+    sleep_refusal="the boot loader supplies no deep sleep mailbox"
     return 0
   fi
-
-  grep -Fzxq '13.5' "$tree/chosen/asahi,os-fw-version" 2>/dev/null || return 0
-
-  if compatible "$tree" j313 && compatible "$tree" t8103; then
-    if t8103_13_5_kernel_supported; then
-      sleep_decision=allow
+  sleep_refusal="deep sleep is untested on this model with its startup firmware"
+  while read -r boards chip cores firmware kernel state reason; do
+    [[ $boards != "#" ]] && one_of_boards "$boards" || continue
+    [[ $chip == "-" ]] || compatible "$tree" "$chip" || continue
+    [[ $cores == "-" || $cores == "$(cpu_core_count)" ]] || continue
+    [[ $firmware == "-" ]] || grep -Fzxq "$firmware" "$tree/chosen/asahi,os-fw-version" 2>/dev/null || continue
+    if [[ $state != "opt-in" ]]; then
+      sleep_refusal=$reason
+    elif [[ $kernel != "-" ]] && ! kernel_at_least "$kernel"; then
+      sleep_refusal="it needs linux-aurora $kernel or newer"
     else
-      sleep_decision=refuse-kernel
+      sleep_decision=allow
     fi
     return 0
-  fi
+  done < <(sleep_models)
+}
 
-  # 10-core J314s units have reset even with the driver bound.
-  if compatible "$tree" j314s && compatible "$tree" t6000 && (( $(cpu_core_count) == 8 )); then
-    sleep_decision=allow
-  fi
+refuse_sleep() {
+  echo "No deep sleep on this Mac: $sleep_refusal. Keeping suspend-to-idle." >&2
+  hold_s2idle
 }
 
 hold_s2idle() {
@@ -158,9 +199,8 @@ acquire_lock() {
     timeout_deep=$pinned_s2idle
     mem_sleep_is_deep && timeout_deep=1
     evaluate_sleep_request "$timeout_deep"
-    if [[ $sleep_decision == "refuse-kernel" ]]; then
-      echo "Secure Enclave sleep needs linux-aurora 7.3.0.aurora15 or newer. Keeping suspend-to-idle." >&2
-      hold_s2idle
+    if [[ $sleep_decision == "refuse" ]]; then
+      refuse_sleep
     elif compatible "$tree" t6000 && ! driver_bound; then
       hold_s2idle
     elif has_opt_in && driver_loaded && [[ ! -e $stamp && ! -L $stamp ]]; then
@@ -349,7 +389,7 @@ read_stamp() {
 }
 
 stamp_needs_s2idle() {
-  [[ $sleep_decision == "refuse-kernel" ]] ||
+  [[ $sleep_decision == "refuse" ]] ||
     { [[ $sleep_decision != "allow" ]] && mem_sleep_is_deep && microphone_requested; }
 }
 
@@ -413,10 +453,11 @@ verify_existing_stamp() {
   mem_sleep_is_deep && live_deep=1
   evaluate_sleep_request "$live_deep"
   if stamp_needs_s2idle; then
-    if [[ $sleep_decision == "refuse-kernel" ]]; then
-      echo "Secure Enclave sleep needs linux-aurora 7.3.0.aurora15 or newer. Keeping suspend-to-idle." >&2
+    if [[ $sleep_decision == "refuse" ]]; then
+      refuse_sleep
+    else
+      hold_s2idle
     fi
-    hold_s2idle
     exit 0
   fi
   if (( live_deep )); then
@@ -445,9 +486,8 @@ check_locked_request() {
   deep_available=$pinned_s2idle
   mem_sleep_is_deep && deep_available=1
   evaluate_sleep_request "$deep_available"
-  if [[ $sleep_decision == "refuse-kernel" ]]; then
-    echo "Secure Enclave sleep needs linux-aurora 7.3.0.aurora15 or newer. Keeping suspend-to-idle." >&2
-    hold_s2idle
+  if [[ $sleep_decision == "refuse" ]]; then
+    refuse_sleep
   fi
   if [[ $sleep_decision != "allow" ]] && ! microphone_requested; then
     exit 0

@@ -551,9 +551,20 @@ for scenario in platform none touchid wrong-chip wrong-board mic-chip mic-board 
   esac
   case $scenario in none | mic-chip | mic-board | neo-mic | no-consent) ;; *) touch "$settings/sep-deep-sleep" ;; esac
   original=$(<"$mode")
-  if "$helper" --needed; then fail "$scenario must be skipped by ExecCondition"; fi
-  "$helper"
-  [[ ! -s $root/calls && $(<"$mode") == "$original" && ! -e $stamp ]] || fail "$scenario must remain untouched"
+  case $scenario in
+    platform | none | touchid | mic-chip | mic-board | neo-mic | idle | no-policy | no-consent)
+      if "$helper" --needed; then fail "$scenario must be skipped by ExecCondition"; fi
+      "$helper"
+      [[ $(<"$mode") == "$original" ]] || fail "$scenario must remain untouched"
+      ;;
+    *)
+      "$helper" --needed || fail "$scenario must run to select s2idle"
+      "$helper" 2>"$work/log"
+      grep -q '^No deep sleep on this Mac: ' "$work/log" || fail "$scenario must say why" "$(cat "$work/log")"
+      [[ $(<"$mode") == "s2idle" ]] || fail "$scenario must stop choosing a deep sleep that cannot work"
+      ;;
+  esac
+  [[ ! -s $root/calls && ! -e $stamp ]] || fail "$scenario must not load the driver"
   unset PLATFORM
 done
 # Invalid readiness or lock timeout fails before waiting or loading the driver.
@@ -564,7 +575,7 @@ for var in OMARCHY_MAC_SEP_READY_TIMEOUT OMARCHY_MAC_SEP_LOCK_WAIT; do
     fail "invalid $var must fail before waiting or loading"
   fi
 done
-pass 'no load on other platforms, unsupported boards, bad CPU ranges, invalid timeouts, Touch ID or s2idle'
+pass 'no load on other platforms, unsupported boards, bad CPU ranges, invalid timeouts, Touch ID or s2idle, and a refused opt-in sleeps in s2idle'
 
 for change in agree revoke idle revoke-mic; do
   fixture
@@ -904,3 +915,82 @@ for broken in enclave-compatible no-mboxes other-mailbox; do
   if "$helper" >"$work/log" 2>&1 || [[ -s $root/calls ]]; then fail "$broken must fail before waiting"; fi
 done
 pass 'the enclave is found in every M1 to M6 device tree that has a usable one, and only there'
+
+# mac TREE FIRMWARE RELEASE [CPUS]: an opted-in Mac with that tree's nodes.
+mac() {
+  local name board chip enclave enclave_status mailbox mailbox_status
+  IFS=$'\t' read -r name board chip enclave enclave_status mailbox mailbox_status < <(grep -P "^$1\t" "$ROOT/test/sep-device-trees.tsv")
+  fixture "$board" "$chip"
+  enclave_nodes "$enclave" "$enclave_status" "$mailbox" "$mailbox_status"
+  printf '%s\0' "$2" >"$tree/chosen/asahi,os-fw-version"
+  kernel "$3"
+  echo "0-$((${4:-8} - 1))" >"$root/sys/devices/system/cpu/present"
+  touch "$settings/sep-deep-sleep" "$settings/m1-pro-deep-sleep"
+}
+# The oldest linux-aurora on which each Mac loads the enclave for deep sleep.
+# Any other Mac or startup firmware stays in s2idle on the newest kernel too.
+declare -A oldest=(
+  [t8103-j313/13.5]=7.3.0-15 [t8103-j293/13.5]=7.3.0-22 [t6000-j314s/13.5]=7.3.0-12
+  [t8122-j613/27.2]=7.3.0-22 [t8122-j615/27.2]=7.3.0-22 [t6030-j516s/27.2]=7.3.0-22 [t6031-j516c/27.2]=7.3.0-22
+  [t8132-j604/26.6.2]=7.3.0-22 [t8132-j713/26.6.2]=7.3.0-22 [t8132-j715/26.6.2]=7.3.0-22
+  [t6040-j614s/26.6.2]=7.3.0-22 [t6040-j616s/26.6.2]=7.3.0-22 [t6041-j614c/27.2]=7.3.0-22 [t6041-j616c/27.2]=7.3.0-22
+  [t8140-j700/13.5]=7.3.0-11 [t8140-j700/14.8.3]=7.3.0-11 [t8140-j700/26.6.2]=7.3.0-11 [t8140-j700/27.2]=7.3.0-11
+)
+loads() {
+  "$helper" >"$work/log" 2>&1 || fail "$1 must not fail" "$(cat "$work/log")"
+  if grep -q apple-sep "$root/calls"; then
+    [[ $(<"$mode") == "deep" ]] || fail "$1 loads the enclave without deep sleep"
+  else
+    [[ ! -s $root/calls && $(<"$mode") == "s2idle" ]] || fail "$1 must refuse in s2idle without waiting"
+    return 1
+  fi
+}
+while IFS=$'\t' read -r name _; do
+  # The variants differ in nothing the loader reads.
+  [[ $name != "#"* && $name != *-fw27 && $name != *-25g83 && $name != *-tether && $name != "t8152-j833ct" ]] || continue
+  for firmware in 13.5 14.8.3 26.6.2 27.2; do
+    mac "$name" "$firmware" 7.9.0-99-1-ARCH
+    if [[ -n ${oldest[$name/$firmware]:-} ]]; then
+      loads "$name on $firmware" || fail "$name on $firmware must sleep deeply" "$(cat "$work/log")"
+    elif loads "$name on $firmware"; then
+      fail "$name must not load the enclave on $firmware"
+    fi
+  done
+done <"$ROOT/test/sep-device-trees.tsv"
+for key in "${!oldest[@]}"; do
+  release=${oldest[$key]}
+  mac "${key%/*}" "${key#*/}" "$release-1-ARCH"
+  loads "$key" || fail "$key must sleep deeply from linux-aurora $release" "$(cat "$work/log")"
+  [[ $release == *-1[12] ]] && continue
+  mac "${key%/*}" "${key#*/}" "7.3.0-$((${release##*-} - 1))-9-ARCH"
+  if loads "$key"; then fail "$key must not load the enclave before linux-aurora $release"; fi
+  grep -q "needs linux-aurora $release or newer" "$work/log" || fail "$key must name the kernel it needs"
+done
+pass 'each Mac, startup firmware and kernel gets deep sleep only where the model table allows it'
+
+# Known to restart or lose the display: refused whatever the firmware or kernel.
+for unsafe in 't6000-j314s 13.5 10 restarted' 't6000-j314s 27.2 10 restarted' 't6000-j316s 13.5 10 restarted' \
+  't6020-j416s 13.5 12 linux#5619' 't6020-j414s 13.5 12 linux#5619' 't6021-j414c 13.5 12 linux#5619' \
+  't8112-j413 13.5 8 linux#7344' 't8112-j415 13.5 8 linux#7344' 't8112-j493 13.5 8 linux#7344' \
+  't8122-j613 14.8.3 8 untested' 't8132-j773g 26.6.2 10 desktop'; do
+  read -r name firmware cpus reason <<<"$unsafe"
+  mac "$name" "$firmware" 7.9.0-99-1-ARCH "$cpus"
+  if loads "$unsafe"; then fail "$unsafe must stay in s2idle"; fi
+  grep -q "$reason" "$work/log" || fail "$unsafe must say why" "$(cat "$work/log")"
+  show_mode
+  if "$helper" --needed; then fail "$unsafe must not come back to deep sleep"; fi
+done
+pass 'Macs that restart or lose the display in deep sleep stay in s2idle and say why'
+
+# Consent stays the owner's: no opt-in, or Touch ID, changes nothing anywhere.
+for owner in no-opt-in touchid; do
+  for name in t8122-j613 t8132-j713 t6040-j616s t6020-j416s; do
+    mac "$name" 26.6.2 7.3.0-22-1-ARCH
+    rm "$settings/"*
+    if [[ $owner == "touchid" ]]; then touch "$settings/touchid-on" "$settings/sep-deep-sleep"; fi
+    if "$helper" --needed; then fail "$name with $owner must be skipped"; fi
+    "$helper"
+    [[ ! -s $root/calls && $(<"$mode") == 's2idle [deep]' ]] || fail "$name with $owner must be left alone"
+  done
+done
+pass 'no Mac changes without the opt-in or once Touch ID is on'
