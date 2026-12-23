@@ -1,0 +1,22 @@
+#!/bin/bash
+# Selects the SMC's discharge down to the charge limit when the owner chose it:
+# a limit switched off and on again comes back without it. Runs at boot and on
+# each battery event, and never fails either.
+set -euo pipefail
+
+battery_path="/sys/class/power_supply/macsmc-battery"
+end_file="$battery_path/charge_control_end_threshold"
+behaviour_file="$battery_path/charge_behaviour"
+preference_file="/etc/udev/omarchy-mac-battery.conf"
+
+omarchy-hw-apple-silicon 2>/dev/null || exit 0
+[[ -r $preference_file && -r $end_file && -w $behaviour_file ]] || exit 0
+[[ $(<"$preference_file") == "CHARGE_BEHAVIOUR=auto-discharge" ]] || exit 0
+
+limit=$(<"$end_file") || exit 0
+behaviours=$(<"$behaviour_file") || exit 0
+
+# Only plain auto is replaced, so an inhibit or force-discharge someone set stays.
+if [[ $limit =~ ^[0-9]+$ && $behaviours == *"[auto]"* && $behaviours == *"auto-discharge"* ]] && (( limit < 100 )); then
+  printf 'auto-discharge\n' >"$behaviour_file" || true
+fi

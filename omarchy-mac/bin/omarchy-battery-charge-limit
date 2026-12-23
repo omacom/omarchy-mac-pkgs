@@ -1,20 +1,24 @@
 #!/bin/bash
 
 # omarchy:summary=Set or show the Apple Silicon battery charge limit
-# omarchy:args=[80|100]
-# omarchy:examples=omarchy battery charge limit | omarchy battery charge limit 80 | omarchy battery charge limit 100
+# omarchy:args=[80|100|discharge|hold]
+# omarchy:examples=omarchy battery charge limit | omarchy battery charge limit 80 | omarchy battery charge limit 100 | omarchy battery charge limit discharge
 
 set -euo pipefail
 
 battery_path="/sys/class/power_supply/macsmc-battery"
 start_file="$battery_path/charge_control_start_threshold"
 end_file="$battery_path/charge_control_end_threshold"
+behaviour_file="$battery_path/charge_behaviour"
 # asahi-scripts saves and restores the limit through this same file, so both
 # mechanisms agree on one saved value.
 saved_file="/etc/udev/macsmc-battery.conf"
+# asahi-scripts rewrites that file whole, so the choice between discharging down
+# to the limit and holding above it has its own.
+preference_file="/etc/udev/omarchy-mac-battery.conf"
 
 usage() {
-  echo "Usage: omarchy battery charge limit [80|100]" >&2
+  echo "Usage: omarchy battery charge limit [80|100|discharge|hold]" >&2
   exit 2
 }
 
@@ -26,10 +30,36 @@ write_as_root() {
   fi
 }
 
+can_discharge() {
+  [[ -r $behaviour_file && $(<"$behaviour_file") == *"auto-discharge"* ]]
+}
+
+prefers_discharge() {
+  [[ -r $preference_file && $(<"$preference_file") == "CHARGE_BEHAVIOUR=auto-discharge" ]]
+}
+
+# The driver refuses auto-discharge without a limit to discharge to.
+start_discharge() {
+  if [[ $(<"$behaviour_file") != *"[auto-discharge]"* ]]; then
+    printf 'auto-discharge\n' | write_as_root "$behaviour_file"
+  fi
+  if [[ $(<"$behaviour_file") != *"[auto-discharge]"* ]]; then
+    echo "The SMC did not accept discharging to the charge limit." >&2
+    exit 1
+  fi
+}
+
+save_preference() {
+  if ! printf 'CHARGE_BEHAVIOUR=%s\n' "$1" | write_as_root "$preference_file"; then
+    echo "The choice could not be saved for the next boot." >&2
+    exit 1
+  fi
+}
+
 (( $# <= 1 )) || usage
 limit="${1:-status}"
 case "$limit" in
-  status | 80 | 100) ;;
+  status | 80 | 100 | discharge | hold) ;;
   *) usage ;;
 esac
 
@@ -45,6 +75,29 @@ fi
 
 if [[ $limit == "status" ]]; then
   printf 'Charge limit: %s%% (restart charging at %s%%)\n' "$(<"$end_file")" "$(<"$start_file")"
+  if can_discharge && prefers_discharge; then
+    echo "Above the limit: discharge down to it, even on the charger"
+  fi
+elif [[ $limit == "discharge" ]]; then
+  if ! can_discharge; then
+    echo "This Mac or kernel cannot discharge to the charge limit." >&2
+    exit 1
+  fi
+
+  if (( $(<"$end_file") < 100 )); then
+    start_discharge
+    save_preference auto-discharge
+    printf 'Above %s%% the battery now discharges down to the limit, even on the charger.\n' "$(<"$end_file")"
+  else
+    save_preference auto-discharge
+    echo "Saved. The battery discharges down to the limit once one is set."
+  fi
+elif [[ $limit == "hold" ]]; then
+  save_preference auto
+  if can_discharge && [[ $(<"$behaviour_file") == *"[auto-discharge]"* ]]; then
+    printf 'auto\n' | write_as_root "$behaviour_file"
+  fi
+  echo "Above the limit the battery now holds its charge on the charger."
 else
   if [[ $limit == "80" ]]; then
     expected_start=75
@@ -69,4 +122,8 @@ else
   fi
 
   printf 'Charge limit set to %s%% (restart charging at %s%%).\n' "$actual_end" "$actual_start"
+
+  if [[ $limit == "80" ]] && can_discharge && prefers_discharge; then
+    start_discharge
+  fi
 fi
