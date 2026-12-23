@@ -255,6 +255,13 @@ machine apple,j314s apple,t6000 apple,arm-platform
 [[ $(eligibility) == "unsupported:m1-family" ]] || fail 'M1-family Macs wait for their xART guard path'
 machine apple,j504 apple,t8122 apple,arm-platform
 [[ $(eligibility) == "unsupported:board" ]] || fail 'a T8122 board whose wiring the driver has not read is unsupported'
+machine apple,j514c apple,t6031 apple,arm-platform
+printf 'apple/mesacal-j514c.bin\0' >"$tree/soc/spi@39b108000/fingerprint@0/firmware-name"
+[[ $(eligibility) == "available" ]] || fail 'the 14-inch M3 Max J514c is available without a root key' "$(eligibility)"
+machine apple,j514c apple,t6034 apple,arm-platform
+[[ $(eligibility) == "unsupported:board" ]] || fail 'J514c is admitted only on T6031'
+machine apple,j516c apple,t6031 apple,arm-platform
+[[ $(eligibility) == "unsupported:board" ]] || fail 'a T6031 board without a hardware report is unsupported'
 machine apple,j613 apple,t8122 apple,arm-platform
 [[ $(eligibility) == "available" ]] || fail 'the M3 Air J613 is available'
 run touchid-eligibility kernel-ready || fail 'kernel-ready passes on non-J604 Apple Silicon boards without a J604 DTB'
