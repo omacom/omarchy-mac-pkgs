@@ -85,9 +85,8 @@ On some MacBooks the kernel can select `deep` but fall back to suspend-to-idle b
 
 | Mac | OS firmware | Kernel, `uname -r` |
 | --- | --- | --- |
-| 2020 M1 MacBook Air (`apple,j313`) | 13.5 | 7.3.0-15 or newer |
-| 2020 13-inch M1 MacBook Pro (`apple,j293`) | 13.5 | 7.3.0-22 or newer |
-| 14-inch 8-core M1 Pro (`apple,j314s`), which also needs the [M1 Pro sleep opt-in](#m1-pro-macbooks-suspend-to-idle) | 13.5 | Any |
+| 2020 M1 MacBook Air and 13-inch M1 MacBook Pro (`apple,j313`, `apple,j293`) | 13.5 | 7.3.0-22 or newer |
+| 14-inch 8-core M1 Pro (`apple,j314s`), which also needs the [M1 Pro sleep opt-in](#m1-pro-macbooks-suspend-to-idle) | 13.5 | 7.3.0-22 or newer |
 | 13-inch and 15-inch M3 MacBook Air (`apple,j613`, `apple,j615`) | 27.2 | 7.3.0-22 or newer |
 | 16-inch M3 Pro and 16-core M3 Max (`apple,j516s`, `apple,j516c`) | 27.2 | 7.3.0-22 or newer |
 | 13-inch and 15-inch M4 MacBook Air, 14-inch M4 MacBook Pro (`apple,j713`, `apple,j715`, `apple,j604`) | 26.6.2 | 7.3.0-22 or newer |
@@ -97,12 +96,12 @@ On some MacBooks the kernel can select `deep` but fall back to suspend-to-idle b
 
 On any other Mac, OS firmware or kernel, asking for deep sleep loads nothing and selects suspend-to-idle, and the service's journal says why:
 
-- **Not yet:** the M2 MacBook Airs and 13-inch M2 MacBook Pro, whose display can stay off after waking; the 14-inch and 16-inch M2 Pro and 14-inch M2 Max, which can restart if the charger changes while they fall asleep; and the M1 Max, 16-inch M2 Max, 14-inch M3, 14-inch M3 Pro, 14-inch M3 Max and 14-core M3 Max models, whose kernel support is unfinished.
+- **Not yet:** the M2 MacBook Airs and 13-inch M2 MacBook Pro, whose display can stay off after waking; the 14-inch and 16-inch M2 Pro and 14-inch M2 Max, which could restart if the charger changed while they fell asleep, until a Mac passes with the fix; and the M1 Max, 16-inch M2 Max, 14-inch M3, 14-inch M3 Pro, 14-inch M3 Max and 14-core M3 Max models, whose kernel support is unfinished.
 - **Never:** 10-core M1 Pro models, which have restarted entering deep sleep, and desktop Macs.
 
 The microphone option is for the M1 MacBook Air only, with any OS firmware and kernel.
 
-Check the board with `tr '\0' '\n' < /proc/device-tree/compatible` and the OS firmware with `tr -d '\0' < /proc/device-tree/chosen/asahi,os-fw-version`. Older kernels can leave the M1 Air's panel off or an M4 MacBook's keyboard and trackpad dead after waking. Sleep also needs `s2idle [deep]` in `/sys/power/mem_sleep` at boot and a boot loader that supplies `/chosen/aurora,s2r-mailbox`. It leaves an explicit choice of suspend-to-idle alone.
+Check the board with `tr '\0' '\n' < /proc/device-tree/compatible` and the OS firmware with `tr -d '\0' < /proc/device-tree/chosen/asahi,os-fw-version`. Older kernels can restart an M1 MacBook if the charger changes while it falls asleep, or leave an M4 MacBook's keyboard and trackpad dead after waking. Sleep also needs `s2idle [deep]` in `/sys/power/mem_sleep` at boot and a boot loader that supplies `/chosen/aurora,s2r-mailbox`. It leaves an explicit choice of suspend-to-idle alone.
 
 Run the first command, then only the `touch` commands for the options you want. Restart for the change to take effect.
 

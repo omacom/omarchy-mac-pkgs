@@ -96,13 +96,13 @@ sleep_opted_in() {
 
 # Which Macs may start the enclave for deep sleep once the owner opts in. The
 # first row to match the board, chip, core count and startup (OS) firmware
-# decides; "-" matches any. The manual lists the same models.
+# decides; "-" matches any. A not-yet row that names a kernel is ready to become
+# opt-in once a Mac passes. The manual lists the same models.
 sleep_models() {
   cat <<'TABLE'
 # boards chip cores firmware kernel state reason
-j313 t8103 - 13.5 7.3.0-15 opt-in
-j293 t8103 - 13.5 7.3.0-22 opt-in
-j314s t6000 8 13.5 - opt-in
+j313,j293 t8103 - 13.5 7.3.0-22 opt-in
+j314s t6000 8 13.5 7.3.0-22 opt-in
 j700 t8140 - - - opt-in
 j613,j615 t8122 - 27.2 7.3.0-22 opt-in
 j516s t6030 - 27.2 7.3.0-22 opt-in
@@ -111,8 +111,9 @@ j604,j713,j715 t8132 - 26.6.2 7.3.0-22 opt-in
 j614s,j616s t6040 - 26.6.2 7.3.0-22 opt-in
 j614c,j616c t6041 - 27.2 7.3.0-22 opt-in
 j413,j415,j493 t8112 - - - not-yet the display can stay off after waking (aurora-silicon/linux#7344)
-j414s,j416s t6020 - - - not-yet a charger change while falling asleep can restart it (aurora-silicon/linux#5619)
-j414c t6021 - - - not-yet a charger change while falling asleep can restart it (aurora-silicon/linux#5619)
+j414s t6020 - 13.5 7.3.0-22 not-yet no Mac has passed with the fix for a charger change while falling asleep (aurora-silicon/linux#5619)
+j416s t6020 - 13.5 7.3.0-22 not-yet no Mac has passed with the fix for a charger change while falling asleep (aurora-silicon/linux#5619)
+j414c t6021 - 13.5 7.3.0-22 not-yet no Mac has passed with the fix for a charger change while falling asleep (aurora-silicon/linux#5619)
 j314c,j316c,j416c,j504,j514s,j514c,j514m,j516m - - - - not-yet the kernel's deep sleep is unfinished on this model
 j314s t6000 10 - - never 10-core M1 Pro Macs have restarted entering deep sleep
 j316s t6000 - - - never 10-core M1 Pro Macs have restarted entering deep sleep
@@ -121,7 +122,7 @@ j575c,j575d,j623,j624,j773g,j773s - - - - never desktop Macs use suspend-to-idle
 TABLE
 }
 
-# Whether the running kernel is linux-aurora $1 (such as 7.3.0-15) or newer.
+# Whether the running kernel is linux-aurora $1 (such as 7.3.0-22) or newer.
 kernel_at_least() {
   local release pkgbase
   [[ -r $root/proc/sys/kernel/osrelease ]] && read -r release <"$root/proc/sys/kernel/osrelease" || return 1
@@ -188,8 +189,8 @@ hold_s2idle() {
   printf 's2idle\n' >"$mode" || fail "cannot select suspend-to-idle"
 }
 
-# A Mac that asked for deep sleep and didn't get the enclave would otherwise
-# keep trying it, fail, and only then sleep lightly.
+# systemd tries no other state after a deep sleep the kernel refuses, so a Mac
+# that asked for one and can't have it would stay awake with the lid closed.
 sleep_lightly_on_failure() {
   local status=$?
   if (( status != 0 )) && [[ $sleep_decision != "none" ]]; then

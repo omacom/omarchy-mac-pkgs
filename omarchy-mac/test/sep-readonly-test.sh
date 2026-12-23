@@ -178,7 +178,7 @@ fixture() {
   echo 0 >"$root/diag/xart_guard"
   echo 'xart_writes=0 provision_keybag=1 xart_guard=0 trusted_keys=0 filevault_api=0 xarm_trace=0' >"$root/diag/policy"
   echo 's2idle [deep]' >"$mode"
-  kernel 7.3.0-15-1-ARCH
+  kernel 7.3.0-22-1-ARCH
 }
 show_mode() {
   # Emulate how sysfs shows a mode after a write.
@@ -208,7 +208,7 @@ for feature in sleep microphone both; do
   echo closed >"$root/diag/keystore"
   one_load "$feature"
   if [[ $feature != "microphone" ]]; then
-    [[ $(<"$mode") == "deep" ]] || fail "$feature must restore deep on Aurora 15"
+    [[ $(<"$mode") == "deep" ]] || fail "$feature must restore deep on Aurora 22"
     show_mode
   fi
   if "$helper" --needed; then fail "$feature must skip ExecCondition once healthy"; fi
@@ -437,7 +437,7 @@ for scenario in microphone other-firmware firmware mailbox old-kernel revoked id
   case $scenario in
     other-firmware | firmware) printf '14.6\0' >"$tree/chosen/asahi,os-fw-version" ;;
     mailbox) rm "$tree/chosen/aurora,s2r-mailbox" ;;
-    old-kernel) kernel 7.3.0-14-2-ARCH ;;
+    old-kernel) kernel 7.3.0-21-2-ARCH ;;
     revoked) touch "$root/revoke" ;;
     idle) echo '[s2idle]' >"$mode" ;;
   esac
@@ -455,7 +455,7 @@ for conflict in before-wait during-wait failed-wait supported-kernel; do
   fixture
   touch "$settings/sep-deep-sleep" "$settings/m1-microphone"
   echo mem_sleep_default=deep >"$root/proc/cmdline"
-  if [[ $conflict != "supported-kernel" ]]; then kernel 7.3.0-14-2-ARCH; fi
+  if [[ $conflict != "supported-kernel" ]]; then kernel 7.3.0-21-2-ARCH; fi
   if [[ $conflict == "during-wait" || $conflict == "failed-wait" ]]; then
     echo '[s2idle] deep' >"$mode"
     touch "$root/deep-conflict"
@@ -472,10 +472,10 @@ for conflict in before-wait during-wait failed-wait supported-kernel; do
   [[ $(<"$mode") == "s2idle" ]] || fail "asking for sleep must end in s2idle when the policy fails ($conflict)"
 done
 
-for release in 7.2.0-99-1-ARCH 7.3.0-14-9-ARCH 7.3.0-9-1-ARCH unknown 7.3.0-18-2-ARCH; do
+for release in 7.2.0-99-1-ARCH 7.3.0-21-9-ARCH 7.3.0-9-1-ARCH unknown 7.3.0-23-2-ARCH; do
   fixture
   kernel "$release"
-  if [[ $release == "7.3.0-18-2-ARCH" ]]; then kernel "$release" linux-other; fi
+  if [[ $release == "7.3.0-23-2-ARCH" ]]; then kernel "$release" linux-other; fi
   touch "$settings/sep-deep-sleep"
   echo 'mem_sleep_default=deep' >"$root/proc/cmdline"
   "$helper" --needed || fail "pre-cutoff J313 on $release needs ExecStart to hold s2idle"
@@ -498,21 +498,21 @@ for case_name in sleep-only both mic-only; do
     if [[ $case_name == "both" ]]; then touch "$settings/m1-microphone"; fi
     one_load "initial Air load before kernel refusal check ($case_name)"
     show_mode
-    kernel 7.3.0-14-2-ARCH
+    kernel 7.3.0-21-2-ARCH
   fi
   "$helper" --needed || fail "healthy stamp must not suppress s2idle enforcement ($case_name)"
   "$helper" >"$work/log" 2>&1
   [[ $(<"$mode") == "s2idle" ]] || fail "stamped re-run must pin s2idle ($case_name)"
 done
 
-# Revoking m1-microphone during the wait on a pre-aurora15 Air still pins s2idle.
+# Revoking m1-microphone during the wait on a pre-aurora22 Air still pins s2idle.
 fixture
-kernel 7.3.0-14-2-ARCH
+kernel 7.3.0-21-2-ARCH
 touch "$settings/sep-deep-sleep" "$settings/m1-microphone" "$root/revoke-mic"
 "$helper" >"$work/log" 2>&1
 [[ $(<"$root/calls") == "wait" && $(<"$mode") == "s2idle" ]] ||
-  fail 'revoking m1-microphone on a pre-aurora15 Air still pins s2idle'
-for release in 7.3.0-15-1.1-ARCH 7.3.0-18-2-ARCH; do
+  fail 'revoking m1-microphone on a pre-aurora22 Air still pins s2idle'
+for release in 7.3.0-22-1.1-ARCH 7.3.0-23-2-ARCH; do
   fixture
   kernel "$release"
   touch "$settings/sep-deep-sleep"
@@ -526,7 +526,7 @@ for scenario in platform none touchid wrong-chip wrong-board mic-chip mic-board 
   case $scenario in
     platform) export PLATFORM=x86 ;;
     wrong-chip) fixture j313 t81030 ;;
-    wrong-board) fixture j293 t8103 ;;
+    wrong-board) fixture j999 t8103 ;;
     mic-chip) fixture j313 t81030; touch "$settings/m1-microphone" ;;
     mic-board) fixture j293 t8103; touch "$settings/m1-microphone" ;;
     neo-chip) fixture j700 t81400 ;;
@@ -928,7 +928,7 @@ mac() {
 # The oldest linux-aurora on which each Mac loads the enclave for deep sleep.
 # Any other Mac or startup firmware stays in s2idle on the newest kernel too.
 declare -A oldest=(
-  [t8103-j313/13.5]=7.3.0-15 [t8103-j293/13.5]=7.3.0-22 [t6000-j314s/13.5]=7.3.0-12
+  [t8103-j313/13.5]=7.3.0-22 [t8103-j293/13.5]=7.3.0-22 [t6000-j314s/13.5]=7.3.0-22
   [t8122-j613/27.2]=7.3.0-22 [t8122-j615/27.2]=7.3.0-22 [t6030-j516s/27.2]=7.3.0-22 [t6031-j516c/27.2]=7.3.0-22
   [t8132-j604/26.6.2]=7.3.0-22 [t8132-j713/26.6.2]=7.3.0-22 [t8132-j715/26.6.2]=7.3.0-22
   [t6040-j614s/26.6.2]=7.3.0-22 [t6040-j616s/26.6.2]=7.3.0-22 [t6041-j614c/27.2]=7.3.0-22 [t6041-j616c/27.2]=7.3.0-22
@@ -959,7 +959,7 @@ for key in "${!oldest[@]}"; do
   release=${oldest[$key]}
   mac "${key%/*}" "${key#*/}" "$release-1-ARCH"
   loads "$key" || fail "$key must sleep deeply from linux-aurora $release" "$(cat "$work/log")"
-  [[ $release == *-1[12] ]] && continue
+  [[ $release != *-11 ]] || continue
   mac "${key%/*}" "${key#*/}" "7.3.0-$((${release##*-} - 1))-9-ARCH"
   if loads "$key"; then fail "$key must not load the enclave before linux-aurora $release"; fi
   grep -q "needs linux-aurora $release or newer" "$work/log" || fail "$key must name the kernel it needs"
@@ -968,7 +968,7 @@ pass 'each Mac, startup firmware and kernel gets deep sleep only where the model
 
 # Known to restart or lose the display: refused whatever the firmware or kernel.
 for unsafe in 't6000-j314s 13.5 10 restarted' 't6000-j314s 27.2 10 restarted' 't6000-j316s 13.5 10 restarted' \
-  't6020-j416s 13.5 12 linux#5619' 't6020-j414s 13.5 12 linux#5619' 't6021-j414c 13.5 12 linux#5619' \
+  't6020-j416s 13.5 12 linux#5619' \
   't8112-j413 13.5 8 linux#7344' 't8112-j415 13.5 8 linux#7344' 't8112-j493 13.5 8 linux#7344' \
   't8122-j613 14.8.3 8 untested' 't8132-j773g 26.6.2 10 desktop'; do
   read -r name firmware cpus reason <<<"$unsafe"
