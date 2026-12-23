@@ -4,7 +4,8 @@ source "$(dirname "$0")/base-test.sh"
 unset PLATFORM OMARCHY_MAC_SEP_READY_TIMEOUT OMARCHY_MAC_SEP_LOCK_WAIT
 real_sleep=$(command -v sleep)
 real_flock=$(command -v flock)
-export REAL_SLEEP=$real_sleep REAL_FLOCK=$real_flock
+real_stat=$(command -v stat)
+export REAL_SLEEP=$real_sleep REAL_FLOCK=$real_flock REAL_STAT=$real_stat
 bg_pids=()
 work=$(mktemp -d)
 cleanup() {
@@ -83,7 +84,6 @@ if [[ ! -f $root/concurrent && -e $root/run/omarchy-mac/touchid.lock ]] &&
   exit 1
 fi
 [[ $* == "wait --timeout=20 $root/dev/disk/by-partlabel/iBootSystemContainer" ]] || exit 1
-[[ ! -e $root/missing ]] || exit 1
 if [[ -f $root/wait-gate-once ]] && rm -f "$root/wait-gate-once" 2>/dev/null; then
   # Only the first helper blocks here while the second runs to completion.
   if [[ -e $root/run/omarchy-mac/touchid.lock ]] && ! flock -n "$root/run/omarchy-mac/touchid.lock" true; then
@@ -103,6 +103,8 @@ if [[ -f $root/deep-conflict ]]; then
 fi
 if [[ -f $root/revoke-mic ]]; then rm "$root/etc/omarchy-mac/m1-microphone"; fi
 if [[ -f $root/preload ]]; then mkdir -p "$root/sys/module/apple_sep"; fi
+touch "$root/wait-done"
+[[ ! -e $root/missing ]] || exit 1
 STUB
 cat >"$work/bin/modprobe" <<'STUB'
 #!/bin/bash
@@ -227,6 +229,39 @@ cp -R "$root/old-module" "$module"
 if "$helper" >"$work/log" 2>&1; then fail 'a replacement module must not inherit the stamp'; fi
 grep -q reboot "$work/log" || fail 'a replacement module needs reboot guidance'
 [[ ! -s $root/calls && $(<"$mode") == "s2idle" ]] || fail 'a replacement must keep s2idle without a second load'
+
+# Module replacement between the initial identity check and diagnostic reads
+# must be caught by the post-readback identity recheck on both paths.
+mkdir -p "$work/stat-wrap"
+cat >"$work/stat-wrap/stat" <<'STUB'
+#!/bin/bash
+out=$("$REAL_STAT" "$@") || exit $?
+printf '%s\n' "$out"
+if [[ -f $OMARCHY_MAC_SEP_ROOT/swap-module-mid ]] && rm -f "$OMARCHY_MAC_SEP_ROOT/swap-module-mid" 2>/dev/null; then
+  mod=$OMARCHY_MAC_SEP_ROOT/sys/module/apple_sep
+  mv "$mod" "$OMARCHY_MAC_SEP_ROOT/old-module-mid"
+  cp -R "$OMARCHY_MAC_SEP_ROOT/old-module-mid" "$mod"
+fi
+STUB
+chmod +x "$work/stat-wrap/stat"
+fixture
+touch "$settings/sep-deep-sleep"
+one_load 'initial sleep load before mid-check module replacement'
+show_mode
+: >"$root/calls"
+touch "$root/swap-module-mid"
+PATH="$work/stat-wrap:$PATH" "$helper" --needed || fail 'mid-check module replacement must fail stamp health check'
+fixture
+touch "$settings/sep-deep-sleep"
+one_load 'initial sleep load before locked mid-check module replacement'
+show_mode
+: >"$root/calls"
+touch "$root/swap-module-mid"
+if PATH="$work/stat-wrap:$PATH" "$helper" >"$work/log" 2>&1; then
+  fail 'locked revalidation must catch mid-check module replacement'
+fi
+grep -q reboot "$work/log" || fail 'mid-check module replacement needs reboot guidance'
+[[ ! -s $root/calls && $(<"$mode") == "s2idle" ]] || fail 'mid-check replacement must keep s2idle without reloading'
 pass 'another module cannot reuse the same device stamp'
 
 # Tampering with a stamped load (e.g. a later complete_attach) must fail closed,
@@ -257,10 +292,9 @@ chmod +x "$work/fail-rm/rm"
 if PATH="$work/fail-rm:$PATH" "$helper" >"$work/log" 2>&1; then fail 'failing to delete a stale stamp must fail'; fi
 pass 'stamped re-runs detect later writable attaches under any sleep mode and fail closed on stamp errors'
 
-# Pause one helper in the partition wait while another verifies the load
-# and restores deep sleep.
-for board in j313 j313-both j314s; do
-  if [[ $board == "j314s" ]]; then
+# Pause one helper in the partition wait while another runs concurrently.
+for board in j313 j313-both j314s j314s-reselected; do
+  if [[ $board == j314s* ]]; then
     fixture j314s t6000
     touch "$settings/m1-pro-deep-sleep"
   else
@@ -280,15 +314,22 @@ for board in j313 j313-both j314s; do
     "$real_sleep" 0.05
   done
   [[ -f $root/wait-entered ]] || fail "concurrent helper on $board never entered partition wait"
-  # Restore sysfs representation before helper 1 starts.
-  echo 's2idle [deep]' >"$mode"
+  if [[ $board == "j314s" ]]; then
+    # Ordinary overlap: helper 2 already pinned s2idle, so helper 1 sees [s2idle] deep and exits.
+    show_mode
+    [[ $(<"$mode") == '[s2idle] deep' ]] || fail 'J314s helper must pin s2idle before waiting'
+  else
+    # Simulate deep still (or externally re-)selected when helper 1 starts.
+    echo 's2idle [deep]' >"$mode"
+  fi
   "$helper" >"$work/p1.log" 2>&1 || fail "first concurrent helper on $board must succeed" "$(cat "$work/p1.log")"
   show_mode
   rm -f "$root/wait-release"
   p2_rc=0
   wait "$p2" || p2_rc=$?
   bg_pids=()
-  (( p2_rc == 0 )) || fail "second concurrent helper on $board must revalidate the stamp cleanly" "$(cat "$work/p2.log")"
+  (( p2_rc == 0 )) || fail "second concurrent helper on $board must finish cleanly" "$(cat "$work/p2.log")"
+  show_mode
   [[ $(grep -c -- 'apple-sep' "$root/calls") == 1 && $(<"$mode") == 's2idle [deep]' ]] ||
     fail "concurrent helpers on $board must load once and preserve deep" "$(cat "$root/calls")"
 done
@@ -305,6 +346,9 @@ fi
 if [[ -f $OMARCHY_MAC_SEP_ROOT/unload-on-flock ]]; then
   rmdir "$OMARCHY_MAC_SEP_ROOT/sys/module/apple_sep"
 fi
+if [[ -f $OMARCHY_MAC_SEP_ROOT/timeout-after-wait && -f $OMARCHY_MAC_SEP_ROOT/wait-done ]]; then
+  exit 1
+fi
 exec "$REAL_FLOCK" "$@"
 STUB
 chmod +x "$work/flock-wrap/flock"
@@ -315,10 +359,24 @@ mkdir -p "$module"
 PATH="$work/flock-wrap:$PATH" "$helper" >"$work/log" 2>&1 || fail 'an unloaded driver no longer needs refusal'
 [[ ! -d $module && ! -s $root/calls ]] || fail 'an unload under the lock must not trigger a wait or probe'
 
-for with_consent in yes no; do
-  fixture
-  touch "$settings/sep-deep-sleep"
-  if [[ $with_consent == "yes" ]]; then touch "$root/consent-on-flock"; fi
+for with_consent in yes no refuse-kernel t6000-unbound; do
+  if [[ $with_consent == "t6000-unbound" ]]; then
+    fixture j314s t6000
+    touch "$settings/sep-deep-sleep" "$settings/m1-pro-deep-sleep"
+    # Module loaded without a bound .sep device must still count as unbound on T6000,
+    # even when a stamp is present so the generic unstamped fallback does not apply.
+    mkdir -p "$module" "$root/run/omarchy-mac"
+    echo '396400000.sep 1:1' >"$stamp"
+  else
+    fixture
+    touch "$settings/sep-deep-sleep"
+    if [[ $with_consent == "yes" ]]; then
+      touch "$root/consent-on-flock"
+    elif [[ $with_consent == "refuse-kernel" ]]; then
+      kernel 7.3.0-14-2-ARCH
+      echo 'mem_sleep_default=deep' >"$root/proc/cmdline"
+    fi
+  fi
   mkdir -p "$root/run/omarchy-mac"
   (
     exec 9>>"$root/run/omarchy-mac/touchid.lock"
@@ -343,9 +401,12 @@ for with_consent in yes no; do
       touch "$root/release-lock"
       wait "$holder" || true
       bg_pids=()
-      fail 'lock timeout without Touch ID consent must fail'
+      fail "lock timeout without Touch ID consent must fail ($with_consent)"
     fi
     grep -q 'Touch ID setup is in progress' "$work/log" || fail 'lock timeout must explain why it failed'
+    if [[ $with_consent == "refuse-kernel" || $with_consent == "t6000-unbound" ]]; then
+      [[ $(<"$mode") == "s2idle" ]] || fail "lock timeout ($with_consent) must still pin s2idle"
+    fi
   fi
   touch "$root/release-lock"
   holder_rc=0
@@ -377,27 +438,28 @@ echo '[deep]' >"$mode"
 if "$helper" >"$work/log" 2>&1 || grep -q apple-sep "$root/calls"; then fail 'no microphone load if s2idle is unavailable'; fi
 pass 'microphone startup alone or with a refused sleep choice never enables deep sleep'
 
-for conflict in before-wait during-wait supported-kernel; do
+for conflict in before-wait during-wait failed-wait supported-kernel; do
   fixture
   touch "$settings/sep-deep-sleep" "$settings/m1-microphone"
   echo mem_sleep_default=deep >"$root/proc/cmdline"
   if [[ $conflict != "supported-kernel" ]]; then kernel 7.3.0-14-2-ARCH; fi
-  if [[ $conflict == "during-wait" ]]; then
+  if [[ $conflict == "during-wait" || $conflict == "failed-wait" ]]; then
     echo '[s2idle] deep' >"$mode"
     touch "$root/deep-conflict"
+    if [[ $conflict == "failed-wait" ]]; then touch "$root/missing"; fi
   else
     echo 'options apple-sep trusted_keys=1' >"$root/config"
   fi
   if "$helper" >"$work/log" 2>&1; then fail "reject custom settings with both opt-ins ($conflict)"; fi
-  if [[ $conflict == "during-wait" ]]; then
-    [[ $(<"$root/calls") == "wait" ]] || fail 'recheck module policy after the wait without probing'
+  if [[ $conflict == "during-wait" || $conflict == "failed-wait" ]]; then
+    [[ $(<"$root/calls") == "wait" ]] || fail "recheck after wait without probing ($conflict)"
   else
     [[ ! -s $root/calls ]] || fail 'reject custom settings before waiting'
   fi
   if [[ $conflict == "supported-kernel" ]]; then
     [[ $(<"$mode") == 's2idle [deep]' ]] || fail 'an ordinary conflict must leave deep selected'
   else
-    [[ $(<"$mode") == "s2idle" ]] || fail "kernel refusal must hold s2idle before the microphone policy fails ($conflict)"
+    [[ $(<"$mode") == "s2idle" ]] || fail "kernel refusal must hold s2idle before failing ($conflict)"
   fi
 done
 
@@ -504,6 +566,22 @@ for change in agree revoke idle revoke-mic; do
   "$helper"
   [[ $(<"$root/calls") == "wait" ]] || fail "recheck $change after the partition wait"
 done
+# Failed partition wait shares the same locked reconciliation: revoking consent
+# during a failed wait exits 0 without touching mem_sleep, even if another driver appears.
+fixture
+touch "$settings/sep-deep-sleep" "$root/revoke" "$root/preload" "$root/missing"
+"$helper" >"$work/log" 2>&1 || fail 'revoked opt-in during a failed wait must exit 0 cleanly' "$(cat "$work/log")"
+[[ $(<"$root/calls") == "wait" && $(<"$mode") == 's2idle [deep]' ]] ||
+  fail 'revoked opt-in during a failed wait must leave mem_sleep untouched'
+# Failed partition wait with a preloaded driver and second lock timeout must still pin s2idle.
+fixture
+touch "$settings/sep-deep-sleep" "$root/preload" "$root/missing" "$root/timeout-after-wait"
+if PATH="$work/flock-wrap:$PATH" "$helper" >"$work/log" 2>&1; then
+  fail 'failed wait followed by lock timeout must fail'
+fi
+grep -q 'Touch ID setup is in progress' "$work/log" || fail 'post-wait lock timeout must explain why it failed'
+[[ $(<"$root/calls") == "wait" && $(<"$mode") == "s2idle" ]] ||
+  fail 'failed wait with a preloaded driver and lock timeout must still pin s2idle'
 fixture
 touch "$settings/sep-deep-sleep" "$settings/m1-microphone" "$root/idle"
 echo held >"$root/diag/sleep"
@@ -540,6 +618,25 @@ for choice in file cmdline split-cpus; do
   [[ $(<"$mode") == "deep" ]] || fail 'restore deep only after readback'
   policy
   [[ $(<"$mode") == 's2idle [deep]' ]] || fail 'the M1 Pro policy accepts a verified opt-in'
+done
+# Clearing a stale stamp on an unloaded M1 Pro must never leave unbound deep
+# selected, while still reloading cleanly if both opt-ins remain present.
+for stale_case in optin-removed optin-kept; do
+  pro
+  one_load "8-core M1 Pro before stale stamp ($stale_case)"
+  show_mode
+  rm -rf "$module" "${diag%/*}"
+  : >"$root/calls"
+  if [[ $stale_case == "optin-removed" ]]; then
+    rm -f "$settings/sep-deep-sleep" "$settings/m1-pro-deep-sleep"
+    "$helper" --needed || fail 'stale M1 Pro stamp must pass ExecCondition even after opt-in removal'
+    "$helper" >"$work/log" 2>&1 || fail 'clearing a stale M1 Pro stamp must exit 0' "$(cat "$work/log")"
+    [[ ! -e $stamp && ! -s $root/calls && $(<"$mode") == "s2idle" ]] ||
+      fail 'clearing a stale M1 Pro stamp after opt-in removal must pin s2idle without loading'
+  else
+    one_load '8-core M1 Pro reload after stale stamp'
+    [[ $(<"$mode") == "deep" ]] || fail 'reloading an opted-in M1 Pro after a stale stamp must restore deep'
+  fi
 done
 pass 'M1 Pro requires both permissions, parses CPU ranges and waits in s2idle for the handshake'
 
@@ -605,7 +702,7 @@ for scenario in trusted_keys filevault_api xart_writes partial duplicate missing
 done
 pass 'read-only startup requires a consistent policy with xart_guard 0 or 2 and writes disabled'
 
-for scenario in module binding unsupported-mic read-only during-wait idle-during-wait with-modules-load with-custom-config; do
+for scenario in module binding unsupported-mic read-only during-wait idle-during-wait missing-during-wait with-modules-load with-custom-config; do
   fixture
   touch "$settings/sep-deep-sleep"
   case $scenario in
@@ -624,6 +721,7 @@ for scenario in module binding unsupported-mic read-only during-wait idle-during
       ;;
     during-wait) touch "$root/preload" ;;
     idle-during-wait) touch "$root/preload" "$root/idle" ;;
+    missing-during-wait) touch "$root/preload" "$root/missing" ;;
     with-modules-load)
       mkdir -p "$module" "$root/etc/modules-load.d"
       echo 'apple_sep' >"$root/etc/modules-load.d/sep.conf"
@@ -647,7 +745,8 @@ done
 pass 'preloaded drivers are refused with reboot guidance and s2idle even alongside conflicting config'
 
 for path in usr/lib/aurora-sep/aurora-sep-load usr/lib/systemd/system/aurora-sep.service \
-  etc/systemd/system/aurora-sep.timer \
+  etc/systemd/system/aurora-sep.timer run/systemd/transient/aurora-sep.service \
+  run/systemd/generator.early/aurora-sep.service \
   run/systemd/system/aurora-sep-attach.service etc/modules-load.d/local.conf usr/lib/modules-load.d/sep.conf; do
   fixture
   touch "$settings/m1-microphone"
@@ -658,9 +757,32 @@ for path in usr/lib/aurora-sep/aurora-sep-load usr/lib/systemd/system/aurora-sep
     *systemd*) printf '[Unit]\nDescription=Competing Aurora loader\n' >"$root/$path" ;;
     *) touch "$root/$path" ;;
   esac
+  if [[ $path == "run/systemd/generator.early/aurora-sep.service" ]]; then
+    mkdir -p "$root/etc/systemd/system"
+    ln -s /dev/null "$root/etc/systemd/system/aurora-sep.service"
+  fi
   if "$helper" >"$work/log" 2>&1 || [[ -s $root/calls ]]; then fail "refuse competing loader at $path before waiting"; fi
   [[ $(<"$mode") == 's2idle [deep]' ]] || fail "refusing $path on Air must not mutate mem_sleep"
 done
+# Configuration read errors must fail closed rather than looking clean.
+fixture
+touch "$settings/m1-microphone"
+rm "$root/proc/cmdline"
+if "$helper" >"$work/log" 2>&1 || [[ -s $root/calls ]]; then
+  fail 'missing /proc/cmdline must fail policy check before waiting'
+fi
+[[ $(<"$mode") == 's2idle [deep]' ]] || fail 'missing /proc/cmdline must leave mem_sleep untouched'
+if (( EUID != 0 )); then
+  fixture
+  touch "$settings/m1-microphone"
+  mkdir -p "$root/etc/modules-load.d"
+  echo 'unrelated' >"$root/etc/modules-load.d/unreadable.conf"
+  chmod 000 "$root/etc/modules-load.d/unreadable.conf"
+  if "$helper" >"$work/log" 2>&1 || [[ -s $root/calls ]]; then
+    fail 'unreadable modules-load.d file must fail policy check before waiting'
+  fi
+  [[ $(<"$mode") == 's2idle [deep]' ]] || fail 'unreadable modules-load.d file must leave mem_sleep untouched'
+fi
 for board in j313 j700; do
   for rule in 'options apple_sep --' 'options apple_* xart_writes=1' 'options apple_[a-z]ep xart_writes=1' \
     'install apple-sep /bin/true' 'blacklist apple_sep' 'mask apple_sep' \

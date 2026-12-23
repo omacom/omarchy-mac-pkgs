@@ -17,6 +17,8 @@ lock_fd=""
 pinned_s2idle=0
 sleep_decision=none
 normalized=""
+stamp_device=""
+stamp_identity=""
 
 fail() {
   echo "Cannot confirm a read-only Secure Enclave: $1" >&2
@@ -135,12 +137,24 @@ hold_s2idle() {
 }
 
 acquire_lock() {
+  local timeout_deep
   [[ ! -e $settings/touchid-on ]] || exit 0
   install -d -m 0755 "${lock%/*}"
   exec {lock_fd}>>"$lock"
   if ! flock -w "$lock_wait" "$lock_fd"; then
     # Touch ID setup may have recorded consent while holding touchid.lock.
     [[ ! -e $settings/touchid-on ]] || exit 0
+    timeout_deep=$pinned_s2idle
+    mem_sleep_is_deep && timeout_deep=1
+    evaluate_sleep_request "$timeout_deep"
+    if [[ $sleep_decision == "refuse-kernel" ]]; then
+      echo "Secure Enclave sleep needs linux-aurora 7.3.0.aurora15 or newer. Keeping suspend-to-idle." >&2
+      hold_s2idle
+    elif compatible "$tree" t6000 && ! driver_bound; then
+      hold_s2idle
+    elif has_opt_in && driver_loaded && [[ ! -e $stamp && ! -L $stamp ]]; then
+      hold_s2idle
+    fi
     fail "Touch ID setup is in progress"
   fi
   [[ ! -e $settings/touchid-on ]] || exit 0
@@ -153,8 +167,12 @@ release_lock() {
   fi
 }
 
+driver_bound() {
+  compgen -G "$driver/*.sep" >/dev/null
+}
+
 driver_loaded() {
-  [[ -d $module ]] || compgen -G "$driver/*.sep" >/dev/null
+  [[ -d $module ]] || driver_bound
 }
 
 module_identity() {
@@ -191,17 +209,28 @@ normalize_mod_pattern() {
 }
 
 check_policy() {
-  local dir file name config directive first second pattern target
+  local dir file name config directive first second pattern target rc
   local -A seen_units=() seen_modules=()
   # Aurora's separate loader can write complete_attach after our readback.
   for file in "$root"/{usr/local,usr}/{sbin,bin}/aurora-sep-load \
     "$root"/{usr/local/lib,usr/lib}/aurora-sep/aurora-sep-load; do
     [[ ! -e $file ]] || fail "another loader is installed at $file"
   done
-  # Follow systemd precedence (/etc > /run > /usr/local/lib > /usr/lib); a
-  # /dev/null symlink or 0-byte regular file masks lower-priority files.
-  for dir in "$root/etc/systemd/system" "$root/run/systemd/system" \
-    "$root/usr/local/lib/systemd/system" "$root/usr/lib/systemd/system"; do
+  # Follow systemd's system unit search path precedence; a /dev/null symlink
+  # or 0-byte regular file masks lower-priority files.
+  for dir in \
+    "$root/etc/systemd/system.control" \
+    "$root/run/systemd/system.control" \
+    "$root/run/systemd/transient" \
+    "$root/run/systemd/generator.early" \
+    "$root/etc/systemd/system" \
+    "$root/etc/systemd/system.attached" \
+    "$root/run/systemd/system" \
+    "$root/run/systemd/system.attached" \
+    "$root/run/systemd/generator" \
+    "$root/usr/local/lib/systemd/system" \
+    "$root/usr/lib/systemd/system" \
+    "$root/run/systemd/generator.late"; do
     for file in "$dir"/aurora-sep*.{service,mount,swap,socket,target,device,automount,timer,path,slice,scope}; do
       [[ -f $file || $file -ef /dev/null ]] || continue
       name=${file##*/}
@@ -219,8 +248,12 @@ check_policy() {
       [[ -z ${seen_modules[$name]+x} ]] || continue
       seen_modules[$name]=1
       [[ -s $file ]] || continue
-      if grep -Eq '^[[:space:]]*-?apple[_-]sep([[:space:]]|$)' "$file"; then
+      rc=0
+      grep -Eq '^[[:space:]]*-?apple[_-]sep([[:space:]]|$)' "$file" 2>/dev/null || rc=$?
+      if (( rc == 0 )); then
         fail "another loader requests apple-sep in $file"
+      elif (( rc != 1 )); then
+        fail "cannot read $file"
       fi
     done
   done
@@ -249,8 +282,12 @@ check_policy() {
         ;;
     esac
   done <<<"$config"
-  if [[ -r $root/proc/cmdline ]] && grep -Eq '(^|[[:space:]])apple[_-]sep\.' "$root/proc/cmdline"; then
+  rc=0
+  grep -Eq '(^|[[:space:]])apple[_-]sep\.' "$root/proc/cmdline" 2>/dev/null || rc=$?
+  if (( rc == 0 )); then
     fail "apple-sep has custom module settings"
+  elif (( rc != 1 )); then
+    fail "cannot read $root/proc/cmdline"
   fi
 }
 
@@ -289,12 +326,15 @@ write_stamp() {
   fi
 }
 
-stamped_diagnostics() {
+read_stamp() {
   local device identity
+  stamp_device=""
+  stamp_identity=""
   read -r device identity <"$stamp" || return 1
   [[ $device =~ ^[A-Za-z0-9._-]+\.sep$ && -n $identity ]] || return 1
   [[ $(module_identity) == "$identity" ]] || return 1
-  printf '%s\n' "$driver/$device/diag"
+  stamp_device=$device
+  stamp_identity=$identity
 }
 
 stamp_needs_s2idle() {
@@ -305,13 +345,15 @@ stamp_needs_s2idle() {
 stamp_still_healthy() {
   local diag
   [[ -f $stamp && ! -L $stamp ]] || return 1
-  diag=$(stamped_diagnostics) || return 1
+  read_stamp || return 1
+  diag=$driver/$stamp_device/diag
   [[ -r $module/parameters/keystore_only && $(<"$module/parameters/keystore_only") == "1" ]] || return 1
   [[ -r $diag/keystore && $(<"$diag/keystore") == "open" ]] || return 1
   if [[ $sleep_decision == "allow" ]] || mem_sleep_is_deep; then
     [[ -r $diag/sleep && $(<"$diag/sleep") == "awake" ]] || return 1
   fi
-  ( check_readback "$diag" ) >/dev/null 2>&1
+  ( check_readback "$diag" ) >/dev/null 2>&1 || return 1
+  [[ $(module_identity) == "$stamp_identity" ]]
 }
 
 # Must be called while holding touchid.lock. Returns 0 only when no stamp is
@@ -326,13 +368,19 @@ verify_existing_stamp() {
     fail "invalid read-only Secure Enclave state file"
   fi
   if ! driver_loaded; then
+    # Never leave an M1 Pro in unbound deep sleep after clearing a stale stamp.
+    if compatible "$tree" t6000 && mem_sleep_is_deep; then
+      hold_s2idle
+      pinned_s2idle=1
+    fi
     rm -f -- "$stamp" || fail "cannot remove stale read-only Secure Enclave state file"
     return 0
   fi
-  if ! diag=$(stamped_diagnostics); then
+  if ! read_stamp; then
     hold_s2idle
     fail "the read-only startup record does not match the loaded driver. Disable any other loader and reboot."
   fi
+  diag=$driver/$stamp_device/diag
   if [[ ! -r $module/parameters/keystore_only || $(<"$module/parameters/keystore_only") != "1" ]]; then
     hold_s2idle
     fail "the driver is no longer in keystore-only mode"
@@ -345,6 +393,10 @@ verify_existing_stamp() {
     hold_s2idle
     exit 1
   fi
+  if [[ $(module_identity) != "$stamp_identity" ]]; then
+    hold_s2idle
+    fail "the read-only startup record does not match the loaded driver. Disable any other loader and reboot."
+  fi
   # Recompute sleep eligibility under the lock so a concurrent helper that
   # saw a temporary s2idle during probe never undoes a verified deep restore.
   mem_sleep_is_deep && live_deep=1
@@ -356,16 +408,22 @@ verify_existing_stamp() {
     hold_s2idle
     exit 0
   fi
-  if (( live_deep )) && [[ ! -r $diag/sleep || $(<"$diag/sleep") != "awake" ]]; then
-    hold_s2idle
-    fail "the Secure Enclave sleep state is no longer awake"
+  if (( live_deep )); then
+    if [[ ! -r $diag/sleep || $(<"$diag/sleep") != "awake" ]]; then
+      hold_s2idle
+      fail "the Secure Enclave sleep state is no longer awake"
+    fi
+    if [[ $(module_identity) != "$stamp_identity" ]]; then
+      hold_s2idle
+      fail "the read-only startup record does not match the loaded driver. Disable any other loader and reboot."
+    fi
   fi
   echo "Secure Enclave already ready with xART writes disabled."
   exit 0
 }
 
 check_locked_request() {
-  local deep_available=$pinned_s2idle
+  local deep_available
   verify_existing_stamp
   has_opt_in || exit 0
   if driver_loaded; then
@@ -373,6 +431,7 @@ check_locked_request() {
     fail "a preloaded apple-sep driver is unsupported because its requested guard level is unknown. Disable any other loader and reboot."
   fi
 
+  deep_available=$pinned_s2idle
   mem_sleep_is_deep && deep_available=1
   evaluate_sleep_request "$deep_available"
   if [[ $sleep_decision == "refuse-kernel" ]]; then
@@ -430,11 +489,14 @@ enclave_enabled || fail "no enabled Secure Enclave device"
 check_policy
 check_parameters
 
-udevadm wait --timeout=20 "$root/dev/disk/by-partlabel/iBootSystemContainer" ||
-  fail "the iBoot System Container is missing"
+wait_rc=0
+udevadm wait --timeout=20 "$root/dev/disk/by-partlabel/iBootSystemContainer" || wait_rc=$?
 
 acquire_lock
 check_locked_request
+if (( wait_rc != 0 )); then
+  fail "the iBoot System Container is missing"
+fi
 check_policy
 # A binding alone can turn a microphone request into real deep sleep.
 # Keep s2idle through the probe, including on failure or a timeout.
