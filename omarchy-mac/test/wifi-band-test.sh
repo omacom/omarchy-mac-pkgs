@@ -51,6 +51,10 @@ quirk=$(awk -F= '/^\[/ { section = $0 } section == "[DriverQuirks]" && $1 == "De
 [[ ,$quirk, == *,apple_centauri\*,* ]] || fail "iwd keeps the kernel's interface on the Apple N1" "$quirk"
 pass "iwd keeps the kernel's interface on the Apple N1 instead of recreating it"
 
+owe_quirk=$(awk -F= '/^\[/ { section = $0 } section == "[DriverQuirks]" && $1 == "OweDisable" { print $2 }' "$config")
+[[ ,$owe_quirk, == *,brcmfmac,* ]] || fail "iwd disables OWE on brcmfmac" "$owe_quirk"
+pass "iwd disables OWE on brcmfmac so OWE Transition Mode joins the open BSSID"
+
 mkdir -p "$root/etc/iwd"
 printf '[General]\nAddressRandomization=network\n' >"$root/etc/iwd/main.conf"
 config=$(iwd_config)
