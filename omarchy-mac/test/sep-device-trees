@@ -1,0 +1,45 @@
+#!/bin/bash
+# Prints what sep-readonly reads about the enclave from compiled device trees,
+# to rebuild sep-device-trees.tsv when a kernel changes them:
+#   ./sep-device-trees /usr/lib/modules/RELEASE/dtbs/t{60,81}*.dtb >sep-device-trees.tsv
+set -euo pipefail
+
+# fdtget reads /soc as the first /soc or /soc@ADDRESS, so take the names it
+# lists, and the first match among them.
+nodes() {
+  local dtb=$1 parent node prefix
+  shift
+  for parent in "" $(fdtget -l "$dtb" / | sed -n 's|^soc|/soc|p'); do
+    for node in $(fdtget -l "$dtb" "${parent:-/}"); do
+      for prefix in "$@"; do
+        [[ $node != "$prefix"@* ]] || echo "$parent/$node"
+      done
+    done
+  done
+}
+
+status() {
+  fdtget "$1" "$2" status 2>/dev/null || echo absent
+}
+
+printf '#tree\tboard\tchip\tenclave\tstatus\tmailbox\tstatus\n'
+for dtb in "$@"; do
+  tree=${dtb##*/}
+  read -r board chip _ < <(fdtget "$dtb" / compatible)
+  enclave=none enclave_status=none mailbox=none mailbox_status=none
+  for node in $(nodes "$dtb" sep); do
+    [[ " $(fdtget "$dtb" "$node" compatible) " == *" apple,sep "* ]] || continue
+    enclave=$node
+    enclave_status=$(status "$dtb" "$node")
+    read -r handle _ < <(fdtget "$dtb" "$node" mboxes)
+    for target in $(nodes "$dtb" mbox mailbox); do
+      [[ $(fdtget "$dtb" "$target" phandle 2>/dev/null) == "$handle" ]] || continue
+      mailbox=$target
+      mailbox_status=$(status "$dtb" "$target")
+      break
+    done
+    break
+  done
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "${tree%.dtb}" "${board#apple,}" "${chip#apple,}" \
+    "$enclave" "$enclave_status" "$mailbox" "$mailbox_status"
+done

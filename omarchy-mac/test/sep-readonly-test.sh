@@ -146,14 +146,25 @@ kernel() {
   echo "$1" >"$root/proc/sys/kernel/osrelease"
   echo "${2:-linux-aurora}" >"$root/usr/lib/modules/$1/pkgbase"
 }
+# The mailbox has a second cell only where the enclave names it.
+enclave_nodes() {
+  local enclave=$tree$1 mailbox=$tree$3
+  rm -rf "$tree"/soc* "$tree"/sep@* "$tree"/m*box@*
+  mkdir -p "$enclave" "$mailbox" "${mailbox%/*}/mbox@9"
+  printf 'apple,sep\0' >"$enclave/compatible"
+  printf '\0\0\0\145\0\0\0\7' >"$enclave/mboxes"
+  printf '\0\0\0\145' >"$mailbox/phandle"
+  printf '\0\0\0\146' >"${mailbox%/*}/mbox@9/phandle"
+  if [[ $2 != "absent" ]]; then printf '%s\0' "$2" >"$enclave/status"; fi
+  if [[ $4 != "absent" ]]; then printf '%s\0' "$4" >"$mailbox/status"; fi
+}
 fixture() {
   unset PLATFORM OMARCHY_MAC_SEP_READY_TIMEOUT OMARCHY_MAC_SEP_LOCK_WAIT
   chmod -R u+w "$root" 2>/dev/null || true
   rm -rf "$root"
-  mkdir -p "$tree/chosen" "$tree/soc/sep@1" "$settings" "$root/sys/power" "$root/sys/devices/system/cpu"
+  mkdir -p "$tree/chosen" "$settings" "$root/sys/power" "$root/sys/devices/system/cpu"
   printf 'apple,%s\0apple,%s\0apple,arm-platform\0' "${1:-j313}" "${2:-t8103}" >"$tree/compatible"
-  printf 'apple,sep\0' >"$tree/soc/sep@1/compatible"
-  printf 'okay\0' >"$tree/soc/sep@1/status"
+  enclave_nodes /soc/sep@1 okay /soc/mbox@2 absent
   printf '13.5\0' >"$tree/chosen/asahi,os-fw-version"
   echo 0-7 >"$root/sys/devices/system/cpu/present"
   touch "$tree/chosen/aurora,s2r-mailbox" "$root/config" "$root/calls" "$root/sleeps" "$root/proc/cmdline"
@@ -841,7 +852,7 @@ pass 'competing loaders and module policy honor systemd masks and fail before wa
 for scenario in disabled custom cmdline terminator config-error loader service missing load-error unbound attach writes timeout held preloaded; do
   pro
   case $scenario in
-    disabled) printf 'disabled\0' >"$tree/soc/sep@1/status" ;;
+    disabled) printf 'disabled\0' >"$tree/soc/mbox@2/status" ;;
     custom) echo 'install apple-sep /bin/true' >"$root/config" ;;
     cmdline) echo 'quiet apple_sep.xart_guard=0' >"$root/proc/cmdline" ;;
     terminator) echo 'options apple_sep --' >"$root/config" ;;
@@ -864,3 +875,32 @@ for scenario in disabled custom cmdline terminator config-error loader service m
   esac
 done
 pass 'conflicts, missing prerequisites and incomplete or writable attaches fail closed through the M1 Pro policy'
+
+# Every M-series device tree of linux-aurora 7.3.0-21, as test/sep-device-trees
+# reads them. The Air stands in for each Mac: only the enclave's nodes differ.
+while IFS=$'\t' read -r name _ _ enclave enclave_status mailbox mailbox_status; do
+  [[ $name != "#"* ]] || continue
+  fixture
+  touch "$settings/sep-deep-sleep"
+  if [[ $enclave == "none" ]]; then
+    rm -r "$tree/soc"
+  else
+    enclave_nodes "$enclave" "$enclave_status" "$mailbox" "$mailbox_status"
+  fi
+  if [[ $enclave == "none" || $mailbox_status == "disabled" ]]; then
+    if "$helper" >"$work/log" 2>&1 || [[ -s $root/calls ]]; then fail "$name has no usable enclave to load for"; fi
+  else
+    one_load "the enclave of $name"
+  fi
+done <"$ROOT/test/sep-device-trees.tsv"
+for broken in enclave-compatible no-mboxes other-mailbox; do
+  fixture
+  touch "$settings/sep-deep-sleep"
+  case $broken in
+    enclave-compatible) printf 'apple,sep-other\0' >"$tree/soc/sep@1/compatible" ;;
+    no-mboxes) rm "$tree/soc/sep@1/mboxes" ;;
+    other-mailbox) rm -r "$tree/soc/mbox@2" ;;
+  esac
+  if "$helper" >"$work/log" 2>&1 || [[ -s $root/calls ]]; then fail "$broken must fail before waiting"; fi
+done
+pass 'the enclave is found in every M1 to M6 device tree that has a usable one, and only there'

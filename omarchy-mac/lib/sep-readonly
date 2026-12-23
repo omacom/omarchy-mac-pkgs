@@ -33,12 +33,23 @@ mem_sleep_is_deep() {
   [[ -r $mode && $(<"$mode") == *"[deep]"* ]]
 }
 
-enclave_enabled() {
-  local node
-  for node in "$tree"/soc/sep@*; do
-    if compatible "$node" sep && [[ ! -e $node/status || $(tr -d '\0' <"$node/status") == "okay" ]]; then
-      return 0
-    fi
+available() {
+  [[ ! -e $1/status ]] || [[ $(tr -d '\0' <"$1/status") == @(okay|ok) ]]
+}
+
+# As the driver checks (dt.rs): most device trees leave the enclave disabled for
+# it to enable, so the mailbox tells whether the Mac has a usable one. Both sit
+# under /soc, /soc@ADDRESS (some Macs) or the root (M4 Pro and Max).
+enclave_usable() {
+  local node mailbox
+  for node in "$tree"/{,soc/,soc@*/}sep@*; do
+    compatible "$node" sep && [[ -r $node/mboxes ]] || continue
+    for mailbox in "${node%/*}"/{mbox,mailbox}@*; do
+      if [[ -s $mailbox/phandle ]] && cmp -s -n 4 "$node/mboxes" "$mailbox/phandle"; then
+        available "$mailbox"
+        return
+      fi
+    done
   done
   return 1
 }
@@ -485,7 +496,7 @@ if compatible "$tree" t6000; then
 fi
 release_lock
 
-enclave_enabled || fail "no enabled Secure Enclave device"
+enclave_usable || fail "no usable Secure Enclave device"
 check_policy
 check_parameters
 
