@@ -138,7 +138,6 @@ run_helper() {
     OMARCHY_MAC_PACMAN_CONF="${TEST_CONF:-$case_dir/etc/pacman.conf}" \
     OMARCHY_MAC_PLATFORM_KEYRINGS="$case_dir/share/keyrings" \
     OMARCHY_MAC_PACMAN_LOCK="$case_dir/db.lck" \
-    OMARCHY_MAC_PACMAN_LOCK_WAIT=1 \
     bash "$helper"
 }
 
@@ -292,13 +291,18 @@ for holder in required listed; do
 done
 pass 'the repository stays, with its keyring and key, while a package requires the keyring or the platform root lists it'
 
+# An update's transaction ends while the helper is running and the next one is
+# about to start: the helper must not take the database in between.
 case_dir=$(new_case busy)
 : >"$case_dir/db.lck"
 original=$(cat "$case_dir/etc/pacman.conf")
+{ sleep 1; rm "$case_dir/db.lck"; } &
 run_helper "$case_dir" >"$case_dir/out" 2>&1 || fail 'a busy pacman is not a failure'
-grep -q 'pacman is still busy' "$case_dir/out" && changed_nothing "$case_dir" "$original" && [[ ! -s $case_dir/log ]] ||
-  fail 'nothing runs while pacman holds its database' "$(cat "$case_dir/log")"
-pass 'the helper waits for pacman to release its database, and stays pending if it does not'
+wait
+grep -q 'pacman is busy' "$case_dir/out" && changed_nothing "$case_dir" "$original" && [[ ! -s $case_dir/log ]] ||
+  fail 'the helper never runs pacman between two transactions of an update' "$(cat "$case_dir/log")"
+run_helper "$case_dir" >/dev/null 2>&1 && [[ -e $case_dir/state/done ]] || fail 'the next boot finishes the move'
+pass 'a busy pacman is left alone even once it lets go, and the next boot finishes the move'
 
 case_dir=$(new_case remove-fails)
 TEST_REMOVE_FAILS=1 run_helper "$case_dir" >/dev/null 2>&1 || fail 'a keyring removal that fails is not a failure'
@@ -323,18 +327,17 @@ run_helper "$case_dir" >/dev/null 2>&1 || fail 'the helper moves a symlinked pac
 [[ -e $case_dir/etc/pacman.conf.real.bak-asahi-alarm ]] || fail 'the backup sits beside the target'
 pass "a symlinked pacman.conf keeps its link; the target is rewritten with its mode"
 
-# ── how it is queued ─────────────────────────────────────────────────────────
+# ── how it is started ────────────────────────────────────────────────────────
 
 unit="$ROOT/vendor/systemd/system/omarchy-mac-drop-asahi-alarm.service"
-hook="$ROOT/share/libalpm/hooks/91-omarchy-mac-drop-asahi-alarm.hook"
 ! grep -q '^ConditionPathExists' "$unit" &&
   grep -q 'state=${OMARCHY_MAC_ASAHI_ALARM_STATE:-/var/lib/omarchy/mac-drop-asahi-alarm}' "$helper" ||
   fail "the unit leaves the marker to the helper, which rechecks pacman.conf"
 [[ $(readlink "$ROOT/vendor/systemd/system/multi-user.target.wants/omarchy-mac-drop-asahi-alarm.service") == ../omarchy-mac-drop-asahi-alarm.service ]] ||
   fail 'every boot retries'
-grep -qx 'Target = \*' "$hook" && grep -q 'systemctl --quiet --no-block start omarchy-mac-drop-asahi-alarm.service' "$hook" ||
-  fail 'every transaction queues it without waiting'
-grep -qF '[ -e /var/lib/omarchy/mac-drop-asahi-alarm/done ] && ! pacman-conf --repo-list 2>/dev/null | grep -qx asahi-alarm;' "$hook" ||
-  fail 'a marked machine is queued again only while [asahi-alarm] is back'
-! grep -q 'pacman ' <(grep '^Exec' "$hook") || fail 'the hook never runs pacman itself'
-pass 'boot and every pacman transaction queue the helper until it is done or while [asahi-alarm] is back, without running pacman inside pacman'
+"$ROOT/install" "$test_tmp/root"
+hooks="$test_tmp/root/usr/share/libalpm/hooks"
+[[ -n $(find "$hooks" -name '*.hook') ]] || fail "the package's pacman hooks are staged"
+queued=$(grep -rl drop-asahi-alarm "$hooks" || true)
+[[ -z $queued ]] || fail 'no pacman hook starts the helper, which would take the database from the update running the hook' "$queued"
+pass 'only boot starts the helper; no pacman hook does'
