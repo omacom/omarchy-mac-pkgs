@@ -1,54 +1,83 @@
 #!/bin/bash
 set -euo pipefail
 source "$(dirname "$0")/base-test.sh"
+unset PLATFORM
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 "$ROOT/install" "$work/stage"
 hook=$work/stage/usr/lib/systemd/system-sleep/omarchy-mac-sep-sleep
 [[ -x $hook ]] || fail 'systemd runs only an executable sleep hook'
+mkdir "$work/bin"
+stub_apple_predicate "$work/bin"
+printf '#!/bin/bash\necho "${PLATFORM:-aarch64-apple}"\n' >"$work/bin/omarchy-hw-platform"
+chmod +x "$work/bin/omarchy-hw-platform"
+export PATH="$work/bin:$PATH"
 
 export OMARCHY_MAC_SEP_ROOT=$work/root
 root=$OMARCHY_MAC_SEP_ROOT
 mode=$root/sys/power/mem_sleep
 fixture() {
   rm -rf "$root"
-  mkdir -p "$root/sys/power/suspend_stats" "$root/run/omarchy-mac" "$root/etc/omarchy-mac"
+  mkdir -p "$root/sys/power/suspend_stats" "$root/etc/omarchy-mac"
   echo 's2idle [deep]' >"$mode"
   echo 3 >"$root/sys/power/suspend_stats/fail"
-  touch "$root/run/omarchy-mac/sep-readonly"
 }
 # nap N: one sleep in which the kernel counts N failed suspends.
 nap() {
   "$hook" pre suspend
-  echo $(($(<"$root/sys/power/suspend_stats/fail") + $1)) >"$root/sys/power/suspend_stats/fail"
+  if [[ -e $root/sys/power/suspend_stats/fail ]]; then
+    echo $(($(<"$root/sys/power/suspend_stats/fail") + $1)) >"$root/sys/power/suspend_stats/fail"
+  fi
   "$hook" post suspend 2>>"$work/log"
 }
 
-fixture
-nap 0
-nap 1
-nap 0
-nap 1
-[[ $(<"$mode") == 's2idle [deep]' ]] || fail 'earlier failures, or single ones between good sleeps, keep deep sleep'
-nap 1
-[[ $(<"$mode") == "s2idle" ]] || fail 'two failed sleeps in a row must select s2idle'
-grep -q 'failed twice in a row' "$work/log" || fail 'the hook must say why deep sleep stopped'
-pass 'deep sleep stops after two failed sleeps in a row and survives a single aborted one'
-
-for owner in touchid other-loader s2idle no-stats; do
+# No driver, our read-only one, Touch ID's and another tool's all count alike.
+for owner in nobody sep-readonly touchid other-loader; do
   fixture
+  : >"$work/log"
   case $owner in
+    sep-readonly) mkdir -p "$root/run/omarchy-mac"; touch "$root/run/omarchy-mac/sep-readonly" ;;
     touchid) touch "$root/etc/omarchy-mac/touchid-on" ;;
-    other-loader) rm "$root/run/omarchy-mac/sep-readonly" ;;
+    other-loader) mkdir -p "$root/sys/module/apple_sep" ;;
+  esac
+  nap 0
+  nap 1
+  nap 0
+  nap 1
+  [[ $(<"$mode") == 's2idle [deep]' ]] || fail "$owner: single failures between good sleeps keep deep sleep"
+  nap 1
+  [[ $(<"$mode") == "s2idle" ]] || fail "$owner: two failed sleeps in a row must select s2idle"
+  grep -q 'failed twice in a row' "$work/log" || fail "$owner: the hook must say why deep sleep stopped"
+  [[ $(stat -c '%a' "$root/run/omarchy-mac") == "755" ]] || fail "$owner: /run/omarchy-mac stays traversable"
+done
+pass 'deep sleep stops after two failed sleeps in a row, whoever loaded the enclave, and survives one aborted sleep'
+
+# Picking deep sleep again allows two new failures, right after the hook gave
+# up or after a sleep in s2idle that followed a single failure.
+echo 's2idle [deep]' >"$mode"
+nap 1
+[[ $(<"$mode") == 's2idle [deep]' ]] || fail 'deep sleep picked again must start a new count'
+echo '[s2idle] deep' >"$mode"
+nap 1
+echo 's2idle [deep]' >"$mode"
+nap 1
+[[ $(<"$mode") == 's2idle [deep]' ]] || fail 'a sleep in s2idle must end the count'
+nap 1
+[[ $(<"$mode") == "s2idle" ]] || fail 'the new count must still end deep sleep'
+pass 'choosing deep sleep again starts a new count'
+
+for untouched in s2idle no-stats platform; do
+  fixture
+  case $untouched in
     s2idle) echo '[s2idle] deep' >"$mode" ;;
-    no-stats) mv "$root/sys/power/suspend_stats" "$root/gone" ;;
+    no-stats) rm "$root/sys/power/suspend_stats/fail" ;;
+    platform) export PLATFORM=x86 ;;
   esac
   original=$(<"$mode")
-  for _ in 1 2 3; do
-    "$hook" pre suspend
-    if [[ $owner != "no-stats" ]]; then echo $((RANDOM + 10)) >"$root/sys/power/suspend_stats/fail"; fi
-    "$hook" post suspend
-  done
-  [[ $(<"$mode") == "$original" && ! -e $root/run/omarchy-mac/sep-sleep-failures ]] || fail "$owner must be left alone"
+  nap 1
+  nap 1
+  nap 1
+  [[ $(<"$mode") == "$original" && ! -e $root/run ]] || fail "$untouched must be left alone"
+  unset PLATFORM
 done
-pass 'the hook leaves Touch ID, other loaders, s2idle and kernels without counters alone'
+pass 'the hook leaves s2idle, kernels without counters and other platforms alone'

@@ -1,37 +1,42 @@
 #!/bin/bash
-# Stops choosing deep sleep until the next boot after two sleeps in a row in
-# which a suspend failed. A wake event can abort one; a fault repeats, and a
-# closed lid retries it every 30 s. Only where sep-readonly started the enclave.
+# Selects suspend-to-idle until the next boot after two sleeps in a row failed
+# in deep sleep, whatever loaded the enclave: with the lid closed, a fault that
+# stays would otherwise fail every 30 s and keep the Mac awake.
 set -euo pipefail
 
 root=${OMARCHY_MAC_SEP_ROOT:-}
 mode=$root/sys/power/mem_sleep
 failures=$root/sys/power/suspend_stats/fail
-state=$root/run/omarchy-mac
-record=$state/sep-sleep-failures
+record=$root/run/omarchy-mac/sep-sleep-failures
 
-if [[ ! -f $state/sep-readonly || -e $root/etc/omarchy-mac/touchid-on || ! -r $failures ]] ||
-  [[ ! -r $mode || $(<"$mode") != *"[deep]"* ]]; then
+omarchy-hw-apple-silicon && [[ -r $mode && -r $failures ]] || exit 0
+if [[ $(<"$mode") != *"[deep]"* ]]; then
+  # Choosing deep sleep again starts a new count.
+  rm -f "$record"
   exit 0
 fi
 
-# The kernel's failure count before this sleep, and the failed sleeps in a row.
-before=0 streak=0
-if [[ -r $record ]]; then
-  read -r before streak <"$record"
-fi
+# The record holds the kernel's failure count before this sleep, and how many
+# sleeps in a row failed. One can fail because a key press or charger woke it.
 now=$(<"$failures")
-
 if [[ ${1:-} == "pre" ]]; then
+  before=0 streak=0
+  if [[ -r $record ]]; then
+    read -r before streak <"$record"
+  fi
+  install -d -m 0755 "${record%/*}"
   echo "$now $streak" >"$record"
-elif [[ ${1:-} == "post" ]]; then
+elif [[ ${1:-} == "post" && -r $record ]]; then
+  read -r before streak <"$record"
   if (( now > before )); then
     streak=$((streak + 1))
   else
     streak=0
   fi
-  echo "$now $streak" >"$record"
-  if (( streak >= 2 )); then
+  if (( streak < 2 )); then
+    echo "$now $streak" >"$record"
+  else
+    rm -f "$record"
     echo "Deep sleep failed twice in a row. Using suspend-to-idle until the next restart." >&2
     printf 's2idle\n' >"$mode"
   fi
