@@ -42,24 +42,28 @@ for owner in nobody sep-readonly touchid other-loader; do
   esac
   nap 0
   nap 1
+  nap 1
   nap 0
   nap 1
-  [[ $(<"$mode") == 's2idle [deep]' ]] || fail "$owner: single failures between good sleeps keep deep sleep"
   nap 1
-  [[ $(<"$mode") == "s2idle" ]] || fail "$owner: two failed sleeps in a row must select s2idle"
-  grep -q 'failed twice in a row' "$work/log" || fail "$owner: the hook must say why deep sleep stopped"
+  [[ $(<"$mode") == 's2idle [deep]' ]] || fail "$owner: two failures between good sleeps keep deep sleep"
+  nap 1
+  [[ $(<"$mode") == "s2idle" ]] || fail "$owner: three failed sleeps in a row must select s2idle"
+  grep -q 'failed three times in a row' "$work/log" || fail "$owner: the hook must say why deep sleep stopped"
   [[ $(stat -c '%a' "$root/run/omarchy-mac") == "755" ]] || fail "$owner: /run/omarchy-mac stays traversable"
 done
-pass 'deep sleep stops after two failed sleeps in a row, whoever loaded the enclave, and survives one aborted sleep'
+pass 'deep sleep stops after three failed sleeps in a row, whoever loaded the enclave, and survives two aborted ones'
 
-# Picking deep sleep again allows two new failures, right after the hook gave
-# up or after a sleep in s2idle that followed a single failure.
+# Picking deep sleep again starts from zero, right after the hook gave up or
+# after a sleep in s2idle that followed two failures.
 echo 's2idle [deep]' >"$mode"
+nap 1
 nap 1
 [[ $(<"$mode") == 's2idle [deep]' ]] || fail 'deep sleep picked again must start a new count'
 echo '[s2idle] deep' >"$mode"
 nap 1
 echo 's2idle [deep]' >"$mode"
+nap 1
 nap 1
 [[ $(<"$mode") == 's2idle [deep]' ]] || fail 'a sleep in s2idle must end the count'
 nap 1
@@ -78,6 +82,7 @@ for setting in deep deep-first; do
   nap 1
   nap 1
   nap 1
+  nap 1
   [[ $(<"$mode") == 's2idle [deep]' ]] || fail "$setting: the owner's MemorySleepMode must be kept"
   [[ $(grep -c 'Keeping it, as MemorySleepMode=deep' "$work/log") == 1 ]] || fail "$setting: say once that the setting was kept"
   ! grep -q 'Using suspend-to-idle' "$work/log" || fail "$setting: must not claim a change that would not last"
@@ -89,6 +94,7 @@ for setting in comment s2idle overridden; do
     s2idle) sleep_conf 10-owner 'MemorySleepMode=s2idle' ;;
     overridden) sleep_conf 10-owner 'MemorySleepMode=deep'; sleep_conf 20-owner 'MemorySleepMode=' ;;
   esac
+  nap 1
   nap 1
   nap 1
   [[ $(<"$mode") == "s2idle" ]] || fail "$setting: only MemorySleepMode=deep keeps deep sleep"

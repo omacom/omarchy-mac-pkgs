@@ -1,5 +1,5 @@
 #!/bin/bash
-# Selects suspend-to-idle until the next boot after two sleeps in a row failed
+# Selects suspend-to-idle until the next boot after three sleeps in a row failed
 # in deep sleep, whatever loaded the enclave: with the lid closed, a fault that
 # stays would otherwise fail every 30 s and keep the Mac awake.
 set -euo pipefail
@@ -42,16 +42,16 @@ elif [[ ${1:-} == "post" && -r $record ]]; then
   else
     streak=0
   fi
-  if (( streak < 2 )); then
+  if (( streak < 3 )); then
     echo "$now $streak" >"$record"
   elif owner_chose_deep; then
     echo "$now $streak" >"$record"
-    if (( streak == 2 )); then
-      echo "Deep sleep failed twice in a row. Keeping it, as MemorySleepMode=deep in systemd's sleep.conf asks." >&2
+    if (( streak == 3 )); then
+      echo "Deep sleep failed three times in a row. Keeping it, as MemorySleepMode=deep in systemd's sleep.conf asks." >&2
     fi
   else
     rm -f "$record"
-    echo "Deep sleep failed twice in a row. Using suspend-to-idle until the next restart." >&2
+    echo "Deep sleep failed three times in a row. Using suspend-to-idle until the next restart." >&2
     printf 's2idle\n' >"$mode"
   fi
 fi
