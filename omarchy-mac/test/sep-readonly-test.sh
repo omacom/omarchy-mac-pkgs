@@ -1061,6 +1061,70 @@ for lock in taken timeout; do
 done
 pass 'with Touch ID on, only a kernel with a known fault loses deep sleep, and the driver is left alone'
 
+# An update that replaces the running kernel can take its pkgbase away.
+for builder in linux-aurora linux-other none; do
+  for release in 7.3.0-21-1-ARCH 7.3.0-22-1-ARCH; do
+    touchid_mac t8132-j713 26.6.2 "$release"
+    rm -r "$root/usr/lib/modules"
+    if [[ $builder != "none" ]]; then echo "Linux version $release ($builder@archlinux) (clang version 20.1.8)" >"$root/proc/version"; fi
+    "$helper" --touchid-sleep >"$work/log" 2>&1 || fail "a replaced $builder kernel must exit cleanly ($release)"
+    if [[ $builder == "linux-aurora" && $release == 7.3.0-21-* ]]; then expected=s2idle; else expected='s2idle [deep]'; fi
+    [[ $(<"$mode") == "$expected" ]] || fail "$release built by $builder must use $expected once its files are gone"
+  done
+done
+pass 'a running kernel whose files an update removed is known by its builder'
+
+# The pacman hook runs only that check, on a booted Mac with Touch ID on.
+hook=$work/stage/usr/share/libalpm/hooks/90-omarchy-mac-touchid-sleep.hook
+for line in 'Type = Path' 'Operation = Install' 'Operation = Upgrade' 'Target = usr/lib/omarchy-mac/sep-readonly' 'When = PostTransaction'; do
+  grep -Fxq "$line" "$hook" || fail "missing hook directive: $line"
+done
+hook_bin=$work/hook-bin
+mkdir -p "$hook_bin"
+for command in systemd-detect-virt systemd-notify; do
+  printf '#!/bin/bash\nexit "${%s:-1}"\n' "$(tr a-z- A-Z_ <<<"$command")" >"$hook_bin/$command"
+done
+printf '#!/bin/bash\necho "systemctl $*" >>"$OMARCHY_MAC_SEP_ROOT/calls"\n' >"$hook_bin/systemctl"
+cat >"$hook_bin/sep-readonly" <<STUB
+#!/bin/bash
+echo "\$*" >>"$root/hook-calls"
+"$helper" "\$@"
+exit \${HELPER_STATUS:-0}
+STUB
+chmod +x "$hook_bin/"*
+# The Exec line is /usr/bin/sh -c '<script>': run that script as pacman would,
+# with its two absolute paths pointed at the fixture.
+exec_line=$(sed -n 's/^Exec = //p' "$hook")
+hook_args=()
+eval "hook_args=(${exec_line#/usr/bin/sh -c })"
+hook_script=${hook_args[0]//\/etc\/omarchy-mac\//$settings/}
+hook_script=${hook_script//\/usr\/lib\/omarchy-mac\//$hook_bin/}
+[[ $hook_script == *"$settings/touchid-on"* && $hook_script == *"$hook_bin/sep-readonly"* ]] || fail 'the hook checks Touch ID and runs the helper' "$exec_line"
+hook_run() {
+  env PATH="$hook_bin:$PATH" "$@" sh -c "$hook_script" >"$work/log" 2>&1 || fail 'the hook never fails the transaction' "$*"
+}
+for where in chroot unbooted no-touchid opted-in booted new-kernel failing; do
+  touchid_mac t8132-j713 26.6.2 7.3.0-21-1-ARCH
+  virt=1 booted=0 status=0 expected='s2idle [deep]'
+  case $where in
+    chroot) virt=0 ;;
+    unbooted) booted=1 ;;
+    no-touchid) rm -r "$settings/touchid-on" "$module" "${diag%/*}"; touch "$settings/sep-deep-sleep" "$settings/m1-microphone" ;;
+    opted-in) touch "$settings/sep-deep-sleep" "$settings/m1-microphone"; expected=s2idle ;;
+    booted) expected=s2idle ;;
+    new-kernel) kernel 7.3.0-22-1-ARCH ;;
+    failing) status=1 expected=s2idle ;;
+  esac
+  hook_run SYSTEMD_DETECT_VIRT=$virt SYSTEMD_NOTIFY=$booted HELPER_STATUS=$status
+  [[ $(<"$mode") == "$expected" ]] || fail "the hook must leave $expected ($where)" "$(cat "$work/log")"
+  [[ ! -s $root/calls ]] || fail "the hook must not start a unit or load the driver ($where)" "$(cat "$root/calls")"
+  case $where in
+    chroot | unbooted | no-touchid) [[ ! -e $root/hook-calls ]] || fail "the hook must do nothing ($where)" ;;
+    *) [[ $(<"$root/hook-calls") == "--touchid-sleep" ]] || fail "the hook must run only the Touch ID check ($where)" ;;
+  esac
+done
+pass 'an install or upgrade applies the check without a reboot or a driver load, only with Touch ID on'
+
 # An allowed Mac whose enclave cannot start must not try deep sleep, fail and
 # try again: the kernel offers it whether or not the driver is there.
 for name in t8103-j313 t8140-j700 t8122-j613 t8132-j713 t6040-j616s t6041-j616c; do

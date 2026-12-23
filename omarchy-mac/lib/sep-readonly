@@ -129,7 +129,13 @@ aurora_release() {
   [[ -r $root/proc/sys/kernel/osrelease ]] && read -r release <"$root/proc/sys/kernel/osrelease" || return 1
   [[ $release =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-[0-9]+(\.[0-9]+)*-ARCH$ ]] || return 1
   pkgbase=$root/usr/lib/modules/$release/pkgbase
-  [[ -r $pkgbase ]] && grep -Fxq linux-aurora "$pkgbase" || return 1
+  # An update can remove the running kernel's files, but the kernel itself
+  # still names its package as the user that built it.
+  if [[ -e $pkgbase ]]; then
+    grep -Fxq linux-aurora "$pkgbase" 2>/dev/null || return 1
+  else
+    grep -Fq '(linux-aurora@' "$root/proc/version" 2>/dev/null || return 1
+  fi
   echo "$release"
 }
 
@@ -578,7 +584,8 @@ if [[ ${1:-} == "--needed" ]]; then
 fi
 
 omarchy-hw-apple-silicon || exit 0
-# lib/touchid-enable asks for this alone, just before it loads the driver.
+# lib/touchid-enable asks for this alone, just before it loads the driver, and
+# 90-omarchy-mac-touchid-sleep.hook after an update.
 if [[ ${1:-} == "--touchid-sleep" ]]; then
   if touchid_sleep_faulty; then
     refuse_sleep
