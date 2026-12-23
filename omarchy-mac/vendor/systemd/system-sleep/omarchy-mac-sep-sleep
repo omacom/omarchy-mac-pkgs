@@ -1,0 +1,38 @@
+#!/bin/bash
+# Stops choosing deep sleep until the next boot after two sleeps in a row in
+# which a suspend failed. A wake event can abort one; a fault repeats, and a
+# closed lid retries it every 30 s. Only where sep-readonly started the enclave.
+set -euo pipefail
+
+root=${OMARCHY_MAC_SEP_ROOT:-}
+mode=$root/sys/power/mem_sleep
+failures=$root/sys/power/suspend_stats/fail
+state=$root/run/omarchy-mac
+record=$state/sep-sleep-failures
+
+if [[ ! -f $state/sep-readonly || -e $root/etc/omarchy-mac/touchid-on || ! -r $failures ]] ||
+  [[ ! -r $mode || $(<"$mode") != *"[deep]"* ]]; then
+  exit 0
+fi
+
+# The kernel's failure count before this sleep, and the failed sleeps in a row.
+before=0 streak=0
+if [[ -r $record ]]; then
+  read -r before streak <"$record"
+fi
+now=$(<"$failures")
+
+if [[ ${1:-} == "pre" ]]; then
+  echo "$now $streak" >"$record"
+elif [[ ${1:-} == "post" ]]; then
+  if (( now > before )); then
+    streak=$((streak + 1))
+  else
+    streak=0
+  fi
+  echo "$now $streak" >"$record"
+  if (( streak >= 2 )); then
+    echo "Deep sleep failed twice in a row. Using suspend-to-idle until the next restart." >&2
+    printf 's2idle\n' >"$mode"
+  fi
+fi
