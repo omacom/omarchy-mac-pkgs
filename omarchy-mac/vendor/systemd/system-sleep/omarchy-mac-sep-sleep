@@ -9,6 +9,15 @@ mode=$root/sys/power/mem_sleep
 failures=$root/sys/power/suspend_stats/fail
 record=$root/run/omarchy-mac/sep-sleep-failures
 
+# systemd writes the owner's MemorySleepMode= before every sleep, so a mode
+# chosen here would not last.
+owner_chose_deep() {
+  local modes
+  modes=$(systemd-analyze --root="${root:-/}" cat-config systemd/sleep.conf 2>/dev/null |
+    sed -n 's/^[[:space:]]*MemorySleepMode[[:space:]]*=[[:space:]]*//p' | tail -n 1) || true
+  [[ ${modes%%[[:space:]]*} == "deep" ]]
+}
+
 omarchy-hw-apple-silicon && [[ -r $mode && -r $failures ]] || exit 0
 if [[ $(<"$mode") != *"[deep]"* ]]; then
   # Choosing deep sleep again starts a new count.
@@ -35,6 +44,11 @@ elif [[ ${1:-} == "post" && -r $record ]]; then
   fi
   if (( streak < 2 )); then
     echo "$now $streak" >"$record"
+  elif owner_chose_deep; then
+    echo "$now $streak" >"$record"
+    if (( streak == 2 )); then
+      echo "Deep sleep failed twice in a row. Keeping it, as MemorySleepMode=deep in systemd's sleep.conf asks." >&2
+    fi
   else
     rm -f "$record"
     echo "Deep sleep failed twice in a row. Using suspend-to-idle until the next restart." >&2

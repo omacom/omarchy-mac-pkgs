@@ -189,8 +189,8 @@ hold_s2idle() {
   printf 's2idle\n' >"$mode" || fail "cannot select suspend-to-idle"
 }
 
-# systemd tries no other state after a deep sleep the kernel refuses, so a Mac
-# that asked for one and can't have it would stay awake with the lid closed.
+# From 262.3 systemd tries no other state after a deep sleep the kernel refuses,
+# so a Mac that asked for one and can't have it would stay awake, lid closed.
 sleep_lightly_on_failure() {
   local status=$?
   if (( status != 0 )) && [[ $sleep_decision != "none" ]]; then

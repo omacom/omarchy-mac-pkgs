@@ -66,6 +66,35 @@ nap 1
 [[ $(<"$mode") == "s2idle" ]] || fail 'the new count must still end deep sleep'
 pass 'choosing deep sleep again starts a new count'
 
+# An owner's MemorySleepMode=deep wins, and the log must not claim otherwise.
+sleep_conf() {
+  mkdir -p "$root/etc/systemd/sleep.conf.d"
+  printf '[Sleep]\n%s\n' "$2" >"$root/etc/systemd/sleep.conf.d/$1.conf"
+}
+for setting in deep deep-first; do
+  fixture
+  : >"$work/log"
+  sleep_conf 10-owner "MemorySleepMode=$([[ $setting == "deep" ]] && echo deep || echo 'deep s2idle')"
+  nap 1
+  nap 1
+  nap 1
+  [[ $(<"$mode") == 's2idle [deep]' ]] || fail "$setting: the owner's MemorySleepMode must be kept"
+  [[ $(grep -c 'Keeping it, as MemorySleepMode=deep' "$work/log") == 1 ]] || fail "$setting: say once that the setting was kept"
+  ! grep -q 'Using suspend-to-idle' "$work/log" || fail "$setting: must not claim a change that would not last"
+done
+for setting in comment s2idle overridden; do
+  fixture
+  case $setting in
+    comment) sleep_conf 10-owner '#MemorySleepMode=deep' ;;
+    s2idle) sleep_conf 10-owner 'MemorySleepMode=s2idle' ;;
+    overridden) sleep_conf 10-owner 'MemorySleepMode=deep'; sleep_conf 20-owner 'MemorySleepMode=' ;;
+  esac
+  nap 1
+  nap 1
+  [[ $(<"$mode") == "s2idle" ]] || fail "$setting: only MemorySleepMode=deep keeps deep sleep"
+done
+pass "an owner's MemorySleepMode=deep is kept, and the log says so once"
+
 for untouched in s2idle no-stats platform; do
   fixture
   case $untouched in
