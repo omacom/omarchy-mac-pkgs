@@ -27,7 +27,7 @@ helper=$work/stage/usr/lib/omarchy-mac/sep-readonly
 for line in 'ConditionPathExists=|/etc/omarchy-mac/sep-deep-sleep' \
   'ConditionPathExists=|/etc/omarchy-mac/m1-microphone' \
   'ConditionPathExists=|/run/omarchy-mac/sep-readonly' \
-  'ConditionPathExists=!/etc/omarchy-mac/touchid-on' \
+  'ConditionPathExists=|/etc/omarchy-mac/touchid-on' \
   'ExecCondition=/usr/bin/omarchy-hw-apple-silicon' \
   'ExecCondition=/usr/lib/omarchy-mac/sep-readonly --needed' \
   'ExecStart=/usr/lib/omarchy-mac/sep-readonly' \
@@ -56,15 +56,13 @@ if command -v systemd-analyze >/dev/null; then
   mapfile -t conditions < <(sed -n -e "s|/etc/omarchy-mac/|$settings/|p" -e "s|/run/omarchy-mac/|$root/run/omarchy-mac/|p" "$units/$unit")
   enabled() { systemd-analyze condition "${conditions[@]}" >/dev/null 2>&1; }
   mkdir -p "$settings" "$root/run/omarchy-mac"
-  ! enabled || fail 'no opt-in or stamp skips the unit'
-  for trigger in "$settings/m1-microphone" "$settings/sep-deep-sleep" "$stamp"; do
+  ! enabled || fail 'no opt-in, Touch ID or stamp skips the unit'
+  for trigger in "$settings/m1-microphone" "$settings/sep-deep-sleep" "$settings/touchid-on" "$stamp"; do
     touch "$trigger"
     enabled || fail "$trigger alone starts the unit"
-    touch "$settings/touchid-on"
-    ! enabled || fail 'Touch ID takes precedence'
-    rm "$trigger" "$settings/touchid-on"
+    rm "$trigger"
   done
-  pass 'systemd accepts the unit and triggers on either opt-in or an existing stamp while Touch ID is off'
+  pass 'systemd accepts the unit and triggers on either opt-in, Touch ID or an existing stamp'
 fi
 
 mkdir "$work/bin"
@@ -981,18 +979,67 @@ for unsafe in 't6000-j314s 13.5 10 restarted' 't6000-j314s 27.2 10 restarted' 't
 done
 pass 'Macs that restart or lose the display in deep sleep stay in s2idle and say why'
 
-# Consent stays the owner's: no opt-in, or Touch ID, changes nothing anywhere.
-for owner in no-opt-in touchid; do
-  for name in t8122-j613 t8132-j713 t6040-j616s t6020-j416s; do
-    mac "$name" 26.6.2 7.3.0-22-1-ARCH
-    rm "$settings/"*
-    if [[ $owner == "touchid" ]]; then touch "$settings/touchid-on" "$settings/sep-deep-sleep"; fi
-    if "$helper" --needed; then fail "$name with $owner must be skipped"; fi
-    "$helper"
-    [[ ! -s $root/calls && $(<"$mode") == 's2idle [deep]' ]] || fail "$name with $owner must be left alone"
+# Consent stays the owner's: without an opt-in or Touch ID nothing changes,
+# even on a kernel or startup firmware below the model's floor.
+for name in t8132-j604 t8132-j713 t6040-j616s t8122-j613 t6020-j416s t8142-j815; do
+  mac "$name" 14.8.3 7.3.0-21-1-ARCH
+  rm "$settings/"*
+  if "$helper" --needed; then fail "$name without an opt-in must be skipped"; fi
+  "$helper"
+  [[ ! -s $root/calls && $(<"$mode") == 's2idle [deep]' ]] || fail "$name without an opt-in must be left alone"
+done
+pass 'no Mac changes without an opt-in or Touch ID'
+
+# Touch ID's driver makes deep sleep work, so the floor applies with it on, but
+# only to the sleep mode: the driver and every other file stay as they were.
+snapshot() {
+  find "$root" ! -path "$mode" ! -path "$root/run*" -printf '%P %y %i %T@ %s\n' | sort
+}
+touchid_mac() {
+  mac "$@"
+  rm "$settings/"*
+  touch "$settings/touchid-on"
+  mkdir -p "$module/parameters" "$diag"
+  echo 0 >"$module/parameters/keystore_only"
+  echo enabled >"$diag/xart"
+}
+for case in 't8132-j604 26.6.2 21 floor' 't8132-j713 26.6.2 21 floor' 't8132-j713 26.6.2 22 keep' \
+  't8132-j604 26.6.2 22 keep' 't6040-j616s 26.6.2 21 floor' 't6040-j616s 26.6.2 22 keep' \
+  't6041-j616c 26.6.2 21 floor' 't6041-j616c 26.6.2 22 keep' 't6041-j616c 27.2 22 keep' 't6041-j616c 14.8.3 22 firmware' \
+  't8122-j613 14.8.3 22 firmware' 't8122-j613 27.2 22 keep' 't6020-j416s 13.5 21 floor' 't6020-j416s 13.5 22 keep' \
+  't8140-j700 26.6.2 11 keep' 't8112-j413 13.5 21 keep' 't8132-j773g 26.6.2 21 keep' 't8142-j815 26.6.2 21 keep'; do
+  read -r name firmware release outcome <<<"$case"
+  for opt_in in no yes; do
+    touchid_mac "$name" "$firmware" "7.3.0-$release-1-ARCH"
+    if [[ $opt_in == "yes" ]]; then touch "$settings/sep-deep-sleep"; fi
+    before=$(snapshot)
+    if [[ $outcome == "keep" ]]; then
+      if "$helper" --needed; then fail "$case with Touch ID must be skipped"; fi
+      "$helper" >"$work/log" 2>&1 || fail "$case with Touch ID must exit cleanly" "$(cat "$work/log")"
+      [[ $(<"$mode") == 's2idle [deep]' ]] || fail "$case with Touch ID must keep deep sleep"
+    else
+      "$helper" --needed || fail "$case with Touch ID must run to select s2idle"
+      "$helper" >"$work/log" 2>&1 || fail "$case with Touch ID must exit cleanly" "$(cat "$work/log")"
+      [[ $(<"$mode") == "s2idle" ]] || fail "$case with Touch ID must sleep lightly"
+      if [[ $outcome == "floor" ]]; then reason='needs linux-aurora 7.3.0-22 or newer'; else reason='untested on this model with its startup firmware'; fi
+      grep -q "$reason" "$work/log" || fail "$case with Touch ID must say why" "$(cat "$work/log")"
+      show_mode
+      if "$helper" --needed; then fail "$case with Touch ID must run only once"; fi
+    fi
+    [[ $(snapshot) == "$before" && ! -s $root/calls && ! -e $root/run/omarchy-mac ]] ||
+      fail "$case: Touch ID's driver must be left alone (opt-in: $opt_in)"
   done
 done
-pass 'no Mac changes without the opt-in or once Touch ID is on'
+# Consent that arrives while the helper waits for the lock gets the same floor,
+# whether it then gets the lock or times out.
+for lock in taken timeout; do
+  mac t8132-j713 26.6.2 7.3.0-21-1-ARCH
+  touch "$root/consent-on-flock"
+  if [[ $lock == "timeout" ]]; then touch "$root/timeout-after-wait" "$root/wait-done"; fi
+  PATH="$work/flock-wrap:$PATH" "$helper" >"$work/log" 2>&1 || fail "consent during the lock wait must exit cleanly ($lock)" "$(cat "$work/log")"
+  [[ $(<"$mode") == "s2idle" && ! -s $root/calls ]] || fail "consent during the lock wait must apply the floor without a load ($lock)"
+done
+pass 'with Touch ID on, a Mac below its kernel or firmware floor sleeps lightly and its driver is left alone'
 
 # An allowed Mac whose enclave cannot start must not try deep sleep, fail and
 # try again: the kernel offers it whether or not the driver is there.

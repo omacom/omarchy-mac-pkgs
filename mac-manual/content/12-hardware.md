@@ -102,6 +102,8 @@ On any other Mac, OS firmware or kernel, asking for deep sleep loads nothing and
 
 On an M4 Max, deep sleep has disconnected a mounted SD card and lost writes that were still pending, so eject the card first.
 
+With Touch ID on, its driver makes deep sleep available without this option, so the same OS firmware and kernel are needed. On an older kernel or other firmware, a Mac in the table uses suspend-to-idle, and so do the 14-inch and 16-inch M2 Pro and 14-inch M2 Max before 7.3.0-22 or on firmware other than 13.5. Touch ID itself is not affected.
+
 The microphone option is for the M1 MacBook Air only, with any OS firmware and kernel.
 
 Check the board with `tr '\0' '\n' < /proc/device-tree/compatible` and the OS firmware with `tr -d '\0' < /proc/device-tree/chosen/asahi,os-fw-version`. Older kernels can restart an M1 MacBook if the charger changes while it falls asleep, or leave an M4 MacBook's keyboard and trackpad dead after waking. Sleep also needs `s2idle [deep]` in `/sys/power/mem_sleep` at boot and a boot loader that supplies `/chosen/aurora,s2r-mailbox`. It leaves an explicit choice of suspend-to-idle alone.

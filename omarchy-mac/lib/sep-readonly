@@ -181,6 +181,40 @@ refuse_sleep() {
   hold_s2idle
 }
 
+# Whether this Mac meets the startup firmware and kernel of none of its rows;
+# sleep_refusal says which it lacks. A Mac the table doesn't list has no floor.
+below_model_floor() {
+  local boards chip cores firmware kernel floor=1
+  while read -r boards chip cores firmware kernel _; do
+    [[ $boards != "#" ]] && one_of_boards "$boards" || continue
+    [[ $chip == "-" ]] || compatible "$tree" "$chip" || continue
+    [[ $cores == "-" || $cores == "$(cpu_core_count)" ]] || continue
+    if [[ $firmware != "-" ]] && ! grep -Fzxq "$firmware" "$tree/chosen/asahi,os-fw-version" 2>/dev/null; then
+      (( floor == 0 )) || sleep_refusal="deep sleep is untested on this model with its startup firmware"
+    elif [[ $kernel != "-" ]] && ! kernel_at_least "$kernel"; then
+      sleep_refusal="it needs linux-aurora $kernel or newer"
+    else
+      return 1
+    fi
+    floor=0
+  done < <(sleep_models)
+  return $floor
+}
+
+# Touch ID owns the driver, so nothing here loads, checks or stops it. A deep
+# sleep its driver allows still needs the model's firmware and kernel.
+apply_sleep_floor() {
+  if mem_sleep_is_deep && below_model_floor; then
+    refuse_sleep
+  fi
+}
+
+leave_to_touch_id() {
+  [[ -e $settings/touchid-on ]] || return 0
+  apply_sleep_floor
+  exit 0
+}
+
 hold_s2idle() {
   local modes
   [[ -e $mode ]] || return 0
@@ -202,12 +236,12 @@ sleep_lightly_on_failure() {
 
 acquire_lock() {
   local timeout_deep
-  [[ ! -e $settings/touchid-on ]] || exit 0
+  leave_to_touch_id
   install -d -m 0755 "${lock%/*}"
   exec {lock_fd}>>"$lock"
   if ! flock -w "$lock_wait" "$lock_fd"; then
     # Touch ID setup may have recorded consent while holding touchid.lock.
-    [[ ! -e $settings/touchid-on ]] || exit 0
+    leave_to_touch_id
     timeout_deep=$pinned_s2idle
     mem_sleep_is_deep && timeout_deep=1
     evaluate_sleep_request "$timeout_deep"
@@ -222,7 +256,7 @@ acquire_lock() {
     sleep_decision=none
     fail "Touch ID setup is in progress"
   fi
-  [[ ! -e $settings/touchid-on ]] || exit 0
+  leave_to_touch_id
 }
 
 release_lock() {
@@ -510,7 +544,10 @@ check_locked_request() {
 
 if [[ ${1:-} == "--needed" ]]; then
   omarchy-hw-apple-silicon || exit 1
-  [[ ! -e $settings/touchid-on ]] || exit 1
+  if [[ -e $settings/touchid-on ]]; then
+    mem_sleep_is_deep && below_model_floor || exit 1
+    exit 0
+  fi
   initial_deep=0
   mem_sleep_is_deep && initial_deep=1
   evaluate_sleep_request "$initial_deep"
@@ -528,7 +565,12 @@ if [[ ${1:-} == "--needed" ]]; then
 fi
 
 omarchy-hw-apple-silicon || exit 0
-[[ ! -e $settings/touchid-on ]] || exit 0
+# lib/touchid-enable asks for this alone, just before it loads the driver.
+if [[ ${1:-} == "--sleep-floor" ]]; then
+  apply_sleep_floor
+  exit 0
+fi
+leave_to_touch_id
 [[ $lock_wait =~ ^[1-9][0-9]*$ ]] || fail "invalid lock timeout: $lock_wait"
 [[ $ready_timeout =~ ^[1-9][0-9]*$ ]] || fail "invalid readiness timeout: $ready_timeout"
 
