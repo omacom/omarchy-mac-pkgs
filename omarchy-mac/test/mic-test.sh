@@ -2789,7 +2789,21 @@ local function make_json(val)
   end
   return obj
 end
-Json = { Object = make_json, Array = make_json }
+local function raw_json(str)
+  local name = type(str) == "string" and str:match('^%s*{%s*"name"%s*:%s*"([^"]*)"%s*}%s*$') or nil
+  return {
+    is_object = function() return name ~= nil end,
+    parse = function()
+      if name == nil then error("invalid json: " .. tostring(str)) end
+      return { name = name }
+    end,
+  }
+end
+Json = { Object = make_json, Array = make_json, Raw = raw_json }
+Pod = {
+  Object = function(t) return { _pod_type = "Object", _spec = t } end,
+  Array = function(t) return { _pod_type = "Array", _items = t } end,
+}
 Feature = { Proxy = { BOUND = 1 } }
 Log = { open_topic = function()
   return { info = function() end, warning = function() end, debug = function() end }
@@ -2868,6 +2882,13 @@ end
 package.preload["common-utils"] = function()
   return {
     get_default_metadata_object = function() return md_obj end,
+    parseParam = function(param, id)
+      local parsed = param and param:parse()
+      if parsed and parsed.pod_type == "Object" and parsed.object_id == id then
+        return parsed.properties
+      end
+      return nil
+    end,
     get_object_manager = function(kind)
       if kind == "port" then return iter_list(ports) end
       if kind == "link" then return iter_list(links) end
@@ -3109,5 +3130,142 @@ fire("metadata/omarchy-asahi-mic-metadata", simple_ev(md_obj))
 assert(pulse.perms[801] == "all" and late_client2.perms[801] == "all", "re-adopted DSP A must restore permissions on expose")
 fire("node/omarchy-asahi-mic-node-removed", simple_ev({ id = 801 }))
 assert(metadata["0:omarchy.asahi-mic.dsp"] == nil)
-print("ok - WirePlumber Lua policy passes permission ordering, sandbox bounds, stale proxy, AUX0 retry, and capture-loss recovery")
+
+-- 8. Hidden DSP volume normalization holds non-zero, unmuted hidden DSP at unity
+--    only while linked, hidden, and omarchy_asahi_mic is default.audio.source.
+local function make_dsp_with_props(id, serial, initial_props)
+  local state = {
+    channelVolumes = initial_props.channelVolumes,
+    mute = initial_props.mute,
+    volume = initial_props.volume,
+    writes = {},
+    fail_write = false,
+  }
+  local node = {
+    id = id,
+    ["bound-id"] = id,
+    _state = state,
+    properties = {
+      ["node.name"] = "effect_output.j604-mic",
+      ["media.class"] = "Audio/Source",
+      ["media.name"] = "MacBook Pro J604 Microphone",
+      ["client.id"] = "11",
+      ["object.serial"] = tostring(serial),
+    },
+  }
+  function node:iterate_params(kind)
+    local done = false
+    return function()
+      if done or kind ~= "Props" then return nil end
+      done = true
+      return {
+        parse = function()
+          return {
+            pod_type = "Object",
+            object_id = "Props",
+            properties = {
+              channelVolumes = state.channelVolumes,
+              mute = state.mute,
+              volume = state.volume,
+            },
+          }
+        end,
+      }
+    end
+  end
+  function node:set_param(kind, pod)
+    if state.fail_write then
+      error("set_param failed")
+    end
+    assert(kind == "Props" and pod._pod_type == "Object")
+    assert(pod._spec[1] == "Spa:Pod:Object:Param:Props" and pod._spec[2] == "Props")
+    assert(pod._spec.mute == nil, "DSP mute must never be written")
+    local arr = pod._spec.channelVolumes
+    assert(arr and arr._pod_type == "Array" and arr._items[1] == "Spa:Float")
+    local vols = {}
+    for i = 2, #arr._items do
+      table.insert(vols, arr._items[i])
+    end
+    table.insert(state.writes, vols)
+    state.channelVolumes = vols
+  end
+  return node
+end
+
+metadata["0:omarchy.asahi-mic.expose"] = nil
+metadata["0:default.audio.source"] = '{"name":"alsa_input.usb-mic"}'
+local dsp_v = make_dsp_with_props(901, 9001, { channelVolumes = { 0.343 }, mute = false, volume = 1.0 })
+fire("node/omarchy-asahi-mic-node-added", simple_ev(dsp_v))
+assert(#dsp_v._state.writes == 0, "must not normalize before loopback is linked or while another source is default")
+local cap_v = { id = 902, ["bound-id"] = 902, properties = {
+  ["node.name"] = "input.omarchy_asahi_mic", ["omarchy.asahi-mic.owner"] = "wireplumber",
+  ["omarchy.asahi-mic.generation"] = tostring(loaded_modules[#loaded_modules].args["capture.props"]["omarchy.asahi-mic.generation"]),
+  ["client.id"] = "10",
+}}
+ports = {
+  { id = 911, ["bound-id"] = 911, properties = { ["node.id"] = "901", ["port.name"] = "capture_MONO" } },
+  { id = 912, ["bound-id"] = 912, properties = { ["node.id"] = "902", ["port.name"] = "input_MONO" } },
+}
+links = {
+  { id = 921, state = "active", properties = { ["link.output.node"] = "901", ["link.output.port"] = "911", ["link.input.node"] = "902", ["link.input.port"] = "912" },
+    connect = function() end, request_destroy = function() end },
+}
+fire("node/omarchy-asahi-mic-node-added", simple_ev(cap_v))
+assert(#dsp_v._state.writes == 0, "must not normalize while USB mic is default.audio.source")
+
+-- Switching default.audio.source to omarchy_asahi_mic normalizes 0.343 -> 1.0.
+metadata["0:default.audio.source"] = '{"name":"omarchy_asahi_mic"}'
+fire("metadata/omarchy-asahi-mic-metadata", simple_ev(md_obj, { ["event.subject.key"] = "default.audio.source" }))
+assert(#dsp_v._state.writes == 1 and #dsp_v._state.writes[1] == 1 and dsp_v._state.writes[1][1] == 1.0, "default hidden 0.343 DSP must normalize to unity")
+-- Re-firing Props change at unity does not rewrite.
+fire("node/omarchy-asahi-mic-props", simple_ev(dsp_v))
+assert(#dsp_v._state.writes == 1, "already-unity DSP must not trigger redundant set_param")
+
+-- Multi-channel non-zero unmuted DSP normalizes all channels to unity without writing mute.
+dsp_v._state.channelVolumes = { 0.343, 0.5 }
+fire("node/omarchy-asahi-mic-props", simple_ev(dsp_v))
+assert(#dsp_v._state.writes == 2 and #dsp_v._state.writes[2] == 2 and dsp_v._state.writes[2][1] == 1.0 and dsp_v._state.writes[2][2] == 1.0)
+
+-- Muted, unknown-mute, all-zero, and scalar-zero DSP states are left untouched.
+dsp_v._state.channelVolumes = { 0.343 }; dsp_v._state.mute = true
+fire("node/omarchy-asahi-mic-props", simple_ev(dsp_v))
+assert(#dsp_v._state.writes == 2, "muted DSP must never be touched")
+
+dsp_v._state.channelVolumes = { 0.343 }; dsp_v._state.mute = nil
+fire("node/omarchy-asahi-mic-props", simple_ev(dsp_v))
+assert(#dsp_v._state.writes == 2, "DSP with unknown mute must fail closed")
+
+dsp_v._state.channelVolumes = { 0.0 }; dsp_v._state.mute = false
+fire("node/omarchy-asahi-mic-props", simple_ev(dsp_v))
+assert(#dsp_v._state.writes == 2, "all-zero user-silenced DSP must never be raised")
+
+dsp_v._state.channelVolumes = { 0.343 }; dsp_v._state.mute = false; dsp_v._state.volume = 0.0
+fire("node/omarchy-asahi-mic-props", simple_ev(dsp_v))
+assert(#dsp_v._state.writes == 2, "scalar-zero volume DSP must fail closed")
+dsp_v._state.volume = 1.0
+
+-- Exposed fallback DSP is left untouched; hiding again re-normalizes non-zero unmuted DSP.
+metadata["0:omarchy.asahi-mic.expose"] = "true"
+fire("metadata/omarchy-asahi-mic-metadata", simple_ev(md_obj, { ["event.subject.key"] = "omarchy.asahi-mic.expose" }))
+dsp_v._state.channelVolumes = { 0.5 }
+fire("node/omarchy-asahi-mic-props", simple_ev(dsp_v))
+assert(#dsp_v._state.writes == 2, "exposed fallback DSP must remain untouched")
+metadata["0:omarchy.asahi-mic.expose"] = nil
+fire("metadata/omarchy-asahi-mic-metadata", simple_ev(md_obj, { ["event.subject.key"] = "omarchy.asahi-mic.expose" }))
+assert(#dsp_v._state.writes == 3 and dsp_v._state.writes[3][1] == 1.0, "hiding DSP while mapping is default must restore unity")
+
+-- Malformed default.audio.source metadata fails closed, and set_param errors are caught cleanly.
+metadata["0:default.audio.source"] = "not-json"
+dsp_v._state.channelVolumes = { 0.343 }
+fire("node/omarchy-asahi-mic-props", simple_ev(dsp_v))
+assert(#dsp_v._state.writes == 3, "malformed default.audio.source must fail closed")
+metadata["0:default.audio.source"] = '{"name":"omarchy_asahi_mic"}'
+dsp_v._state.fail_write = true
+fire("node/omarchy-asahi-mic-props", simple_ev(dsp_v))
+assert(#dsp_v._state.writes == 3, "set_param error must be caught cleanly")
+dsp_v._state.fail_write = false
+fire("node/omarchy-asahi-mic-node-removed", simple_ev({ id = 901 }))
+assert(metadata["0:omarchy.asahi-mic.dsp"] == nil)
+
+print("ok - WirePlumber Lua policy passes permission ordering, sandbox bounds, stale proxy, AUX0 retry, capture-loss recovery, and DSP unity normalization")
 LUA
