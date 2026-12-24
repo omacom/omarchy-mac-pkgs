@@ -13,6 +13,8 @@ lock=$root/run/omarchy-mac/touchid.lock
 stamp=$root/run/omarchy-mac/sep-readonly
 # Set while this helper keeps s2idle selected over a deep sleep it found.
 held=$root/run/omarchy-mac/sep-held-deep
+# Set once deep sleep is on because it is this Mac's default. For m1-pro-sleep.
+default_on=$root/run/omarchy-mac/sep-deep-by-default
 # Set by the omarchy-mac-sep-sleep hook once deep sleep has kept failing.
 gave_up=$root/run/omarchy-mac/sep-sleep-gave-up
 lock_wait=${OMARCHY_MAC_SEP_LOCK_WAIT:-5}
@@ -22,6 +24,7 @@ pinned_s2idle=0
 sleep_decision=none
 sleep_refusal=""
 sleep_note=""
+model_state=""
 normalized=""
 stamp_device=""
 stamp_identity=""
@@ -97,25 +100,30 @@ sleep_opted_in() {
   [[ -f $settings/sep-deep-sleep ]]
 }
 
-# Which Macs may start the enclave for deep sleep once the owner opts in. The
-# first row to match the board, chip, core count and startup (OS) firmware
-# decides; "-" matches any. A not-yet row that names a kernel is ready to become
-# opt-in once a Mac passes. may-select: on a kernel that offers deep sleep there
-# but selects s2idle, the opt-in selects deep. The manual lists the same models.
+# Which Macs start the enclave for deep sleep, by default or once their owner
+# opts in. The first row to match decides; "-" matches any. A Mac that passes its
+# tests changes one word here, and the manual's list. The README has the details.
 sleep_models() {
   cat <<'TABLE'
 # boards chip cores firmware kernel state reason
-j313,j293 t8103 - 13.5 7.3.0-22 opt-in
+j313 t8103 - 13.5 7.3.0-22 opt-in
+j293 t8103 - 13.5 7.3.0-22 opt-in
 j314s t6000 8 13.5 7.3.0-22 opt-in
 j700 t8140 - - - opt-in
-j613,j615 t8122 - 27.2 7.3.0-22 opt-in
+j613 t8122 - 27.2 7.3.0-22 opt-in
+j615 t8122 - 27.2 7.3.0-22 opt-in
 j516s t6030 - 27.2 7.3.0-22 opt-in
 j516c t6031 - 27.2 7.3.0-22 opt-in
-j604,j713,j715 t8132 - 26.6.2 7.3.0-22 opt-in
-j614s,j616s t6040 - 26.6.2 7.3.0-22 opt-in
-j614c,j616c t6041 - 26.6.2 7.3.0-22 opt-in
+j604 t8132 - 26.6.2 7.3.0-22 opt-in
+j713 t8132 - 26.6.2 7.3.0-22 opt-in
+j715 t8132 - 26.6.2 7.3.0-22 opt-in
+j614s t6040 - 26.6.2 7.3.0-22 opt-in
+j616s t6040 - 26.6.2 7.3.0-22 opt-in
+j614c t6041 - 26.6.2 7.3.0-22 opt-in
+j616c t6041 - 26.6.2 7.3.0-22 opt-in
 j616c t6041 - 27.2 7.3.0-22 opt-in
-j413,j415 t8112 - 13.5 7.3.0-23 opt-in may-select
+j413 t8112 - 13.5 7.3.0-23 opt-in may-select
+j415 t8112 - 13.5 7.3.0-23 opt-in may-select
 j314c t6001 - 13.5 7.3.0-23 opt-in may-select
 j413,j415 t8112 - - - not-yet with this startup firmware the read-only enclave has not been tested for deep sleep
 j493 t8112 - - - not-yet the kernel still marks deep sleep on this model as untested
@@ -211,18 +219,25 @@ may_select_deep() {
   return 1
 }
 
+# Whether this Mac's row allows deep sleep now, and turns it on by default.
+sleep_is_default() {
+  [[ $model_state == "default" && $sleep_decision == "allow" ]]
+}
+
 # Sets sleep_decision to none (no choice to make), allow or refuse, and
 # sleep_refusal to why.
 evaluate_sleep_request() {
-  sleep_decision=none
-  sleep_opted_in || return 0
   evaluate_model "$1"
+  # Without the owner's file, only a default Mac whose row allows it counts.
+  if ! sleep_opted_in && ! sleep_is_default; then
+    sleep_decision=none
+  fi
 }
 
 # The same for this Mac's row, whether or not its owner opted in.
 evaluate_model() {
   local deep_selected=$1 boards chip cores firmware kernel state reason
-  sleep_decision=refuse
+  sleep_decision=refuse model_state=""
   if [[ ! -r $tree/chosen/aurora,s2r-mailbox ]]; then
     sleep_refusal="the boot loader supplies no deep sleep mailbox"
     return 0
@@ -233,7 +248,8 @@ evaluate_model() {
     [[ $chip == "-" ]] || compatible "$tree" "$chip" || continue
     [[ $cores == "-" || $cores == "$(cpu_core_count)" ]] || continue
     [[ $firmware == "-" ]] || grep -Fzxq "$firmware" "$tree/chosen/asahi,os-fw-version" 2>/dev/null || continue
-    if [[ $state != "opt-in" ]]; then
+    model_state=$state
+    if [[ $state != @(opt-in|default) ]]; then
       sleep_refusal=$reason
     elif [[ $kernel != "-" ]] && ! kernel_at_least "$kernel"; then
       sleep_refusal="it needs linux-aurora $kernel or newer"
@@ -291,16 +307,16 @@ touchid_sleep_unchosen() {
   [[ $(chosen_mode) != "deep" ]] || return 1
   evaluate_model 1
   if [[ $sleep_decision == "allow" ]]; then
-    ! sleep_opted_in || return 1
+    ! sleep_opted_in && ! sleep_is_default || return 1
     sleep_refusal="it is off until you choose it. To turn it on, create ${settings#"$root"}/sep-deep-sleep and restart"
   fi
 }
 
-# Whether an owner with Touch ID on opted in to a deep sleep that the kernel
-# only offers. Its driver is already running; the failure hook's choice stays,
+# Whether a Mac with Touch ID on should use a deep sleep that the kernel only
+# offers. Its driver is already running; the failure hook's choice stays,
 # and so does an s2idle left by a read-only start before Touch ID was turned on.
 touchid_may_select_deep() {
-  ! mem_sleep_is_deep && sleep_opted_in && driver_bound && [[ ! -e $held ]] || return 1
+  ! mem_sleep_is_deep && driver_bound && [[ ! -e $held ]] || return 1
   evaluate_sleep_request 1
   [[ $sleep_decision == "allow" ]] && may_select_deep "$sleep_note"
 }
@@ -335,7 +351,7 @@ choose_touchid_sleep() {
   elif [[ ${1:-} == "start" ]] && touchid_may_select_deep; then
     touchid_enclave_ready || fail "Touch ID's Secure Enclave driver did not become ready, so deep sleep stays off"
     printf 'deep\n' >"$mode" || fail "cannot select deep sleep"
-    echo "Deep sleep is on, as ${settings#"$root"}/sep-deep-sleep asks."
+    echo "Deep sleep is on, $(sleep_reason)."
     display_advice
   elif [[ ${1:-} == "start" ]] && mem_sleep_is_deep && sleep_opted_in; then
     display_advice
@@ -348,7 +364,15 @@ leave_to_touch_id() {
   exit 0
 }
 
-# For an owner who chose deep sleep, in the unit's journal.
+sleep_reason() {
+  if sleep_opted_in; then
+    echo "as ${settings#"$root"}/sep-deep-sleep asks"
+  else
+    echo "the default on this Mac"
+  fi
+}
+
+# For an owner whose Mac sleeps deeply, in the unit's journal.
 display_advice() {
   if compatible "$tree" t8112; then
     echo "Unplug USB-C displays before this Mac sleeps: with one connected, an M2 Air has restarted instead of waking (aurora-silicon/linux#7130)."
@@ -373,6 +397,20 @@ hold_for_deep() {
     install -d -m 0755 "${held%/*}" && : >"$held" || true
   fi
   hold_s2idle
+}
+
+# Another loader, or the owner's own apple-sep settings. An owner who asked for
+# this loader is told that it can't run; a Mac on its default stays as it was.
+conflict() {
+  if has_opt_in; then
+    fail "$1"
+  fi
+  if (( pinned_s2idle )) && [[ -e $held ]]; then
+    printf 'deep\n' >"$mode" || fail "cannot restore deep sleep"
+    rm -f "$held"
+  fi
+  echo "Leaving this Mac's sleep as it is: $1"
+  exit 0
 }
 
 # From 262.3 systemd tries no other state after a deep sleep the kernel refuses,
@@ -464,7 +502,7 @@ check_policy() {
   # Aurora's separate loader can write complete_attach after our readback.
   for file in "$root"/{usr/local,usr}/{sbin,bin}/aurora-sep-load \
     "$root"/{usr/local/lib,usr/lib}/aurora-sep/aurora-sep-load; do
-    [[ ! -e $file ]] || fail "another loader is installed at $file"
+    [[ ! -e $file ]] || conflict "another loader is installed at $file"
   done
   # Follow systemd's system unit search path precedence; a /dev/null symlink
   # or 0-byte regular file masks lower-priority files.
@@ -487,7 +525,7 @@ check_policy() {
       [[ -z ${seen_units[$name]+x} ]] || continue
       seen_units[$name]=1
       [[ -s $file ]] || continue
-      fail "another loader is installed at $file"
+      conflict "another loader is installed at $file"
     done
   done
   for dir in "$root/etc/modules-load.d" "$root/run/modules-load.d" \
@@ -501,7 +539,7 @@ check_policy() {
       rc=0
       grep -Eq '^[[:space:]]*-?apple[_-]sep([[:space:]]|$)' "$file" 2>/dev/null || rc=$?
       if (( rc == 0 )); then
-        fail "another loader requests apple-sep in $file"
+        conflict "another loader requests apple-sep in $file"
       elif (( rc != 1 )); then
         fail "cannot read $file"
       fi
@@ -516,7 +554,7 @@ check_policy() {
         pattern=$normalized
         # shellcheck disable=SC2053
         if [[ apple_sep == $pattern ]]; then
-          fail "apple-sep has custom module settings"
+          conflict "apple-sep has custom module settings"
         fi
         ;;
       alias)
@@ -527,7 +565,7 @@ check_policy() {
         target=$normalized
         # shellcheck disable=SC2053
         if [[ apple_sep == $pattern || $target == "apple_sep" ]]; then
-          fail "apple-sep has custom module settings"
+          conflict "apple-sep has custom module settings"
         fi
         ;;
     esac
@@ -535,7 +573,7 @@ check_policy() {
   rc=0
   grep -Eq '(^|[[:space:]])apple[_-]sep\.' "$root/proc/cmdline" 2>/dev/null || rc=$?
   if (( rc == 0 )); then
-    fail "apple-sep has custom module settings"
+    conflict "apple-sep has custom module settings"
   elif (( rc != 1 )); then
     fail "cannot read $root/proc/cmdline"
   fi
@@ -676,10 +714,10 @@ verify_existing_stamp() {
 check_locked_request() {
   local deep_available
   verify_existing_stamp
-  has_opt_in || exit 0
+  has_opt_in || sleep_is_default || exit 0
   if driver_loaded; then
-    hold_s2idle
-    fail "a preloaded apple-sep driver is unsupported because its requested guard level is unknown. Disable any other loader and reboot."
+    ! has_opt_in || hold_s2idle
+    conflict "a preloaded apple-sep driver is unsupported because its requested guard level is unknown. Disable any other loader and reboot."
   fi
 
   deep_available=$pinned_s2idle
@@ -788,9 +826,11 @@ for ((attempt = 0; attempt < 200 && SECONDS < deadline; attempt++)); do
     check_readback "$diag"
     device_dir=${diag%/diag}
     write_stamp "${device_dir##*/}" "$loaded_module"
-    if [[ $sleep_decision == "allow" ]] && sleep_opted_in; then
+    if [[ $sleep_decision == "allow" ]] && { sleep_opted_in || sleep_is_default; }; then
+      if ! sleep_opted_in; then : >"$default_on"; fi
       printf 'deep\n' >"$mode" || fail "cannot restore deep sleep"
       rm -f "$held"
+      echo "Deep sleep is on, $(sleep_reason)."
       display_advice
     fi
     echo "Secure Enclave ready with xART writes disabled."

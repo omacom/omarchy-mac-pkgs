@@ -24,11 +24,7 @@ unit=omarchy-mac-sep-readonly.service
 helper=$work/stage/usr/lib/omarchy-mac/sep-readonly
 [[ -x $helper && $(readlink "$units/multi-user.target.wants/$unit") == "../$unit" ]] ||
   fail 'the package installs one read-only loader at boot'
-for line in 'ConditionPathExists=|/etc/omarchy-mac/sep-deep-sleep' \
-  'ConditionPathExists=|/etc/omarchy-mac/m1-microphone' \
-  'ConditionPathExists=|/run/omarchy-mac/sep-readonly' \
-  'ConditionPathExists=|/etc/omarchy-mac/touchid-on' \
-  'ExecCondition=/usr/bin/omarchy-hw-apple-silicon' \
+for line in 'ExecCondition=/usr/bin/omarchy-hw-apple-silicon' \
   'ExecCondition=/usr/lib/omarchy-mac/sep-readonly --needed' \
   'ExecStart=/usr/lib/omarchy-mac/sep-readonly' \
   'After=local-fs.target systemd-modules-load.service omarchy-mac-touchid-status.service omarchy-mac-touchid-load.service' \
@@ -36,6 +32,8 @@ for line in 'ConditionPathExists=|/etc/omarchy-mac/sep-deep-sleep' \
   'Type=oneshot' 'TimeoutStartSec=60s'; do
   grep -Fxq "$line" "$units/$unit" || fail "missing unit directive: $line"
 done
+# A Mac that sleeps deeply by default has no file to trigger on.
+! grep -q '^Condition' "$units/$unit" || fail 'only the helper knows which Macs the unit is for'
 ! grep -q '^RemainAfterExit=' "$units/$unit" || fail 'no RemainAfterExit that masks no-op skips as active'
 ! grep -Eq '^Before=.*display-manager\.service' "$units/$unit" || fail 'read-only SEP startup never blocks display-manager'
 ! grep -Eq '^(Wants|Requires|BindsTo|After)=.*\.device' "$units/$unit" || fail 'no unconditional partition wait'
@@ -53,16 +51,7 @@ if command -v systemd-analyze >/dev/null; then
   printf '#!/bin/sh\nexit 0\n' >"$work/stage/usr/bin/omarchy-hw-apple-silicon"
   chmod +x "$work/stage/usr/bin/omarchy-hw-apple-silicon"
   systemd-analyze --root="$work/stage" verify --man=no "/usr/lib/systemd/system/$unit"
-  mapfile -t conditions < <(sed -n -e "s|/etc/omarchy-mac/|$settings/|p" -e "s|/run/omarchy-mac/|$root/run/omarchy-mac/|p" "$units/$unit")
-  enabled() { systemd-analyze condition "${conditions[@]}" >/dev/null 2>&1; }
-  mkdir -p "$settings" "$root/run/omarchy-mac"
-  ! enabled || fail 'no opt-in, Touch ID or stamp skips the unit'
-  for trigger in "$settings/m1-microphone" "$settings/sep-deep-sleep" "$settings/touchid-on" "$stamp"; do
-    touch "$trigger"
-    enabled || fail "$trigger alone starts the unit"
-    rm "$trigger"
-  done
-  pass 'systemd accepts the unit and triggers on either opt-in, Touch ID or an existing stamp'
+  pass 'systemd accepts the unit'
 fi
 
 mkdir "$work/bin"
@@ -995,6 +984,17 @@ mac() {
   echo "0-$((${4:-8} - 1))" >"$root/sys/devices/system/cpu/present"
   touch "$settings/sep-deep-sleep" "$settings/m1-pro-deep-sleep"
 }
+touchid_mac() {
+  mac "$@"
+  rm "$settings/"*
+  touch "$settings/touchid-on"
+  mkdir -p "$module/parameters" "$diag"
+  echo 0 >"$module/parameters/keystore_only"
+  echo enabled >"$diag/xart"
+  echo attached >"$diag/attach"
+  echo open >"$diag/keystore"
+  echo awake >"$diag/sleep"
+}
 # The oldest linux-aurora on which each Mac loads the enclave for deep sleep.
 # Any other Mac or startup firmware stays in s2idle on the newest kernel too.
 declare -A oldest=(
@@ -1158,6 +1158,110 @@ touch "$root/run/omarchy-mac/sep-sleep-gave-up"
   fail 'a restart must not bring back a deep sleep that gave up' "$(<"$mode") $(cat "$work/log")"
 pass 'a restart after a failed start does not bring back a deep sleep that gave up'
 
+# A row's state is one word: with "default" in place of "opt-in" the same Mac
+# starts the enclave without a file, and nothing else about its row changes.
+default_helper=$work/default/sep-readonly
+mkdir "$work/default"
+sed '/^sleep_models/,/^}/s/^\(j[^ ]* t[^ ]* [^ ]* [^ ]* [^ ]*\) opt-in/\1 default/' "$helper" >"$default_helper"
+chmod +x "$default_helper"
+opt_in_helper=$helper
+default_mac() {
+  mac "$@"
+  rm "$settings/"*
+  # The kernel leaves these to the loader.
+  if [[ $1 == @(t8112-j41[35]|t6001-j314c) ]]; then echo '[s2idle] deep' >"$mode"; fi
+}
+helper=$default_helper
+for key in "${!oldest[@]}"; do
+  release=${oldest[$key]}
+  default_mac "${key%/*}" "${key#*/}" "$release-1-ARCH"
+  "$helper" --needed || fail "$key must start by default"
+  one_load "$key by default"
+  [[ $(<"$mode") == "deep" && -e $root/run/omarchy-mac/sep-deep-by-default ]] || fail "$key must sleep deeply by default" "$(cat "$work/log")"
+  grep -q 'Deep sleep is on, the default on this Mac' "$work/log" || fail "$key must say why deep sleep is on" "$(cat "$work/log")"
+  show_mode
+  if "$helper" --needed; then fail "$key must start only once"; fi
+  # Another kernel or startup firmware than the row's: not refused, left alone.
+  for other in kernel firmware; do
+    default_mac "${key%/*}" "${key#*/}" "$release-1-ARCH"
+    before=$(<"$mode")
+    if [[ $other == "kernel" ]]; then
+      [[ $release != *-11 ]] || continue
+      kernel "7.3.0-$((${release##*-} - 1))-9-ARCH"
+    else
+      [[ ${key%/*} != "t8140-j700" ]] || continue
+      printf '15.5\0' >"$tree/chosen/asahi,os-fw-version"
+    fi
+    if "$helper" --needed; then fail "$key on another $other must be skipped"; fi
+    "$helper" >"$work/log" 2>&1 || fail "$key on another $other must exit cleanly" "$(cat "$work/log")"
+    [[ ! -s $root/calls && $(<"$mode") == "$before" ]] || fail "$key on another $other must be left alone" "$(cat "$work/log")"
+  done
+done
+pass 'a default Mac sleeps deeply without a file, and is left alone on another kernel or startup firmware'
+
+# Another loader or the owner's own settings: a default Mac stays as it was,
+# also when they turn up during the start. An owner who opted in is told.
+for scenario in options cmdline loader modules-load preloaded late-options late-preload; do
+  for opt_in in no yes; do
+    default_mac t8132-j604 26.6.2 7.3.0-22-1-ARCH
+    [[ $opt_in == "no" ]] || touch "$settings/sep-deep-sleep"
+    case $scenario in
+      options) echo 'options apple_sep xart_writes=1' >"$root/config" ;;
+      cmdline) echo 'apple_sep.keystore_only=0' >"$root/proc/cmdline" ;;
+      loader) mkdir -p "$root/usr/bin"; touch "$root/usr/bin/aurora-sep-load" ;;
+      modules-load) mkdir -p "$root/etc/modules-load.d"; echo apple-sep >"$root/etc/modules-load.d/own.conf" ;;
+      preloaded) mkdir -p "$module/parameters" "$diag" ;;
+      late-options) touch "$root/deep-conflict" ;;
+      late-preload) touch "$root/preload" ;;
+    esac
+    if [[ $opt_in == "yes" ]]; then
+      if "$helper" >"$work/log" 2>&1; then fail "$scenario must be reported to an owner who opted in"; fi
+      [[ $(<"$mode") == "s2idle" ]] || fail "$scenario must leave an owner who opted in on light sleep"
+    else
+      "$helper" >"$work/log" 2>&1 || fail "$scenario must not fail on a default Mac" "$(cat "$work/log")"
+      [[ $(<"$mode") == *deep* && $(<"$mode") != "[s2idle]"* ]] || fail "$scenario must leave a default Mac's sleep mode" "$(<"$mode")"
+      grep -q "Leaving this Mac's sleep as it is: " "$work/log" || fail "$scenario must say why" "$(cat "$work/log")"
+      [[ ! -e $root/run/omarchy-mac/sep-held-deep ]] || fail "$scenario must not keep a note of a held deep sleep"
+    fi
+    ! grep -q apple-sep "$root/calls" && [[ ! -e $stamp ]] || fail "$scenario must not load the driver"
+  done
+done
+pass 'another loader or custom driver settings leave a default Mac as it was'
+
+# The owner's choice of light sleep wins, and an enclave that can't start still
+# means light sleep.
+for scenario in cmdline gave-up load partition; do
+  default_mac t6001-j314c 13.5 7.3.0-23-1-ARCH
+  case $scenario in
+    cmdline) echo 'mem_sleep_default=s2idle' >"$root/proc/cmdline" ;;
+    gave-up) mkdir -p "$root/run/omarchy-mac"; touch "$root/run/omarchy-mac/sep-sleep-gave-up" ;;
+    load) touch "$root/load-error" ;;
+    partition) touch "$root/missing" ;;
+  esac
+  rc=0
+  "$helper" >"$work/log" 2>&1 || rc=$?
+  if [[ $scenario == @(load|partition) ]]; then expected=1; else expected=0; fi
+  (( rc == expected )) && [[ $(<"$mode") == '[s2idle] deep' && ! -e $stamp ]] || fail "a default Mac must stay on light sleep ($scenario)" "$rc $(<"$mode")"
+done
+for name in t8112-j415 t6001-j314c t8132-j604; do
+  touchid_mac "$name" 13.5 7.3.0-23-1-ARCH
+  if [[ $name == "t8132-j604" ]]; then printf '26.6.2\0' >"$tree/chosen/asahi,os-fw-version"; else echo '[s2idle] deep' >"$mode"; fi
+  "$helper" >"$work/log" 2>&1 || fail "$name with Touch ID on must exit cleanly" "$(cat "$work/log")"
+  [[ $(<"$mode") == @(deep|"s2idle [deep]") && ! -s $root/calls ]] || fail "$name with Touch ID on must sleep deeply by default" "$(cat "$work/log")"
+done
+# Nor does a kernel that selects deep itself make these two ask for a choice.
+for name in t8112-j415 t6001-j314c; do
+  touchid_mac "$name" 13.5 7.3.0-23-1-ARCH
+  if "$helper" --needed; then fail "$name with Touch ID on needs no change if its kernel selects deep"; fi
+  "$helper" >"$work/log" 2>&1
+  [[ $(<"$mode") == 's2idle [deep]' ]] || fail "$name with Touch ID on must keep its default" "$(cat "$work/log")"
+done
+touchid_mac t8132-j604 26.6.2 7.3.0-21-1-ARCH
+"$helper" >"$work/log" 2>&1
+[[ $(<"$mode") == "s2idle" ]] || fail 'a known fault still comes before the default'
+helper=$opt_in_helper
+pass 'on a default Mac light sleep can be chosen, a failed start sleeps lightly, and Touch ID needs no file'
+
 # Consent stays the owner's: without an opt-in or Touch ID nothing changes,
 # even on a kernel or startup firmware below the model's floor.
 for name in t8132-j604 t8132-j713 t6040-j616s t8122-j613 t6020-j416s t8142-j815 t8112-j415; do
@@ -1174,17 +1278,6 @@ pass 'no Mac changes without an opt-in or Touch ID'
 # and the driver and every other file always stay as they were.
 snapshot() {
   find "$root" ! -path "$mode" ! -path "$root/run*" -printf '%P %y %i %T@ %s\n' | sort
-}
-touchid_mac() {
-  mac "$@"
-  rm "$settings/"*
-  touch "$settings/touchid-on"
-  mkdir -p "$module/parameters" "$diag"
-  echo 0 >"$module/parameters/keystore_only"
-  echo enabled >"$diag/xart"
-  echo attached >"$diag/attach"
-  echo open >"$diag/keystore"
-  echo awake >"$diag/sleep"
 }
 keyboard='keyboard and trackpad can stop working.*linux#6746' charger='charger change.*linux#5619'
 cases=()
