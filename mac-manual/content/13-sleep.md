@@ -3,22 +3,17 @@ title: Battery and sleep
 description: What a closed lid costs on a Mac running Omarchy today, how to see it, and when to shut down instead.
 ---
 
-Sleep works: close the lid and the Mac suspends, open it and the desktop is back. But asleep, the Mac still draws far more power than it does under macOS, and that is what drains a battery overnight.
+Close the lid to suspend the Mac and open it to return to the desktop. In light sleep, the Mac can draw much more power than it does under macOS.
 
 ## What sleep costs today
 
-The sleep states available depend on the Mac and kernel. In suspend-to-idle (`s2idle`), the desktop stops and the CPUs idle, but much of the chip stays powered. On a 14" M1 Pro this can draw about 2 W with the lid closed, enough to drain a full battery in about a day. Some Macs also offer deep sleep. Check [Hardware support]({{page:hardware}}) for your model.
+In light sleep, also called suspend-to-idle (`s2idle`), the desktop stops and the CPUs idle, but much of the chip stays powered. On a 14" M1 Pro this can draw about 2 W with the lid closed, enough to drain a full battery in about a day.
 
-There is no fallback either:
+Some Macs also offer deep sleep. Even with `deep` selected, the Mac can fall back to light sleep. See [Hardware support]({{page:hardware}}) for how to check what happened on your Mac.
 
-- No hibernation, so the Mac cannot write memory to disk and power off when the battery runs low.
-- No timed wake: the real-time clock has no wake alarm on these Macs, so a sleeping Mac cannot wake itself to shut down.
+## When to shut down
 
-## Shut down for long unplugged periods
-
-Closing the lid is fine for a meeting or a commute. For anything longer while unplugged, overnight in a bag or a weekend away, shut down instead. A Mac left asleep long enough runs its battery flat and needs a charger before it starts again.
-
-Plugged in, sleep costs nothing from the battery, and leaving the lid closed overnight is fine.
+If your Mac uses light sleep and will be unplugged overnight or longer, shut it down. Omarchy does not hibernate the Mac when the battery runs low. Some Macs support a timed wake, but the wake alarm alone does not shut the Mac down. If the battery runs flat, you will need a charger to start it again.
 
 ## Seeing what sleep used
 
@@ -34,7 +29,7 @@ Sleeps since the last unlock add up, so a quick look at the lock screen in the m
 
 `omarchy power report` shows, in one place:
 
-- The battery's charge and the draw now. While a charger is connected, the battery shows no draw, because the charger powers the Mac; unplug it to measure.
+- The battery's charge and the draw now. Unplug the charger to measure the full draw. A weak charger can leave the battery supplying part of it.
 - Whether the adapter and each USB-C port are supplying power.
 - The kernel and the active power profile. On supported Omarchy runtimes the profile can set a CPU frequency floor even when the platform driver is a placeholder.
 - Each CPU cluster's frequency range and current limit, and the CPU idle states.
