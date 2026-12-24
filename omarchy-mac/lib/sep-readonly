@@ -350,6 +350,19 @@ touchid_enclave_ready() {
   return 1
 }
 
+# Selects deep sleep unless the owner turned it off, also while this ran: "off"
+# writes its file first and the mode second, so one of the two sees the other.
+select_deep() {
+  if [[ ! -e $off ]]; then
+    printf 'deep\n' >"$mode" || fail "cannot select deep sleep"
+  fi
+  if [[ -e $off ]]; then
+    printf 's2idle\n' >"$mode" || fail "cannot select suspend-to-idle"
+    echo "No deep sleep on this Mac: $off_reason. Keeping suspend-to-idle." >&2
+    return 1
+  fi
+}
+
 touchid_sleep_off() {
   mem_sleep_is_deep && [[ -e $off ]] || return 1
   sleep_refusal=$off_reason
@@ -367,9 +380,10 @@ choose_touchid_sleep() {
     refuse_sleep
   elif [[ ${1:-} == "start" ]] && touchid_may_select_deep; then
     touchid_enclave_ready || fail "Touch ID's Secure Enclave driver did not become ready, so deep sleep stays off"
-    printf 'deep\n' >"$mode" || fail "cannot select deep sleep"
-    echo "Deep sleep is on, $(sleep_reason)."
-    display_advice
+    if select_deep; then
+      echo "Deep sleep is on, $(sleep_reason)."
+      display_advice
+    fi
   elif [[ ${1:-} == "start" ]] && mem_sleep_is_deep && sleep_opted_in; then
     display_advice
   fi
@@ -490,8 +504,8 @@ conflict() {
     fail "$1"
   fi
   if (( pinned_s2idle )) && [[ -e $held ]]; then
-    printf 'deep\n' >"$mode" || fail "cannot restore deep sleep"
     rm -f "$held"
+    select_deep || exit 0
   fi
   echo "Leaving this Mac's sleep as it is: $1"
   exit 0
@@ -921,10 +935,11 @@ for ((attempt = 0; attempt < 200 && SECONDS < deadline; attempt++)); do
     write_stamp "${device_dir##*/}" "$loaded_module"
     if [[ $sleep_decision == "allow" ]] && { sleep_opted_in || sleep_is_default; }; then
       if ! sleep_opted_in; then : >"$default_on"; fi
-      printf 'deep\n' >"$mode" || fail "cannot restore deep sleep"
       rm -f "$held"
-      echo "Deep sleep is on, $(sleep_reason)."
-      display_advice
+      if select_deep; then
+        echo "Deep sleep is on, $(sleep_reason)."
+        display_advice
+      fi
     fi
     echo "Secure Enclave ready with xART writes disabled."
     exit 0

@@ -110,6 +110,7 @@ cat >"$work/bin/modprobe" <<'STUB'
 [[ -z ${MODPROBE_OPTIONS+x} ]] || exit 1
 root=${0%/*}/../fixture
 if [[ $* == "-c" ]]; then
+  if [[ -f $root/turn-off-at-scan ]]; then touch "$root/etc/omarchy-mac/no-deep-sleep"; fi
   cat "$root/config"
   exit $?
 fi
@@ -1350,6 +1351,23 @@ for scenario in during late after microphone; do
     [[ $scenario != "during" ]] || ! grep -q apple-sep "$root/calls" || fail "deep sleep turned off during a start must not load the driver ($by)"
   done
 done
+# While Touch ID's enclave comes up, and just as a conflict is found, which gives
+# a default Mac back the deep sleep this helper had held.
+helper=$default_helper
+for name in t8112-j415 t6001-j314c; do
+  touchid_mac "$name" 13.5 7.9.0-99-1-ARCH
+  echo '[s2idle] deep' >"$mode"
+  echo closed >"$diag/keystore"
+  touch "$root/delay" "$root/turn-off-late"
+  "$helper" >"$work/log" 2>&1 || fail "$name turned off during Touch ID's start must exit cleanly" "$(cat "$work/log")"
+  [[ $(<"$mode") == s2idle* || $(<"$mode") == "[s2idle]"* ]] && [[ $(<"$mode") != *"[deep]"* ]] && ! grep -q 'Deep sleep is on' "$work/log" ||
+    fail "$name must stay off when it is turned off during Touch ID's start" "$(<"$mode") $(cat "$work/log")"
+done
+default_mac t8132-j604 26.6.2 7.3.0-22-1-ARCH
+echo 'options apple_sep xart_guard=0' >"$root/config"
+touch "$root/turn-off-at-scan"
+"$helper" >"$work/log" 2>&1 || fail 'a conflict found while deep sleep is turned off must exit cleanly' "$(cat "$work/log")"
+[[ $(<"$mode") == "s2idle" && ! -e $root/run/omarchy-mac/sep-held-deep ]] || fail 'a conflict must not bring back a deep sleep that was turned off' "$(<"$mode")"
 helper=$opt_in_helper
 pass 'the off switch wins over every choice and default, with Touch ID on or off'
 
