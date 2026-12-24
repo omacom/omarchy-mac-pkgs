@@ -139,6 +139,89 @@ for stats in yes no; do
 done
 pass 'the off switch holds before every sleep, over MemorySleepMode=deep too'
 
+# A card in the built-in slot: deep sleep can cut its power with writes pending.
+card() {
+  mkdir -p "$root/sys/block/mmcblk0/holders" "$root/sys/block/mmcblk0/mmcblk0p1/holders" "$root/proc/self"
+  echo 179:0 >"$root/sys/block/mmcblk0/dev"
+  echo 179:1 >"$root/sys/block/mmcblk0/mmcblk0p1/dev"
+  printf 'Filename\tType\tSize\tUsed\tPriority\n/dev/zram0 partition 16196080 0 100\n' >"$root/proc/swaps"
+  echo '26 1 0:24 /@ / rw - btrfs /dev/mapper/root rw' >"$root/proc/self/mountinfo"
+}
+show_mode() {
+  # Emulate how sysfs shows a mode after a write.
+  case $(<"$mode") in
+    deep) echo 's2idle [deep]' >"$mode" ;;
+    s2idle) echo '[s2idle] deep' >"$mode" ;;
+  esac
+}
+for use in mount whole-disk luks lvm swap btrfs; do
+  fixture
+  : >"$work/log"
+  card
+  part=$root/sys/block/mmcblk0/mmcblk0p1
+  case $use in
+    mount) echo '41 57 179:1 / /run/media/me/CARD rw,relatime shared:228 - vfat /dev/mmcblk0p1 rw' >>"$root/proc/self/mountinfo" ;;
+    whole-disk) echo '41 57 179:0 / /mnt rw - exfat /dev/mmcblk0 rw' >>"$root/proc/self/mountinfo" ;;
+    luks) touch "$part/holders/dm-1" ;;
+    lvm) touch "$root/sys/block/mmcblk0/holders/dm-2" ;;
+    swap) echo '/dev/mmcblk0p1 partition 1024 0 -2' >>"$root/proc/swaps" ;;
+    btrfs) mkdir -p "$root/sys/fs/btrfs/4f4d/devices/mmcblk0p1"; echo '41 57 0:61 / /mnt rw - btrfs /dev/mmcblk0p1 rw' >>"$root/proc/self/mountinfo" ;;
+  esac
+  # Two failed deep sleeps, then one with the card in use that fails as well.
+  mv "$root/sys/block" "$root/sys/no-block"
+  nap 1
+  nap 1
+  mv "$root/sys/no-block" "$root/sys/block"
+  "$hook" pre suspend 2>>"$work/log"
+  show_mode
+  [[ $(<"$mode") == '[s2idle] deep' ]] || fail "a card in use ($use) must mean light sleep"
+  grep -q 'An SD card is in use.*for this sleep' "$work/log" || fail "the journal must say why the sleep is light ($use)"
+  echo 6 >"$root/sys/power/suspend_stats/fail"
+  "$hook" post suspend 2>>"$work/log"
+  show_mode
+  [[ $(<"$mode") == 's2idle [deep]' && ! -e $root/run/omarchy-mac/sep-sleep-spares-sd-card ]] || fail "deep sleep must be back after that sleep ($use)"
+  [[ ! -e $root/run/omarchy-mac/sep-sleep-gave-up ]] || fail "a sleep that spared a card must not count as failed ($use)"
+  # Without the card: deep, and the two failures before it still count.
+  rm -r "$root/sys/block"
+  "$hook" pre suspend 2>>"$work/log"
+  [[ $(<"$mode") == 's2idle [deep]' ]] || fail "the next sleep without the card must be deep ($use)"
+  echo 7 >"$root/sys/power/suspend_stats/fail"
+  "$hook" post suspend 2>>"$work/log"
+  [[ $(<"$mode") == "s2idle" ]] || fail "a third failed deep sleep must still end deep sleep ($use)"
+done
+for idle in no-card not-mounted other-mount light; do
+  fixture
+  : >"$work/log"
+  [[ $idle == "no-card" ]] || card
+  case $idle in
+    # 1179:1 and 179:11 are other devices.
+    other-mount) printf '41 57 1179:1 / /a rw - ext4 /dev/sda1 rw\n42 57 179:11 / /b rw - ext4 /dev/sdb1 rw\n' >>"$root/proc/self/mountinfo" ;;
+    light) echo '41 57 179:1 / /mnt rw - vfat /dev/mmcblk0p1 rw' >>"$root/proc/self/mountinfo"; echo '[s2idle] deep' >"$mode" ;;
+  esac
+  original=$(<"$mode")
+  nap 0
+  [[ $(<"$mode") == "$original" && ! -s $work/log ]] || fail "sleep must not change without a card in use ($idle)" "$(<"$mode") $(cat "$work/log")"
+done
+# Cut short before its post, and turned off during the sleep.
+for scenario in no-post turned-off; do
+  fixture
+  card
+  touch "$root/sys/block/mmcblk0/holders/dm-1"
+  "$hook" pre suspend 2>/dev/null
+  show_mode
+  rm "$root/sys/block/mmcblk0/holders/dm-1"
+  if [[ $scenario == "no-post" ]]; then
+    "$hook" pre suspend 2>/dev/null
+    expected=deep
+  else
+    touch "$root/etc/omarchy-mac/no-deep-sleep"
+    "$hook" post suspend 2>/dev/null
+    expected='[s2idle] deep'
+  fi
+  [[ $(<"$mode") == "$expected" ]] || fail "after a sleep that spared a card ($scenario) the mode must be $expected" "$(<"$mode")"
+done
+pass 'an SD card in use gets one light sleep, said in the journal and not counted, and the next sleep is deep again'
+
 for untouched in s2idle no-stats platform; do
   fixture
   case $untouched in

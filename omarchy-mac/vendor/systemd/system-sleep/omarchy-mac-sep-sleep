@@ -9,6 +9,8 @@ mode=$root/sys/power/mem_sleep
 failures=$root/sys/power/suspend_stats/fail
 record=$root/run/omarchy-mac/sep-sleep-failures
 off=$root/etc/omarchy-mac/no-deep-sleep
+# Set during one light sleep that spares an SD card.
+spared=$root/run/omarchy-mac/sep-sleep-spares-sd-card
 
 # systemd writes the owner's MemorySleepMode= before every sleep, so a mode
 # chosen here would not last.
@@ -19,12 +21,42 @@ owner_chose_deep() {
   [[ ${modes%%[[:space:]]*} == "deep" ]]
 }
 
+# Whether anything holds a card in the built-in SD slot: a mount, swap, LUKS, LVM
+# or RAID. A Btrfs mount shows no device number, so its own list is read too.
+sd_card_in_use() {
+  local part name
+  for part in "$root"/sys/block/mmcblk*{,/mmcblk*}; do
+    [[ -r $part/dev ]] || continue
+    name=${part##*/}
+    if compgen -G "$part/holders/*" >/dev/null || compgen -G "$root/sys/fs/btrfs/*/devices/$name" >/dev/null ||
+      grep -q "^/dev/${name}[[:space:]]" "$root/proc/swaps" 2>/dev/null ||
+      grep -Eq "^[0-9]+ [0-9]+ $(<"$part/dev") " "$root/proc/self/mountinfo" 2>/dev/null; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 omarchy-hw-apple-silicon && [[ -r $mode ]] || exit 0
 # systemd writes MemorySleepMode= before it runs its hooks, and waits for them
 # before it asks the kernel to sleep, so the mode set here is the one used.
 if [[ ${1:-} == "pre" && -e $off && $(<"$mode") == *"[deep]"* ]]; then
   echo "Deep sleep is turned off (${off#"$root"}). Using suspend-to-idle." >&2
   printf 's2idle\n' >"$mode"
+fi
+# The sleep that spared a card is over, or was cut short before its post: deep
+# sleep is back, and that sleep counts neither as failed nor as good.
+if [[ -e $spared ]]; then
+  rm -f "$spared"
+  [[ -e $off ]] || printf 'deep\n' >"$mode"
+  [[ ${1:-} != "post" ]] || exit 0
+fi
+# Deep sleep can disconnect the card and lose what was still to be written.
+if [[ ${1:-} == "pre" && $(<"$mode") == *deep* && $(<"$mode") != *"[s2idle]"* ]] && sd_card_in_use; then
+  echo "An SD card is in use, and deep sleep can disconnect it. Using suspend-to-idle for this sleep." >&2
+  printf 's2idle\n' >"$mode"
+  install -d -m 0755 "${spared%/*}" && : >"$spared"
+  exit 0
 fi
 [[ -r $failures ]] || exit 0
 if [[ $(<"$mode") != *"[deep]"* ]]; then
