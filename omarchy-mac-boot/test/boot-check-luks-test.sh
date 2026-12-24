@@ -781,3 +781,116 @@ initrd_carries KEYMAP=us XKBLAYOUT=us
 TEST_INITRD_TREE=$initrd_tree run_check
 expect_fail "a UKI on an ESP mounted at /boot" "the initramfs inside /boot/EFI/Linux/omarchy_linux-aurora.efi does not carry the keyboard layout"
 pass "a Limine Mac checks the layout inside the UKI it boots"
+
+# Active passwordless login enrolls one extra LUKS keyslot and passes
+# rd.luks.key=<uuid>=/crypto_keyfile.bin. Boot check accepts that exact
+# pairing while still rejecting staged provisioning keys, other rd.luks.key=
+# values, and leftover throwaway slots.
+enable_passwordless_login() {
+  local mode=${1:-always} remaining=${2:-0} uuid=${3:-abcd-ef} slot=${4:-3}
+  mkdir -p "$root/var/lib/omarchy"
+  printf 'MODE=%s\nREMAINING=%s\nDEVICE_UUID=%s\nKEY_SLOT=%s\nINITRAMFS_HOOK=sd-encrypt\n' \
+    "$mode" "$remaining" "$uuid" "$slot" >"$root/var/lib/omarchy/passwordless-login"
+}
+
+set_limine_cmdline() {
+  local extra=$1 uki=$root/boot/efi/EFI/Linux/omarchy_linux-aurora.efi
+  printf '/+Omarchy\n  //linux-aurora\n    protocol: efi\n    path: boot():/EFI/Linux/omarchy_linux-aurora.efi#%s\n    cmdline: root=UUID=1111-2222 rw rootflags=subvol=@ rd.luks.name=abcd-ef=root%s\n' \
+    "$(b2sum "$uki" | cut -d' ' -f1)" "${extra:+ $extra}" >"$root/boot/efi/limine.conf"
+}
+
+system
+encrypt_root
+limine_mac
+enable_passwordless_login always 0 abcd-ef 3
+set_limine_cmdline "rd.luks.key=abcd-ef=/crypto_keyfile.bin"
+TEST_LUKS_SLOTS="1 2 3" run_check
+expect_pass "Limine Mac with active passwordless login (always)"
+
+system
+owner_only_root
+limine_mac
+enable_passwordless_login count 1 abcd-ef 2
+set_limine_cmdline "rd.luks.key=abcd-ef=/crypto_keyfile.bin"
+TEST_LUKS_SLOTS="1 2" run_check
+expect_pass "owner-only Limine Mac with active timed passwordless login"
+
+system
+encrypt_root
+enable_passwordless_login always 0 abcd-ef 3
+printf 'linux /vmlinuz-linux-aurora rd.luks.name=abcd-ef=root rd.luks.key=abcd-ef=/crypto_keyfile.bin root=/dev/mapper/root\ninitrd /initramfs-linux-aurora.img\n' \
+  >"$root/boot/grub/grub.cfg"
+TEST_LUKS_SLOTS="1 2 3" run_check
+expect_pass "GRUB Mac with active passwordless login"
+
+system
+encrypt_root
+limine_mac
+enable_passwordless_login always 0 abcd-ef 3
+set_limine_cmdline "rd.luks.key=abcd-ef=/omarchy/luks-key:UUID=4f4d5801-424f-4f54-8000-000000000001"
+TEST_LUKS_SLOTS="1 2 3" run_check
+expect_fail "staged provisioning key while passwordless login is active" "the Limine linux-aurora entry still has rd.luks.key= after provisioning"
+
+system
+encrypt_root
+limine_mac
+enable_passwordless_login always 0 abcd-ef 3
+set_limine_cmdline "rd.luks.key=abcd-ef=/crypto_keyfile.bin rd.luks.key=abcd-ef=/omarchy/luks-key:UUID=4f4d5801-424f-4f54-8000-000000000001"
+TEST_LUKS_SLOTS="1 2 3" run_check
+expect_fail "staged provisioning key alongside passwordless-login key" "the Limine linux-aurora entry still has rd.luks.key= after provisioning"
+
+system
+encrypt_root
+limine_mac
+enable_passwordless_login always 0 abcd-ef 3
+set_limine_cmdline "rd.luks.key=other-uuid=/crypto_keyfile.bin"
+TEST_LUKS_SLOTS="1 2 3" run_check
+expect_fail "rd.luks.key= for another UUID while passwordless login is active" "the Limine linux-aurora entry still has rd.luks.key= after provisioning"
+
+system
+encrypt_root
+limine_mac
+enable_passwordless_login always 0 abcd-ef 3
+set_limine_cmdline "rd.luks.key=abcd-ef=/other_keyfile.bin"
+TEST_LUKS_SLOTS="1 2 3" run_check
+expect_fail "unexpected keyfile path while passwordless login is active" "the Limine linux-aurora entry still has rd.luks.key= after provisioning"
+
+system
+encrypt_root
+limine_mac
+set_limine_cmdline "rd.luks.key=abcd-ef=/crypto_keyfile.bin"
+run_check
+expect_fail "passwordless-login rd.luks.key= without active state file" "the Limine linux-aurora entry still has rd.luks.key= after provisioning"
+
+system
+encrypt_root
+limine_mac
+enable_passwordless_login always 0 abcd-ef 3
+set_limine_cmdline "rd.luks.key=abcd-ef=/crypto_keyfile.bin"
+TEST_LUKS_SLOTS="0 1 2 3" run_check
+expect_fail "throwaway slot still present alongside passwordless-login slot" "(4 keyslots, expected 3)"
+
+system
+encrypt_root
+limine_mac
+enable_passwordless_login always 0 abcd-ef 3
+set_limine_cmdline "rd.luks.key=abcd-ef=/crypto_keyfile.bin"
+TEST_LUKS_SLOTS="0 1 2" run_check
+expect_fail "missing passwordless-login slot replaced by throwaway slot" "does not contain the recorded key slot 3"
+
+system
+encrypt_root
+limine_mac
+enable_passwordless_login always 0 abcd-ef 1
+set_limine_cmdline "rd.luks.key=abcd-ef=/crypto_keyfile.bin"
+TEST_LUKS_SLOTS="0 1 2" run_check
+expect_fail "passwordless-login slot duplicating owner_slot" "already used by owner or recovery"
+
+system
+encrypt_root
+limine_mac
+enable_passwordless_login always 0 other-uuid 3
+set_limine_cmdline "rd.luks.key=abcd-ef=/crypto_keyfile.bin"
+TEST_LUKS_SLOTS="1 2 3" run_check
+expect_fail "passwordless-login state for another DEVICE_UUID" "(3 keyslots, expected 2)"
+pass "boot-check allows active passwordless-login keyfile and slot while rejecting unexpected keys and slots"

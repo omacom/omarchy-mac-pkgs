@@ -108,7 +108,7 @@ TARGET_OS_NAME="Omarchy"
 ENABLE_UKI=yes
 CUSTOM_UKI_NAME="omarchy"
 FIND_BOOTLOADERS=no
-KERNEL_CMDLINE[default]=""
+KERNEL_CMDLINE[default]+=""
 CONF
   printf 'ESP_PATH="%s"\nBOOT_ORDER="%s, *, *fallback, Snapshots"\n' "$esp" "$kernel" |
     sudo tee -a "$limine_default" >/dev/null || limine_boot_fail "cannot finish Limine defaults"
@@ -116,7 +116,7 @@ CONF
   cmdline_command=$(command -v omarchy-mac-limine-cmdline) || limine_boot_fail "the command-line helper is missing"
   sudo ln -sfn "$cmdline_command" "$boot_hooks_dir/20-omarchy-mac-cmdline" || limine_boot_fail "cannot install the command-line hook"
   sudo omarchy-mac-limine-cmdline || limine_boot_fail "could not derive the kernel command line"
-  sudo grep -q '^KERNEL_CMDLINE\[default\]="root=UUID=' "$limine_default" || limine_boot_fail "no root= in the derived command line"
+  sudo grep -Eq '^KERNEL_CMDLINE\[default\]\+?="root=UUID=' "$limine_default" || limine_boot_fail "no root= in the derived command line"
 
   # The entry tool keys history by machine-id. Discard foreign history only
   # after a successful replacement; installer ESP:/omarchy staging survives.
@@ -132,10 +132,19 @@ CONF
   if (( ! menu_is_ours )); then
     sudo install -m600 "$limine_conf_source" "$esp/limine.conf" || limine_boot_fail "cannot install the Limine menu"
   fi
-  sudo sed -i -E 's/^#?[[:space:]]*timeout:.*/timeout: 3/' "$esp/limine.conf" || limine_boot_fail "cannot set the menu timeout"
-  if ! sudo grep -Eq '^timeout: ' "$esp/limine.conf"; then
-    printf 'timeout: 3\n' | sudo tee -a "$esp/limine.conf" >/dev/null || limine_boot_fail "cannot append the menu timeout"
+  # An image's menu carries no identity, and the entry tool updates such an
+  # entry by name without keying it. Key it to this Mac, so the rebuild, owner
+  # setup and factory reset all find it as this machine's own entry.
+  if (( menu_is_ours )) && [[ -z $stale_ids && $machine_id =~ ^[0-9a-f]{32}$ ]]; then
+    sudo awk -v id="$machine_id" '
+      { print }
+      !keyed && /^\/\+?Omarchy[[:space:]]*$/ { print "comment: machine-id=" id; keyed = 1 }
+    ' "$esp/limine.conf" >"$limine_backup/keyed" || limine_boot_fail "cannot key the menu to this machine"
+    sudo install -m600 "$limine_backup/keyed" "$esp/limine.conf" || limine_boot_fail "cannot write the keyed menu"
   fi
+  # The timeout and quiet mode are Omarchy's template's, as on x86.
+  sudo "${OMARCHY_LIMINE_MENU_DEFAULTS:-/usr/lib/omarchy/mac-boot/limine-menu-defaults}" \
+    "$esp/limine.conf" "$limine_conf_source" || limine_boot_fail "cannot give the menu Omarchy's timeout"
 
   limine_boots_uki() {
     sudo test -s "$esp/EFI/Linux/omarchy_$kernel.efi" && sudo grep -Fq "//$kernel" "$esp/limine.conf" &&

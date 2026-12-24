@@ -1,0 +1,293 @@
+#!/bin/bash
+# Turns Touch ID on once the owner has agreed: installs this Mac's calibration
+# and, on the Neo and the sealed boards, its sensor root key if missing, records the
+# agreement so the driver loads at every boot, and loads it now.
+
+tree=${OMARCHY_MAC_TOUCHID_TREE:-/proc/device-tree}
+firmware=${OMARCHY_MAC_TOUCHID_FIRMWARE:-/usr/lib/firmware}
+extractors=${OMARCHY_MAC_TOUCHID_EXTRACTORS:-/usr/lib/linux-aurora}
+agreed=${OMARCHY_MAC_TOUCHID_AGREED:-/etc/omarchy-mac/touchid-on}
+options=${OMARCHY_MAC_TOUCHID_OPTIONS:-/etc/modprobe.d/omarchy-mac-touchid.conf}
+module=${OMARCHY_MAC_TOUCHID_MODULE:-/sys/module/apple_sep}
+status_file=${OMARCHY_MAC_TOUCHID_STATUS:-/run/omarchy-mac/touchid}
+# Set once this script has loaded the driver this boot, so a retry after a
+# failure doesn't take that driver for one loaded without the options.
+loaded=${status_file%/*}/touchid-loaded
+helpers=${OMARCHY_MAC_TOUCHID_HELPERS:-/usr/lib/omarchy-mac}
+node_path=${OMARCHY_MAC_TOUCHID_NODE:-/dev/sep-bio}
+keybag=${OMARCHY_MAC_TOUCHID_KEYBAG:-/var/lib/aurora-sep-keybag.bin}
+esp=${OMARCHY_MAC_TOUCHID_ESP:-/boot/efi}
+container=${OMARCHY_MAC_TOUCHID_CONTAINER:-/dev/disk/by-partlabel/iBootSystemContainer}
+python=${OMARCHY_MAC_TOUCHID_PYTHON:-python3}
+lock_wait=${OMARCHY_MAC_TOUCHID_LOCK_WAIT:-300}
+omarchy-hw-apple-silicon || exit 0
+
+# Once this run records the agreement, a failure takes it back, so a Touch ID
+# that never came up doesn't load at every boot and is offered again after a
+# restart. A record from an earlier agreement stays.
+recorded=0
+lock_held=0
+tmp_modprobe_dir=""
+rebuilt=0
+rebuilt_calibration=0
+# The sensor root key's name; the sealed boards' sensor nodes name their own.
+root_key=apple/msrk-j700.bin
+cleanup_tmp_modprobe_dir() {
+  if [[ -n $tmp_modprobe_dir ]]; then
+    rm -rf -- "$tmp_modprobe_dir"
+    tmp_modprobe_dir=""
+  fi
+}
+trap cleanup_tmp_modprobe_dir EXIT
+fail() {
+  cleanup_tmp_modprobe_dir
+  if (( recorded )); then
+    rm -f "$agreed"
+  fi
+  if (( lock_held )) && [[ ! -e $agreed ]]; then
+    "$helpers/touchid-options" --sync --locked >/dev/null 2>&1 || true
+  fi
+  if (( rebuilt )); then
+    rm -f "$firmware/updates/$root_key"
+  fi
+  if (( rebuilt_calibration )); then
+    rm -f "$firmware/updates/$calibration"
+  fi
+  echo "Touch ID was not turned on: $1" >&2
+  exit 1
+}
+
+installed() {
+  local directory
+  for directory in "$firmware" "$firmware/vendor" "$firmware/updates"; do
+    if [[ -f $directory/$1 ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# A sensor key counts only once it checks out whole. A broken one in the updates
+# directory is rebuilt, and goes if that fails; one anywhere else would shadow
+# or outlive a rebuild there.
+root_key_installed() {
+  local directory key found=1 checked
+  for directory in "$firmware" "$firmware/vendor" "$firmware/updates"; do
+    key=$directory/$root_key
+    if [[ ! -e $key ]]; then
+      continue
+    elif ! command -v "$python" >/dev/null; then
+      fail "this Mac's sensor key at $key can't be checked without Python"
+    fi
+    checked=0
+    "$python" -I "$helpers/touchid-root-key" --check "$key" >/dev/null 2>&1 || checked=$?
+    if (( checked == 0 )); then
+      found=0
+    elif (( checked != 3 )); then
+      fail "this Mac's sensor key at $key could not be checked"
+    elif [[ $directory == "$firmware/updates" ]]; then
+      echo "The sensor key at $key is not whole, so it is read again."
+      return 1
+    else
+      fail "the sensor key at $key is not whole; remove it, then turn Touch ID on again"
+    fi
+  done
+  return $found
+}
+
+# One setup or removal at a time: two would share the sensor key's temporary
+# copy, and one could install the other's unfinished key.
+lock=${status_file%/*}/touchid.lock
+if ! { mkdir -p -m 0755 "${lock%/*}" && exec {lock_fd}>>"$lock"; } 2>/dev/null; then
+  fail "its lock, $lock, could not be opened"
+elif ! flock -w "$lock_wait" "$lock_fd"; then
+  fail "another Touch ID setup or removal is still running; try again once it finishes"
+fi
+lock_held=1
+
+eligibility=$("$helpers/touchid-eligibility")
+[[ $eligibility == "available" ]] || fail "this Mac can't use it yet ($eligibility)"
+
+# Factory data from this Mac's own iBoot System Container, never another's.
+sensor=$("$helpers/touchid-eligibility" sensor)
+# The node's firmware-name lists the calibration, then, where the board names
+# it, the sensor root key.
+calibration=apple/mesa_calibration.bin
+if [[ -r $sensor/firmware-name ]]; then
+  mapfile -t names < <(tr '\0' '\n' <"$sensor/firmware-name")
+  calibration=${names[0]:-$calibration}
+  root_key=${names[1]:-$root_key}
+fi
+for name in "$calibration" "$root_key"; do
+  [[ $name =~ ^apple/[A-Za-z0-9._-]+\.bin$ ]] || fail "the sensor names an unexpected firmware file ($name)"
+done
+# The Macs whose sensor loads a sealed root key after a nonce session, by the
+# SoC their seal record names: the Neo, the 14- and 16-inch M4 Pro, the
+# 16-inch M4 Max and the 13-inch M4 Air, whose calibration is sealed and
+# rebuilt the same way.
+chip=""
+if tr '\0' '\n' <"$tree/compatible" | grep -Fxq apple,t8140; then
+  chip=00008140
+elif tr '\0' '\n' <"$tree/compatible" | grep -Exq 'apple,j61[46]s'; then
+  chip=00006040
+elif tr '\0' '\n' <"$tree/compatible" | grep -Fxq apple,j616c; then
+  chip=00006041
+elif tr '\0' '\n' <"$tree/compatible" | grep -Fxq apple,j713; then
+  chip=00008132
+fi
+if [[ $chip == 00006040 || $chip == 00006041 || $chip == 00008132 ]] && ! installed "$calibration"; then
+  # Rebuilt from the factory records asahi-installer leaves on the ESP and
+  # checked against this Mac's iBoot System Container, like the root key.
+  echo "Reading this Mac's Touch ID calibration..."
+  mkdir -p -m 0755 "$firmware/updates/${calibration%/*}"
+  rebuilt_calibration=1
+  "$python" -I "$helpers/touchid-root-key" --record FSC2 --chip "$chip" --archive "$esp/asahi/all_firmware.tar.gz" \
+    --container "$container" -o "$firmware/updates/$calibration" || fail "this Mac's calibration could not be read"
+elif ! installed "$calibration"; then
+  echo "Copying this Mac's Touch ID calibration..."
+  mkdir -p -m 0755 "$firmware/updates/${calibration%/*}"
+  # A partial carve never takes the calibration's name, which a retry would
+  # take for an installed one.
+  carved=$firmware/updates/$calibration
+  "$extractors/extract-mesa-calibration" -o "$carved.new" >/dev/null ||
+    { rm -f "$carved.new"; fail "this Mac's calibration could not be read"; }
+  chmod 0644 "$carved.new" && mv -f "$carved.new" "$carved" || { rm -f "$carved.new"; fail "this Mac's calibration could not be installed"; }
+fi
+if [[ -n $chip ]] && ! root_key_installed; then
+  # Rebuilt only now, from the factory records asahi-installer leaves on the
+  # ESP and checked against this Mac's iBoot System Container; root-only, and
+  # it takes its name only once whole. Turning Touch ID off deletes it.
+  echo "Reading this Mac's Touch ID sensor key..."
+  mkdir -p -m 0755 "$firmware/updates/apple"
+  # No whole key was installed, so whatever takes its name from here is this run's:
+  # a failure, even one the extractor reports after its rename, takes it back
+  # with the agreement.
+  rebuilt=1
+  "$python" -I "$helpers/touchid-root-key" --chip "$chip" --archive "$esp/asahi/all_firmware.tar.gz" \
+    --container "$container" -o "$firmware/updates/$root_key" || fail "this Mac's sensor key could not be read"
+fi
+
+# The record is the agreement: omarchy-mac-touchid-load.service loads the
+# driver at every boot while it exists, and disable-fingerprint removes it.
+[[ -e $agreed ]] || recorded=1
+{ mkdir -p -m 0755 "${agreed%/*}" &&
+  printf '%s\n' "# The owner turned on Touch ID; omarchy-mac's disable-fingerprint removes this." >"$agreed" &&
+  chmod 0644 "$agreed"; } || fail "the owner's agreement could not be recorded in $agreed"
+
+restart_for_touchid() {
+  local reason=${1:-its driver was already running without permission to write}
+  "$helpers/touchid-pam" || echo "Touch ID is on, but a password won't end a lockout until its PAM lines are fixed (see above)." >&2
+  echo "Touch ID turns on when this Mac restarts: $reason. Restart, then set up the fingerprint again." >&2
+  exit 1
+}
+
+# A keystore-only driver cannot publish a reader until a full attach.
+# Save the next boot's options even on kernels that need no write switches.
+if [[ ! -e $node_path && -r $module/parameters/keystore_only && $(<"$module/parameters/keystore_only") =~ ^[1-9][0-9]*$ ]]; then
+  "$helpers/touchid-options" --write --locked >/dev/null 2>&1 ||
+    fail "the driver's options could not be written to $options"
+  restart_for_touchid "its driver was already running in keystore-only mode"
+fi
+
+# Write only options the installed kernel declares for future boots, while
+# activating the running kernel through modprobe.d (never modprobe argv, so
+# /proc/cmdline overrides such as apple_sep.xart_writes=0 still win).
+running_rc=0
+running_options=$("$helpers/touchid-options" --running --print) || running_rc=$?
+installed_rc=0
+installed_options=$("$helpers/touchid-options" --print) || installed_rc=$?
+preloaded=0
+if [[ -n $running_options && -d $module && ! -e $options && ! -e $loaded ]]; then
+  preloaded=1
+fi
+admin_options=0
+if [[ -L $options ]] || { [[ -f $options ]] && ! "$helpers/touchid-options" --is-managed; }; then
+  admin_options=1
+fi
+build_runtime_modprobe_dir() {
+  local run_opts=$1
+  local opt_name=${options##*/}
+  tmp_modprobe_dir=$(mktemp -d "${loaded%/*}/.touchid-modprobe.XXXXXX") || return 1
+  if [[ -n $run_opts ]]; then
+    printf '%s\n' "options apple_sep $run_opts" >"$tmp_modprobe_dir/$opt_name" || return 1
+  else
+    # A 0-byte file of the same basename shadows any managed $options file in
+    # /etc/modprobe.d while letting kmod resolve every other modprobe.d file.
+    : >"$tmp_modprobe_dir/$opt_name" || return 1
+  fi
+}
+use_runtime_conf=0
+runtime_opts=""
+if (( ! admin_options )); then
+  if (( running_rc == 0 )); then
+    if (( installed_rc != 0 )) || [[ $running_options != "$installed_options" ]]; then
+      use_runtime_conf=1
+      runtime_opts=$running_options
+    fi
+  elif [[ -e $options ]] || (( installed_rc == 0 )); then
+    # Running kernel capabilities could not be probed, so shadow any managed
+    # $options file rather than feeding unverified options to the running kernel.
+    use_runtime_conf=1
+    runtime_opts=""
+  fi
+fi
+mkdir -p -m 0755 "${loaded%/*}"
+if (( use_runtime_conf )); then
+  if [[ -e $options && ! -f $options && ! -L $options ]]; then
+    fail "the driver's options could not be written to $options"
+  fi
+  # Load through the private -C override first so future-boot options are not
+  # visible to concurrent ordinary modprobe calls before this load completes,
+  # while leaving any earlier agreement's $options intact on disk.
+  build_runtime_modprobe_dir "$runtime_opts" ||
+    fail "the driver's runtime options could not be prepared"
+  modprobe -C "$tmp_modprobe_dir" \
+    -C /etc/modprobe.d -C /run/modprobe.d -C /usr/local/lib/modprobe.d -C /usr/lib/modprobe.d \
+    apple-sep || fail "the Secure Enclave driver did not load"
+  cleanup_tmp_modprobe_dir
+  (( preloaded )) || touch "$loaded"
+  "$helpers/touchid-options" --write --locked >/dev/null 2>&1 ||
+    fail "the driver's options could not be written to $options"
+else
+  "$helpers/touchid-options" --write --locked >/dev/null 2>&1 ||
+    fail "the driver's options could not be written to $options"
+  modprobe apple-sep || fail "the Secure Enclave driver did not load"
+  (( preloaded )) || touch "$loaded"
+fi
+
+# The node and keybag appear a few seconds after the driver binds. Their add
+# event starts the activation; starting it here too waits for its answer.
+echo "Starting Touch ID..."
+for ((attempt = 0; attempt < 200; attempt++)); do
+  if [[ -e $node_path && -e $keybag ]]; then
+    break
+  fi
+  sleep 0.1
+done
+rm -f "${status_file%/*}/touchid-activated"
+systemctl start omarchy-mac-touchid-activate.service 2>/dev/null
+if [[ $(cat "$status_file" 2>/dev/null) == "ready" ]]; then
+  # An fprintd that started without the reader found none and kept no
+  # allowance for its node, so it starts again with both.
+  systemctl try-restart fprintd.service 2>/dev/null
+  "$helpers/touchid-pam" || echo "Touch ID is on, but a password won't end a lockout until its PAM lines are fixed (see above)." >&2
+  echo "Touch ID is on."
+  exit 0
+elif (( preloaded )); then
+  restart_for_touchid
+fi
+# A driver that came up wrong stays so until a restart: the status says it failed.
+# Without the node or keybag the activation never ran; only the kernel log says why.
+missing=""
+[[ -e $node_path ]] || missing="$node_path"
+[[ -e $keybag ]] || missing="${missing:+$missing and }$keybag"
+reason=$(cat "$status_file" 2>/dev/null)
+if [[ -n $missing || -z $reason || $reason == "available" ]]; then
+  mkdir -p -m 0755 "${status_file%/*}" && printf '%s\n' failed >"$status_file.new" &&
+    chmod 0644 "$status_file.new" && mv -f "$status_file.new" "$status_file"
+fi
+if [[ -n $missing ]]; then
+  fail "the Secure Enclave driver loaded but $missing never appeared; see journalctl -k for apple_sep. The driver stays loaded until this Mac restarts; restart before trying again"
+fi
+[[ -n $reason && $reason != "available" ]] || reason="the activation recorded nothing"
+fail "it did not become ready ($reason); see journalctl -u omarchy-mac-touchid-activate. The driver stays loaded until this Mac restarts; restart before trying again"

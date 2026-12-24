@@ -13,13 +13,22 @@ for entry in setup-system setup-user; do
     fail "the $entry entrypoint is staged for omarchy-lifecycle-dispatch"
 done
 platform=$stage/usr/share/omarchy-platform
-for file in key-names display-cutouts.json displays.conf keyrings audio.json; do
+for file in key-names display-cutouts.json displays.conf audio.json fingerprint-readers; do
   [[ -f $platform/$file && ! -L $platform/$file ]] || fail "$file is staged in the platform root"
 done
-[[ $(grep -v '^#' "$platform/keyrings") == asahi-alarm-keyring ]] ||
-  fail 'the platform names the [asahi-alarm] keyring for omarchy update to refresh'
+[[ ! -e $platform/keyrings ]] ||
+  fail 'the platform names no keyring: a Mac adds no signed repository to Arch Linux ARM and Omarchy'
+[[ $(grep -v '^#' "$platform/fingerprint-readers") == $'/run/omarchy-mac/touchid ready\n/run/omarchy-mac/touchid available' ]] ||
+  fail 'the platform names Touch ID by its status: ready to enrol and match, or available to turn on'
 python3 -c 'import json, sys; json.load(open(sys.argv[1]))' "$platform/display-cutouts.json" ||
   fail 'the cutout description is valid JSON'
+python3 - "$platform/display-cutouts.json" <<'PY' || fail 'each named cutout width is a whole number of columns, positive and narrower than its panel'
+import json, sys
+for panel in json.load(open(sys.argv[1]))["panels"]:
+    width = panel.get("cutoutWidth")
+    if width is not None and not (type(width) is int and 0 < width < panel["width"]):
+        sys.exit(f"bad cutoutWidth: {panel}")
+PY
 [[ ! -e $stage/usr/share/omarchy ]] || fail "nothing is staged in the omarchy package's tree"
 # displays.conf follows the runtime's grammar (docs/file-layout.md): one
 # directive per line, a name with no "/", comments on whole lines only. Nothing
@@ -49,12 +58,9 @@ pass 'the setup entrypoints, platform files and Electron helpers are staged'
 mkdir -p "$work/bin" "$work/apps"
 cat >"$work/bin/omarchy-hw-platform" <<'STUB'
 #!/bin/bash
-echo "${PLATFORM:-apple-silicon}"
+echo "${PLATFORM:-aarch64-apple}"
 STUB
-cat >"$work/bin/omarchy-hw-apple-silicon" <<'STUB'
-#!/bin/bash
-[[ $(omarchy-hw-platform) == "apple-silicon" ]]
-STUB
+stub_apple_predicate "$work/bin"
 cat >"$work/bin/lspci" <<'STUB'
 #!/bin/bash
 echo "Broadcom [14e4:4433]"
@@ -98,9 +104,17 @@ grep -q 'Preserving administrator-owned chromium launcher' <<<"$output" && grep 
 if WRAP_1PASSWORD=1 "$launchers" >/dev/null 2>&1; then fail 'a wrapper that fails fails setup'; fi
 mkdir -p "$work/bare"
 ln -s "$work/bin/omarchy-hw-platform" "$work/bare/omarchy-hw-platform"
-if PATH="$work/bare" "$launchers" >/dev/null 2>&1; then fail 'a runtime without the wrapper helper fails setup'; fi
-if PATH="$work/bare" "$entries" >/dev/null 2>&1; then fail 'a runtime without the desktop helpers fails user setup'; fi
-pass 'system setup wraps each installed Electron app, keeping administrator-owned launchers, and needs the runtime helpers'
+ln -s "$work/bin/omarchy-hw-apple-silicon" "$work/bare/omarchy-hw-apple-silicon"
+: >"$CALLS"
+output=$(PATH="$work/bare" "$launchers" 2>&1) || fail 'a runtime without the wrapper helper does not fail setup' "$output"
+grep -q 'runtime has no omarchy-cmd-electron-gl-wrap' <<<"$output" || fail 'a runtime without the wrapper helper is named' "$output"
+output=$(PATH="$work/bare" "$entries" 2>&1) || fail 'a runtime without the desktop helpers does not fail user setup' "$output"
+grep -q 'runtime has no omarchy-cmd-electron-gl-wrap' <<<"$output" || fail 'a runtime without the desktop helpers is named' "$output"
+ln -s "$work/bin/omarchy-cmd-electron-gl-wrap" "$work/bare/omarchy-cmd-electron-gl-wrap"
+output=$(PATH="$work/bare" "$entries" 2>&1) || fail 'a runtime without the repair helper does not fail user setup' "$output"
+grep -q 'runtime has no omarchy-cmd-desktop-exec-repair' <<<"$output" && [[ ! -s $CALLS ]] ||
+  fail 'a runtime without the repair helper is named and nothing runs' "$output $(cat "$CALLS")"
+pass 'system setup wraps each installed Electron app, keeping administrator-owned launchers, and skips a runtime without the helpers'
 
 export OMARCHY_CURSOR_BIN="$work/apps/cursor"
 applications=$HOME/.local/share/applications
@@ -137,7 +151,7 @@ pass "user setup writes nothing into the user's input.lua"
 
 flags="$HOME/.config/brave-flags.conf"
 printf '%s\n' '--ozone-platform=wayland' >"$flags"
-PLATFORM=generic-aarch64 "$setup_user" "$stage"
+PLATFORM=aarch64 "$setup_user" "$stage"
 [[ $(<"$flags") == '--ozone-platform=wayland' ]] || fail 'other platforms keep browser hardware decode'
 "$setup_user" "$stage"
 [[ $(<"$flags") == $'--ozone-platform=wayland\n--disable-features=AcceleratedVideoDecoder' ]] || fail 'a plain flags file gets the decode workaround' "$(cat "$flags")"
@@ -167,8 +181,22 @@ OMARCHY_MAC_ROOT=$stage "$stage/usr/lib/omarchy/mac/setup-user" || fail 'the set
 [[ -L $HOME/.config/systemd/user/graphical-session.target.wants/omarchy-asahi-mic.service ]] || fail 'the setup-user entrypoint sets up the microphone'
 OMARCHY_MAC_ROOT=$stage "$stage/usr/lib/omarchy/mac/setup-system" image-first-boot || fail 'the setup-system entrypoint runs system setup'
 ! grep -q '^wrap' "$CALLS" || fail 'a staging root skips the Electron launchers'
-env -i PATH="$PATH" CALLS="$CALLS" OMARCHY_MAC_ROOT="$stage" "$stage/usr/lib/omarchy/mac/setup-user" ||
+# Resolve the cleared environment's account through the fixture, never the
+# account running this test: its real home must not become a setup target.
+cat >"$work/bin/getent" <<'STUB'
+#!/bin/bash
+[[ $1 == "passwd" && $2 == "$EUID" ]] || exit 2
+printf 'fixture:x:%s:%s::%s:/bin/bash\n' "$EUID" "$(id -g)" "$(dirname "$CALLS")/home"
+STUB
+chmod +x "$work/bin/getent"
+microphone_link="$HOME/.config/systemd/user/graphical-session.target.wants/omarchy-asahi-mic.service"
+rm -f "$microphone_link" "$HOME/.local/state/omarchy/mac-microphone-configured"
+env -i PATH="$PATH" CALLS="$CALLS" XDG_RUNTIME_DIR="$work/no-session" OMARCHY_MAC_ROOT="$stage" "$stage/usr/lib/omarchy/mac/setup-user" ||
   fail 'the setup-user entrypoint finds the home of a caller that emptied its environment'
+[[ -L $microphone_link && $(readlink "$microphone_link") == "/usr/lib/systemd/user/omarchy-asahi-mic.service" ]] ||
+  fail 'cleared-environment setup recreates the microphone link in the fixture home'
+[[ -f $HOME/.local/state/omarchy/mac-microphone-configured ]] ||
+  fail 'cleared-environment setup records microphone configuration in the fixture home'
 grep -q '^systemctl --root=.* enable omarchy-wifi-resume-fix.service' "$CALLS" || fail 'the setup-system entrypoint sets up the Mac services' "$(cat "$CALLS")"
 status=0
 "$stage/usr/lib/omarchy/mac/setup-system" first-boot 2>/dev/null || status=$?
@@ -208,7 +236,7 @@ INSTALLED_PACKAGES="steam omarchy-steam-fex" "$steam_launcher"
 ! grep -q '^pacman -S' "$CALLS" || fail 'an installed launcher is left alone'
 if INSTALLED_PACKAGES="steam" PACMAN_STATUS=1 "$steam_launcher" >/dev/null 2>&1; then fail 'a failed launcher install fails setup'; fi
 : >"$CALLS"
-PLATFORM=generic-aarch64 INSTALLED_PACKAGES="steam" "$steam_launcher"
+PLATFORM=aarch64 INSTALLED_PACKAGES="steam" "$steam_launcher"
 ! grep -q '^pacman' "$CALLS" || fail 'other platforms never get the FEX launcher'
 : >"$CALLS"
 INSTALLED_PACKAGES="steam" OMARCHY_MAC_SETUP_OFFLINE=1 "$steam_launcher"

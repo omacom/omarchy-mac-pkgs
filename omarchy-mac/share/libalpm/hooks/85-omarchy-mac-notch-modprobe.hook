@@ -1,0 +1,20 @@
+# Sync /etc/modprobe.d/asahi-notch.conf before mkinitcpio (90-*) rebuilds the
+# initramfs, writing show_notch=1 only when appledrm declares show_notch.
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Target = usr/lib/modules/*/kernel/drivers/gpu/drm/apple/appledrm.ko*
+
+[Trigger]
+Type = Package
+Operation = Install
+Operation = Upgrade
+Target = omarchy-mac
+
+[Action]
+Description = Syncing Apple notch modprobe configuration...
+When = PostTransaction
+# Runs in chroots too (only reads module files and writes under /etc); never fails.
+Exec = /usr/bin/sh -c '/usr/lib/omarchy-mac/notch-modprobe-sync || true'

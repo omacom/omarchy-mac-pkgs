@@ -14,26 +14,31 @@ require_command b2sum
 # omarchy update runs inside the runtime's sudo boundary fixture, as upstream's
 # update-boot-verify test runs it: every step but its boot check is a stub, and
 # the boot check runs the real omarchy-update-boot, dispatcher and detector.
+# Only the update gets the fixture's stand-ins (cp among them), not this shell.
+host_path=$PATH
 source "$OMARCHY_TEST_RUNTIME/test/shell.d/fixtures/sudo-boundary-test.sh"
+PATH=$host_path
 copy_boundary_file bin/omarchy-update
 rm "$SUDO_TEST_ROOT/bin/omarchy-update-boot"
 for command in omarchy-update-boot omarchy-lifecycle-dispatch omarchy-hw-platform; do
   ln -sfn "$ROOT/bin/$command" "$SUDO_TEST_ROOT/bin/$command"
 done
+# The update marks its first run with omarchy-done, a recorded stub here.
+ln -sfn test-step "$SUDO_TEST_ROOT/bin/omarchy-done"
 export OMARCHY_UPDATE_LOGGED=1
 
 tmp=$boundary_tmp/mac-update
 mkdir -p "$tmp"
-fake_platform "$tmp/apple-silicon" apple-silicon
+fake_platform "$tmp/aarch64-apple" "$(runtime_platform aarch64-apple)"
 
 # omarchy update -y on platform $1, with the boot package's entrypoints in the
-# lifecycle root $2. The update's PATH is fixed, so uname goes beside the stubs.
+# lifecycle root $2, with the stand-ins first on its PATH and uname beside them.
 run_update() {
   local platform=$1 lifecycle=$2
   reset_boundary
   cp "$tmp/$platform/bin/uname" "$SUDO_TEST_ROOT/bin/uname"
   status=0
-  OMARCHY_PROC_ROOT="$tmp/$platform/proc" OMARCHY_LIFECYCLE_ROOT="$lifecycle" \
+  PATH="$SUDO_TEST_ROOT/bin:$PATH" OMARCHY_PROC_ROOT="$tmp/$platform/proc" OMARCHY_LIFECYCLE_ROOT="$lifecycle" \
     "$SUDO_TEST_ROOT/bin/omarchy-update" -y >"$tmp/out" 2>"$tmp/err" || status=$?
 }
 
@@ -66,12 +71,12 @@ mac_boot_package() {
 limine_mac_init "$tmp/mac"
 limine_mac
 mac_boot_package
-run_update apple-silicon "$tmp/mac-boot"
+run_update aarch64-apple "$tmp/mac-boot"
 (( status == 0 )) || fail "apple: an update that leaves a coherent boot chain succeeds" "status $status: $(cat "$tmp/out" "$tmp/err")"
 reboot_offered || fail "apple: a verified update offers the reboot" "$(cat "$SUDO_TEST_LOG")"
 grep -Fq "running linux-aurora $mac_kver; installed boot files match" "$tmp/out" || fail "apple: the update shows what it verified" "$(cat "$tmp/out")"
 mac_boot_package 6.16.0-aurora9-ARCH
-run_update apple-silicon "$tmp/mac-boot"
+run_update aarch64-apple "$tmp/mac-boot"
 (( status == 0 )) && reboot_offered ||
   fail "apple: an update that installed a new kernel is verified before its reboot" "status $status: $(cat "$tmp/out" "$tmp/err")"
 pass "apple: an update that leaves a coherent boot chain passes verification and offers the reboot"
@@ -80,7 +85,7 @@ pass "apple: an update that leaves a coherent boot chain passes verification and
 # offer the reboot. Everything else still runs.
 blocked() {
   local description=$1 reason=$2
-  run_update apple-silicon "$tmp/mac-boot"
+  run_update aarch64-apple "$tmp/mac-boot"
   (( status == 1 )) || fail "apple: $description fails the update" "status $status: $(cat "$tmp/err")"
   ! reboot_offered || fail "apple: $description offers no reboot"
   ran 'omarchy-update-stay-awake stop' || fail "apple: $description still releases Stay Awake" "$(cat "$SUDO_TEST_LOG")"
@@ -101,3 +106,28 @@ limine_mac
 rm "$mac_esp/EFI/Linux/omarchy_linux-aurora.efi"
 blocked "a missing UKI" "/boot/efi/EFI/Linux/omarchy_linux-aurora.efi (the Limine UKI) is missing"
 pass "apple: a wrong device tree, a stale m1n1 or a missing UKI fails the update, explained, with no reboot offered"
+
+# The owner marker lets the update finish with a reboot even if the check fails.
+owner_update() {
+  local expected="Skipping boot verification: /etc/omarchy-mac-boot/owner-boot-chain is present; the owner manages this boot chain."
+  if [[ -n ${1:-} ]]; then
+    expected+=$'\n'"The packaged check would fail: $1. Remove the file to have updates verify again."
+  fi
+  run_update aarch64-apple "$tmp/mac-boot"
+  (( status == 0 )) && reboot_offered ||
+    fail "apple: an update on an owner-managed boot chain finishes and offers the reboot" "status $status: $(cat "$tmp/out" "$tmp/err")"
+  [[ ! -s $tmp/err ]] || fail "apple: an owner-managed chain emits no checker errors" "$(cat "$tmp/err")"
+  grep -E 'Skipping boot verification:|The packaged check would fail:|Apple Silicon boot check:|Verify the Apple Silicon boot files' "$tmp/out" >"$tmp/verification" ||
+    fail "apple: an owner-managed boot chain explains the skip" "$(cat "$tmp/out")"
+  printf '%s\n' "$expected" | diff -u - "$tmp/verification" || fail "apple: the update shows the skip and any advisory"
+}
+
+limine_mac
+mkdir -p "$mac_root/etc/omarchy-mac-boot"
+: >"$mac_root/etc/omarchy-mac-boot/owner-boot-chain"
+owner_update
+pass "apple: a passing check with the owner marker prints only the skip line and offers the reboot"
+
+rm "$mac_esp/EFI/Linux/omarchy_linux-aurora.efi"
+owner_update "/boot/efi/EFI/Linux/omarchy_linux-aurora.efi (the Limine UKI) is missing"
+pass "apple: a failing check with the owner marker prints one advisory and offers the reboot"

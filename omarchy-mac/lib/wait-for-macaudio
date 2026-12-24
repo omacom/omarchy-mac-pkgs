@@ -1,0 +1,37 @@
+#!/bin/bash
+# Wait up to 10 s for snd-soc-macaudio to expose the built-in ALSA control
+# device before speakersafetyd opens it. A timeout never fails the unit.
+omarchy-hw-apple-silicon || exit 0
+
+proc=/proc
+sys=/sys
+dev=/dev
+attempts=200
+step=0.05
+if (( EUID != 0 )); then
+  proc=${OMARCHY_PROC_ROOT:-/proc}
+  sys=${OMARCHY_SYS_ROOT:-/sys}
+  dev=${OMARCHY_DEV_ROOT:-/dev}
+  attempts=${OMARCHY_WAIT_ATTEMPTS:-200}
+  step=${OMARCHY_WAIT_STEP:-0.05}
+fi
+
+# Only Macs with a platform sound node expose a built-in macaudio card.
+[[ -d $proc/device-tree/sound || -d $sys/bus/platform/devices/sound ]] || exit 0
+
+macaudio_ready() {
+  local card num id
+  for card in "$sys"/bus/platform/devices/sound/sound/card[0-9]*; do
+    [[ -d $card && -r $card/id ]] || continue
+    num=${card##*card}
+    IFS= read -r id <"$card/id" || continue
+    [[ -n $id && -e $dev/snd/controlC$num ]] && return 0
+  done
+  return 1
+}
+
+for ((i = 0; i < attempts; i++)); do
+  macaudio_ready && exit 0
+  sleep "$step"
+done
+exit 0

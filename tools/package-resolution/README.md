@@ -4,7 +4,7 @@ Resolves each aarch64 platform's package set against the live pacman databases i
 
 ```bash
 tools/package-resolution/check                 # every platform under platforms/
-tools/package-resolution/check generic-aarch64 # one platform
+tools/package-resolution/check aarch64         # one platform
 tools/package-resolution/test/check-test.sh    # the checks against synthetic repositories
 ```
 
@@ -17,11 +17,14 @@ Platforms name the runtime's own package lists (`install/omarchy-*.packages`), r
 - **Conflicts:** no closure package declares a conflict with another one. `pacman -Sp` skips this check, so it is computed from the databases, with versioned conflicts compared by `vercmp`.
 - **Forbidden packages:** no closure package matches `forbidden_packages`.
 - **linux provider:** reports what `pacman -S linux` selects and every package offering `linux`; fails when a forbidden package is selected. With `kernel` set, also reports the selection with that kernel installed.
+- **Mac-only list:** on platforms with `forbidden_packages`, every package in the configured repositories in the `omarchy-platform-apple-silicon` group (which omacom/omarchy-pkgs gives every Apple Silicon package) is named in `mac-only`. The group never classifies a package by itself; add a new Apple Silicon package's name to `mac-only` before it is published.
 - **Mac-only dependencies:** on platforms with `forbidden_packages`, nothing else in the configured repositories depends on a forbidden name.
 - **File ownership:** no file in the closure (from the `.files` databases) has two owners.
 - **Transitions:** for each `transitions` package, an installed equal version and a locally newer version are kept by `pacman -Su` and replaced by an explicit `pacman -S`; `-S --needed` skips the equal version.
 
 ## Platform fixtures
+
+The repository order follows the runtime pinned in `test/integration/runtime`. In particular, these fixtures omit the retired Arch Linux ARM `aur` binary repository, as the runtime templates do. Moving that pin requires reconciling the fixtures with the selected runtime before treating a resolution run as representative.
 
 Each directory under `platforms/` holds a `pacman.conf` (only its repository order and servers are used) and a `platform` file sourced by `check`:
 

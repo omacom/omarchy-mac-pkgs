@@ -1,0 +1,13 @@
+[Unit]
+Description=Report Omarchy Mac disk unlock failure
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+TimeoutStartSec=10
+ExecStart=/usr/lib/omarchy/initcpio/omarchy-mac-unlock-failed
+StandardOutput=kmsg
+StandardError=kmsg
+SyslogLevel=err

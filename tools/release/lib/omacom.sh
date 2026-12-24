@@ -110,6 +110,15 @@ pkgbuild_var() {
   ' _ "$2")
 }
 
+# Every element of a PKGBUILD array, one per line.
+pkgbuild_lines() {
+  (cd "$1" && env -u OMARCHY_SRC CARCH="$mac_arch" "$BASH" -c '
+    source ./PKGBUILD >/dev/null 2>&1
+    declare -n value=$1
+    (( ${#value[@]} == 0 )) || printf "%s\n" "${value[@]}"
+  ' _ "$2")
+}
+
 # The first element of a PKGBUILD array.
 pkgbuild_first() {
   (cd "$1" && env -u OMARCHY_SRC CARCH="$mac_arch" "$BASH" -c '
@@ -216,19 +225,74 @@ set_digest() {
 }
 
 # ── pins ────────────────────────────────────────────────────────────────────
+is_github_https_url() {
+  local LC_ALL=C
+  [[ $1 =~ ^[Hh][Tt][Tt][Pp][Ss]://([Cc][Oo][Dd][Ee][Ll][Oo][Aa][Dd]\.)?[Gg][Ii][Tt][Hh][Uu][Bb]\.[Cc][Oo][Mm](:443)?/ ]]
+}
+
+is_http_url() {
+  local LC_ALL=C
+  [[ $1 =~ ^[Hh][Tt][Tt][Pp][Ss]?:// && $1 != *[$'\r\n']* ]]
+}
+
+curl_config_quote() {
+  local value=$1
+  value=${value//\\/\\\\}
+  value=${value//\"/\\\"}
+  printf '"%s"' "$value"
+}
+
+# Fetch URL into DESTINATION, following up to 5 HTTP(S) redirects manually so
+# the GitHub token stays on GitHub HTTPS hosts and URLs stay out of curl's argv.
+fetch_archive_attempt() {
+  local current_url=$1 destination=$2 token=${3:-}
+  local redirects config output status_code redirect_url curl_status
+  if ! is_http_url "$current_url"; then
+    die "unsupported archive URL: $current_url"
+  fi
+  for (( redirects = 0; ; redirects++ )); do
+    rm -f "$destination"
+    config="url = $(curl_config_quote "$current_url")"$'\n'
+    if is_github_https_url "$current_url"; then
+      config+="header = $(curl_config_quote 'Accept: application/vnd.github+json')"$'\n'
+      if [[ -n $token && $token != *[$'\r\n']* ]]; then
+        config+="header = $(curl_config_quote "Authorization: Bearer $token")"$'\n'
+      fi
+    fi
+    curl_status=0
+    output=$(curl -sS --no-location --no-location-trusted --proto =http,https -o "$destination" \
+      -w '%{http_code}\n%{redirect_url}' --retry 0 --config - \
+      < <(printf '%s' "$config")) || curl_status=$?
+    if (( curl_status == 3 )); then
+      die "malformed archive URL: $current_url"
+    elif (( curl_status != 0 )); then
+      status_code=000
+      redirect_url=""
+    else
+      status_code=${output%%$'\n'*}
+      redirect_url=${output#*$'\n'}
+    fi
+    if [[ $status_code =~ ^30[12378]$ ]] && is_http_url "$redirect_url" && (( redirects < 5 )); then
+      current_url=$redirect_url
+      continue
+    fi
+    if [[ $status_code != "200" ]]; then
+      rm -f "$destination"
+    fi
+    printf '%s\n' "$status_code"
+    return 0
+  done
+}
+
 # The archive a recipe sources for COMMIT, hashed the way makepkg will:
 # github.com/<repo>/archive/<sha>.tar.gz, never gh api's /tarball/<sha>, which
 # is a different archive. Retries on 429, authenticated when gh has a token.
 archive_sha256() {
   local url=$1 dest=$work/archive.tar.gz attempt=0 delay=2 code token=${GH_TOKEN:-}
-  local headers=(-H 'Accept: application/vnd.github+json')
   [[ -n $token ]] || token=$(gh auth token 2>/dev/null || true)
-  [[ -z $token ]] || headers+=(-H "Authorization: Bearer $token")
   while (( attempt < 7 )); do
     attempt=$((attempt + 1))
-    # curl -L drops Authorization when github.com redirects to codeload;
-    # --location-trusted keeps it, so authenticated retries survive.
-    code=$(curl -sS --location-trusted -o "$dest" -w '%{http_code}' --retry 0 "${headers[@]}" "$url" || true)
+    code=$(fetch_archive_attempt "$url" "$dest" "$token") || return 1
     if [[ $code == 200 && -s $dest ]]; then
       tar -tzf "$dest" >/dev/null 2>&1 || die "$url is not a gzip tarball"
       sha256_of "$dest"
@@ -242,6 +306,28 @@ archive_sha256() {
     die "could not download $url (HTTP $code)"
   done
   die "could not download $url after retries (HTTP 429)"
+}
+
+# The sha256 makepkg records for a git source pinned to COMMIT, hashed from
+# GIT_DIR, a clone this run owns. makepkg (source/git.sh) runs git with no
+# global or system configuration, writes "* -export-subst -export-ignore" to
+# its clone's info/attributes so the tree's .gitattributes cannot alter the
+# export, and hashes `git -c core.abbrev=no archive --format tar <commit>`;
+# this does the same. A partial clone fetches its blobs in a first archive
+# under the operator's configuration, which reaches its remote.
+git_source_sha256() {
+  local dir=$1 commit=$2 gitdir sum
+  gitdir=$(git -C "$dir" rev-parse --absolute-git-dir) || die "$dir is not a git repository"
+  mkdir -p "$gitdir/info"
+  echo "* -export-subst -export-ignore" >"$gitdir/info/attributes"
+  git -C "$dir" archive --format tar "$commit" >/dev/null 2>"$work/git.err" ||
+    die "could not read the tree of $commit: $(tail -n 3 "$work/git.err")"
+  sum=$(set -o pipefail
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c core.abbrev=no -C "$dir" archive --format tar "$commit" 2>"$work/git.err" |
+      { sha256sum 2>/dev/null || shasum -a 256; } | cut -d' ' -f1) ||
+    die "could not archive $commit: $(tail -n 3 "$work/git.err")"
+  [[ $sum =~ ^[0-9a-f]{64}$ ]] || die "could not hash the archive of $commit"
+  printf '%s\n' "$sum"
 }
 
 # Whether version B sorts after A the way pacman orders them: vercmp when it
@@ -263,12 +349,15 @@ replace_line() {
 
 # Move the recipe in DIR to COMMIT: _commit, the first sha256sums entry when
 # source[0] is that commit's archive (hashed here unless ARCHIVE_SHA256 is
-# given), and a new package version: pkgrel + 1, or pkgrel=1 when
-# VERSION_VAR is given and moves to VERSION. Refuses a version that is not
-# newer. Sets pin_old_version, pin_new_version and pin_archive.
+# given) or a git source pinned to it (hashed from the clone in
+# $pin_git_dir, as makepkg would), and a new package version: pkgrel + 1, or
+# pkgrel=1 when VERSION_VAR is given and moves to VERSION. Refuses a version
+# that is not newer, and any other source of the commit whose checksum is not
+# SKIP, rather than leave a stale checksum. Sets pin_old_version,
+# pin_new_version, pin_archive and pin_sha256 (the new checksum, if any).
 pin_recipe() {
   local dir=$1 commit=$2 archive=${3:-} version_var=${4:-} version=${5:-}
-  local file=$dir/PKGBUILD pattern old_rel new_rel source0 sum0
+  local file=$dir/PKGBUILD pattern old_rel new_rel source0 sum0 sources sums i
   for pattern in '^_commit=[0-9a-f]{40}$' '^pkgrel='; do
     [[ $(grep -cE "$pattern" "$file") == 1 ]] || die "$file does not have exactly one line matching $pattern"
   done
@@ -282,21 +371,38 @@ pin_recipe() {
       replace_line "$file" "^$version_var=" "$version_var=$version"
       new_rel=1
     fi
+    [[ $(pkgbuild_var "$dir" "$version_var") == "$version" ]] || die "$file did not take $version_var=$version"
   fi
   replace_line "$file" '^_commit=' "_commit=$commit"
   replace_line "$file" '^pkgrel=' "pkgrel=$new_rel"
   source0=$(pkgbuild_first "$dir" source)
   sum0=$(pkgbuild_first "$dir" sha256sums)
   pin_archive=""
-  if [[ $source0 == *"$commit"*.tar.gz && $sum0 =~ ^[0-9a-f]{64}$ ]]; then
+  pin_sha256=""
+  if [[ $sum0 =~ ^[0-9a-f]{64}$ ]] && [[ $source0 == *"$commit"*.tar.gz || $source0 == *git+*"#commit=$commit" ]]; then
     [[ $(grep -cE "^sha256sums=\('[0-9a-f]{64}'" "$file") == 1 ]] ||
-      die "$file does not start sha256sums=('<archive sha256>' on one line"
-    pin_archive=${source0##*::}
-    [[ -n $archive ]] || archive=$(archive_sha256 "$pin_archive")
+      die "$file does not start sha256sums=('<sha256>' on one line"
+    if [[ $source0 == *.tar.gz ]]; then
+      pin_archive=${source0##*::}
+      [[ -n $archive ]] || archive=$(archive_sha256 "$pin_archive")
+    else
+      [[ -n ${pin_git_dir:-} ]] || die "$file sources git at $commit, and no clone was given to hash it"
+      archive=$(git_source_sha256 "$pin_git_dir" "$commit")
+    fi
     [[ $archive =~ ^[0-9a-f]{64}$ ]] || die "invalid archive sha256: $archive"
     sed -E "s/^sha256sums=\('[0-9a-f]{64}'/sha256sums=('$archive'/" "$file" >"$file.new" && cat "$file.new" >"$file" && rm -f "$file.new"
     [[ $(pkgbuild_first "$dir" sha256sums) == "$archive" ]] || die "$file did not take the archive sha256"
+    pin_sha256=$archive
+  elif [[ $source0 == *"$commit"* && $sum0 != SKIP ]]; then
+    die "$file sources $commit as $source0, whose checksum this cannot compute"
   fi
+  # No other source may carry the commit under a checksum left behind.
+  mapfile -t sources < <(pkgbuild_lines "$dir" source)
+  mapfile -t sums < <(pkgbuild_lines "$dir" sha256sums)
+  for (( i = 1; i < ${#sources[@]}; i++ )); do
+    [[ ${sources[i]} != *"$commit"* || ${sums[i]:-} == SKIP ]] ||
+      die "$file sources $commit as source[$i] too, whose checksum this does not update"
+  done
   [[ $(pkgbuild_var "$dir" _commit) == "$commit" ]] || die "$file did not take the pin $commit"
   pin_new_version=$(pkgbuild_var "$dir" version)
   version_newer "$pin_old_version" "$pin_new_version" ||

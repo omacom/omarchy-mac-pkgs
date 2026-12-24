@@ -35,8 +35,9 @@ firmware_listing='./usr/lib/systemd/system-generators/systemd-cryptsetup-generat
 
 cat >"$stub_bin/omarchy-hw-platform" <<'SH'
 #!/bin/bash
-echo "${TEST_PLATFORM:-apple-silicon}"
+echo "${TEST_PLATFORM:-aarch64-apple}"
 SH
+stub_apple_predicate "$stub_bin"
 cat >"$stub_bin/omarchy-mac-kernel" <<'SH'
 #!/bin/bash
 echo linux-aurora
@@ -98,10 +99,15 @@ fi
 printf 'fallback' >"$root/boot/initramfs-linux-aurora-fallback.img"
 SH
 # Bare sync flushes the rebuild; sync with a file flushes encrypt.state or the
-# key.
+# key. sync -f flushes the restored boot files, and reports a write-back error
+# on the file system fail-sync-fs names.
 cat >"$stub_bin/sync" <<SH
 #!/bin/bash
 if (( \$# == 0 )); then [[ ! -e $test_tmp/fail-sync-rebuild ]] || exit 1
+elif [[ \$1 == "-f" && -e $test_tmp/fail-sync-fs ]]; then
+  for path in "\${@:2}"; do
+    [[ \$path != "\$(<$test_tmp/fail-sync-fs)" ]] || { echo "sync: error syncing '\$path': Input/output error" >&2; exit 1; }
+  done
 elif [[ \$* == *encrypt.state* ]]; then [[ ! -e $test_tmp/fail-sync-state ]] || exit 1
 elif [[ \$* == *luks-key* ]]; then [[ ! -e $test_tmp/fail-sync-key ]] || exit 1
 fi
@@ -127,7 +133,7 @@ echo "omarchy-mac-boot-update \$cmdline" >>"$calls"
 [[ ! -e $test_tmp/fail-boot-update ]] || exit 1
 esp=$root\${TEST_ESP-/boot/efi}
 if [[ -e $next/var/lib/omarchy/limine.enabled ]]; then
-  printf 'ESP_PATH="%s"\nKERNEL_CMDLINE[default]="%s"\n' "\${TEST_ESP-/boot/efi}" "\$cmdline" >"$next/etc/default/limine"
+  printf 'ESP_PATH="%s"\nKERNEL_CMDLINE[default]+="%s"\n' "\${TEST_ESP-/boot/efi}" "\$cmdline" >"$next/etc/default/limine"
   mkdir -p "\$esp/EFI/Linux" "\$esp/EFI/BOOT"
   printf 'new uki' >"\$esp/EFI/Linux/omarchy_linux-aurora.efi"
   printf 'new limine' >"\$esp/EFI/BOOT/BOOTAA64.EFI"
@@ -175,11 +181,13 @@ fixture() {
   printf 'format=1\nencrypt=1\n' >"$root/var/lib/omarchy/mac-first-boot/install.conf"
   : >"$root/dev/luks"
   printf 'GRUB_CMDLINE_LINUX="quiet"\n' >"$next/etc/default/grub"
+  printf 'UUID=root-fs  /  btrfs  noatime,compress=zstd,x-systemd.growfs,subvol=@  0 0\nUUID=root-fs  /home  btrfs  noatime,compress=zstd,subvol=@home  0 0\n' >"$next/etc/fstab"
   echo "$new_id" >"$next/etc/machine-id"
   printf 'timeout: 3\n' >"$next/usr/share/omarchy/default/limine/limine.conf"
   first_boot_state "$next"
   chmod 600 "$next/var/lib/omarchy/mac-first-boot/pending"
   mkdir -p "$baseline/etc" "$baseline/usr/lib/modules"
+  cp -a "$next/usr/lib/modules/7.1-aurora" "$baseline/usr/lib/modules/"
   echo "$old_id" >"$baseline/etc/machine-id"
   first_boot_state "$baseline"
   chmod -R a-w "$baseline"
@@ -201,7 +209,7 @@ limine_fixture() {
   printf 'timeout: 3\n# path: boot():/EFI/Linux/removed.efi#0123abcd\n/+Omarchy\ncomment: machine-id=%s\n  //linux-aurora\n  path: boot():/EFI/Linux/omarchy_linux-aurora.efi#%s\n' \
     "$old_id" "$(b2sum "$esp/EFI/Linux/omarchy_linux-aurora.efi" | cut -d' ' -f1)" >"$esp/limine.conf"
   : >"$root/var/lib/omarchy/limine.enabled"
-  printf 'ESP_PATH="/boot/efi"\nKERNEL_CMDLINE[default]="root=UUID=x rw quiet rd.luks.name=%s=root"\n' "$luks_uuid" >"$root/etc/default/limine"
+  printf 'ESP_PATH="/boot/efi"\nKERNEL_CMDLINE[default]+="root=UUID=x rw quiet rd.luks.name=%s=root"\n' "$luks_uuid" >"$root/etc/default/limine"
   : >"$next/var/lib/omarchy/limine.enabled"
   printf 'ESP_PATH="/boot/efi"\n' >"$next/etc/default/limine"
 }
@@ -218,14 +226,14 @@ error_says() {
   grep -Fq "$1" "$test_tmp/err" || fail "the error says: $1" "$(cat "$test_tmp/err")"
 }
 
-for name in reset-prepare reset-verify reset-commit reset-rollback; do
+for name in reset-check reset-prepare reset-verify reset-commit reset-rollback; do
   [[ -x $entry/$name && $(head -n 1 "$entry/$name") == "#!/bin/bash -p" ]] ||
     fail "$name is an executable entrypoint that ignores BASH_ENV"
 done
 
 fixture
 before=$(boot_tree)
-for platform in generic-aarch64 qualcomm generic; do
+for platform in aarch64 qualcomm x86; do
   if TEST_PLATFORM=$platform run reset-prepare "$next" "$root/dev/luks"; then fail "reset-prepare refuses to run on $platform"; fi
   error_says "runs only on Apple Silicon"
   for name in reset-commit reset-rollback; do
@@ -241,6 +249,9 @@ fixture
 before=$(boot_tree)
 run reset-prepare "$next" "$root/dev/luks" || fail "reset-prepare stages an encrypted GRUB Mac" "$(cat "$test_tmp/err")"
 [[ $(cat "$next/etc/crypttab") == "root UUID=$luks_uuid none luks" ]] || fail "the factory root gets the live crypttab"
+grep -Fxq 'UUID=root-fs  /  btrfs  noatime,compress=zstd,subvol=@  0 0' "$next/etc/fstab" &&
+  grep -Fxq 'UUID=root-fs  /home  btrfs  noatime,compress=zstd,subvol=@home  0 0' "$next/etc/fstab" ||
+  fail "an encrypted reset drops x-systemd.growfs from / in the factory fstab and keeps everything else" "$(cat "$next/etc/fstab")"
 grep -Fxq "GRUB_CMDLINE_LINUX=\"quiet rd.luks.name=$luks_uuid=root $token\"" "$next/etc/default/grub" ||
   fail "the factory root's GRUB defaults are the live ones with the unlock added" "$(cat "$next/etc/default/grub")"
 grep -Fq "linux /vmlinuz-linux-aurora quiet rd.luks.name=$luks_uuid=root $token" "$root/boot/grub/grub.cfg" ||
@@ -349,6 +360,22 @@ run reset-rollback || fail "rollback succeeds" "$(cat "$test_tmp/err")"
 run reset-rollback || fail "a rollback with nothing prepared is a success"
 pass "reset-rollback puts the boot files and encrypt.state back exactly"
 
+# A restore that Boot or the ESP cannot flush keeps the saved copies, and a
+# retry once the flush succeeds finishes it.
+for file_system in "$root/boot" "$root/boot/efi"; do
+  limine_fixture
+  before=$(boot_tree)
+  run reset-prepare "$next" "$root/dev/luks" || fail "prepare" "$(cat "$test_tmp/err")"
+  echo "$file_system" >"$test_tmp/fail-sync-fs"
+  if run reset-rollback; then fail "a rollback whose restored files cannot be flushed fails"; fi
+  error_says "stay in /run/omarchy-mac-boot/reset"
+  [[ -f $reset_dir/boot/manifest ]] || fail "an unflushed restore keeps the saved copies"
+  rm "$test_tmp/fail-sync-fs"
+  run reset-rollback || fail "the retried rollback completes" "$(cat "$test_tmp/err")"
+  [[ $(boot_tree) == "$before" && ! -e $reset_dir ]] || fail "the retried rollback restores the boot files and drops the copies"
+done
+pass "a rollback keeps the saved boot files until the restored ones are flushed"
+
 # A failed rebuild or flush leaves the previous files for rollback to restore.
 for failure in fail-mkinitcpio fail-boot-update fail-sync-rebuild; do
   fixture
@@ -373,12 +400,26 @@ run reset-rollback || fail "rollback" "$(cat "$test_tmp/err")"
 [[ $(cat "$root/boot/omarchy/encrypt.state") == "$state_before" ]] || fail "rollback keeps the finished state"
 pass "reset-prepare persists the reopened phase or fails"
 
+# The preflight reads the sealed snapshot without preparing a reset.
+fixture
+run reset-check "$baseline" || fail "matching factory kernel passes preflight" "$(cat "$test_tmp/err")"
+printf 'upgraded kernel' >"$root/boot/vmlinuz-linux-aurora"
+before=$(boot_tree)
+if run reset-check "$baseline"; then fail "preflight refuses a different factory kernel"; fi
+error_says "omacom/omarchy-mac-installer#update-remove-and-recover"
+[[ $(boot_tree) == "$before" && ! -e $reset_dir && ! -s $calls ]] || fail "preflight changes no boot or reset state"
+rm "$root/boot/vmlinuz-linux-aurora"
+if run reset-check "$baseline"; then fail "preflight refuses a missing boot image"; fi
+error_says "Could not read the kernel images"
+! grep -q reinstall "$test_tmp/err" || fail "a read failure does not call for reinstalling"
+pass "factory reset checks the kernel before preparing a reset"
+
 # Refusals before anything changes.
 fixture
 before=$(boot_tree)
 printf 'other kernel' >"$next/usr/lib/modules/7.1-aurora/vmlinuz"
 if run reset-prepare "$next" "$root/dev/luks"; then fail "a factory kernel that differs from /boot is refused"; fi
-error_says "coordinated boot-package restore"
+error_says "omacom/omarchy-mac-installer#update-remove-and-recover"
 [[ $(boot_tree) == "$before" && ! -e $reset_dir ]] && ! grep -Eq '^(mount|chroot|btrfs)' "$calls" ||
   fail "a kernel mismatch changes nothing"
 [[ -f $next/var/lib/omarchy/mac-first-boot/deferred-steps && -f $baseline/var/lib/omarchy/mac-first-boot/deferred-steps ]] ||
@@ -415,6 +456,7 @@ fixture
 printf 'format=1\nphase=declined\npartition=unknown\nluks_uuid=\n' >"$root/boot/omarchy/encrypt.state"
 run reset-prepare "$next" || fail "reset-prepare stages an unencrypted Mac" "$(cat "$test_tmp/err")"
 [[ ! -e $next/etc/crypttab ]] && ! grep -q 'rd.luks' "$next/etc/default/grub" || fail "no unlock is staged without a LUKS device"
+grep -Fq 'x-systemd.growfs' "$next/etc/fstab" || fail "an unencrypted reset leaves x-systemd.growfs in the factory fstab" "$(cat "$next/etc/fstab")"
 grep -Fxq 'phase=declined' "$root/boot/omarchy/encrypt.state" || fail "a declined encryption stays declined"
 run reset-verify "$next" || fail "an unencrypted factory root verifies" "$(cat "$test_tmp/err")"
 printf 'unexpected' | run reset-commit || fail "commit" "$(cat "$test_tmp/err")"
@@ -422,6 +464,19 @@ printf 'unexpected' | run reset-commit || fail "commit" "$(cat "$test_tmp/err")"
 [[ -f $next/var/lib/omarchy/mac-first-boot/pending && ! -e $next/var/lib/omarchy/mac-first-boot/deferred-steps ]] ||
   fail "an unencrypted factory root boots into the Mac's first boot again"
 pass "an unencrypted reset stages no unlock and writes no key"
+
+# A Neo's Touch ID sensor key is rebuilt from the ESP when its next owner agrees
+# to turn Touch ID on, so the factory root is given none, whatever this one had.
+fixture
+mkdir -p "$root/var/lib/omarchy-mac" "$root/usr/lib/firmware/updates/apple"
+printf kept >"$root/var/lib/omarchy-mac/msrk-j700.bin"
+printf installed >"$root/usr/lib/firmware/updates/apple/msrk-j700.bin"
+run reset-prepare "$next" "$root/dev/luks" || fail "prepare" "$(cat "$test_tmp/err")"
+[[ -z $(find "$next" -name 'msrk-j700.bin*' -print -quit) ]] ||
+  fail "the factory root is given no sensor key" "$(find "$next" -name 'msrk-j700.bin*')"
+run reset-rollback || fail "rollback" "$(cat "$test_tmp/err")"
+rm -rf "${root:?}/var/lib/omarchy-mac" "${root:?}/usr/lib/firmware/updates"
+pass "a factory reset gives the factory root no sensor key"
 
 # A key the Boot partition cannot keep is reported, with no leftovers.
 fixture

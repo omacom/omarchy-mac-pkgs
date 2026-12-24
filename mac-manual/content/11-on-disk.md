@@ -10,9 +10,9 @@ An installed Mac is an upstream Omarchy installation plus two Mac packages and t
 
 | Package | Contents |
 | --- | --- |
-| `omarchy-settings` | `/etc/skel`, `/etc` drop-ins, boot loader and snapper configuration, Plymouth and SDDM themes, branding. One aarch64 build that picks the Apple profile at runtime. |
+| `omarchy-settings` | `/etc/skel`, `/etc` drop-ins, boot loader and snapper configuration, the Plymouth theme and the login screen (SDDM's theme, or greetd's since omacom/omarchy#20404), branding. One aarch64 build that picks the Apple profile at runtime. |
 | `omarchy` | The `omarchy-*` commands, install scripts, migrations, themes and the Quickshell desktop |
-| `omarchy-mac` | Microphone mapping, Wi-Fi resume recovery, the iwd Wi-Fi backend for NetworkManager, the notch setting, the Electron software GL wrappers, browser decode flags |
+| `omarchy-mac` | Microphone mapping, Wi-Fi resume recovery, the iwd Wi-Fi backend for NetworkManager, the notch setting, the Electron software GL wrappers (when the runtime has their helpers), browser decode flags |
 | `omarchy-mac-boot` | Initramfs fragments, vendor firmware hooks, first-boot and encryption units, Limine and U-Boot deployment, boot verification |
 | `linux-aurora` | The kernel and the device trees. `linux-aurora-headers` adds the headers when a DKMS module needs them. |
 | `m1n1-aurora`, `uboot-asahi` | The boot stages between Apple's firmware and Limine |
@@ -23,13 +23,13 @@ Package lists are composed from a base, an architecture and a platform. Only the
 
 ## Mac code stays on Macs
 
-One detector, `omarchy-hw-platform`, answers `apple-silicon`, `generic-aarch64` or `generic`; a Snapdragon laptop is `generic-aarch64`. It reads the device-tree identity, falls back to what the kernel reports, and fails rather than guess when the evidence contradicts itself. Every Mac-only step asks it, and Mac services check again when they start, so nothing Apple-specific runs on x86 or on another ARM machine such as a Snapdragon laptop.
+One detector, `omarchy-hw-platform`, answers `aarch64-apple`, `aarch64` or `x86`; a Snapdragon laptop is `aarch64`. It reads the device-tree identity, falls back to what the kernel reports, and fails rather than guess when the evidence contradicts itself. Every Mac-only step asks it, through its Apple predicate, and Mac services check again when they start, so nothing Apple-specific runs on x86 or on another ARM machine such as a Snapdragon laptop.
 
 A pacman hook in `omarchy-settings` refuses a transaction that would install a package tagged for another platform. Image builds declare their target platform in a manifest rather than reading the build machine, and live system changes ignore environment overrides.
 
 ## Overriding a Mac default
 
-`omarchy-mac` installs its defaults where each tool keeps vendor configuration: `/usr/lib/NetworkManager/conf.d`, `/usr/lib/systemd`, `/usr/lib/modprobe.d` and `/usr/share/wireplumber/wireplumber.conf.d`. A file of the same name under `/etc`, or in your own configuration, takes precedence, and updates never rewrite it. Services you mask stay masked.
+`omarchy-mac` installs its static defaults where each tool keeps vendor configuration: `/usr/lib/NetworkManager/conf.d`, `/usr/lib/systemd`, `/usr/lib/udev/rules.d` and `/usr/share/wireplumber/wireplumber.conf.d`. A file of the same name under `/etc`, or in your own configuration, takes precedence, and updates never rewrite it. Services you mask stay masked. For kernel-dependent modprobe options (`/etc/modprobe.d/asahi-notch.conf` on kernels whose `appledrm` exposes `show_notch`, and `/etc/modprobe.d/omarchy-mac-touchid.conf` for `apple_sep` parameters the installed kernel declares), `omarchy-mac` manages only its own generated files and leaves administrator edits and symlinks alone. On Linux 7.3+ kernels without `appledrm`'s `show_notch` parameter, `94-omarchy-mac-notch.rules` sets `/sys/class/drm/card*-eDP-*/notch` to `shown` where the driver exposes it; masking `/etc/udev/rules.d/94-omarchy-mac-notch.rules` (or keeping an opt-out in `/etc/modprobe.d/asahi-notch.conf`) stops `omarchy-mac` from writing `shown`. Opt-outs placed in other `modprobe.d` files or on the kernel command line (`appledrm.show_notch=0`) are not read on 7.3+ kernels without `show_notch`, so mask `/etc/udev/rules.d/94-omarchy-mac-notch.rules` (or use `/etc/modprobe.d/asahi-notch.conf`) there instead.
 
 ## Things not to do
 
