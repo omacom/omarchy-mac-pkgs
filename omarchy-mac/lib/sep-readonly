@@ -11,6 +11,8 @@ module=$root/sys/module/apple_sep
 driver=$root/sys/bus/platform/drivers/apple_sep
 lock=$root/run/omarchy-mac/touchid.lock
 stamp=$root/run/omarchy-mac/sep-readonly
+# Set while this helper keeps s2idle selected over a deep sleep it found.
+held=$root/run/omarchy-mac/sep-held-deep
 # Set by the omarchy-mac-sep-sleep hook once deep sleep has kept failing.
 gave_up=$root/run/omarchy-mac/sep-sleep-gave-up
 lock_wait=${OMARCHY_MAC_SEP_LOCK_WAIT:-5}
@@ -176,7 +178,8 @@ microphone_requested() {
 
 # Whether to select deep sleep although s2idle is selected; sleep_refusal says
 # why not. The kernel can leave a deep sleep that works for its owner to choose
-# (apple_sleep.deep=1), but it also avoids one it knows it would refuse.
+# (apple_sleep.deep=1), but it also avoids one it knows it would refuse. An
+# s2idle left by a start of this helper that failed is no such choice.
 may_select_deep() {
   local modes="" chosen
   [[ ! -r $mode ]] || modes=$(<"$mode")
@@ -187,7 +190,7 @@ may_select_deep() {
     sleep_refusal="the kernel command line asks for ${chosen#*=}"
   elif [[ -e $gave_up ]]; then
     sleep_refusal="it kept failing, so it stays off until the next restart"
-  elif [[ $(cat "$root/sys/module/apple_sleep/parameters/deep" 2>/dev/null) != "Y" ]]; then
+  elif [[ ! -e $held && $(cat "$root/sys/module/apple_sleep/parameters/deep" 2>/dev/null) != "Y" ]]; then
     sleep_refusal="suspend-to-idle is already selected, by the kernel or since startup"
   else
     return 0
@@ -270,12 +273,21 @@ hold_s2idle() {
   printf 's2idle\n' >"$mode" || fail "cannot select suspend-to-idle"
 }
 
+# As hold_s2idle, for a start that may still bring deep sleep back, or a later
+# one if this one fails.
+hold_for_deep() {
+  if mem_sleep_is_deep; then
+    install -d -m 0755 "${held%/*}" && : >"$held" || true
+  fi
+  hold_s2idle
+}
+
 # From 262.3 systemd tries no other state after a deep sleep the kernel refuses,
 # so a Mac that asked for one and can't have it would stay awake, lid closed.
 sleep_lightly_on_failure() {
   local status=$?
   if (( status != 0 )) && [[ $sleep_decision != "none" ]]; then
-    ( hold_s2idle ) || true
+    ( hold_for_deep ) || true
   fi
   exit "$status"
 }
@@ -294,7 +306,7 @@ acquire_lock() {
     if [[ $sleep_decision == "refuse" ]]; then
       refuse_sleep
     elif compatible "$tree" t6000 && ! driver_bound; then
-      hold_s2idle
+      hold_for_deep
     elif has_opt_in && driver_loaded && [[ ! -e $stamp && ! -L $stamp ]]; then
       hold_s2idle
     elif stamp_still_healthy; then
@@ -516,7 +528,7 @@ verify_existing_stamp() {
   if ! driver_loaded; then
     # Never leave an M1 Pro in unbound deep sleep after clearing a stale stamp.
     if compatible "$tree" t6000 && mem_sleep_is_deep; then
-      hold_s2idle
+      hold_for_deep
       pinned_s2idle=1
     fi
     rm -f -- "$stamp" || fail "cannot remove stale read-only Secure Enclave state file"
@@ -641,7 +653,7 @@ acquire_lock
 check_locked_request
 # Nothing that ends this helper early may leave deep selected without the enclave.
 if [[ $sleep_decision == "allow" ]] || compatible "$tree" t6000; then
-  hold_s2idle
+  hold_for_deep
   pinned_s2idle=1
 fi
 release_lock
@@ -686,6 +698,7 @@ for ((attempt = 0; attempt < 200 && SECONDS < deadline; attempt++)); do
     write_stamp "${device_dir##*/}" "$loaded_module"
     if [[ $sleep_decision == "allow" ]] && sleep_opted_in; then
       printf 'deep\n' >"$mode" || fail "cannot restore deep sleep"
+      rm -f "$held"
     fi
     echo "Secure Enclave ready with xART writes disabled."
     exit 0

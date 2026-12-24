@@ -1076,6 +1076,51 @@ for scenario in offered explicit explicit-last deep-last not-owner not-offered n
 done
 pass 'an opt-in selects a deep sleep the kernel leaves to its owner, and no other'
 
+# A start that failed or was stopped left s2idle selected itself, so the next
+# one can still bring deep sleep, without a reboot.
+for name in 't8103-j313 13.5' 't8103-j293 13.5' 't6000-j314s 13.5' 't8140-j700 26.6.2' 't8132-j604 26.6.2'; do
+  read -r name firmware <<<"$name"
+  for first in partition load lock killed; do
+    mac "$name" "$firmware" 7.3.0-22-1-ARCH
+    rm "$settings/m1-pro-deep-sleep"
+    case $first in
+      partition) touch "$root/missing" ;;
+      load) touch "$root/load-error" ;;
+      lock) mkdir -p "$root/run/omarchy-mac"; touch "$root/timeout-after-wait" "$root/wait-done" ;;
+      killed) printf '#!/bin/bash\nkill -KILL $PPID\n' >"$root/killer"; chmod +x "$root/killer" ;;
+    esac
+    if [[ $first == "killed" ]]; then
+      mkdir -p "$root/killbin"
+      mv "$root/killer" "$root/killbin/udevadm"
+      PATH="$root/killbin:$PATH" "$helper" >"$work/log" 2>&1 && fail "$name: the killed start must not finish"
+    elif PATH="$work/flock-wrap:$PATH" "$helper" >"$work/log" 2>&1; then
+      fail "$name: the first start must fail ($first)"
+    fi
+    [[ $(<"$mode") == "s2idle" && ! -d $module ]] || fail "$name: a failed start must sleep lightly ($first)"
+    show_mode
+    rm -f "$root/missing" "$root/load-error" "$root/timeout-after-wait" "$root/wait-done"
+    : >"$root/calls"
+    "$helper" --needed || fail "$name: a restart after a failed start must run ($first)"
+    one_load "$name: a restart after a failed start ($first)"
+    [[ $(<"$mode") == "deep" ]] || fail "$name: a restart after a failed start must bring deep sleep back ($first)" "$(cat "$work/log")"
+    [[ ! -e $root/run/omarchy-mac/sep-held-deep ]] || fail "$name: deep sleep is back, so nothing is held ($first)"
+  done
+done
+pass 'a restart after a failed or stopped start brings deep sleep back without a reboot'
+
+# But not once deep sleep itself has failed three times since that start.
+mac t8103-j313 13.5 7.3.0-22-1-ARCH
+touch "$root/missing"
+if "$helper" >"$work/log" 2>&1; then fail 'the first start must fail'; fi
+show_mode
+rm "$root/missing"
+: >"$root/calls"
+touch "$root/run/omarchy-mac/sep-sleep-gave-up"
+"$helper" >"$work/log" 2>&1 || fail 'a start after deep sleep gave up must exit cleanly' "$(cat "$work/log")"
+[[ -e $root/run/omarchy-mac/sep-held-deep && ! -s $root/calls && $(<"$mode") == "[s2idle] deep" ]] && grep -q 'kept failing' "$work/log" ||
+  fail 'a restart must not bring back a deep sleep that gave up' "$(<"$mode") $(cat "$work/log")"
+pass 'a restart after a failed start does not bring back a deep sleep that gave up'
+
 # Consent stays the owner's: without an opt-in or Touch ID nothing changes,
 # even on a kernel or startup firmware below the model's floor.
 for name in t8132-j604 t8132-j713 t6040-j616s t8122-j613 t6020-j416s t8142-j815; do
