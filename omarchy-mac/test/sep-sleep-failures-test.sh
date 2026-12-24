@@ -71,6 +71,23 @@ nap 1
 [[ $(<"$mode") == "s2idle" ]] || fail 'the new count must still end deep sleep'
 pass 'choosing deep sleep again starts a new count'
 
+# A damaged record must not stop the hook for the rest of the boot.
+for damage in '' '3' '3 x' 'x 2' $'3 2\n4 2'; do
+  for when in pre post; do
+    fixture
+    mkdir -p "$root/run/omarchy-mac"
+    [[ $when == "pre" ]] || "$hook" pre suspend
+    printf '%s' "$damage" >"$root/run/omarchy-mac/sep-sleep-failures"
+    "$hook" "$when" suspend || fail "the hook must survive a damaged record ($when, '$damage')"
+    [[ $(<"$root/run/omarchy-mac/sep-sleep-failures") == "3 0" ]] || fail "a damaged record must start the count again ($when, '$damage')"
+    nap 1
+    nap 1
+    nap 1
+    [[ $(<"$mode") == "s2idle" ]] || fail "the count must work again after a damaged record ($when, '$damage')"
+  done
+done
+pass 'a damaged failure record starts the count again'
+
 # An owner's MemorySleepMode=deep wins, and the log must not claim otherwise.
 sleep_conf() {
   mkdir -p "$root/etc/systemd/sleep.conf.d"

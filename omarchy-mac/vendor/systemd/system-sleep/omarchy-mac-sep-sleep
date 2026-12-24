@@ -27,16 +27,16 @@ fi
 
 # The record holds the kernel's failure count before this sleep, and how many
 # sleeps in a row failed. One can fail because a key press or charger woke it.
+# A record cut short, as by a full /run, starts the count again.
 now=$(<"$failures")
+before=$now streak=0
+if [[ -r $record && $(<"$record") =~ ^([0-9]+)\ ([0-9]+)$ ]]; then
+  before=${BASH_REMATCH[1]} streak=${BASH_REMATCH[2]}
+fi
 if [[ ${1:-} == "pre" ]]; then
-  before=0 streak=0
-  if [[ -r $record ]]; then
-    read -r before streak <"$record"
-  fi
   install -d -m 0755 "${record%/*}"
   echo "$now $streak" >"$record"
 elif [[ ${1:-} == "post" && -r $record ]]; then
-  read -r before streak <"$record"
   if (( now > before )); then
     streak=$((streak + 1))
   else
