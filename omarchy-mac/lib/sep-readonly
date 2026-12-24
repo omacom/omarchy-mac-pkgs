@@ -270,9 +270,10 @@ acquire_lock() {
       hold_s2idle
     elif has_opt_in && driver_loaded && [[ ! -e $stamp && ! -L $stamp ]]; then
       hold_s2idle
+    elif stamp_still_healthy; then
+      # The enclave is already running, so a repeat start loses nothing.
+      sleep_decision=none
     fi
-    # Otherwise Touch ID's driver may be about to make deep sleep work.
-    sleep_decision=none
     fail "Touch ID setup is in progress"
   fi
   leave_to_touch_id

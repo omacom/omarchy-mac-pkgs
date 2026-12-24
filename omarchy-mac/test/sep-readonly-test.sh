@@ -368,7 +368,7 @@ mkdir -p "$module"
 PATH="$work/flock-wrap:$PATH" "$helper" >"$work/log" 2>&1 || fail 'an unloaded driver no longer needs refusal'
 [[ ! -d $module && ! -s $root/calls ]] || fail 'an unload under the lock must not trigger a wait or probe'
 
-for with_consent in yes no refuse-kernel t6000-unbound; do
+for with_consent in yes no refuse-kernel t6000-unbound healthy; do
   if [[ $with_consent == "t6000-unbound" ]]; then
     fixture j314s t6000
     touch "$settings/sep-deep-sleep" "$settings/m1-pro-deep-sleep"
@@ -384,6 +384,10 @@ for with_consent in yes no refuse-kernel t6000-unbound; do
     elif [[ $with_consent == "refuse-kernel" ]]; then
       kernel 7.3.0-14-2-ARCH
       echo 'mem_sleep_default=deep' >"$root/proc/cmdline"
+    elif [[ $with_consent == "healthy" ]]; then
+      one_load 'the first start before a lock timeout'
+      show_mode
+      : >"$root/calls"
     fi
   fi
   mkdir -p "$root/run/omarchy-mac"
@@ -413,10 +417,10 @@ for with_consent in yes no refuse-kernel t6000-unbound; do
       fail "lock timeout without Touch ID consent must fail ($with_consent)"
     fi
     grep -q 'Touch ID setup is in progress' "$work/log" || fail 'lock timeout must explain why it failed'
-    if [[ $with_consent == "refuse-kernel" || $with_consent == "t6000-unbound" ]]; then
-      [[ $(<"$mode") == "s2idle" ]] || fail "lock timeout ($with_consent) must still pin s2idle"
+    if [[ $with_consent == "healthy" ]]; then
+      [[ $(<"$mode") == 's2idle [deep]' ]] || fail 'a lock timeout must not end deep sleep on a verified load'
     else
-      [[ $(<"$mode") == 's2idle [deep]' ]] || fail 'Touch ID being set up keeps the sleep mode for its own driver'
+      [[ $(<"$mode") == "s2idle" ]] || fail "lock timeout ($with_consent) must not leave deep selected without the enclave"
     fi
   fi
   touch "$root/release-lock"
