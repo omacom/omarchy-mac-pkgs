@@ -104,10 +104,17 @@ if (work / 'run/sleep-cost.pending').exists() or os.stat(s.LOG).st_mode & 0o777 
     fail('the pending reading is consumed and the log is readable by every user')
 print('ok - a sleep on battery records its energy over the suspend-inclusive boot clock')
 
+for field in ('start_status', 'end_status', 'start_charger', 'end_charger'):
+    incomplete = record.copy()
+    del incomplete[field]
+    if s.judge(incomplete) != 'missing-reading':
+        fail('cannot rule out charging without ' + field)
+
 cases = [
     ('charging', dict(start=dict(status='Charging')), 50000000, 51000000),
     ('charger-connected', dict(end=dict(ac='1', status='Not charging')), 50000000, 49900000),
     ('charger-connected', dict(start=dict(usb='1')), 50000000, 49000000),
+    ('missing-reading', dict(end=dict(usb='')), 50000000, 49000000),
     ('energy-rose', {}, 50000000, 50100000),
     ('missing-reading', {}, 50000000, None),
     ('missing-reading', {}, None, 49000000),
@@ -122,7 +129,7 @@ print('ok - charging, a connected charger, a gain and missing readings are rejec
 
 record = suspend(fake, 0.03, 50000000, 49000000, real_hours=8)
 if record['verdict'] != 'clocks-disagree':
-    fail('a boot clock that missed the sleep is rejected', str(record))
+    fail('an interval reported by only one clock is rejected', str(record))
 record = suspend(fake, 8, 50000000, 49000000, real_hours=8.2)
 if record['verdict'] != 'clocks-disagree':
     fail('a wall clock step during the sleep is rejected', str(record))

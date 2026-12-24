@@ -14,8 +14,7 @@ PENDING = Path(os.environ.get('OMARCHY_MAC_SLEEP_PENDING', '/run/omarchy-mac/sle
 POWER_SUPPLY = Path(os.environ.get('OMARCHY_POWER_SUPPLY_PATH', '/sys/class/power_supply'))
 PROC = Path(os.environ.get('OMARCHY_PROC_ROOT') or '/proc')
 KEEP = 200
-# A clock step or a boot clock that missed the sleep shows as the two clocks
-# disagreeing; such an interval is not counted.
+# Comparing the clocks catches a wall-clock step. Both can miss the same interval.
 CLOCK_TOLERANCE = (60.0, 0.01)
 # Shorter sleeps are recorded but not announced: the battery's energy reading
 # is too coarse to say much about them.
@@ -68,15 +67,13 @@ def battery():
 
 def charger_online():
     # Mains is the SMC's own adapter input; USB covers each USB-C port's source.
-    online = None
+    states = set()
     for supply in supplies():
         if read(supply / 'type') in ('Mains', 'USB'):
-            state = read(supply / 'online')
-            if state == '1':
-                return 1
-            if state == '0':
-                online = 0
-    return online
+            states.add(read(supply / 'online'))
+    if '1' in states:
+        return 1
+    return 0 if states == {'0'} else None
 
 
 class System:
@@ -155,6 +152,8 @@ def judge(record):
         return 'charging'
     if '1' in (record.get('start_charger'), record.get('end_charger')):
         return 'charger-connected'
+    if not all(record.get(key) for key in ('start_status', 'end_status', 'start_charger', 'end_charger')):
+        return 'missing-reading'
     if end_energy > start_energy:
         return 'energy-rose'
     asleep, wall = end_boot - start_boot, end_real - start_real
@@ -251,7 +250,7 @@ def after_resume(system, shown):
             if system.notify(headline, BODY):
                 break
             if attempt == 2:
-                # Undelivered: the next resume tries these sleeps again.
+                # A quick re-suspend can retry records still in the recent window.
                 return
             system.sleep(10)
     shown.update(record['end_real'] for record in found)
