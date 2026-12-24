@@ -1106,6 +1106,9 @@ for name in t8112-j413 t8112-j415 t6001-j314c; do
     esac
     "$helper" >"$work/log" 2>&1 || fail "$name ($scenario) must exit cleanly" "$(cat "$work/log")"
     [[ $(<"$mode") == "$expected" ]] || fail "$name ($scenario) must end in $expected" "$(cat "$work/log")"
+    if [[ $scenario == "offered" ]]; then
+      grep -q '^Unplug .*displays before this Mac sleeps' "$work/log" || fail "$name must warn about displays once it opts in"
+    fi
   done
 done
 pass 'an opt-in selects a deep sleep the kernel leaves to its owner, and no other'
@@ -1226,6 +1229,64 @@ for case in "${cases[@]}"; do
       fail "$case: Touch ID's driver must be left alone (opt-in: $opt_in)"
   done
 done
+# From 7.3.0-23 the kernel can select deep sleep by itself on these Macs. With
+# Touch ID on, its owner gets it only by choosing it, with one file.
+for name in t8112-j413 t8112-j415 t8112-j493 t6001-j314c; do
+  for scenario in unchosen unchosen-aurora no-firmware cmdline chosen chosen-offered chosen-explicit chosen-unbound chosen-gave-up unchosen-offered 27.2; do
+    touchid_mac "$name" 13.5 7.3.0-23-1-ARCH
+    expected='s2idle [deep]' needed=no says=""
+    case $scenario in
+      unchosen) expected=s2idle needed=yes says='create /etc/omarchy-mac/sep-deep-sleep and restart' ;;
+      unchosen-aurora) kernel 7.3.0-1-99-ARCH; expected=s2idle needed=yes says='until you choose it' ;;
+      no-firmware) rm "$tree/chosen/asahi,os-fw-version"; expected=s2idle needed=yes says='until you choose it' ;;
+      cmdline) echo 'quiet mem_sleep_default=deep' >"$root/proc/cmdline" ;;
+      chosen) touch "$settings/sep-deep-sleep"; needed=yes says='^Unplug .*displays before this Mac sleeps' ;;
+      chosen-offered)
+        touch "$settings/sep-deep-sleep"
+        echo '[s2idle] deep' >"$mode"
+        # The 13-inch M2 Pro has no opt-in yet.
+        if [[ $name == *-j493 ]]; then expected='[s2idle] deep'; else expected=deep needed=yes says='^Unplug .*displays before this Mac sleeps'; fi
+        ;;
+      chosen-explicit)
+        touch "$settings/sep-deep-sleep"
+        echo '[s2idle] deep' >"$mode"
+        echo 'quiet mem_sleep_default=s2idle' >"$root/proc/cmdline"
+        expected='[s2idle] deep'
+        ;;
+      chosen-unbound) touch "$settings/sep-deep-sleep"; echo '[s2idle] deep' >"$mode"; rm -r "${diag%/*}"; expected='[s2idle] deep' ;;
+      chosen-gave-up)
+        touch "$settings/sep-deep-sleep"
+        echo '[s2idle] deep' >"$mode"
+        mkdir -p "$root/run/omarchy-mac"
+        touch "$root/run/omarchy-mac/sep-sleep-gave-up"
+        expected='[s2idle] deep'
+        ;;
+      unchosen-offered) echo '[s2idle] deep' >"$mode"; expected='[s2idle] deep' ;;
+      27.2) printf '27.2\0' >"$tree/chosen/asahi,os-fw-version" ;;
+    esac
+    before=$(snapshot)
+    if [[ $needed == "yes" ]]; then
+      "$helper" --needed || fail "$name ($scenario) must start the unit"
+    elif "$helper" --needed; then
+      fail "$name ($scenario) must not start the unit"
+    fi
+    "$helper" >"$work/log" 2>&1 || fail "$name ($scenario) must exit cleanly" "$(cat "$work/log")"
+    [[ $(<"$mode") == "$expected" ]] || fail "$name ($scenario) must end in $expected" "$(cat "$work/log")"
+    [[ -z $says ]] || grep -q "$says" "$work/log" || fail "$name ($scenario) must tell the owner" "$(cat "$work/log")"
+    [[ $(snapshot) == "$before" && ! -s $root/calls ]] || fail "$name ($scenario): Touch ID's driver must be left alone"
+  done
+  # An update or Touch ID setup can only end deep sleep, never start it.
+  touchid_mac "$name" 13.5 7.3.0-23-1-ARCH
+  "$helper" --touchid-sleep >"$work/log" 2>&1
+  [[ $(<"$mode") == "s2idle" ]] || fail "$name: an update must not leave a deep sleep nobody chose"
+  touchid_mac "$name" 13.5 7.3.0-23-1-ARCH
+  touch "$settings/sep-deep-sleep"
+  echo '[s2idle] deep' >"$mode"
+  "$helper" --touchid-sleep >"$work/log" 2>&1
+  [[ $(<"$mode") == '[s2idle] deep' ]] || fail "$name: an update must not select deep sleep in a running session"
+done
+pass 'with Touch ID on, the M2 Airs and the M1 Max sleep deeply only if their owner chose it'
+
 # Consent that arrives while the helper waits for the lock gets the same check,
 # whether it then gets the lock or times out.
 for lock in taken timeout; do

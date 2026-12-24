@@ -21,6 +21,7 @@ lock_fd=""
 pinned_s2idle=0
 sleep_decision=none
 sleep_refusal=""
+sleep_note=""
 normalized=""
 stamp_device=""
 stamp_identity=""
@@ -180,6 +181,13 @@ microphone_requested() {
   [[ -f $settings/m1-microphone ]] && compatible "$tree" j313 && compatible "$tree" t8103
 }
 
+# The owner's mem_sleep_default=, if any. The kernel uses the last one.
+chosen_mode() {
+  local chosen
+  chosen=$(grep -oE '(^|[[:space:]])mem_sleep_default=[^[:space:]]*' "$root/proc/cmdline" 2>/dev/null | tail -n 1) || true
+  echo "${chosen#*=}"
+}
+
 # Whether to select deep sleep although s2idle is selected; sleep_refusal says
 # why not. The kernel can leave a deep sleep that works for its owner to choose
 # (a may-select row, or apple_sleep.deep=1), but it also avoids one it knows it
@@ -188,11 +196,11 @@ microphone_requested() {
 may_select_deep() {
   local modes="" chosen
   [[ ! -r $mode ]] || modes=$(<"$mode")
-  chosen=$(grep -oE '(^|[[:space:]])mem_sleep_default=[^[:space:]]*' "$root/proc/cmdline" 2>/dev/null | tail -n 1) || true
+  chosen=$(chosen_mode)
   if [[ " $modes " != *" deep "* ]]; then
     sleep_refusal="this kernel does not offer deep sleep here"
-  elif [[ -n $chosen && ${chosen#*=} != "deep" ]]; then
-    sleep_refusal="the kernel command line asks for ${chosen#*=}"
+  elif [[ -n $chosen && $chosen != "deep" ]]; then
+    sleep_refusal="the kernel command line asks for $chosen"
   elif [[ -e $gave_up ]]; then
     sleep_refusal="it kept failing, so it stays off until the next restart"
   elif [[ $1 != "may-select" && ! -e $held && $(cat "$root/sys/module/apple_sleep/parameters/deep" 2>/dev/null) != "Y" ]]; then
@@ -226,6 +234,7 @@ evaluate_sleep_request() {
       sleep_refusal="it needs linux-aurora $kernel or newer"
     elif (( deep_selected )) || may_select_deep "$reason"; then
       sleep_decision=allow
+      sleep_note=$reason
     fi
     return 0
   done < <(sleep_models)
@@ -262,12 +271,59 @@ touchid_sleep_faulty() {
   return 1
 }
 
+# linux-aurora 7.3.0-23 offers deep sleep here without selecting it. If another
+# build does select it, their Touch ID owners still never chose it. The M2 Airs
+# on 27.x startup firmware default to deep already, so nothing changes there.
+touchid_sleep_unchosen() {
+  mem_sleep_is_deep && ! sleep_opted_in || return 1
+  { compatible "$tree" t8112 && one_of_boards j413,j415,j493; } ||
+    { compatible "$tree" t6001 && compatible "$tree" j314c; } || return 1
+  ! tr '\0' '\n' 2>/dev/null <"$tree/chosen/asahi,os-fw-version" | grep -q '^27\.' || return 1
+  [[ $(chosen_mode) != "deep" ]] || return 1
+  sleep_refusal="it is off until you choose it. To turn it on, create ${settings#"$root"}/sep-deep-sleep and restart"
+}
+
+# Whether an owner with Touch ID on opted in to a deep sleep that the kernel
+# only offers. Its driver is already running; the failure hook's choice stays,
+# and so does an s2idle left by a read-only start before Touch ID was turned on.
+touchid_may_select_deep() {
+  ! mem_sleep_is_deep && sleep_opted_in && driver_bound && [[ ! -e $held ]] || return 1
+  evaluate_sleep_request 1
+  [[ $sleep_decision == "allow" ]] && may_select_deep "$sleep_note"
+}
+
+touchid_sleep_needs_start() {
+  touchid_sleep_faulty || touchid_sleep_unchosen || touchid_may_select_deep ||
+    { mem_sleep_is_deep && sleep_opted_in && [[ -n $(display_advice) ]]; }
+}
+
+# Nothing here loads, checks or stops the driver, which belongs to Touch ID.
+# Only a start of the unit ($1) selects deep, never an update or Touch ID setup.
+choose_touchid_sleep() {
+  if touchid_sleep_faulty || touchid_sleep_unchosen; then
+    refuse_sleep
+  elif [[ ${1:-} == "start" ]] && touchid_may_select_deep; then
+    printf 'deep\n' >"$mode" || fail "cannot select deep sleep"
+    echo "Deep sleep is on, as ${settings#"$root"}/sep-deep-sleep asks."
+    display_advice
+  elif [[ ${1:-} == "start" ]] && mem_sleep_is_deep && sleep_opted_in; then
+    display_advice
+  fi
+}
+
 leave_to_touch_id() {
   [[ -e $settings/touchid-on ]] || return 0
-  if touchid_sleep_faulty; then
-    refuse_sleep
-  fi
+  choose_touchid_sleep start
   exit 0
+}
+
+# For an owner who chose deep sleep, in the unit's journal.
+display_advice() {
+  if compatible "$tree" t8112; then
+    echo "Unplug USB-C displays before this Mac sleeps: with one connected, an M2 Air has restarted instead of waking (aurora-silicon/linux#7130)."
+  elif compatible "$tree" t6000 || compatible "$tree" t6001; then
+    echo "Unplug external displays before this Mac sleeps: its deep sleep has been tested only with the built-in one."
+  fi
 }
 
 hold_s2idle() {
@@ -609,7 +665,7 @@ check_locked_request() {
 if [[ ${1:-} == "--needed" ]]; then
   omarchy-hw-apple-silicon || exit 1
   if [[ -e $settings/touchid-on ]]; then
-    touchid_sleep_faulty || exit 1
+    touchid_sleep_needs_start || exit 1
     exit 0
   fi
   initial_deep=0
@@ -632,9 +688,7 @@ omarchy-hw-apple-silicon || exit 0
 # lib/touchid-enable asks for this alone, just before it loads the driver, and
 # 90-omarchy-mac-touchid-sleep.hook after an update.
 if [[ ${1:-} == "--touchid-sleep" ]]; then
-  if touchid_sleep_faulty; then
-    refuse_sleep
-  fi
+  choose_touchid_sleep
   exit 0
 fi
 leave_to_touch_id
@@ -706,6 +760,7 @@ for ((attempt = 0; attempt < 200 && SECONDS < deadline; attempt++)); do
     if [[ $sleep_decision == "allow" ]] && sleep_opted_in; then
       printf 'deep\n' >"$mode" || fail "cannot restore deep sleep"
       rm -f "$held"
+      display_advice
     fi
     echo "Secure Enclave ready with xART writes disabled."
     exit 0
