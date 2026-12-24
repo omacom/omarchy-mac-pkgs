@@ -211,6 +211,11 @@ for list in '0-7' '' 'garbage'; do
 done
 
 opt_in_bound j314s t6000 8 13.5
+mkdir -p "$tree"/cpus/cpu@{0,1,100,101,102,103,200,201,202,203}
+check_opt_in '10-core started with nr_cpus=8' 'stub'
+
+opt_in_bound j314s t6000 8 13.5
+mkdir -p "$tree"/cpus/cpu@{0,1,100,101,102,103,200,201}
 check_opt_in '8-core on 13.5' ''
 
 fixture j316s t6000 10 13.5

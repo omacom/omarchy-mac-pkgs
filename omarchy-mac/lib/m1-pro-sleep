@@ -29,9 +29,10 @@ enclave_bound() {
 }
 
 # The boot loader drops absent cores from the device tree, so the kernel's
-# present CPUs ("0-9", "0-7") count the cores this Mac has.
+# present CPUs ("0-9", "0-7") count the cores this Mac has. nr_cpus= hides some
+# from that list but not from the tree, so the higher count wins.
 core_count() {
-  local list="" range ranges count=0
+  local list="" range ranges count=0 node nodes=0
   [[ ! -r $present ]] || list=$(<"$present")
   IFS=, read -ra ranges <<<"$list"
   for range in "${ranges[@]}"; do
@@ -41,7 +42,10 @@ core_count() {
       count=$((count + 1))
     fi
   done
-  echo "$count"
+  for node in "$tree"/cpus/cpu@*; do
+    [[ ! -d $node ]] || nodes=$((nodes + 1))
+  done
+  echo $((nodes > count ? nodes : count))
 }
 
 deep_sleep_warnings() {
