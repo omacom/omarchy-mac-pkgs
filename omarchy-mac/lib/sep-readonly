@@ -135,7 +135,7 @@ j616c t6041 - 26.6.2 7.3.0-22 opt-in
 j616c t6041 - 27.2 7.3.0-22 opt-in
 j413 t8112 - 13.5 7.3.0-23 opt-in may-select
 j415 t8112 - 13.5 7.3.0-23 default may-select
-j314c t6001 - 13.5 7.3.0-24 default may-select
+j314c t6001 - 13.5 7.3.0-23 default may-select
 j413,j415 t8112 - - - not-yet with this startup firmware the read-only enclave has not been tested for deep sleep
 j493 t8112 - - - not-yet the kernel still marks deep sleep on this model as untested
 j414s t6020 - 13.5 7.3.0-22 not-yet no Mac has passed with the fix for a charger change while falling asleep (aurora-silicon/linux#5619)
