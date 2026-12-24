@@ -988,6 +988,10 @@ done
 pass 'the enclave is found in every M1 to M6 device tree that has a usable one, and only there'
 
 # mac TREE FIRMWARE RELEASE [CPUS]: an opted-in Mac with that tree's nodes.
+# The oldest kernel for the Macs that get deep sleep after 7.3.0-22.
+later_release() {
+  if [[ $1 == "t6001-j314c" ]]; then echo 7.3.0-24; else echo 7.3.0-23; fi
+}
 mac() {
   local name board chip enclave enclave_status mailbox mailbox_status
   IFS=$'\t' read -r name board chip enclave enclave_status mailbox mailbox_status < <(grep -P "^$1\t" "$ROOT/test/sep-device-trees.tsv")
@@ -1017,7 +1021,7 @@ declare -A oldest=(
   [t8132-j604/26.6.2]=7.3.0-22 [t8132-j713/26.6.2]=7.3.0-22 [t8132-j715/26.6.2]=7.3.0-22
   [t6040-j614s/26.6.2]=7.3.0-22 [t6040-j616s/26.6.2]=7.3.0-22 [t6041-j614c/26.6.2]=7.3.0-22
   [t6041-j616c/26.6.2]=7.3.0-22 [t6041-j616c/27.2]=7.3.0-22
-  [t8112-j413/13.5]=7.3.0-23 [t8112-j415/13.5]=7.3.0-23 [t6001-j314c/13.5]=7.3.0-23
+  [t8112-j413/13.5]=7.3.0-23 [t8112-j415/13.5]=7.3.0-23 [t6001-j314c/13.5]=7.3.0-24
   [t8140-j700/13.5]=7.3.0-11 [t8140-j700/14.8.3]=7.3.0-11 [t8140-j700/26.6.2]=7.3.0-11 [t8140-j700/27.2]=7.3.0-11
 )
 loads() {
@@ -1106,13 +1110,14 @@ done
 # The Macs whose kernel may keep s2idle as the default from 7.3.0-23.
 for name in t8112-j413 t8112-j415 t6001-j314c; do
   for scenario in offered explicit old-kernel gave-up; do
-    mac "$name" 13.5 7.3.0-23-1-ARCH
+    release=$(later_release "$name")
+    mac "$name" 13.5 "$release-1-ARCH"
     echo '[s2idle] deep' >"$mode"
     expected='[s2idle] deep'
     case $scenario in
       offered) expected=deep ;;
       explicit) echo 'mem_sleep_default=s2idle' >"$root/proc/cmdline" ;;
-      old-kernel) kernel 7.3.0-22-1-ARCH ;;
+      old-kernel) kernel "7.3.0-$((${release##*-} - 1))-9-ARCH" ;;
       gave-up)
         mkdir -p "$root/run/omarchy-mac"
         touch "$root/run/omarchy-mac/sep-sleep-gave-up"
@@ -1257,7 +1262,7 @@ pass 'another loader or custom driver settings leave a default Mac as it was'
 # The owner's choice of light sleep wins, and an enclave that can't start still
 # means light sleep.
 for scenario in cmdline gave-up load partition; do
-  default_mac t6001-j314c 13.5 7.3.0-23-1-ARCH
+  default_mac t6001-j314c 13.5 7.3.0-24-1-ARCH
   case $scenario in
     cmdline) echo 'mem_sleep_default=s2idle' >"$root/proc/cmdline" ;;
     gave-up) mkdir -p "$root/run/omarchy-mac"; touch "$root/run/omarchy-mac/sep-sleep-gave-up" ;;
@@ -1270,14 +1275,14 @@ for scenario in cmdline gave-up load partition; do
   (( rc == expected )) && [[ $(<"$mode") == '[s2idle] deep' && ! -e $stamp ]] || fail "a default Mac must stay on light sleep ($scenario)" "$rc $(<"$mode")"
 done
 for name in t8112-j415 t6001-j314c t8132-j604; do
-  touchid_mac "$name" 13.5 7.3.0-23-1-ARCH
+  touchid_mac "$name" 13.5 7.3.0-24-1-ARCH
   if [[ $name == "t8132-j604" ]]; then printf '26.6.2\0' >"$tree/chosen/asahi,os-fw-version"; else echo '[s2idle] deep' >"$mode"; fi
   "$helper" >"$work/log" 2>&1 || fail "$name with Touch ID on must exit cleanly" "$(cat "$work/log")"
   [[ $(<"$mode") == @(deep|"s2idle [deep]") && ! -s $root/calls ]] || fail "$name with Touch ID on must sleep deeply by default" "$(cat "$work/log")"
 done
 # Nor does a kernel that selects deep itself make these two ask for a choice.
 for name in t8112-j415 t6001-j314c; do
-  touchid_mac "$name" 13.5 7.3.0-23-1-ARCH
+  touchid_mac "$name" 13.5 7.3.0-24-1-ARCH
   if "$helper" --needed; then fail "$name with Touch ID on needs no change if its kernel selects deep"; fi
   "$helper" >"$work/log" 2>&1
   [[ $(<"$mode") == 's2idle [deep]' ]] || fail "$name with Touch ID on must keep its default" "$(cat "$work/log")"
@@ -1439,14 +1444,14 @@ done
 # Touch ID on, its owner gets it only by choosing it, with one file.
 for name in t8112-j413 t8112-j415 t8112-j493 t6001-j314c; do
   for scenario in unchosen unchosen-aurora no-firmware cmdline chosen chosen-aurora chosen-offered chosen-explicit chosen-unbound chosen-gave-up unchosen-offered 27.2; do
-    touchid_mac "$name" 13.5 7.3.0-23-1-ARCH
+    touchid_mac "$name" 13.5 "$(later_release "$name")-1-ARCH"
     expected='s2idle [deep]' needed=no says=""
     case $scenario in
       unchosen) expected=s2idle needed=yes says='run omarchy-mac-deep-sleep on and restart' ;;
       *-aurora)
         [[ $scenario == "unchosen-aurora" ]] || touch "$settings/sep-deep-sleep"
         kernel 7.3.0-1-99-ARCH
-        expected=s2idle needed=yes says='needs linux-aurora 7.3.0-23 or newer'
+        expected=s2idle needed=yes says="needs linux-aurora $(later_release "$name") or newer"
         ;;
       no-firmware) rm "$tree/chosen/asahi,os-fw-version"; expected=s2idle needed=yes says='untested on this model with its startup firmware\|not been tested' ;;
       cmdline) echo 'quiet mem_sleep_default=deep' >"$root/proc/cmdline" ;;
@@ -1497,7 +1502,7 @@ for name in t8112-j413 t8112-j415 t8112-j493 t6001-j314c; do
   # The driver is bound before its enclave is up, and stays bound if that fails.
   if [[ $name != *-j493 ]]; then
     for state in 'attach failed' 'keystore closed' 'sleep held' 'sleep missing' slow; do
-      touchid_mac "$name" 13.5 7.3.0-23-1-ARCH
+      touchid_mac "$name" 13.5 "$(later_release "$name")-1-ARCH"
       touch "$settings/sep-deep-sleep"
       echo '[s2idle] deep' >"$mode"
       read -r file value <<<"$state"
@@ -1519,10 +1524,10 @@ for name in t8112-j413 t8112-j415 t8112-j493 t6001-j314c; do
     done
   fi
   # An update or Touch ID setup can only end deep sleep, never start it.
-  touchid_mac "$name" 13.5 7.3.0-23-1-ARCH
+  touchid_mac "$name" 13.5 "$(later_release "$name")-1-ARCH"
   "$helper" --touchid-sleep >"$work/log" 2>&1
   [[ $(<"$mode") == "s2idle" ]] || fail "$name: an update must not leave a deep sleep nobody chose"
-  touchid_mac "$name" 13.5 7.3.0-23-1-ARCH
+  touchid_mac "$name" 13.5 "$(later_release "$name")-1-ARCH"
   touch "$settings/sep-deep-sleep"
   echo '[s2idle] deep' >"$mode"
   "$helper" --touchid-sleep >"$work/log" 2>&1
