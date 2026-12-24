@@ -11,6 +11,8 @@ module=$root/sys/module/apple_sep
 driver=$root/sys/bus/platform/drivers/apple_sep
 lock=$root/run/omarchy-mac/touchid.lock
 stamp=$root/run/omarchy-mac/sep-readonly
+# Set by the omarchy-mac-sep-sleep hook once deep sleep has kept failing.
+gave_up=$root/run/omarchy-mac/sep-sleep-gave-up
 lock_wait=${OMARCHY_MAC_SEP_LOCK_WAIT:-5}
 ready_timeout=${OMARCHY_MAC_SEP_READY_TIMEOUT:-20}
 lock_fd=""
@@ -183,6 +185,8 @@ may_select_deep() {
     sleep_refusal="this kernel does not offer deep sleep here"
   elif [[ -n $chosen && ${chosen#*=} != "deep" ]]; then
     sleep_refusal="the kernel command line asks for ${chosen#*=}"
+  elif [[ -e $gave_up ]]; then
+    sleep_refusal="it kept failing, so it stays off until the next restart"
   elif [[ $(cat "$root/sys/module/apple_sleep/parameters/deep" 2>/dev/null) != "Y" ]]; then
     sleep_refusal="suspend-to-idle is already selected, by the kernel or since startup"
   else

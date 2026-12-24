@@ -50,6 +50,7 @@ for owner in nobody sep-readonly touchid other-loader; do
   nap 1
   [[ $(<"$mode") == "s2idle" ]] || fail "$owner: three failed sleeps in a row must select s2idle"
   grep -q 'failed three times in a row' "$work/log" || fail "$owner: the hook must say why deep sleep stopped"
+  [[ -e $root/run/omarchy-mac/sep-sleep-gave-up ]] || fail "$owner: a repeat start of the loader must see that deep sleep gave up"
   [[ $(stat -c '%a' "$root/run/omarchy-mac") == "755" ]] || fail "$owner: /run/omarchy-mac stays traversable"
 done
 pass 'deep sleep stops after three failed sleeps in a row, whoever loaded the enclave, and survives two aborted ones'

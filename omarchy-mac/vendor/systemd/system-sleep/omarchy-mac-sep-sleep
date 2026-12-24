@@ -53,5 +53,7 @@ elif [[ ${1:-} == "post" && -r $record ]]; then
     rm -f "$record"
     echo "Deep sleep failed three times in a row. Using suspend-to-idle until the next restart." >&2
     printf 's2idle\n' >"$mode"
+    # A repeat start of sep-readonly must not bring deep sleep back.
+    touch "${record%/*}/sep-sleep-gave-up"
   fi
 fi

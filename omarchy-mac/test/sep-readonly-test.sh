@@ -1040,7 +1040,7 @@ pass 'Macs that restart or lose the display in deep sleep stay in s2idle and say
 
 # An opt-in also covers a deep sleep the kernel offers but leaves to its owner.
 # Every other s2idle stays, and the log says who may have chosen it.
-for scenario in offered explicit explicit-last deep-last not-owner not-offered no-modes gave-up; do
+for scenario in offered explicit explicit-last deep-last not-owner not-offered no-modes gave-up gave-up-unloaded; do
   mac t8103-j313 13.5 7.3.0-22-1-ARCH
   mkdir -p "$root/sys/module/apple_sleep/parameters"
   echo Y >"$root/sys/module/apple_sleep/parameters/deep"
@@ -1061,6 +1061,12 @@ for scenario in offered explicit explicit-last deep-last not-owner not-offered n
       echo '[s2idle] deep' >"$mode"
       : >"$root/calls"
       if "$helper" --needed; then fail 'a deep sleep that gave up must stay off'; fi
+      ;;
+    gave-up-unloaded)
+      # Nor may one that finds no driver, as after the first one failed.
+      mkdir -p "$root/run/omarchy-mac"
+      touch "$root/run/omarchy-mac/sep-sleep-gave-up"
+      reason='kept failing'
       ;;
   esac
   "$helper" >"$work/log" 2>&1 || fail "$scenario must exit cleanly" "$(cat "$work/log")"
