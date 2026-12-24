@@ -1251,7 +1251,7 @@ for name in t8112-j413 t8112-j415 t8112-j493 t6001-j314c; do
       chosen-offered)
         touch "$settings/sep-deep-sleep"
         echo '[s2idle] deep' >"$mode"
-        # The 13-inch M2 Pro has no opt-in yet.
+        # The 13-inch MacBook Pro with M2 has no opt-in yet.
         if [[ $name == *-j493 ]]; then expected='[s2idle] deep'; else expected=deep needed=yes says='^Unplug .*displays before this Mac sleeps'; fi
         ;;
       chosen-explicit)
@@ -1275,7 +1275,7 @@ for name in t8112-j413 t8112-j415 t8112-j493 t6001-j314c; do
         if [[ $name == t6001-* ]]; then expected=s2idle needed=yes says='untested on this model with its startup firmware'; fi
         ;;
     esac
-    # Nobody can choose deep sleep on the 13-inch M2 Pro yet, so nobody is asked to.
+    # Nobody can choose deep sleep on the 13-inch M2 MacBook Pro yet, so nobody is asked to.
     if [[ $name == *-j493 && $scenario == @(unchosen|unchosen-aurora|no-firmware|chosen|chosen-aurora|27.2) ]]; then
       expected=s2idle needed=yes says='still marks deep sleep on this model as untested'
     fi
