@@ -86,7 +86,7 @@ On some MacBooks the kernel can select `deep` but fall back to suspend-to-idle b
 | Mac | OS firmware | Kernel, `uname -r` |
 | --- | --- | --- |
 | 2020 M1 MacBook Air and 13-inch M1 MacBook Pro (`apple,j313`, `apple,j293`) | 13.5 | 7.3.0-22 or newer |
-| 14-inch 8-core M1 Pro (`apple,j314s`), which also needs the [M1 Pro sleep opt-in](#m1-pro-macbooks-suspend-to-idle) | 13.5 | 7.3.0-22 or newer |
+| 14-inch 8-core M1 Pro (`apple,j314s`) | 13.5 | 7.3.0-22 or newer |
 | 13-inch and 15-inch M3 MacBook Air (`apple,j613`, `apple,j615`) | 27.2 | 7.3.0-22 or newer |
 | 16-inch M3 Pro and 16-core M3 Max (`apple,j516s`, `apple,j516c`) | 27.2 | 7.3.0-22 or newer |
 | 13-inch and 15-inch M4 MacBook Air, 14-inch M4 MacBook Pro (`apple,j713`, `apple,j715`, `apple,j604`) | 26.6.2 | 7.3.0-22 or newer |
@@ -130,7 +130,7 @@ On the 14-inch and 16-inch M1 Pro MacBook Pro (`apple,j314s` and `apple,j316s`),
 
 Check the mode in use with `cat /sys/power/mem_sleep`. The brackets mark the current one. Writing `deep` there by hand lasts only until the next restart or `omarchy-mac` update, both of which choose suspend-to-idle again unless you opt in as below.
 
-To keep the kernel's deep sleep anyway, create the opt-in file and restart. This file alone gives no permission to load the Secure Enclave driver. On the 8-core 14-inch model with 13.5 OS firmware you can also [opt in to read-only startup](#read-only-secure-enclave-startup). Successful tests used the built-in display only. Disconnect external displays before testing. The 10-core model can restart even with the driver running.
+To keep the kernel's deep sleep anyway, create the opt-in file and restart. This file alone gives no permission to load the Secure Enclave driver. The 8-core 14-inch model with 13.5 OS firmware needs only the file for [read-only startup](#read-only-secure-enclave-startup), not this one. Successful tests used the built-in display only. Disconnect external displays before the Mac sleeps. The 10-core model can restart even with the driver running.
 
 ```bash
 sudo install -d /etc/omarchy-mac

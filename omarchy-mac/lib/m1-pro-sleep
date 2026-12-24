@@ -1,6 +1,6 @@
 #!/bin/bash
 # Entering deep sleep can reset an M1 Pro (T6000) MacBook, so default it to
-# s2idle. An owner's opt-in (the file or mem_sleep_default=deep) keeps the
+# s2idle. An owner's opt-in (a file or mem_sleep_default=deep) keeps the
 # kernel's mode only while a Secure Enclave device is bound.
 set -euo pipefail
 
@@ -9,6 +9,10 @@ tree=$root/proc/device-tree
 mode=$root/sys/power/mem_sleep
 cmdline=$root/proc/cmdline
 opt_in=$root/etc/omarchy-mac/m1-pro-deep-sleep
+# lib/sep-readonly's own opt-in, and its record of an enclave it started and
+# checked, which it does only on an M1 Pro that may sleep deeply.
+sep_opt_in=$root/etc/omarchy-mac/sep-deep-sleep
+sep_started=$root/run/omarchy-mac/sep-readonly
 driver=$root/sys/bus/platform/drivers/apple_sep
 present=$root/sys/devices/system/cpu/present
 
@@ -17,7 +21,7 @@ warn() {
 }
 
 opted_in() {
-  [[ -e $opt_in ]] || { [[ -r $cmdline ]] && grep -Eq '(^|[[:space:]])mem_sleep_default=deep([[:space:]]|$)' "$cmdline"; }
+  [[ -e $opt_in ]] || [[ -f $sep_opt_in && -f $sep_started ]] || { [[ -r $cmdline ]] && grep -Eq '(^|[[:space:]])mem_sleep_default=deep([[:space:]]|$)' "$cmdline"; }
 }
 
 enclave_bound() {
@@ -71,7 +75,7 @@ elif [[ $modes == *" [s2idle] "* ]]; then
 elif [[ $modes != *" s2idle "* ]]; then
   echo "This kernel offers no s2idle, so the sleep mode stays$modes"
 elif opted_in && enclave_bound; then
-  echo "Keeping the kernel's sleep mode on this M1 Pro, as the owner chose (${opt_in#"$root"} or mem_sleep_default=deep)."
+  echo "Keeping the kernel's sleep mode on this M1 Pro, as the owner chose (${sep_opt_in#"$root"}, ${opt_in#"$root"} or mem_sleep_default=deep)."
   deep_sleep_warnings
 else
   if opted_in; then

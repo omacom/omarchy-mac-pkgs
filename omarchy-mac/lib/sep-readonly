@@ -88,15 +88,8 @@ cpu_core_count() {
   echo $((nodes > ${#cpus[@]} ? nodes : ${#cpus[@]}))
 }
 
-m1_pro_sleep_opted_in() {
-  [[ -e $settings/m1-pro-deep-sleep ]] ||
-    { [[ -r $root/proc/cmdline ]] && grep -Eq '(^|[[:space:]])mem_sleep_default=deep([[:space:]]|$)' "$root/proc/cmdline"; }
-}
-
-# The M1 Pro sleep choice alone never authorizes a driver load.
 sleep_opted_in() {
-  [[ -f $settings/sep-deep-sleep ]] || return 1
-  ! compatible "$tree" t6000 || m1_pro_sleep_opted_in
+  [[ -f $settings/sep-deep-sleep ]]
 }
 
 # Which Macs may start the enclave for deep sleep once the owner opts in. The

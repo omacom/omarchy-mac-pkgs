@@ -526,7 +526,7 @@ for release in 7.3.0-22-1.1-ARCH 7.3.0-22-0.1-ARCH 7.3.0-23-2-ARCH 7.3.0-100-1-A
 done
 pass 'Air sleep checks the running Aurora release (including decimal pkgrel and forced deep)'
 
-for scenario in platform none touchid wrong-chip wrong-board mic-chip mic-board neo-chip neo-mic idle firmware mailbox ten-cores hidden-cores bad-cpus reversed-cpus trailing-comma dup-cpus no-policy no-consent pro-firmware pro-board; do
+for scenario in platform none touchid wrong-chip wrong-board mic-chip mic-board neo-chip neo-mic idle firmware mailbox ten-cores hidden-cores bad-cpus reversed-cpus trailing-comma dup-cpus no-consent pro-firmware pro-board; do
   fixture
   case $scenario in
     platform) export PLATFORM=x86 ;;
@@ -540,11 +540,11 @@ for scenario in platform none touchid wrong-chip wrong-board mic-chip mic-board 
     firmware) printf '13.50\0' >"$tree/chosen/asahi,os-fw-version" ;;
     mailbox) rm "$tree/chosen/aurora,s2r-mailbox" ;;
     touchid) touch "$settings/touchid-on" "$settings/m1-microphone" ;;
-    ten-cores | hidden-cores | bad-cpus | reversed-cpus | trailing-comma | dup-cpus | no-policy | no-consent | pro-firmware | pro-board)
+    ten-cores | hidden-cores | bad-cpus | reversed-cpus | trailing-comma | dup-cpus | no-consent | pro-firmware | pro-board)
       fixture j314s t6000
       if [[ $scenario == "pro-board" ]]; then fixture j316s t6000; fi
       if [[ $scenario == "pro-firmware" ]]; then printf '27.2\0' >"$tree/chosen/asahi,os-fw-version"; fi
-      [[ $scenario == "no-policy" ]] || touch "$settings/m1-pro-deep-sleep"
+      touch "$settings/m1-pro-deep-sleep"
       if [[ $scenario == "ten-cores" ]]; then echo 0-9 >"$root/sys/devices/system/cpu/present"; fi
       if [[ $scenario == "hidden-cores" ]]; then
         echo 'quiet nr_cpus=8' >"$root/proc/cmdline"
@@ -559,7 +559,7 @@ for scenario in platform none touchid wrong-chip wrong-board mic-chip mic-board 
   case $scenario in none | mic-chip | mic-board | neo-mic | no-consent) ;; *) touch "$settings/sep-deep-sleep" ;; esac
   original=$(<"$mode")
   case $scenario in
-    platform | none | touchid | mic-chip | mic-board | neo-mic | idle | no-policy | no-consent)
+    platform | none | touchid | mic-chip | mic-board | neo-mic | idle | no-consent)
       if "$helper" --needed; then fail "$scenario must be skipped by ExecCondition"; fi
       "$helper"
       [[ $(<"$mode") == "$original" ]] || fail "$scenario must remain untouched"
@@ -674,16 +674,17 @@ pass 'the loader rechecks permission and requires all four parameter names and t
 
 pro() {
   fixture j314s t6000
-  touch "$settings/sep-deep-sleep" "$settings/m1-pro-deep-sleep"
+  touch "$settings/sep-deep-sleep"
 }
 policy() {
   show_mode
   OMARCHY_MAC_SLEEP_ROOT=$root "$work/stage/usr/lib/omarchy-mac/m1-pro-sleep" >"$work/policy"
 }
-for choice in file cmdline split-cpus; do
+for choice in file both cmdline split-cpus; do
   pro
-  if [[ $choice == "cmdline" ]]; then
-    rm "$settings/m1-pro-deep-sleep"
+  if [[ $choice == "both" ]]; then
+    touch "$settings/m1-pro-deep-sleep"
+  elif [[ $choice == "cmdline" ]]; then
     echo 'rw mem_sleep_default=deep quiet' >"$root/proc/cmdline"
   elif [[ $choice == "split-cpus" ]]; then
     echo '0-3,4-7' >"$root/sys/devices/system/cpu/present"
@@ -713,7 +714,7 @@ for stale_case in optin-removed optin-kept; do
     [[ $(<"$mode") == "deep" ]] || fail 'reloading an opted-in M1 Pro after a stale stamp must restore deep'
   fi
 done
-pass 'M1 Pro requires both permissions, parses CPU ranges and waits in s2idle for the handshake'
+pass 'one opt-in file is enough on an 8-core M1 Pro, which parses CPU ranges and waits in s2idle for the handshake'
 
 for board in j313 j700; do
   if [[ $board == "j313" ]]; then fixture; else fixture j700 t8140; fi
