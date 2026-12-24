@@ -1003,7 +1003,7 @@ declare -A oldest=(
   [t8132-j604/26.6.2]=7.3.0-22 [t8132-j713/26.6.2]=7.3.0-22 [t8132-j715/26.6.2]=7.3.0-22
   [t6040-j614s/26.6.2]=7.3.0-22 [t6040-j616s/26.6.2]=7.3.0-22 [t6041-j614c/26.6.2]=7.3.0-22
   [t6041-j616c/26.6.2]=7.3.0-22 [t6041-j616c/27.2]=7.3.0-22
-  [t8112-j415/13.5]=7.3.0-23
+  [t8112-j413/13.5]=7.3.0-23 [t8112-j415/13.5]=7.3.0-23 [t6001-j314c/13.5]=7.3.0-23
   [t8140-j700/13.5]=7.3.0-11 [t8140-j700/14.8.3]=7.3.0-11 [t8140-j700/26.6.2]=7.3.0-11 [t8140-j700/27.2]=7.3.0-11
 )
 loads() {
@@ -1041,8 +1041,8 @@ pass 'each Mac, startup firmware and kernel gets deep sleep only where the model
 # Known to restart or lose the display: refused whatever the firmware or kernel.
 for unsafe in 't6000-j314s 13.5 10 restarted' 't6000-j314s 27.2 10 restarted' 't6000-j316s 13.5 10 restarted' \
   't6020-j416s 13.5 12 linux#5619' \
-  't8112-j413 13.5 8 linux#7344' 't8112-j413 27.2 8 read-only' 't8112-j415 27.2 8 read-only' \
-  't8112-j493 13.5 8 untested' 't8112-j493 27.2 8 untested' \
+  't8112-j413 27.2 8 read-only' 't8112-j415 27.2 8 read-only' 't8112-j493 13.5 8 untested' 't8112-j493 27.2 8 untested' \
+  't6001-j316c 13.5 10 unfinished' 't6001-j314c 27.2 10 untested' \
   't8122-j613 14.8.3 8 untested' 't8132-j773g 26.6.2 10 desktop'; do
   read -r name firmware cpus reason <<<"$unsafe"
   mac "$name" "$firmware" 7.9.0-99-1-ARCH "$cpus"
@@ -1088,6 +1088,25 @@ for scenario in offered explicit explicit-last deep-last not-owner not-offered n
   [[ $(cat "$mode" 2>/dev/null) == "$expected" ]] || fail "$scenario must end in ${expected:-no mode}" "$(cat "$work/log")"
   if [[ $expected != "deep" ]]; then [[ ! -s $root/calls ]] || fail "$scenario must not load the driver"; fi
   [[ -z $reason ]] || grep -q "$reason" "$work/log" || fail "$scenario must say why" "$(cat "$work/log")"
+done
+# The Macs whose kernel may keep s2idle as the default from 7.3.0-23.
+for name in t8112-j413 t8112-j415 t6001-j314c; do
+  for scenario in offered explicit old-kernel gave-up; do
+    mac "$name" 13.5 7.3.0-23-1-ARCH
+    echo '[s2idle] deep' >"$mode"
+    expected='[s2idle] deep'
+    case $scenario in
+      offered) expected=deep ;;
+      explicit) echo 'mem_sleep_default=s2idle' >"$root/proc/cmdline" ;;
+      old-kernel) kernel 7.3.0-22-1-ARCH ;;
+      gave-up)
+        mkdir -p "$root/run/omarchy-mac"
+        touch "$root/run/omarchy-mac/sep-sleep-gave-up"
+        ;;
+    esac
+    "$helper" >"$work/log" 2>&1 || fail "$name ($scenario) must exit cleanly" "$(cat "$work/log")"
+    [[ $(<"$mode") == "$expected" ]] || fail "$name ($scenario) must end in $expected" "$(cat "$work/log")"
+  done
 done
 pass 'an opt-in selects a deep sleep the kernel leaves to its owner, and no other'
 
