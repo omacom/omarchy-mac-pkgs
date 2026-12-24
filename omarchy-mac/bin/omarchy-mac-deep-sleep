@@ -9,7 +9,6 @@ set -euo pipefail
 root=${OMARCHY_MAC_SEP_ROOT:-}
 helper=${OMARCHY_MAC_SEP_HELPER:-/usr/lib/omarchy-mac/sep-readonly}
 settings=$root/etc/omarchy-mac
-opt_in=$settings/sep-deep-sleep
 off=$settings/no-deep-sleep
 mode=$root/sys/power/mem_sleep
 
@@ -37,7 +36,7 @@ as_root() {
 }
 
 read_status() {
-  IFS=$'\t' read -r state code restart reason < <("$helper" --status) || true
+  IFS=$'\t' read -r state code restart reason < <("$helper" --status "$@") || true
   if [[ -z ${state:-} ]]; then
     echo "The state of deep sleep could not be read." >&2
     exit 1
@@ -84,24 +83,27 @@ if [[ $command == "status" ]]; then
     print_status
   fi
 elif [[ $command == "off" ]]; then
-  as_root install -d -m 0755 "$settings"
-  as_root touch "$off"
-  # The sleep hook does this too, before every sleep.
-  if [[ -r $mode && $(<"$mode") == *"[deep]"* ]]; then
-    echo s2idle | as_root tee "$mode" >/dev/null
-  fi
+  # In one step, so that a canceled password changes nothing. The mode last: a
+  # loader that is just starting then sees the file.
+  # shellcheck disable=SC2016
+  as_root sh -c 'install -d -m 0755 "$1" && touch "$1/no-deep-sleep" && { ! grep -qs "\[deep\]" "$2" || echo s2idle >"$2"; }' sh "$settings" "$mode"
   echo "Deep sleep is off. This Mac uses light sleep from now on; no restart is needed."
 else
-  if [[ -e $off ]]; then as_root rm -f "$off"; fi
-  read_status
-  if [[ $state == "off" && $code == "not-chosen" ]]; then
-    as_root install -d -m 0755 "$settings"
-    as_root touch "$opt_in"
-    read_status
-  fi
-  if [[ $state == "on" ]]; then
-    echo "Deep sleep is already on; no restart is needed."
+  # What would hold without the off switch, so that a refusal changes nothing.
+  read_status without-off
+  if [[ $state == "on" && $code != "until-restart" ]]; then
+    if [[ -e $off ]]; then as_root rm -f "$off"; fi
+    echo "Deep sleep is on; no restart is needed."
+  elif [[ $code == @(not-chosen|until-restart) ]]; then
+    # shellcheck disable=SC2016
+    as_root sh -c 'install -d -m 0755 "$1" && touch "$1/sep-deep-sleep" && rm -f "$1/no-deep-sleep"' sh "$settings"
+    if [[ $code == "until-restart" ]]; then
+      echo "Deep sleep stays on; no restart is needed."
+    else
+      echo "Deep sleep is turned on. Restart this Mac to start it."
+    fi
   elif [[ $restart == "yes" ]]; then
+    if [[ -e $off ]]; then as_root rm -f "$off"; fi
     echo "Deep sleep is turned on. Restart this Mac to start it."
   else
     print_status >&2

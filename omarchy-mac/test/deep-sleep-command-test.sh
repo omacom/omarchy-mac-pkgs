@@ -45,6 +45,8 @@ j604() { mac j604 t8132 26.6.2 "7.3.0-${2:-22}-1-ARCH" "$1"; }
 running() {
   mkdir -p "$driver/396400000.sep/diag" "${stamp%/*}"
   echo attached >"$driver/396400000.sep/diag/attach"
+  echo open >"$driver/396400000.sep/diag/keystore"
+  echo awake >"$driver/396400000.sep/diag/sleep"
   if [[ ${1:-} != "foreign" ]]; then echo '396400000.sep 1:1' >"$stamp"; fi
   echo 's2idle [deep]' >"$mode"
 }
@@ -77,12 +79,33 @@ PY
 }
 
 j604 opt-in; expect 'an opt-in Mac' off not-chosen no 'available, but not turned on'
-j604 default; expect 'a default Mac not started yet' off not-running yes 'Restart to start it'
+j604 default; expect 'a default Mac not started yet' off not-running yes 'restart this Mac to start it'
 j604 default; running; expect 'a default Mac' on default no 'the default on this Mac'
 j604 opt-in; running; mkdir -p "$settings"; touch "$settings/sep-deep-sleep"; expect 'an owner who opted in' on chosen no 'you turned it on'
 j604 opt-in; running foreign; expect "another tool's driver" on other-loader no 'another tool'
-j604 default; echo 's2idle [deep]' >"$mode"; expect 'deep selected without an enclave' off not-running yes 'not running'
-j604 default; running; echo failed >"$driver/396400000.sep/diag/attach"; expect 'a failed enclave' off not-running yes 'not running'
+j604 default; echo 's2idle [deep]' >"$mode"; expect 'deep selected without an enclave' off not-running yes 'restart this Mac'
+for part in 'attach failed' 'keystore closed' 'sleep held'; do
+  read -r file value <<<"$part"
+  j604 default; running; echo "$value" >"$driver/396400000.sep/diag/$file"; expect "an enclave that isn't ready ($part)" off not-running yes 'restart this Mac'
+done
+j604 default; mkdir -p "${stamp%/*}"; echo 'the iBoot System Container is missing' >"${stamp%/*}/sep-not-started"
+expect 'a start that failed' off not-started yes 'it could not start, because the iBoot System Container is missing'
+j604 default; mkdir -p "${stamp%/*}"; echo 'the driver is unsupported. Disable any other loader and reboot.' >"${stamp%/*}/sep-not-started"
+expect 'a reason that ends its own sentence' off not-started yes 'loader and reboot.'
+[[ $("$tool" status) != *.. ]] || fail 'one full stop is enough'
+# Started for an opt-in or the microphone that no longer asks for deep sleep.
+mac j313 t8103 13.5 7.3.0-22-1-ARCH opt-in; running; expect 'an opt-in withdrawn since the start' on until-restart yes 'ends when you restart'
+j604 default; running; expect 'an opt-in withdrawn on a default Mac' on default no 'the default on this Mac'
+# lib/m1-pro-sleep keeps an M1 Pro with Touch ID on in light sleep.
+for cores in 8 10; do
+  mac j314s t6000 13.5 7.3.0-22-1-ARCH opt-in; touchid; echo '[s2idle] deep' >"$mode"; echo "0-$((cores - 1))" >"$root/sys/devices/system/cpu/present"
+  if (( cores == 8 )); then why='while Touch ID is on'; else why='have restarted'; fi
+  expect "a $cores-core M1 Pro with Touch ID on" unavailable model no "$why"
+  if out=$("$tool" on 2>&1); then fail "on must refuse a $cores-core M1 Pro with Touch ID on" "$out"; fi
+  [[ $out == *"$why"* && ! -e $settings/sep-deep-sleep ]] || fail "on must say why a $cores-core M1 Pro stays light" "$out"
+done
+mac j314s t6000 13.5 7.3.0-22-1-ARCH default; echo 0-9 >"$root/sys/devices/system/cpu/present"
+if out=$("$tool" on 2>&1); then fail 'on must refuse a 10-core M1 Pro' "$out"; fi
 j604 default 21; expect 'an older kernel' unavailable model no 'needs linux-aurora 7.3.0-22 or newer'
 mac j416s t6020 13.5 7.3.0-22-1-ARCH default; expect 'a model not tested yet' unavailable model no 'linux#5619'
 mac j316s t6000 13.5 7.3.0-22-1-ARCH default; expect 'a model that restarts' unavailable model no 'have restarted'
@@ -92,6 +115,7 @@ j604 default; mkdir -p "$root/etc/systemd/sleep.conf.d"; running
 printf '[Sleep]\nMemorySleepMode=s2idle\n' >"$root/etc/systemd/sleep.conf.d/own.conf"; expect 'light sleep in sleep.conf' off systemd no 'MemorySleepMode=s2idle'
 j604 default; echo 'mem_sleep_default=s2idle' >"$root/proc/cmdline"; expect 'light sleep on the command line' off command-line no 'mem_sleep_default=s2idle'
 j604 default; echo 'mem_sleep_default="a\b"' >"$root/proc/cmdline"; expect 'an odd command line' off command-line no 'mem_sleep_default="a\b"'
+j604 default; printf 'mem_sleep_default=a\001b\n' >"$root/proc/cmdline"; expect 'a control character' off command-line no 'mem_sleep_default=a b'
 j604 default; mkdir -p "${stamp%/*}"; touch "${stamp%/*}/sep-sleep-gave-up"; expect 'deep sleep that gave up' off failed yes 'failed three times'
 j604 opt-in; touchid; expect 'Touch ID on' on touch-id no "Touch ID's driver"
 j604 opt-in 21; touchid; echo '[s2idle] deep' >"$mode"; expect 'Touch ID on a kernel with a known fault' unavailable kernel no 'linux#6746'
@@ -108,11 +132,11 @@ for rows in opt-in default; do
     [[ $out == "Deep sleep is turned on. Restart this Mac to start it." && -f $settings/sep-deep-sleep ]] || fail 'on must opt in and ask for a restart' "$out"
   fi
   running
-  [[ $("$tool" on) == "Deep sleep is already on; no restart is needed." ]] || fail "on must say when there is nothing to do ($rows)"
+  [[ $("$tool" on) == "Deep sleep is on; no restart is needed." ]] || fail "on must say when there is nothing to do ($rows)"
   out=$("$tool" off) || fail 'turning deep sleep off must succeed' "$out"
   [[ $out == "Deep sleep is off."*"no restart is needed." && -e $settings/no-deep-sleep && $(<"$mode") == "s2idle" ]] || fail "off must work at once ($rows)" "$out"
   echo '[s2idle] deep' >"$mode"
-  if (( EUID != 0 )); then grep -q "^touch $settings/no-deep-sleep" "$work/sudo" || fail 'changes are made as root'; fi
+  if (( EUID != 0 )); then [[ $(grep -c '^sh -c' "$work/sudo") == $(grep -c . "$work/sudo") && $(grep -c . "$work/sudo") -ge 1 ]] || fail 'changes are made as root' "$(cat "$work/sudo")"; fi
   : >"$work/sudo"
   expect "deep sleep turned off ($rows)" off turned-off no 'you turned it off'
   out=$("$tool" on) || fail 'turning deep sleep on again must succeed' "$out"
@@ -120,12 +144,41 @@ for rows in opt-in default; do
   if [[ $rows == "default" ]]; then [[ ! -e $settings/sep-deep-sleep ]] || fail 'a default Mac needs no opt-in file'; fi
 done
 # On must not claim what it can't do.
-for scenario in unavailable command-line; do
-  if [[ $scenario == "unavailable" ]]; then mac j416s t6020 13.5 7.3.0-22-1-ARCH opt-in; else j604 opt-in; echo 'mem_sleep_default=s2idle' >"$root/proc/cmdline"; fi
+for scenario in unavailable command-line systemd; do
+  case $scenario in
+    unavailable) mac j416s t6020 13.5 7.3.0-22-1-ARCH opt-in ;;
+    command-line) j604 opt-in; echo 'mem_sleep_default=s2idle' >"$root/proc/cmdline" ;;
+    systemd) j604 opt-in; mkdir -p "$root/etc/systemd/sleep.conf.d"; printf '[Sleep]\nMemorySleepMode=s2idle\n' >"$root/etc/systemd/sleep.conf.d/own.conf" ;;
+  esac
+  mkdir -p "$settings"
+  touch "$settings/no-deep-sleep"
   if out=$("$tool" on 2>&1); then fail "on must fail where deep sleep can't start ($scenario)" "$out"; fi
   [[ $out == "Deep sleep is "@(not available|off)* ]] || fail "on must say why ($scenario)" "$out"
+  [[ $(ls -A "$settings") == "no-deep-sleep" && ! -s $work/sudo ]] || fail "on must change nothing if it can't turn deep sleep on ($scenario)" "$(ls -A "$settings")"
 done
-[[ ! -e $settings/no-deep-sleep ]] || fail 'on never leaves the off switch behind'
+# One password at most, and a canceled one changes nothing.
+j604 opt-in
+running
+for change in off on; do
+  : >"$work/sudo"
+  "$tool" "$change" >/dev/null
+  # As sysfs shows it.
+  [[ $change != "off" ]] || echo '[s2idle] deep' >"$mode"
+  if (( EUID != 0 )); then [[ $(grep -c . "$work/sudo") == 1 ]] || fail "$change must ask for a password once" "$(cat "$work/sudo")"; fi
+done
+if (( EUID != 0 )); then
+  j604 opt-in
+  running
+  printf '#!/bin/bash\nexit 1\n' >"$work/bin/sudo"
+  if "$tool" off >"$work/out" 2>&1; then fail 'off must fail without the password'; fi
+  [[ $(<"$mode") == 's2idle [deep]' && ! -e $settings/no-deep-sleep && ! -s $work/out ]] || fail 'a canceled password must change nothing'
+  printf '#!/bin/bash\necho "$*" >>"%s/sudo"\nexec "$@"\n' "$work" >"$work/bin/sudo"
+fi
+# The opt-in withdrawn and asked for again before a restart.
+mac j313 t8103 13.5 7.3.0-22-1-ARCH opt-in
+running
+out=$("$tool" on)
+[[ $out == "Deep sleep stays on; no restart is needed." && -f $settings/sep-deep-sleep ]] || fail 'on must keep a deep sleep that would end at the restart' "$out"
 pass 'on and off change one file, say whether a restart is needed, and on admits what it cannot do'
 
 for arguments in --help -h; do

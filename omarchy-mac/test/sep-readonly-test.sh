@@ -1246,6 +1246,7 @@ for scenario in options cmdline loader modules-load preloaded late-options late-
       "$helper" >"$work/log" 2>&1 || fail "$scenario must not fail on a default Mac" "$(cat "$work/log")"
       [[ $(<"$mode") == *deep* && $(<"$mode") != "[s2idle]"* ]] || fail "$scenario must leave a default Mac's sleep mode" "$(<"$mode")"
       grep -q "Leaving this Mac's sleep as it is: " "$work/log" || fail "$scenario must say why" "$(cat "$work/log")"
+      grep -Eq 'loader|custom module settings' "$root/run/omarchy-mac/sep-not-started" || fail "$scenario must keep the reason for --status"
       [[ ! -e $root/run/omarchy-mac/sep-held-deep ]] || fail "$scenario must not keep a note of a held deep sleep"
     fi
     ! grep -q apple-sep "$root/calls" && [[ ! -e $stamp ]] || fail "$scenario must not load the driver"
@@ -1624,6 +1625,8 @@ for name in t8103-j313 t8140-j700 t8122-j613 t8132-j713 t6040-j616s t6041-j616c;
     esac
     if "$helper" >"$work/log" 2>&1; then fail "$name with a broken $broken must fail"; fi
     [[ $(<"$mode") == "s2idle" && ! -e $stamp ]] || fail "$name with a broken $broken must sleep lightly"
+    show_mode
+    [[ $("$helper" --status) == $'off\tnot-started\tyes\tit could not start, because '* ]] || fail "$name with a broken $broken must keep the reason for --status" "$("$helper" --status)"
   done
 done
 pass 'an enclave that cannot start leaves an opted-in Mac in s2idle'
