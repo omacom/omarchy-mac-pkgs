@@ -573,7 +573,7 @@ for var in OMARCHY_MAC_SEP_READY_TIMEOUT OMARCHY_MAC_SEP_LOCK_WAIT; do
 done
 pass 'no load on other platforms, unsupported boards, bad CPU ranges, invalid timeouts, Touch ID or s2idle, and a refused opt-in sleeps in s2idle'
 
-for change in agree revoke idle revoke-mic; do
+for change in agree revoke revoke-mic; do
   fixture
   touch "$root/$change"
   if [[ $change == "revoke-mic" ]]; then
@@ -585,12 +585,12 @@ for change in agree revoke idle revoke-mic; do
   [[ $(<"$root/calls") == "wait" ]] || fail "recheck $change after the partition wait"
 done
 # Failed partition wait shares the same locked reconciliation: revoking consent
-# during a failed wait exits 0 without touching mem_sleep, even if another driver appears.
+# during a failed wait exits 0 and leaves the s2idle selected before the wait, even if another driver appears.
 fixture
 touch "$settings/sep-deep-sleep" "$root/revoke" "$root/preload" "$root/missing"
 "$helper" >"$work/log" 2>&1 || fail 'revoked opt-in during a failed wait must exit 0 cleanly' "$(cat "$work/log")"
-[[ $(<"$root/calls") == "wait" && $(<"$mode") == 's2idle [deep]' ]] ||
-  fail 'revoked opt-in during a failed wait must leave mem_sleep untouched'
+[[ $(<"$root/calls") == "wait" && $(<"$mode") == "s2idle" ]] ||
+  fail 'revoked opt-in during a failed wait must stay in s2idle'
 # Failed partition wait with a preloaded driver and second lock timeout must still pin s2idle.
 fixture
 touch "$settings/sep-deep-sleep" "$root/preload" "$root/missing" "$root/timeout-after-wait"
@@ -601,10 +601,55 @@ grep -q 'Touch ID setup is in progress' "$work/log" || fail 'post-wait lock time
 [[ $(<"$root/calls") == "wait" && $(<"$mode") == "s2idle" ]] ||
   fail 'failed wait with a preloaded driver and lock timeout must still pin s2idle'
 fixture
-touch "$settings/sep-deep-sleep" "$settings/m1-microphone" "$root/idle"
+touch "$settings/sep-deep-sleep" "$settings/m1-microphone" "$root/revoke"
 echo held >"$root/diag/sleep"
 one_load 'the microphone after sleep was deselected'
-[[ $(<"$mode") == '[s2idle] deep' ]] || fail 'microphone startup must respect the new sleep choice'
+[[ $(<"$mode") == "s2idle" ]] || fail 'microphone startup must respect the new sleep choice'
+# A stop or the unit's timeout during the partition wait must not leave deep
+# selected without the enclave, before or after the wait ends.
+for signal in TERM KILL; do
+  for board in 'j313 t8103' 'j293 t8103' 'j700 t8140'; do
+    # shellcheck disable=SC2086
+    fixture $board
+    touch "$settings/sep-deep-sleep" "$root/concurrent" "$root/wait-gate-once" "$root/wait-release"
+    setsid "$helper" >"$work/log" 2>&1 &
+    stopped=$!
+    bg_pids+=("$stopped")
+    for ((i = 0; i < 60; i++)); do
+      [[ -f $root/wait-entered ]] && break
+      "$real_sleep" 0.05
+    done
+    [[ -f $root/wait-entered ]] || fail "the helper on $board never entered the partition wait"
+    # systemd signals the whole control group, the wait included.
+    kill "-$signal" -- "-$stopped"
+    stopped_rc=0
+    wait "$stopped" || stopped_rc=$?
+    bg_pids=()
+    (( stopped_rc != 0 )) || fail "a helper stopped by $signal must fail ($board)"
+    [[ $(<"$mode") == "s2idle" && ! -d $module ]] || fail "a helper stopped by $signal must sleep lightly ($board)"
+  done
+done
+# Nor may a stop while Touch ID holds the lock, before anything is selected.
+fixture
+touch "$settings/sep-deep-sleep"
+mkdir -p "$root/run/omarchy-mac"
+exec 8>>"$root/run/omarchy-mac/touchid.lock"
+"$real_flock" 8
+OMARCHY_MAC_SEP_LOCK_WAIT=30 setsid "$helper" >"$work/log" 2>&1 8>&- &
+stopped=$!
+bg_pids+=("$stopped")
+for ((i = 0; i < 60; i++)); do
+  pgrep -g "$stopped" -x flock >/dev/null && break
+  "$real_sleep" 0.05
+done
+pgrep -g "$stopped" -x flock >/dev/null || fail 'the helper never waited for the lock'
+kill -TERM -- "-$stopped"
+stopped_rc=0
+wait "$stopped" || stopped_rc=$?
+bg_pids=()
+exec 8>&-
+(( stopped_rc == 143 )) && [[ $(<"$mode") == "s2idle" ]] || fail 'a helper stopped while it waits for the lock must sleep lightly' "$stopped_rc $(<"$mode")"
+pass 'a stop or timeout while waiting for the partition or the lock ends in s2idle'
 for parameter in keystore_only xart_guard trusted_keys filevault_api; do
   for change in missing type; do
     fixture
