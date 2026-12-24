@@ -173,7 +173,7 @@ The 16-inch MacBook Pro with the M5 Pro (`apple,j716s`, `Mac17,8`, SoC T6050) is
 
 The speaker no-suspend rule keeps the jack and speakers on `AppleJ716` open and leaves the separate microphone card alone. The microphone card is `AppleJ716Mic` from aurora12, `AppleJ716HPAI` on earlier kernels and `AppleJ716AOP` on the bring-up driver. The microphone mapper counts it as the array when asahi-audio's rules name it.
 
-The 16-inch notch entry is its panel's size (3456×2234) and applies while the kernel names the panel's connector eDP, which depends on the device tree. The passphrase-prompt backlight rule matches its `kbd_backlight` LED, which is bound to `leds_pwm` there as the rule requires (the rule itself has not run there). Wi-Fi resume recovery stays off on its N1, and Touch ID reads `unsupported:board`: it works on the bring-up stack's own Secure Enclave driver, not through these packages.
+The 16-inch notch entry is its panel's size (3456×2234) and applies while the kernel names the panel's connector eDP, which depends on the device tree. The passphrase-prompt backlight rule matches its `kbd_backlight` LED, which is bound to `leds_pwm` there as the rule requires (the rule itself has not run there). Wi-Fi resume recovery stays off on its N1, and Touch ID is offered through the experimental consent flow, rebuilding `apple/mesacal-j716s.bin` and `apple/msrk-j716s.bin` from its `00006050` factory records when they are not already installed.
 
 ## Reporting a problem
 
