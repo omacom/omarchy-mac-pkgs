@@ -672,6 +672,7 @@ for scenario in first repeat refused-repeat interrupt; do
   bg_pids=()
   exec 8>&-
   (( stopped_rc == expected_rc )) && [[ $(<"$mode") == "$expected" ]] || fail "a helper stopped while it waits for the lock must end in $expected ($scenario)" "$stopped_rc $(<"$mode")"
+  [[ $scenario != "refused-repeat" || ! -e $root/run/omarchy-mac/sep-held-deep ]] || fail 'a deep sleep that was refused is not held for a later start'
 done
 pass 'a stop or timeout while waiting for the partition or the lock ends in s2idle unless the enclave already runs'
 for parameter in keystore_only xart_guard trusted_keys filevault_api; do

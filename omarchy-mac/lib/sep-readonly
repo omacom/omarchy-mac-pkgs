@@ -277,9 +277,9 @@ hold_s2idle() {
 }
 
 # As hold_s2idle, for a start that may still bring deep sleep back, or a later
-# one if this one fails.
+# one if this one fails. A refused deep sleep is not coming back.
 hold_for_deep() {
-  if mem_sleep_is_deep; then
+  if [[ $sleep_decision != "refuse" ]] && mem_sleep_is_deep; then
     install -d -m 0755 "${held%/*}" && : >"$held" || true
   fi
   hold_s2idle
