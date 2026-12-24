@@ -474,7 +474,8 @@ for conflict in before-wait during-wait failed-wait supported-kernel; do
   [[ $(<"$mode") == "s2idle" ]] || fail "asking for sleep must end in s2idle when the policy fails ($conflict)"
 done
 
-for release in 7.2.0-99-1-ARCH 7.3.0-21-9-ARCH 7.3.0-9-1-ARCH unknown 7.3.0-23-2-ARCH; do
+# Aurora's own builds of release 1 can't be compared, so they never qualify.
+for release in 7.2.0-99-1-ARCH 7.2.10-99-1-ARCH 7.3.0-21-9-ARCH 7.3.0-9-1-ARCH 7.4.0-1-1-ARCH 7.4.0-1-92-ARCH unknown 7.3.0-23-2-ARCH; do
   fixture
   kernel "$release"
   if [[ $release == "7.3.0-23-2-ARCH" ]]; then kernel "$release" linux-other; fi
@@ -514,7 +515,9 @@ touch "$settings/sep-deep-sleep" "$settings/m1-microphone" "$root/revoke-mic"
 "$helper" >"$work/log" 2>&1
 [[ $(<"$root/calls") == "wait" && $(<"$mode") == "s2idle" ]] ||
   fail 'revoking m1-microphone on a pre-aurora22 Air still pins s2idle'
-for release in 7.3.0-22-1.1-ARCH 7.3.0-23-2-ARCH; do
+# A rebuild numbered below 1 still has the release's fixes, and a later kernel
+# version has them all.
+for release in 7.3.0-22-1.1-ARCH 7.3.0-22-0.1-ARCH 7.3.0-23-2-ARCH 7.3.0-100-1-ARCH 7.3.1-2-1-ARCH 7.10.0-2-1-ARCH; do
   fixture
   kernel "$release"
   touch "$settings/sep-deep-sleep"
@@ -1062,9 +1065,9 @@ for name in t6020-j414s t6020-j416s t6021-j414c; do
   cases+=("$name 13.5 7.3.0-21-1-ARCH $charger" "$name 27.2 7.3.0-21-1-ARCH $charger")
 done
 for name in t8132-j604 t8132-j713 t8132-j715 t6020-j414s t6020-j416s t6021-j414c; do
-  for firmware in 13.5 26.6.2 27.2; do cases+=("$name $firmware 7.3.0-22-1-ARCH"); done
+  for firmware in 13.5 26.6.2 27.2; do cases+=("$name $firmware 7.3.0-22-1-ARCH" "$name $firmware 7.3.0-22-0.1-ARCH"); done
   # A kernel that can't be compared is not limited, Aurora's own among them.
-  cases+=("$name 27.2 7.3.0-1-92-ARCH" "$name 27.2 7.3.0-0lab47a4-1-ARCH" "$name 27.2 7.3.0-21-1-ARCH linux-other")
+  cases+=("$name 27.2 7.3.0-1-92-ARCH" "$name 27.2 7.3.0-1-1-ARCH" "$name 27.2 7.3.0-0lab47a4-1-ARCH" "$name 27.2 7.3.0-21-1-ARCH linux-other")
 done
 for name in t6040-j614s t6040-j616s t6041-j614c t6041-j616c t8122-j613 t8122-j615 t8112-j413 t8112-j493 t6021-j416c t6030-j514s \
   t8140-j700 t8132-j773g t6020-j474s t8142-j815; do
