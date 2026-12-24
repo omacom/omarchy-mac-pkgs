@@ -21,8 +21,9 @@ owner_chose_deep() {
   [[ ${modes%%[[:space:]]*} == "deep" ]]
 }
 
-# Whether anything holds a card in the built-in SD slot: a mount, swap, LUKS, LVM
-# or RAID. A Btrfs mount shows no device number, so its own list is read too.
+# Whether anything holds a card in the built-in SD slot: a mount, swap, LUKS, LVM,
+# RAID or a loop device. A mount shows its card by number or, for FUSE and Btrfs,
+# by name. Btrfs names one device of several, so its own list is read too.
 sd_card_in_use() {
   local part name
   for part in "$root"/sys/block/mmcblk*{,/mmcblk*}; do
@@ -30,7 +31,8 @@ sd_card_in_use() {
     name=${part##*/}
     if compgen -G "$part/holders/*" >/dev/null || compgen -G "$root/sys/fs/btrfs/*/devices/$name" >/dev/null ||
       grep -q "^/dev/${name}[[:space:]]" "$root/proc/swaps" 2>/dev/null ||
-      grep -Eq "^[0-9]+ [0-9]+ $(<"$part/dev") " "$root/proc/self/mountinfo" 2>/dev/null; then
+      grep -Fqsx "/dev/$name" "$root"/sys/block/loop*/loop/backing_file ||
+      grep -Eq "^[0-9]+ [0-9]+ $(<"$part/dev") | - [^ ]+ /dev/$name " "$root/proc/self/mountinfo" 2>/dev/null; then
       return 0
     fi
   done
@@ -51,7 +53,8 @@ if [[ -e $spared ]]; then
   [[ -e $off ]] || printf 'deep\n' >"$mode"
   [[ ${1:-} != "post" ]] || exit 0
 fi
-# Deep sleep can disconnect the card and lose what was still to be written.
+# Deep sleep can disconnect the card and lose what was still to be written. Newer
+# kernels check for a disk in use themselves, and then also choose suspend-to-idle.
 if [[ ${1:-} == "pre" && $(<"$mode") == *deep* && $(<"$mode") != *"[s2idle]"* ]] && sd_card_in_use; then
   echo "An SD card is in use, and deep sleep can disconnect it. Using suspend-to-idle for this sleep." >&2
   printf 's2idle\n' >"$mode"

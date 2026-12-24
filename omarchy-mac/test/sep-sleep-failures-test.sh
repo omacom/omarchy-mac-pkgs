@@ -154,7 +154,7 @@ show_mode() {
     s2idle) echo '[s2idle] deep' >"$mode" ;;
   esac
 }
-for use in mount whole-disk luks lvm swap btrfs; do
+for use in mount whole-disk fuse luks lvm swap btrfs btrfs-second loop; do
   fixture
   : >"$work/log"
   card
@@ -162,10 +162,13 @@ for use in mount whole-disk luks lvm swap btrfs; do
   case $use in
     mount) echo '41 57 179:1 / /run/media/me/CARD rw,relatime shared:228 - vfat /dev/mmcblk0p1 rw' >>"$root/proc/self/mountinfo" ;;
     whole-disk) echo '41 57 179:0 / /mnt rw - exfat /dev/mmcblk0 rw' >>"$root/proc/self/mountinfo" ;;
+    fuse) echo '142 35 0:68 / /run/media/me/CARD rw,nosuid shared:3 - fuseblk /dev/mmcblk0p1 rw,user_id=0' >>"$root/proc/self/mountinfo" ;;
+    loop) mkdir -p "$root/sys/block/loop0/loop" "$root/sys/block/loop1/loop"; echo /home/me/image >"$root/sys/block/loop0/loop/backing_file"; echo /dev/mmcblk0p1 >"$root/sys/block/loop1/loop/backing_file" ;;
     luks) touch "$part/holders/dm-1" ;;
     lvm) touch "$root/sys/block/mmcblk0/holders/dm-2" ;;
     swap) echo '/dev/mmcblk0p1 partition 1024 0 -2' >>"$root/proc/swaps" ;;
-    btrfs) mkdir -p "$root/sys/fs/btrfs/4f4d/devices/mmcblk0p1"; echo '41 57 0:61 / /mnt rw - btrfs /dev/mmcblk0p1 rw' >>"$root/proc/self/mountinfo" ;;
+    btrfs) echo '41 57 0:61 / /mnt rw - btrfs /dev/mmcblk0p1 rw' >>"$root/proc/self/mountinfo" ;;
+    btrfs-second) mkdir -p "$root/sys/fs/btrfs/4f4d/devices/mmcblk0p1"; echo '41 57 0:61 / /mnt rw - btrfs /dev/sda1 rw' >>"$root/proc/self/mountinfo" ;;
   esac
   # Two failed deep sleeps, then one with the card in use that fails as well.
   mv "$root/sys/block" "$root/sys/no-block"
@@ -194,8 +197,13 @@ for idle in no-card not-mounted other-mount light; do
   : >"$work/log"
   [[ $idle == "no-card" ]] || card
   case $idle in
-    # 1179:1 and 179:11 are other devices.
-    other-mount) printf '41 57 1179:1 / /a rw - ext4 /dev/sda1 rw\n42 57 179:11 / /b rw - ext4 /dev/sdb1 rw\n' >>"$root/proc/self/mountinfo" ;;
+    # 1179:1, 179:11 and mmcblk0p12 are other devices.
+    other-mount)
+      printf '41 57 1179:1 / /a rw - ext4 /dev/sda1 rw\n42 57 179:11 / /b rw - ext4 /dev/sdb1 rw\n' >>"$root/proc/self/mountinfo"
+      echo '43 57 0:70 / /c rw - fuseblk /dev/mmcblk0p12 rw' >>"$root/proc/self/mountinfo"
+      mkdir -p "$root/sys/block/loop0/loop"
+      echo /dev/mmcblk0p12 >"$root/sys/block/loop0/loop/backing_file"
+      ;;
     light) echo '41 57 179:1 / /mnt rw - vfat /dev/mmcblk0p1 rw' >>"$root/proc/self/mountinfo"; echo '[s2idle] deep' >"$mode" ;;
   esac
   original=$(<"$mode")
