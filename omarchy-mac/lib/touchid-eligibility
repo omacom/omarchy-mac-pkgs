@@ -69,8 +69,16 @@ r3_t8132_board() {
     running_dtb_has t8132-j604.dtb apple,mesa-r3-fingerprint
 }
 
+# Early J504 device trees enable the sensor without the data-ready interrupt
+# the driver needs to capture a fingerprint.
+sensor_has_interrupt() {
+  [[ -n $sensor && ( -s $sensor/interrupts || -s $sensor/interrupts-extended ) ]]
+}
+
 if [[ ${1:-} == "kernel-ready" ]]; then
-  if compatible apple,t8132 && compatible apple,j604; then
+  if compatible apple,t8122 && compatible apple,j504; then
+    sensor_has_interrupt || exit 1
+  elif compatible apple,t8132 && compatible apple,j604; then
     if [[ -n $sensor ]] && r3_t8132_board; then
       exit 0
     else
@@ -102,6 +110,7 @@ if compatible apple,t8103 || compatible apple,t6000 || compatible apple,t6001; t
   exit 0
 elif ! compatible apple,t8112 && ! compatible apple,t6020 && ! compatible apple,t6021 && ! compatible apple,t8140 &&
   ! { compatible apple,t8122 && { compatible apple,j613 || compatible apple,j615; }; } &&
+  ! { compatible apple,t8122 && compatible apple,j504 && sensor_has_interrupt; } &&
   ! r3_t8132_board &&
   ! sealed_board; then
   echo unsupported:board

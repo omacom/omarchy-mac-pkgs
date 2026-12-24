@@ -240,6 +240,11 @@ run() {
 eligibility() {
   run touchid-eligibility
 }
+kernel_ready_rc() {
+  local rc=0
+  run touchid-eligibility kernel-ready || rc=$?
+  echo "$rc"
+}
 
 machine apple,j414c apple,t6021 apple,arm-platform
 [[ $(eligibility) == "available" ]] || fail 'an M2 Max with a sensor, an identity and an extractor is available' "$(eligibility)"
@@ -253,10 +258,23 @@ printf 'disabled\0' >"$tree/soc/spi@39b108000/fingerprint@0/status"
 [[ $(eligibility) == "none" ]] || fail 'a disabled sensor node is no Touch ID'
 machine apple,j314s apple,t6000 apple,arm-platform
 [[ $(eligibility) == "unsupported:m1-family" ]] || fail 'M1-family Macs wait for their xART guard path'
-machine apple,j504 apple,t8122 apple,arm-platform
+machine apple,j433 apple,t8122 apple,arm-platform
 [[ $(eligibility) == "unsupported:board" ]] || fail 'a T8122 board whose wiring the driver has not read is unsupported'
 machine apple,j613 apple,t8122 apple,arm-platform
 [[ $(eligibility) == "available" ]] || fail 'the M3 Air J613 is available'
+machine apple,j504 apple,t8122 apple,arm-platform
+printf 'apple/mesacal-j504.bin\0' >"$tree/soc/spi@39b108000/fingerprint@0/firmware-name"
+[[ $(eligibility) == "unsupported:board" ]] || fail 'J504 needs the sensor data-ready interrupt'
+[[ $(kernel_ready_rc) == "1" ]] || fail 'J504 activation waits for the sensor interrupt after a kernel rollback'
+interrupts=$tree/soc/spi@39b108000/fingerprint@0/interrupts
+printf '\x00\x00\x00\xc7\x00\x00\x00\x01' >"$interrupts"
+[[ $(eligibility) == "available" ]] || fail 'the 14-inch M3 MacBook Pro J504 is available'
+run touchid-eligibility kernel-ready || fail 'J504 activation accepts a sensor with a data-ready interrupt'
+printf '\x00\x00\x00\x01' | cat - "$interrupts" >"$interrupts-extended"
+rm "$interrupts"
+[[ $(eligibility) == "available" ]] || fail 'J504 also accepts interrupts-extended'
+printf '%s\0' apple,j504 apple,t6030 apple,arm-platform >"$tree/compatible"
+[[ $(eligibility) == "unsupported:board" ]] || fail 'J504 is admitted only on T8122'
 run touchid-eligibility kernel-ready || fail 'kernel-ready passes on non-J604 Apple Silicon boards without a J604 DTB'
 # Compiles a real DTB when dtc is present (CI installs it); otherwise writes the bare string list.
 write_j604_dtb() {
@@ -296,11 +314,6 @@ printf 'apple,mesa-r3-fingerprint\0apple,mesa-fingerprint\0' >"$tree/soc/spi@39b
 machine apple,j604 apple,t8122 apple,arm-platform
 printf 'apple,mesa-r3-fingerprint\0apple,mesa-fingerprint\0' >"$tree/soc/spi@39b108000/fingerprint@0/compatible"
 [[ $(eligibility) == "unsupported:board" ]] || fail 'J604 is admitted only on T8132'
-kernel_ready_rc() {
-  local rc=0
-  run touchid-eligibility kernel-ready || rc=$?
-  echo "$rc"
-}
 machine apple,j604 apple,t8132 apple,arm-platform
 printf 'apple/mesacal-j604.bin\0apple/msrk-j604.bin\0' >"$tree/soc/spi@39b108000/fingerprint@0/firmware-name"
 [[ $(eligibility) == "unsupported:board" ]] || fail 'J604 on an older booted DT without apple,mesa-r3-fingerprint is not offered'
