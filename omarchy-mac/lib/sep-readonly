@@ -214,9 +214,14 @@ may_select_deep() {
 # Sets sleep_decision to none (no choice to make), allow or refuse, and
 # sleep_refusal to why.
 evaluate_sleep_request() {
-  local deep_selected=$1 boards chip cores firmware kernel state reason
   sleep_decision=none
   sleep_opted_in || return 0
+  evaluate_model "$1"
+}
+
+# The same for this Mac's row, whether or not its owner opted in.
+evaluate_model() {
+  local deep_selected=$1 boards chip cores firmware kernel state reason
   sleep_decision=refuse
   if [[ ! -r $tree/chosen/aurora,s2r-mailbox ]]; then
     sleep_refusal="the boot loader supplies no deep sleep mailbox"
@@ -272,15 +277,23 @@ touchid_sleep_faulty() {
 }
 
 # linux-aurora 7.3.0-23 offers deep sleep here without selecting it. If another
-# build does select it, their Touch ID owners still never chose it. The M2 Airs
-# on 27.x startup firmware default to deep already, so nothing changes there.
+# build does select it, their Touch ID owners still never chose it, and may only
+# choose it where the Mac's row allows it. The M2 Airs on 27.x startup firmware
+# default to deep already, so nothing changes there.
 touchid_sleep_unchosen() {
-  mem_sleep_is_deep && ! sleep_opted_in || return 1
-  { compatible "$tree" t8112 && one_of_boards j413,j415,j493; } ||
-    { compatible "$tree" t6001 && compatible "$tree" j314c; } || return 1
-  ! tr '\0' '\n' 2>/dev/null <"$tree/chosen/asahi,os-fw-version" | grep -q '^27\.' || return 1
+  mem_sleep_is_deep || return 1
+  if compatible "$tree" t8112 && one_of_boards j413,j415; then
+    ! tr '\0' '\n' 2>/dev/null <"$tree/chosen/asahi,os-fw-version" | grep -q '^27\.' || return 1
+  elif ! { compatible "$tree" t8112 && compatible "$tree" j493; } &&
+    ! { compatible "$tree" t6001 && compatible "$tree" j314c; }; then
+    return 1
+  fi
   [[ $(chosen_mode) != "deep" ]] || return 1
-  sleep_refusal="it is off until you choose it. To turn it on, create ${settings#"$root"}/sep-deep-sleep and restart"
+  evaluate_model 1
+  if [[ $sleep_decision == "allow" ]]; then
+    ! sleep_opted_in || return 1
+    sleep_refusal="it is off until you choose it. To turn it on, create ${settings#"$root"}/sep-deep-sleep and restart"
+  fi
 }
 
 # Whether an owner with Touch ID on opted in to a deep sleep that the kernel

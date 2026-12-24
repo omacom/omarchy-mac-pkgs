@@ -1235,13 +1235,17 @@ done
 # From 7.3.0-23 the kernel can select deep sleep by itself on these Macs. With
 # Touch ID on, its owner gets it only by choosing it, with one file.
 for name in t8112-j413 t8112-j415 t8112-j493 t6001-j314c; do
-  for scenario in unchosen unchosen-aurora no-firmware cmdline chosen chosen-offered chosen-explicit chosen-unbound chosen-gave-up unchosen-offered 27.2; do
+  for scenario in unchosen unchosen-aurora no-firmware cmdline chosen chosen-aurora chosen-offered chosen-explicit chosen-unbound chosen-gave-up unchosen-offered 27.2; do
     touchid_mac "$name" 13.5 7.3.0-23-1-ARCH
     expected='s2idle [deep]' needed=no says=""
     case $scenario in
       unchosen) expected=s2idle needed=yes says='create /etc/omarchy-mac/sep-deep-sleep and restart' ;;
-      unchosen-aurora) kernel 7.3.0-1-99-ARCH; expected=s2idle needed=yes says='until you choose it' ;;
-      no-firmware) rm "$tree/chosen/asahi,os-fw-version"; expected=s2idle needed=yes says='until you choose it' ;;
+      *-aurora)
+        [[ $scenario == "unchosen-aurora" ]] || touch "$settings/sep-deep-sleep"
+        kernel 7.3.0-1-99-ARCH
+        expected=s2idle needed=yes says='needs linux-aurora 7.3.0-23 or newer'
+        ;;
+      no-firmware) rm "$tree/chosen/asahi,os-fw-version"; expected=s2idle needed=yes says='untested on this model with its startup firmware\|not been tested' ;;
       cmdline) echo 'quiet mem_sleep_default=deep' >"$root/proc/cmdline" ;;
       chosen) touch "$settings/sep-deep-sleep"; needed=yes says='^Unplug .*displays before this Mac sleeps' ;;
       chosen-offered)
@@ -1265,8 +1269,16 @@ for name in t8112-j413 t8112-j415 t8112-j493 t6001-j314c; do
         expected='[s2idle] deep'
         ;;
       unchosen-offered) echo '[s2idle] deep' >"$mode"; expected='[s2idle] deep' ;;
-      27.2) printf '27.2\0' >"$tree/chosen/asahi,os-fw-version" ;;
+      27.2)
+        printf '27.2\0' >"$tree/chosen/asahi,os-fw-version"
+        # Only the M2 Airs already default to deep sleep there.
+        if [[ $name == t6001-* ]]; then expected=s2idle needed=yes says='untested on this model with its startup firmware'; fi
+        ;;
     esac
+    # Nobody can choose deep sleep on the 13-inch M2 Pro yet, so nobody is asked to.
+    if [[ $name == *-j493 && $scenario == @(unchosen|unchosen-aurora|no-firmware|chosen|chosen-aurora|27.2) ]]; then
+      expected=s2idle needed=yes says='still marks deep sleep on this model as untested'
+    fi
     before=$(snapshot)
     if [[ $needed == "yes" ]]; then
       "$helper" --needed || fail "$name ($scenario) must start the unit"
@@ -1276,6 +1288,7 @@ for name in t8112-j413 t8112-j415 t8112-j493 t6001-j314c; do
     "$helper" >"$work/log" 2>&1 || fail "$name ($scenario) must exit cleanly" "$(cat "$work/log")"
     [[ $(<"$mode") == "$expected" ]] || fail "$name ($scenario) must end in $expected" "$(cat "$work/log")"
     [[ -z $says ]] || grep -q "$says" "$work/log" || fail "$name ($scenario) must tell the owner" "$(cat "$work/log")"
+    [[ $scenario == "unchosen" && $name != *-j493 ]] || ! grep -q 'create /etc' "$work/log" || fail "$name ($scenario) must not be told to opt in" "$(cat "$work/log")"
     [[ $(snapshot) == "$before" && ! -s $root/calls ]] || fail "$name ($scenario): Touch ID's driver must be left alone"
   done
   # The driver is bound before its enclave is up, and stays bound if that fails.
