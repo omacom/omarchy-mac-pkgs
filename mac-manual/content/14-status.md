@@ -9,7 +9,7 @@ Omarchy 4.5 is the first release of this stack: its Mac packages are on the `sta
 ## In the first release
 
 - M1 and M2 Macs. The catalogs also admit M3 Macs, except the M3 Ultra Mac Studio, and the MacBook Neo. See [Hardware support]({{page:hardware}}).
-- Touch ID, experimental and off until you turn it on, on MacBooks with an M2, M2 Pro or M2 Max, the M3 MacBook Air and the MacBook Neo. M1-family Macs are not offered it yet: their Secure Enclave starts behind a guard that blocks matching. See [Turning on Touch ID]({{page:security}}#turning-on-touch-id).
+- Touch ID, experimental and off until you turn it on, on MacBooks with an M2, M2 Pro or M2 Max, the M3 MacBook Air and the MacBook Neo. The first release did not offer it on M1-family Macs. Later versions offer it on some of them with a compatible kernel. See [Touch ID on M1 MacBooks]({{page:security}}#touch-id-on-m1-macbooks).
 
 ## Still to come
 
