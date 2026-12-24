@@ -113,7 +113,9 @@ j604,j713,j715 t8132 - 26.6.2 7.3.0-22 opt-in
 j614s,j616s t6040 - 26.6.2 7.3.0-22 opt-in
 j614c,j616c t6041 - 26.6.2 7.3.0-22 opt-in
 j616c t6041 - 27.2 7.3.0-22 opt-in
-j413,j415,j493 t8112 - - - not-yet the display can stay off after waking (aurora-silicon/linux#7344)
+j413,j415 t8112 - 13.5 - not-yet the display can stay off after waking (aurora-silicon/linux#7344)
+j413,j415 t8112 - - - not-yet with this startup firmware the read-only enclave has not been tested for deep sleep
+j493 t8112 - - - not-yet the kernel still marks deep sleep on this model as untested
 j414s t6020 - 13.5 7.3.0-22 not-yet no Mac has passed with the fix for a charger change while falling asleep (aurora-silicon/linux#5619)
 j416s t6020 - 13.5 7.3.0-22 not-yet no Mac has passed with the fix for a charger change while falling asleep (aurora-silicon/linux#5619)
 j414c t6021 - 13.5 7.3.0-22 not-yet no Mac has passed with the fix for a charger change while falling asleep (aurora-silicon/linux#5619)

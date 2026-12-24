@@ -1039,7 +1039,8 @@ pass 'each Mac, startup firmware and kernel gets deep sleep only where the model
 # Known to restart or lose the display: refused whatever the firmware or kernel.
 for unsafe in 't6000-j314s 13.5 10 restarted' 't6000-j314s 27.2 10 restarted' 't6000-j316s 13.5 10 restarted' \
   't6020-j416s 13.5 12 linux#5619' \
-  't8112-j413 13.5 8 linux#7344' 't8112-j415 13.5 8 linux#7344' 't8112-j493 13.5 8 linux#7344' \
+  't8112-j413 13.5 8 linux#7344' 't8112-j415 13.5 8 linux#7344' 't8112-j413 27.2 8 read-only' 't8112-j415 27.2 8 read-only' \
+  't8112-j493 13.5 8 untested' 't8112-j493 27.2 8 untested' \
   't8122-j613 14.8.3 8 untested' 't8132-j773g 26.6.2 10 desktop'; do
   read -r name firmware cpus reason <<<"$unsafe"
   mac "$name" "$firmware" 7.9.0-99-1-ARCH "$cpus"

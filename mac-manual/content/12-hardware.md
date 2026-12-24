@@ -97,7 +97,7 @@ On some MacBooks the kernel can select `deep` but fall back to suspend-to-idle b
 
 On any other Mac, OS firmware or kernel, asking for deep sleep loads nothing and selects suspend-to-idle, and the service's journal says why:
 
-- **Not yet:** the M2 MacBook Airs and 13-inch M2 MacBook Pro, whose display can stay off after waking; the 14-inch and 16-inch M2 Pro and 14-inch M2 Max, which could restart if the charger changed while they fell asleep, until a Mac passes with the fix; and the M1 Max, 16-inch M2 Max, 14-inch M3, 14-inch M3 Pro, 14-inch M3 Max and 14-core M3 Max models, whose kernel support is unfinished.
+- **Not yet:** the M2 MacBook Airs on OS firmware 13.5, whose display can stay off after waking; the M2 MacBook Airs on other OS firmware and the 13-inch M2 MacBook Pro, which have not been tested enough; the 14-inch and 16-inch M2 Pro and 14-inch M2 Max, which could restart if the charger changed while they fell asleep, until a Mac passes with the fix; and the M1 Max, 16-inch M2 Max, 14-inch M3, 14-inch M3 Pro, 14-inch M3 Max and 14-core M3 Max models, whose kernel support is unfinished.
 - **Never:** 10-core M1 Pro models, which have restarted entering deep sleep, and desktop Macs.
 
 On an M4 Max, deep sleep has disconnected a mounted SD card and lost writes that were still pending, so eject the card first.
