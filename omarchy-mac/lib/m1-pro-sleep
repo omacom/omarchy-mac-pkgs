@@ -9,6 +9,7 @@ tree=$root/proc/device-tree
 mode=$root/sys/power/mem_sleep
 cmdline=$root/proc/cmdline
 opt_in=$root/etc/omarchy-mac/m1-pro-deep-sleep
+off=$root/etc/omarchy-mac/no-deep-sleep
 # lib/sep-readonly's own opt-in, and its records of an enclave it started and
 # checked, only on an M1 Pro that may sleep deeply, and of one on by default.
 sep_opt_in=$root/etc/omarchy-mac/sep-deep-sleep
@@ -22,6 +23,7 @@ warn() {
 }
 
 opted_in() {
+  [[ ! -e $off ]] || return 1
   [[ -e $opt_in ]] || [[ -f $sep_started && ( -f $sep_opt_in || -f $sep_default ) ]] || { [[ -r $cmdline ]] && grep -Eq '(^|[[:space:]])mem_sleep_default=deep([[:space:]]|$)' "$cmdline"; }
 }
 

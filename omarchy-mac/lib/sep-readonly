@@ -6,6 +6,8 @@ set -euo pipefail
 root=${OMARCHY_MAC_SEP_ROOT:-}
 tree=$root/proc/device-tree
 settings=$root/etc/omarchy-mac
+# The owner's off switch, which wins over every other choice and default.
+off=$settings/no-deep-sleep
 mode=$root/sys/power/mem_sleep
 module=$root/sys/module/apple_sep
 driver=$root/sys/bus/platform/drivers/apple_sep
@@ -25,6 +27,7 @@ sleep_decision=none
 sleep_refusal=""
 sleep_note=""
 model_state=""
+off_reason="it is turned off (${off#"$root"})"
 normalized=""
 stamp_device=""
 stamp_identity=""
@@ -97,7 +100,7 @@ cpu_core_count() {
 }
 
 sleep_opted_in() {
-  [[ -f $settings/sep-deep-sleep ]]
+  [[ -f $settings/sep-deep-sleep && ! -e $off ]]
 }
 
 # Which Macs start the enclave for deep sleep, by default or once their owner
@@ -221,12 +224,16 @@ may_select_deep() {
 
 # Whether this Mac's row allows deep sleep now, and turns it on by default.
 sleep_is_default() {
-  [[ $model_state == "default" && $sleep_decision == "allow" ]]
+  [[ $model_state == "default" && $sleep_decision == "allow" && ! -e $off ]]
 }
 
 # Sets sleep_decision to none (no choice to make), allow or refuse, and
 # sleep_refusal to why.
 evaluate_sleep_request() {
+  if [[ -e $off ]]; then
+    sleep_decision=refuse sleep_refusal=$off_reason
+    return 0
+  fi
   evaluate_model "$1"
   # Without the owner's file, only a default Mac whose row allows it counts.
   if ! sleep_opted_in && ! sleep_is_default; then
@@ -338,15 +345,20 @@ touchid_enclave_ready() {
   return 1
 }
 
+touchid_sleep_off() {
+  mem_sleep_is_deep && [[ -e $off ]] || return 1
+  sleep_refusal=$off_reason
+}
+
 touchid_sleep_needs_start() {
-  touchid_sleep_faulty || touchid_sleep_unchosen || touchid_may_select_deep ||
+  touchid_sleep_off || touchid_sleep_faulty || touchid_sleep_unchosen || touchid_may_select_deep ||
     { mem_sleep_is_deep && sleep_opted_in && [[ -n $(display_advice) ]]; }
 }
 
 # Nothing here loads, checks or stops the driver, which belongs to Touch ID.
 # Only a start of the unit ($1) selects deep, never an update or Touch ID setup.
 choose_touchid_sleep() {
-  if touchid_sleep_faulty || touchid_sleep_unchosen; then
+  if touchid_sleep_off || touchid_sleep_faulty || touchid_sleep_unchosen; then
     refuse_sleep
   elif [[ ${1:-} == "start" ]] && touchid_may_select_deep; then
     touchid_enclave_ready || fail "Touch ID's Secure Enclave driver did not become ready, so deep sleep stays off"
@@ -772,6 +784,12 @@ trap 'exit 130' INT
 initial_deep=0
 mem_sleep_is_deep && initial_deep=1
 evaluate_sleep_request "$initial_deep"
+
+# Nothing else to start, whatever another loader does.
+if [[ -e $off && ! -e $stamp && ! -L $stamp ]] && ! microphone_requested; then
+  refuse_sleep
+  exit 0
+fi
 
 # Always revalidate an existing stamp first so a later writable attach cannot
 # hide behind an s2idle switch or an ineligible sleep request.

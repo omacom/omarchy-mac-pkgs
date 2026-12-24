@@ -119,6 +119,26 @@ for setting in comment s2idle overridden; do
 done
 pass "an owner's MemorySleepMode=deep is kept, and the log says so once"
 
+# The owner's off switch holds before every sleep, even over MemorySleepMode=deep,
+# which systemd writes again each time just before the hook.
+for stats in yes no; do
+  fixture
+  : >"$work/log"
+  sleep_conf 10-owner 'MemorySleepMode=deep'
+  touch "$root/etc/omarchy-mac/no-deep-sleep"
+  if [[ $stats == "no" ]]; then rm "$root/sys/power/suspend_stats/fail"; fi
+  for i in 1 2 3 4; do
+    echo 's2idle [deep]' >"$mode"
+    "$hook" pre suspend 2>>"$work/log"
+    [[ $(<"$mode") == "s2idle" ]] || fail "sleep $i must be light with deep sleep turned off"
+    "$hook" post suspend 2>>"$work/log"
+    [[ $(<"$mode") == "s2idle" ]] || fail "deep sleep must not come back after sleep $i"
+  done
+  [[ $(grep -c 'Deep sleep is turned off (/etc/omarchy-mac/no-deep-sleep)' "$work/log") == 4 && ! -e $root/run ]] ||
+    fail 'each light sleep must say why, and none counts as failed' "$(cat "$work/log")"
+done
+pass 'the off switch holds before every sleep, over MemorySleepMode=deep too'
+
 for untouched in s2idle no-stats platform; do
   fixture
   case $untouched in

@@ -126,6 +126,15 @@ Check the startup result with `journalctl -b -u omarchy-mac-sep-readonly`. To ch
 
 If verification fails after the driver loads, or another tool reloads the driver, restarting the service can leave the Mac in `s2idle` with a warning. Check the log, disable any competing loader and restart the Mac before trying again. If the service failed before it loaded the driver, `sudo systemctl restart omarchy-mac-sep-readonly` is enough once the cause is fixed.
 
+**To turn deep sleep off**, whatever turned it on, create one file. It takes effect at the next sleep and stays until you remove it and restart:
+
+```bash
+sudo install -d /etc/omarchy-mac
+sudo touch /etc/omarchy-mac/no-deep-sleep
+```
+
+It wins over the options here, Touch ID, `mem_sleep_default=deep` and `MemorySleepMode=deep`.
+
 To undo an option, remove its file with `sudo rm /etc/omarchy-mac/sep-deep-sleep` or `sudo rm /etc/omarchy-mac/m1-microphone` and restart. Remove both to stop read-only startup if you chose both.
 
 ### M1 Pro MacBooks: suspend-to-idle

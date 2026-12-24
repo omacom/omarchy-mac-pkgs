@@ -113,11 +113,12 @@ done
 pass 'a bound or loaded Secure Enclave driver, or Touch ID, keeps the s2idle default'
 
 # lib/sep-readonly's opt-in is enough once it has started the enclave.
-for scenario in started not-started unbound no-opt-in default default-not-started; do
+for scenario in started not-started unbound no-opt-in default default-not-started turned-off default-turned-off; do
   fixture j314s t6000 8
   mkdir -p "$root/run/omarchy-mac"
   [[ $scenario == @(no-opt-in|default*) ]] || touch "$root/etc/omarchy-mac/sep-deep-sleep"
   [[ $scenario != default* ]] || touch "$root/run/omarchy-mac/sep-deep-by-default"
+  [[ $scenario != *turned-off ]] || touch "$root/etc/omarchy-mac/no-deep-sleep" "$opt_in"
   [[ $scenario == *not-started ]] || echo '396400000.sep 1:1' >"$root/run/omarchy-mac/sep-readonly"
   [[ $scenario == "unbound" ]] || mkdir "$driver/396400000.sep"
   run "$scenario"

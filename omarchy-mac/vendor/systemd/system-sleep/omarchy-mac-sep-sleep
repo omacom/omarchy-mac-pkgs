@@ -1,13 +1,14 @@
 #!/bin/bash
-# Selects suspend-to-idle until the next boot after three sleeps in a row failed
-# in deep sleep, whatever loaded the enclave: with the lid closed, a fault that
-# stays would otherwise fail every 30 s and keep the Mac awake.
+# Applies the owner's no-deep-sleep before every sleep. Without it, selects
+# suspend-to-idle until the next boot once three deep sleeps in a row failed,
+# which with the lid closed would repeat every 30 s and keep the Mac awake.
 set -euo pipefail
 
 root=${OMARCHY_MAC_SEP_ROOT:-}
 mode=$root/sys/power/mem_sleep
 failures=$root/sys/power/suspend_stats/fail
 record=$root/run/omarchy-mac/sep-sleep-failures
+off=$root/etc/omarchy-mac/no-deep-sleep
 
 # systemd writes the owner's MemorySleepMode= before every sleep, so a mode
 # chosen here would not last.
@@ -18,7 +19,14 @@ owner_chose_deep() {
   [[ ${modes%%[[:space:]]*} == "deep" ]]
 }
 
-omarchy-hw-apple-silicon && [[ -r $mode && -r $failures ]] || exit 0
+omarchy-hw-apple-silicon && [[ -r $mode ]] || exit 0
+# systemd writes MemorySleepMode= before it runs its hooks, and waits for them
+# before it asks the kernel to sleep, so the mode set here is the one used.
+if [[ ${1:-} == "pre" && -e $off && $(<"$mode") == *"[deep]"* ]]; then
+  echo "Deep sleep is turned off (${off#"$root"}). Using suspend-to-idle." >&2
+  printf 's2idle\n' >"$mode"
+fi
+[[ -r $failures ]] || exit 0
 if [[ $(<"$mode") != *"[deep]"* ]]; then
   # Choosing deep sleep again starts a new count.
   rm -f "$record"

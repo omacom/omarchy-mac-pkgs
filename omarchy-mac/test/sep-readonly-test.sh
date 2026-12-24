@@ -88,6 +88,7 @@ if [[ -f $root/deep-conflict ]]; then
   echo 's2idle [deep]' >"$root/sys/power/mem_sleep"
   echo 'options apple-sep trusted_keys=1' >"$root/config"
 fi
+if [[ -f $root/turn-off ]]; then touch "$root/etc/omarchy-mac/no-deep-sleep"; fi
 if [[ -f $root/revoke-mic ]]; then rm "$root/etc/omarchy-mac/m1-microphone"; fi
 if [[ -f $root/preload ]]; then mkdir -p "$root/sys/module/apple_sep"; fi
 touch "$root/wait-done"
@@ -121,6 +122,7 @@ STUB
 cat >"$work/bin/sleep" <<'STUB'
 #!/bin/bash
 echo sleep >>"$OMARCHY_MAC_SEP_ROOT/sleeps"
+if [[ -f $OMARCHY_MAC_SEP_ROOT/turn-off-late ]]; then touch "$OMARCHY_MAC_SEP_ROOT/etc/omarchy-mac/no-deep-sleep"; fi
 if [[ -f $OMARCHY_MAC_SEP_ROOT/delay ]]; then
   echo open >"$OMARCHY_MAC_SEP_ROOT/sys/bus/platform/drivers/apple_sep/396400000.sep/diag/keystore"
 fi
@@ -1261,6 +1263,73 @@ touchid_mac t8132-j604 26.6.2 7.3.0-21-1-ARCH
 [[ $(<"$mode") == "s2idle" ]] || fail 'a known fault still comes before the default'
 helper=$opt_in_helper
 pass 'on a default Mac light sleep can be chosen, a failed start sleeps lightly, and Touch ID needs no file'
+
+# The owner's off switch wins over the file, the default, the command line and
+# another loader, and nothing starts for sleep.
+off=$settings/no-deep-sleep
+for name in 't8103-j313 13.5' 't8132-j604 26.6.2' 't8140-j700 26.6.2' 't8112-j415 13.5' 't6001-j314c 13.5' 't6020-j416s 13.5'; do
+  read -r name firmware <<<"$name"
+  for on_by in file default cmdline nothing loader preloaded; do
+    mac "$name" "$firmware" 7.3.0-23-1-ARCH
+    [[ $on_by == "file" ]] || rm "$settings/"*
+    if [[ $on_by == "default" ]]; then helper=$default_helper; else helper=$opt_in_helper; fi
+    case $on_by in
+      cmdline) echo 'mem_sleep_default=deep' >"$root/proc/cmdline" ;;
+      loader) mkdir -p "$root/usr/bin"; touch "$root/usr/bin/aurora-sep-load" ;;
+      preloaded) mkdir -p "$module/parameters" "$diag" ;;
+    esac
+    touch "$off"
+    "$helper" --needed || fail "$name ($on_by) must start to turn deep sleep off"
+    "$helper" >"$work/log" 2>&1 || fail "$name ($on_by) must exit cleanly with deep sleep off" "$(cat "$work/log")"
+    [[ $(<"$mode") == "s2idle" && ! -s $root/calls && ! -e $stamp ]] || fail "$name ($on_by) must sleep lightly and start nothing" "$(cat "$work/log")"
+    grep -q 'turned off (/etc/omarchy-mac/no-deep-sleep)' "$work/log" || fail "$name ($on_by) must say that deep sleep is off" "$(cat "$work/log")"
+  done
+done
+# Also with Touch ID on, whose driver isn't ours to stop.
+for name in 't8132-j604 26.6.2' 't8112-j415 13.5' 't6001-j314c 13.5' 't6020-j416s 13.5' 't8140-j700 26.6.2'; do
+  read -r name firmware <<<"$name"
+  for how in '' --touchid-sleep; do
+    for on_by in file default cmdline offered; do
+      touchid_mac "$name" "$firmware" 7.3.0-23-1-ARCH
+      if [[ $on_by == "default" ]]; then helper=$default_helper; else helper=$opt_in_helper; fi
+      case $on_by in
+        file) touch "$settings/sep-deep-sleep" ;;
+        cmdline) echo 'mem_sleep_default=deep' >"$root/proc/cmdline" ;;
+        offered) touch "$settings/sep-deep-sleep"; echo '[s2idle] deep' >"$mode" ;;
+      esac
+      touch "$off"
+      if [[ $on_by != "offered" ]]; then "$helper" --needed || fail "$name with Touch ID on ($on_by) must start to turn deep sleep off"; fi
+      "$helper" $how >"$work/log" 2>&1 || fail "$name with Touch ID on ($on_by) must exit cleanly" "$(cat "$work/log")"
+      [[ $(<"$mode") == @(s2idle|"[s2idle] deep") && ! -s $root/calls ]] || fail "$name with Touch ID on ($on_by) must sleep lightly" "$(cat "$work/log")"
+    done
+  done
+done
+# Turned off during a start, after one, and with the microphone still wanted.
+for scenario in during late after microphone; do
+  for by in file default; do
+    helper=$opt_in_helper
+    mac t8103-j313 13.5 7.3.0-22-1-ARCH
+    if [[ $by == "default" ]]; then rm "$settings/"*; helper=$default_helper; fi
+    case $scenario in
+      during) touch "$root/turn-off" ;;
+      # With the driver loaded and its enclave not yet up.
+      late) touch "$root/turn-off-late" "$root/delay"; echo closed >"$root/diag/keystore" ;;
+      after)
+        one_load "deep sleep before it is turned off ($by)"
+        show_mode
+        touch "$off"
+        "$helper" --needed || fail "turning deep sleep off must take effect without a restart ($by)"
+        ;;
+      microphone) touch "$off" "$settings/m1-microphone" ;;
+    esac
+    "$helper" >"$work/log" 2>&1 || fail "deep sleep turned off ($scenario, $by) must exit cleanly" "$(cat "$work/log")"
+    [[ $(<"$mode") == "s2idle" ]] || fail "deep sleep turned off ($scenario, $by) must stay off" "$(cat "$work/log")"
+    if [[ $scenario == "microphone" ]]; then grep -q apple-sep "$root/calls" || fail "the microphone must still start with deep sleep off"; fi
+    [[ $scenario != "during" ]] || ! grep -q apple-sep "$root/calls" || fail "deep sleep turned off during a start must not load the driver ($by)"
+  done
+done
+helper=$opt_in_helper
+pass 'the off switch wins over every choice and default, with Touch ID on or off'
 
 # Consent stays the owner's: without an opt-in or Touch ID nothing changes,
 # even on a kernel or startup firmware below the model's floor.
