@@ -636,8 +636,10 @@ leave_to_touch_id
 [[ $ready_timeout =~ ^[1-9][0-9]*$ ]] || fail "invalid readiness timeout: $ready_timeout"
 
 trap sleep_lightly_on_failure EXIT
-# Without this a stop, or the unit's timeout, ends bash without the EXIT trap.
+# Without these a stop, the unit's timeout, or Ctrl-C in a start by hand ends
+# bash without the EXIT trap.
 trap 'exit 143' TERM
+trap 'exit 130' INT
 initial_deep=0
 mem_sleep_is_deep && initial_deep=1
 evaluate_sleep_request "$initial_deep"

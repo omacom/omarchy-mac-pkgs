@@ -643,11 +643,13 @@ for signal in TERM KILL; do
 done
 # Nor may a stop while Touch ID holds the lock, before anything is selected.
 # With the enclave already running, it must not end a deep sleep that works.
-for scenario in first repeat refused-repeat; do
+for scenario in first repeat refused-repeat interrupt; do
   fixture
   touch "$settings/sep-deep-sleep"
-  expected=s2idle
-  if [[ $scenario != "first" ]]; then
+  expected=s2idle signal=TERM expected_rc=143
+  if [[ $scenario == "interrupt" ]]; then
+    signal=INT expected_rc=130
+  elif [[ $scenario != "first" ]]; then
     one_load 'the start before a stopped one'
     show_mode
     if [[ $scenario == "repeat" ]]; then expected='s2idle [deep]'; else kernel 7.3.0-21-1-ARCH; fi
@@ -655,7 +657,8 @@ for scenario in first repeat refused-repeat; do
   mkdir -p "$root/run/omarchy-mac"
   exec 8>>"$root/run/omarchy-mac/touchid.lock"
   "$real_flock" 8
-  OMARCHY_MAC_SEP_LOCK_WAIT=30 setsid "$helper" >"$work/log" 2>&1 8>&- &
+  # A background job ignores SIGINT unless it is given back its default.
+  OMARCHY_MAC_SEP_LOCK_WAIT=30 setsid env --default-signal=INT "$helper" >"$work/log" 2>&1 8>&- &
   stopped=$!
   bg_pids+=("$stopped")
   for ((i = 0; i < 60; i++)); do
@@ -663,12 +666,12 @@ for scenario in first repeat refused-repeat; do
     "$real_sleep" 0.05
   done
   pgrep -g "$stopped" -x flock >/dev/null || fail 'the helper never waited for the lock'
-  kill -TERM -- "-$stopped"
+  kill "-$signal" -- "-$stopped"
   stopped_rc=0
   wait "$stopped" || stopped_rc=$?
   bg_pids=()
   exec 8>&-
-  (( stopped_rc == 143 )) && [[ $(<"$mode") == "$expected" ]] || fail "a helper stopped while it waits for the lock must end in $expected ($scenario)" "$stopped_rc $(<"$mode")"
+  (( stopped_rc == expected_rc )) && [[ $(<"$mode") == "$expected" ]] || fail "a helper stopped while it waits for the lock must end in $expected ($scenario)" "$stopped_rc $(<"$mode")"
 done
 pass 'a stop or timeout while waiting for the partition or the lock ends in s2idle unless the enclave already runs'
 for parameter in keystore_only xart_guard trusted_keys filevault_api; do
