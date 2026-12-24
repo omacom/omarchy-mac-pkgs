@@ -292,6 +292,23 @@ touchid_may_select_deep() {
   [[ $sleep_decision == "allow" ]] && may_select_deep "$sleep_note"
 }
 
+# Touch ID's driver binds before the enclave is up, and stays bound if it never
+# comes up. Only reads the driver's own report, as a read-only start does.
+touchid_enclave_ready() {
+  local attempt deadline=$((SECONDS + ready_timeout)) diag
+  for ((attempt = 0; attempt < 200 && SECONDS < deadline; attempt++)); do
+    for diag in "$driver"/*.sep/diag; do
+      if [[ -r $diag/attach && $(<"$diag/attach") == "failed" ]]; then
+        return 1
+      elif [[ -r $diag/keystore && $(<"$diag/keystore") == "open" && -r $diag/sleep && $(<"$diag/sleep") == "awake" ]]; then
+        return 0
+      fi
+    done
+    sleep 0.1
+  done
+  return 1
+}
+
 touchid_sleep_needs_start() {
   touchid_sleep_faulty || touchid_sleep_unchosen || touchid_may_select_deep ||
     { mem_sleep_is_deep && sleep_opted_in && [[ -n $(display_advice) ]]; }
@@ -303,6 +320,7 @@ choose_touchid_sleep() {
   if touchid_sleep_faulty || touchid_sleep_unchosen; then
     refuse_sleep
   elif [[ ${1:-} == "start" ]] && touchid_may_select_deep; then
+    touchid_enclave_ready || fail "Touch ID's Secure Enclave driver did not become ready, so deep sleep stays off"
     printf 'deep\n' >"$mode" || fail "cannot select deep sleep"
     echo "Deep sleep is on, as ${settings#"$root"}/sep-deep-sleep asks."
     display_advice
@@ -313,7 +331,7 @@ choose_touchid_sleep() {
 
 leave_to_touch_id() {
   [[ -e $settings/touchid-on ]] || return 0
-  choose_touchid_sleep start
+  choose_touchid_sleep "${1:-}"
   exit 0
 }
 
@@ -691,9 +709,9 @@ if [[ ${1:-} == "--touchid-sleep" ]]; then
   choose_touchid_sleep
   exit 0
 fi
-leave_to_touch_id
 [[ $lock_wait =~ ^[1-9][0-9]*$ ]] || fail "invalid lock timeout: $lock_wait"
 [[ $ready_timeout =~ ^[1-9][0-9]*$ ]] || fail "invalid readiness timeout: $ready_timeout"
+leave_to_touch_id start
 
 trap sleep_lightly_on_failure EXIT
 # Without these a stop, the unit's timeout, or Ctrl-C in a start by hand ends

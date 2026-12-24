@@ -1182,6 +1182,9 @@ touchid_mac() {
   mkdir -p "$module/parameters" "$diag"
   echo 0 >"$module/parameters/keystore_only"
   echo enabled >"$diag/xart"
+  echo attached >"$diag/attach"
+  echo open >"$diag/keystore"
+  echo awake >"$diag/sleep"
 }
 keyboard='keyboard and trackpad can stop working.*linux#6746' charger='charger change.*linux#5619'
 cases=()
@@ -1275,6 +1278,30 @@ for name in t8112-j413 t8112-j415 t8112-j493 t6001-j314c; do
     [[ -z $says ]] || grep -q "$says" "$work/log" || fail "$name ($scenario) must tell the owner" "$(cat "$work/log")"
     [[ $(snapshot) == "$before" && ! -s $root/calls ]] || fail "$name ($scenario): Touch ID's driver must be left alone"
   done
+  # The driver is bound before its enclave is up, and stays bound if that fails.
+  if [[ $name != *-j493 ]]; then
+    for state in 'attach failed' 'keystore closed' 'sleep held' 'sleep missing' slow; do
+      touchid_mac "$name" 13.5 7.3.0-23-1-ARCH
+      touch "$settings/sep-deep-sleep"
+      echo '[s2idle] deep' >"$mode"
+      read -r file value <<<"$state"
+      case $state in
+        slow) echo closed >"$diag/keystore"; touch "$root/delay" ;;
+        *missing) rm "$diag/$file" ;;
+        *) echo "$value" >"$diag/$file" ;;
+      esac
+      "$helper" --needed || fail "$name ($state) must start the unit"
+      if [[ $state == "slow" ]]; then
+        "$helper" >"$work/log" 2>&1 || fail "$name must wait for a slow enclave" "$(cat "$work/log")"
+        [[ $(<"$mode") == "deep" ]] || fail "$name must select deep sleep once its enclave is up"
+      else
+        if "$helper" >"$work/log" 2>&1; then fail "$name ($state) must report an enclave that is not ready"; fi
+        [[ $(<"$mode") == '[s2idle] deep' ]] || fail "$name ($state) must not select deep sleep without the enclave"
+        grep -q 'did not become ready' "$work/log" || fail "$name ($state) must say why" "$(cat "$work/log")"
+      fi
+      [[ ! -s $root/calls ]] || fail "$name ($state): Touch ID's driver must be left alone"
+    done
+  fi
   # An update or Touch ID setup can only end deep sleep, never start it.
   touchid_mac "$name" 13.5 7.3.0-23-1-ARCH
   "$helper" --touchid-sleep >"$work/log" 2>&1
