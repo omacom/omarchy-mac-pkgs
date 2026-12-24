@@ -143,6 +143,10 @@ USB-C and DisplayPort external displays stay off on an M3 Air for now, since the
 
 Anything marked work in progress there, Thunderbolt device support among them, is work in progress here too. The Aurora kernel adds the display, camera and USB4 work described above.
 
+### 14-inch M3 MacBook Pro
+
+On the 14-inch M3 MacBook Pro (`apple,j504`), Omarchy offers [experimental Touch ID]({{page:security}}#turning-on-touch-id) only when the booted device tree describes the sensor's data-ready interrupt. Without it, the sensor can power on but cannot capture a fingerprint.
+
 ### M4 Macs (edge testers)
 
 The installer does not admit M4 Macs. On an M4 MacBook (`apple,t8132`), the Aurora kernel hands the built-in display to Linux only with two kernel options, and the GPU starts only once that display is there:
