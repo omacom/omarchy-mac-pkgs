@@ -172,12 +172,31 @@ microphone_requested() {
   [[ -f $settings/m1-microphone ]] && compatible "$tree" j313 && compatible "$tree" t8103
 }
 
+# Whether to select deep sleep although s2idle is selected; sleep_refusal says
+# why not. The kernel can leave a deep sleep that works for its owner to choose
+# (apple_sleep.deep=1), but it also avoids one it knows it would refuse.
+may_select_deep() {
+  local modes="" chosen
+  [[ ! -r $mode ]] || modes=$(<"$mode")
+  chosen=$(grep -oE '(^|[[:space:]])mem_sleep_default=[^[:space:]]*' "$root/proc/cmdline" 2>/dev/null | tail -n 1) || true
+  if [[ " $modes " != *" deep "* ]]; then
+    sleep_refusal="this kernel does not offer deep sleep here"
+  elif [[ -n $chosen && ${chosen#*=} != "deep" ]]; then
+    sleep_refusal="the kernel command line asks for ${chosen#*=}"
+  elif [[ $(cat "$root/sys/module/apple_sleep/parameters/deep" 2>/dev/null) != "Y" ]]; then
+    sleep_refusal="suspend-to-idle is already selected, by the kernel or since startup"
+  else
+    return 0
+  fi
+  return 1
+}
+
 # Sets sleep_decision to none (no choice to make), allow or refuse, and
 # sleep_refusal to why.
 evaluate_sleep_request() {
-  local deep_available=$1 boards chip cores firmware kernel state reason
+  local deep_selected=$1 boards chip cores firmware kernel state reason
   sleep_decision=none
-  sleep_opted_in && (( deep_available )) || return 0
+  sleep_opted_in || return 0
   sleep_decision=refuse
   if [[ ! -r $tree/chosen/aurora,s2r-mailbox ]]; then
     sleep_refusal="the boot loader supplies no deep sleep mailbox"
@@ -193,7 +212,7 @@ evaluate_sleep_request() {
       sleep_refusal=$reason
     elif [[ $kernel != "-" ]] && ! kernel_at_least "$kernel"; then
       sleep_refusal="it needs linux-aurora $kernel or newer"
-    else
+    elif (( deep_selected )) || may_select_deep; then
       sleep_decision=allow
     fi
     return 0

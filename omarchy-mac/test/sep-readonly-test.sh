@@ -486,7 +486,8 @@ for release in 7.2.0-99-1-ARCH 7.2.10-99-1-ARCH 7.3.0-21-9-ARCH 7.3.0-9-1-ARCH 7
   [[ ! -s $root/calls && $(<"$mode") == "s2idle" && ! -e $stamp ]] ||
     fail "refuse sleep on $release even when deep is forced"
   show_mode
-  if "$helper" --needed; then fail "after holding s2idle on $release, ExecCondition skips"; fi
+  "$helper" >"$work/log" 2>&1
+  [[ ! -s $root/calls && $(<"$mode") == '[s2idle] deep' ]] || fail "a repeat start on $release must stay in s2idle"
 done
 # Even with a healthy existing stamp, an unsupported Air kernel (with or without
 # m1-microphone) or a mic-only boot with deep reselected must still pin s2idle.
@@ -559,7 +560,7 @@ for scenario in platform none touchid wrong-chip wrong-board mic-chip mic-board 
   case $scenario in none | mic-chip | mic-board | neo-mic | no-consent) ;; *) touch "$settings/sep-deep-sleep" ;; esac
   original=$(<"$mode")
   case $scenario in
-    platform | none | touchid | mic-chip | mic-board | neo-mic | idle | no-consent)
+    platform | none | touchid | mic-chip | mic-board | neo-mic | no-consent)
       if "$helper" --needed; then fail "$scenario must be skipped by ExecCondition"; fi
       "$helper"
       [[ $(<"$mode") == "$original" ]] || fail "$scenario must remain untouched"
@@ -568,7 +569,7 @@ for scenario in platform none touchid wrong-chip wrong-board mic-chip mic-board 
       "$helper" --needed || fail "$scenario must run to select s2idle"
       "$helper" 2>"$work/log"
       grep -q '^No deep sleep on this Mac: ' "$work/log" || fail "$scenario must say why" "$(cat "$work/log")"
-      [[ $(<"$mode") == "s2idle" ]] || fail "$scenario must stop choosing a deep sleep that cannot work"
+      [[ $(<"$mode") == "s2idle" || $(<"$mode") == '[s2idle] deep' ]] || fail "$scenario must stop choosing a deep sleep that cannot work"
       ;;
   esac
   [[ ! -s $root/calls && ! -e $stamp ]] || fail "$scenario must not load the driver"
@@ -996,7 +997,7 @@ loads() {
   if grep -q apple-sep "$root/calls"; then
     [[ $(<"$mode") == "deep" ]] || fail "$1 loads the enclave without deep sleep"
   else
-    [[ ! -s $root/calls && $(<"$mode") == "s2idle" ]] || fail "$1 must refuse in s2idle without waiting"
+    [[ ! -s $root/calls && $(<"$mode") == @(s2idle|"[s2idle] deep") ]] || fail "$1 must refuse in s2idle without waiting"
     return 1
   fi
 }
@@ -1033,9 +1034,41 @@ for unsafe in 't6000-j314s 13.5 10 restarted' 't6000-j314s 27.2 10 restarted' 't
   if loads "$unsafe"; then fail "$unsafe must stay in s2idle"; fi
   grep -q "$reason" "$work/log" || fail "$unsafe must say why" "$(cat "$work/log")"
   show_mode
-  if "$helper" --needed; then fail "$unsafe must not come back to deep sleep"; fi
+  if loads "$unsafe again"; then fail "$unsafe must not come back to deep sleep"; fi
 done
 pass 'Macs that restart or lose the display in deep sleep stay in s2idle and say why'
+
+# An opt-in also covers a deep sleep the kernel offers but leaves to its owner.
+# Every other s2idle stays, and the log says who may have chosen it.
+for scenario in offered explicit explicit-last deep-last not-owner not-offered no-modes gave-up; do
+  mac t8103-j313 13.5 7.3.0-22-1-ARCH
+  mkdir -p "$root/sys/module/apple_sleep/parameters"
+  echo Y >"$root/sys/module/apple_sleep/parameters/deep"
+  echo '[s2idle] deep' >"$mode"
+  expected='[s2idle] deep' reason=""
+  case $scenario in
+    offered) expected=deep ;;
+    explicit) echo 'quiet mem_sleep_default=s2idle' >"$root/proc/cmdline"; reason='command line asks for s2idle' ;;
+    explicit-last) echo 'mem_sleep_default=deep mem_sleep_default=s2idle' >"$root/proc/cmdline"; reason='command line asks for s2idle' ;;
+    deep-last) echo 'mem_sleep_default=s2idle mem_sleep_default=deep' >"$root/proc/cmdline"; expected=deep ;;
+    not-owner) echo N >"$root/sys/module/apple_sleep/parameters/deep"; reason='already selected' ;;
+    not-offered) echo '[s2idle]' >"$mode"; expected='[s2idle]' reason='does not offer deep sleep' ;;
+    no-modes) rm "$mode"; expected="" reason='does not offer deep sleep' ;;
+    gave-up)
+      # The failure hook ended deep sleep after a good start: a repeat start
+      # must not bring it back.
+      one_load 'the start before deep sleep gave up'
+      echo '[s2idle] deep' >"$mode"
+      : >"$root/calls"
+      if "$helper" --needed; then fail 'a deep sleep that gave up must stay off'; fi
+      ;;
+  esac
+  "$helper" >"$work/log" 2>&1 || fail "$scenario must exit cleanly" "$(cat "$work/log")"
+  [[ $(cat "$mode" 2>/dev/null) == "$expected" ]] || fail "$scenario must end in ${expected:-no mode}" "$(cat "$work/log")"
+  if [[ $expected != "deep" ]]; then [[ ! -s $root/calls ]] || fail "$scenario must not load the driver"; fi
+  [[ -z $reason ]] || grep -q "$reason" "$work/log" || fail "$scenario must say why" "$(cat "$work/log")"
+done
+pass 'an opt-in selects a deep sleep the kernel leaves to its owner, and no other'
 
 # Consent stays the owner's: without an opt-in or Touch ID nothing changes,
 # even on a kernel or startup firmware below the model's floor.
