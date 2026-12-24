@@ -526,7 +526,7 @@ for release in 7.3.0-22-1.1-ARCH 7.3.0-22-0.1-ARCH 7.3.0-23-2-ARCH 7.3.0-100-1-A
 done
 pass 'Air sleep checks the running Aurora release (including decimal pkgrel and forced deep)'
 
-for scenario in platform none touchid wrong-chip wrong-board mic-chip mic-board neo-chip neo-mic idle firmware mailbox ten-cores bad-cpus reversed-cpus trailing-comma dup-cpus no-policy no-consent pro-firmware pro-board; do
+for scenario in platform none touchid wrong-chip wrong-board mic-chip mic-board neo-chip neo-mic idle firmware mailbox ten-cores hidden-cores bad-cpus reversed-cpus trailing-comma dup-cpus no-policy no-consent pro-firmware pro-board; do
   fixture
   case $scenario in
     platform) export PLATFORM=x86 ;;
@@ -540,12 +540,16 @@ for scenario in platform none touchid wrong-chip wrong-board mic-chip mic-board 
     firmware) printf '13.50\0' >"$tree/chosen/asahi,os-fw-version" ;;
     mailbox) rm "$tree/chosen/aurora,s2r-mailbox" ;;
     touchid) touch "$settings/touchid-on" "$settings/m1-microphone" ;;
-    ten-cores | bad-cpus | reversed-cpus | trailing-comma | dup-cpus | no-policy | no-consent | pro-firmware | pro-board)
+    ten-cores | hidden-cores | bad-cpus | reversed-cpus | trailing-comma | dup-cpus | no-policy | no-consent | pro-firmware | pro-board)
       fixture j314s t6000
       if [[ $scenario == "pro-board" ]]; then fixture j316s t6000; fi
       if [[ $scenario == "pro-firmware" ]]; then printf '27.2\0' >"$tree/chosen/asahi,os-fw-version"; fi
       [[ $scenario == "no-policy" ]] || touch "$settings/m1-pro-deep-sleep"
       if [[ $scenario == "ten-cores" ]]; then echo 0-9 >"$root/sys/devices/system/cpu/present"; fi
+      if [[ $scenario == "hidden-cores" ]]; then
+        echo 'quiet nr_cpus=8' >"$root/proc/cmdline"
+        mkdir -p "$tree"/cpus/cpu@{0,1,100,101,102,103,200,201,202,203}
+      fi
       if [[ $scenario == "bad-cpus" ]]; then echo '0-7,broken' >"$root/sys/devices/system/cpu/present"; fi
       if [[ $scenario == "reversed-cpus" ]]; then echo '0-7,8-7' >"$root/sys/devices/system/cpu/present"; fi
       if [[ $scenario == "trailing-comma" ]]; then echo '0-7,' >"$root/sys/devices/system/cpu/present"; fi
@@ -683,6 +687,7 @@ for choice in file cmdline split-cpus; do
     echo 'rw mem_sleep_default=deep quiet' >"$root/proc/cmdline"
   elif [[ $choice == "split-cpus" ]]; then
     echo '0-3,4-7' >"$root/sys/devices/system/cpu/present"
+    mkdir -p "$tree"/cpus/cpu@{0,1,100,101,102,103,200,201}
   fi
   one_load "8-core M1 Pro with $choice"
   [[ $(<"$mode") == "deep" ]] || fail 'restore deep only after readback'

@@ -55,11 +55,12 @@ enclave_usable() {
   return 1
 }
 
-# Match lib/m1-pro-sleep's CPU range parser and fail closed on invalid, empty
-# or overlapping ranges.
+# Fail closed on invalid, empty or overlapping ranges. nr_cpus= hides cores from
+# the kernel's list, so the device tree's count wins if it is higher: the boot
+# loader leaves only the cores the Mac has there.
 cpu_core_count() {
   local present=$root/sys/devices/system/cpu/present
-  local list="" range ranges i
+  local list="" range ranges i node nodes
   local -A cpus=()
   [[ -r $present ]] || { echo 0; return 0; }
   list=$(<"$present")
@@ -80,7 +81,11 @@ cpu_core_count() {
       return 0
     fi
   done
-  echo "${#cpus[@]}"
+  nodes=0
+  for node in "$tree"/cpus/cpu@*; do
+    [[ ! -d $node ]] || nodes=$((nodes + 1))
+  done
+  echo $((nodes > ${#cpus[@]} ? nodes : ${#cpus[@]}))
 }
 
 m1_pro_sleep_opted_in() {
