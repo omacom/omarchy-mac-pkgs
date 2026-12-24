@@ -58,11 +58,17 @@ cat >"$work/bin/powerprofilesctl" <<'STUB'
 [[ ${1:-} == "get" ]] || exit 1
 echo balanced
 STUB
-printf '#!/bin/bash\nexit 0\n' >"$work/bin/omarchy-hw-apple-silicon"
+printf '#!/bin/bash\nexit 1\n' >"$work/bin/omarchy-hw-apple-silicon"
 chmod +x "$work/bin/powerprofilesctl" "$work/bin/omarchy-hw-apple-silicon"
 printf 'start_boot_id=b action=suspend start_real=1791500000.000 start_boot=100.000 start_energy=50000000 start_status=Discharging start_charger=0 boot_id=b end_real=1791528800.000 end_boot=28900.000 end_energy=34000000 end_status=Discharging end_charger=0 energy_full=60000000 verdict=valid\n' >"$work/state/sleep-cost.log"
 export OMARCHY_SYS_ROOT="$sys" OMARCHY_PROC_ROOT="$proc" OMARCHY_MAC_SLEEP_LOG="$work/state/sleep-cost.log" TZ=UTC PATH="$work/bin:$PATH"
 
+status=0
+"$stage/usr/bin/omarchy-power-report" --sample 0.1 >"$work/out" 2>"$work/error" || status=$?
+(( status == 1 )) && [[ ! -s $work/out ]] && grep -Fq 'not an Apple Silicon Mac' "$work/error" ||
+  fail 'refuses the report off Apple Silicon' "$(cat "$work/error")"
+
+printf '#!/bin/bash\nexit 0\n' >"$work/bin/omarchy-hw-apple-silicon"
 for invalid in nan 1e999 1e100; do
   status=0
   "$stage/usr/bin/omarchy-power-report" --sample "$invalid" >"$work/out" 2>"$work/error" || status=$?

@@ -15,6 +15,12 @@ grep -Fxq 'ExecStart=/usr/lib/omarchy-mac/sleep-cost watch' "$unit" && grep -Fxq
   fail 'the user unit is enabled for every user'
 pass 'stages the sleep hook, its helper and the enabled user unit'
 
+mkdir -p "$work/bin"
+printf '#!/bin/bash\nexit 1\n' >"$work/bin/omarchy-hw-apple-silicon"
+chmod +x "$work/bin/omarchy-hw-apple-silicon"
+PATH="$work/bin:$PATH" OMARCHY_MAC_SLEEP_LOG="$work/empty.log" "$stage/usr/lib/omarchy-mac/sleep-cost" last >"$work/out"
+[[ ! -s $work/out ]] || fail 'sleep-cost stays silent off Apple Silicon'
+
 python3 - "$stage/usr/lib/omarchy-mac/sleep-cost" "$work" <<'PY'
 import importlib.machinery
 import importlib.util
