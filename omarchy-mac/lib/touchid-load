@@ -22,11 +22,11 @@ if [[ -d $module ]]; then
   # A manual preload cannot be replaced. Leave the activation and reader
   # checks in force, and report a restart only to interactive setup.
   if [[ ${1:-} == "--boot" ]]; then
-    echo "Skipping the Touch ID load. The Secure Enclave driver is already running." >&2
-  else
-    "$helpers/touchid-options" --write --locked || exit 1
-    "$helpers/touchid-kernel-ready" activate || exit 2
+    echo "Leaving the already loaded Secure Enclave driver in place. Touch ID activation will check the running driver." >&2
+    exit 0
   fi
+  "$helpers/touchid-options" --write --locked || exit 1
+  "$helpers/touchid-kernel-ready" activate || exit 2
   exit 0
 fi
 
@@ -193,9 +193,9 @@ if [[ -n $depends ]]; then
   modprobe -a -- "${dependencies[@]}" || exit 1
 fi
 if (( ! writable )); then
-  insmod "$image" "${settings[@]}" || exit
-  echo "Skipping Touch ID. This kernel lacks guarded setup, so the Secure Enclave started read-only." >&2
-  exit 0
+  echo "This kernel cannot set up guarded Touch ID. Loading the Secure Enclave driver read-only for other functions." >&2
+  insmod "$image" "${settings[@]}"
+  exit $?
 fi
 "$helpers/touchid-retry-aside" --recover || {
   echo "Touch ID kept the existing keybag and guard list. Their state does not prove a safe retry." >&2

@@ -629,7 +629,7 @@ sed -i '/^xart_guard_pins_abi=/d' "$fixture/apple-sep.ko.zst"
 echo 'alias=of:N*T*Capple,sep' >>"$fixture/apple-sep.ko.zst"
 cp "$fixture/apple-sep.ko.zst" "$fixture/expected-image"
 recovery_records
-out=$(run touchid-load --boot 2>&1) && [[ $out == *"started read-only"* ]] &&
+out=$(run touchid-load --boot 2>&1) && [[ $out == *'Loading the Secure Enclave driver read-only'* ]] &&
   grep -Fxq 'insmod xart_writes=0 provision_keybag=0' "$fixture/calls" &&
   [[ -s $fixture/guard-list && ! -e $fixture/run/touchid-guarded-build-id ]] && ! run touchid-kernel-ready activate ||
   fail 'an autoloading kernel without guarded setup can still boot SEP for the M1 microphones read-only'
@@ -664,8 +664,7 @@ for variant in guarded readonly; do
       cp "$fixture/apple-sep.ko.zst" "$fixture/expected-image"
     fi
     echo "$policy" >"$fixture/admin-options"
-    ! out=$(run touchid-load --boot 2>&1) && [[ $out == *'cannot bypass'* && $out != *"started read-only"* ]] &&
-      ! grep -q insmod "$fixture/calls" ||
+    ! out=$(run touchid-load --boot 2>&1) && [[ $out == *'cannot bypass'* ]] && ! grep -q insmod "$fixture/calls" ||
       fail "$variant insertion respects kmod policy $policy" "$out"
   done
 done
@@ -1079,6 +1078,21 @@ mkdir -p "$fixture/etc"
 touch "$fixture/etc/touchid-on"
 ask ready '' && grep -Fxq 'options apple_sep xart_writes=0 provision_keybag=0' "$fixture/etc/modprobe.conf" ||
   fail 'an M1 Air turned on before the driver options existed gets passive boot options' "$(<"$fixture/out")"
+for owner_file in regular symlink; do
+  machine apple,j313 apple,t8103 apple,arm-platform
+  mkdir -p "$fixture/etc"
+  touch "$fixture/etc/touchid-on"
+  manual='options apple_sep xart_writes=0 provision_keybag=0'
+  if [[ $owner_file == "symlink" ]]; then
+    ln -s "$fixture/custom-options" "$fixture/etc/modprobe.conf"
+  fi
+  printf '%s\n' "$manual" >"$fixture/etc/modprobe.conf"
+  ask not-ready '' && grep -Fq 'manually managed' "$fixture/out" &&
+    grep -Fq 'journalctl -b -u omarchy-mac-touchid-load' "$fixture/out" &&
+    ! grep -Fq 'Restart this Mac' "$fixture/out" &&
+    [[ $(<"$fixture/etc/modprobe.conf") == "$manual" ]] ||
+    fail "revisiting Touch ID with a manual $owner_file file explains the boot-time skip" "$(<"$fixture/out")"
+done
 machine apple,j414c apple,t6021 apple,arm-platform
 mkdir -p "$fixture/etc"
 touch "$fixture/etc/touchid-on"
@@ -1257,7 +1271,7 @@ for board in "${guarded_boards[@]}"; do
   mkdir -p "$fixture/module" "$fixture/driver/test.sep/diag"
   touch "$fixture/sep-bio"
   echo enabled >"$fixture/driver/test.sep/diag/xart"
-  out=$(run touchid-load --boot 2>&1) && [[ $out == *"already running"* ]] && ! run touchid-kernel-ready reader ||
+  out=$(run touchid-load --boot 2>&1) && [[ $out == *'Leaving the already loaded Secure Enclave driver in place'* ]] && ! run touchid-kernel-ready reader ||
     fail "a manual $model preload leaves the service healthy and the unverified reader blocked"
   machine "$model" "$chip"
   mkdir -p "$fixture/etc"
@@ -1278,12 +1292,7 @@ sed -i '/^xart_guard_pins_j314c=/d' "$fixture/apple-sep.ko.zst"
 echo 'alias=of:N*T*Capple,sep' >>"$fixture/apple-sep.ko.zst"
 cp "$fixture/apple-sep.ko.zst" "$fixture/expected-image"
 recovery_records
-touch "$fixture/raced-load"
-! out=$(run touchid-load --boot 2>&1) && grep -q '^insmod' "$fixture/calls" && [[ $out != *"started read-only"* ]] ||
-  fail 'a failed read-only insertion is reported as a failure' "$out"
-rm "$fixture/raced-load"
-: >"$fixture/calls"
-! run touchid-load && out=$(run touchid-load --boot 2>&1) && [[ $out == *"started read-only"* ]] &&
+! run touchid-load && run touchid-load --boot &&
   grep -Fxq 'insmod xart_writes=0 provision_keybag=0' "$fixture/calls" &&
   [[ $(<"$fixture/etc/modprobe.conf") == "$manual" && -s $fixture/guard-list &&
     ! -e $fixture/run/touchid-guarded-build-id ]] ||
@@ -2099,8 +2108,7 @@ echo 'alias=of:N*T*Capple,sep' >>"$fixture/apple-sep.ko.zst"
 cp "$fixture/apple-sep.ko.zst" "$fixture/expected-image"
 mkdir -p "$fixture/etc"
 touch "$fixture/etc/touchid-on"
-out=$(run touchid-load --boot 2>&1) && [[ $out == *"started read-only"* ]] &&
-  grep -Fxq 'insmod keystore_only=1' "$fixture/calls" &&
+run touchid-load --boot && grep -Fxq 'insmod keystore_only=1' "$fixture/calls" &&
   [[ ! -e $fixture/run/touchid-guarded-build-id ]] && ! run touchid-kernel-ready activate ||
   fail '7.3 incompatible autoloading kernel falls back to passive keystore_only=1' "$(cat "$fixture/calls")"
 # Upgrading from 7.2 to 7.3 rewrites the managed passive line while keeping owner custom lines

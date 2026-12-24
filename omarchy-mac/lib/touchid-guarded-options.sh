@@ -294,6 +294,7 @@ if [[ -L $options ]]; then
     echo "Touch ID cannot install read-only defaults over a symlink at $options." >&2
     exit 1
   fi
+  [[ $mode != "--ensure" ]] || exit 4
   exit 0
 fi
 if [[ $mode == "--migrate" ]]; then
@@ -326,6 +327,7 @@ if [[ -e $options ]] && (( ! managed_lines && ! saved_lines && ! saved_tail )); 
     managed_lines=2
   elif [[ $mode != "--write" ]]; then
     # Never adopt a manual configuration during upgrade, boot or revisit.
+    [[ $mode != "--ensure" ]] || exit 4
     exit 0
   fi
 fi
