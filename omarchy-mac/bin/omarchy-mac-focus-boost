@@ -204,6 +204,7 @@ EVENT_LINE_BYTES = 65536
 
 # Configurable system paths (overridden in isolated fixture tests).
 SESSION_SOCKETS = "/run/user/*/hypr/*/.socket2.sock"
+RUNTIME_ROOT = "/run/user"
 CGROUP_ROOT = "/sys/fs/cgroup"
 PROC_ROOT = "/proc"
 CPUFREQ_ROOT = "/sys/devices/system/cpu/cpufreq"
@@ -234,16 +235,41 @@ CLK_TCK = os.sysconf("SC_CLK_TCK")
 WANTED_INPUT = re.compile(r"keyboard|touch|trackpad|touchpad|mouse", re.I)
 SKIPPED_INPUT = re.compile(r"jack|lid|power|button|switch|accel|als", re.I)
 NON_GAME_CLASSES = re.compile(
-    r"^(helium|chromium|google-chrome|chrome-[a-z0-9._-]+-.*|"
-    r"firefox|org\.mozilla\.firefox|zen|brave|brave-browser|"
-    r"vivaldi|vivaldi-stable|discord|vesktop|slack|"
-    r"telegram|org\.telegram\.desktop|signal|element|"
+    r"^(helium|helium-[a-z0-9._-]+-.*|"
+    r"chromium|chromium-browser|chromium-[a-z0-9._-]+-.*|org\.chromium\.Chromium|"
+    r"google-chrome|google-chrome-stable|com\.google\.Chrome|chrome-[a-z0-9._-]+-.*|"
+    r"firefox|firefox-developer-edition|firefox-nightly|org\.mozilla\.firefox|"
+    r"librewolf|waterfox|floorp|zen|app\.zen_browser\.zen|"
+    r"brave|brave-browser|brave-[a-z0-9._-]+-.*|com\.brave\.Browser|"
+    r"vivaldi|vivaldi-stable|microsoft-edge.*|opera|epiphany|org\.gnome\.Epiphany|"
+    r"discord|com\.discordapp\.Discord|vesktop|dev\.vencord\.Vesktop|"
+    r"legcord|armcord|webcord|equibop|dorion|yapfast|"
+    r"slack|com\.slack\.Slack|teams-for-linux|zoom|us\.zoom\.Zoom|mumble|info\.mumble\.Mumble|teamspeak.*|"
+    r"telegram|org\.telegram\.desktop|signal|org\.signal\.Signal|element|im\.riot\.Riot|cinny|fractal|"
+    r"thunderbird|org\.mozilla\.Thunderbird|"
     r"code|code-oss|codium|electron|"
     r"kitty|alacritty|ghostty|com\.mitchellh\.ghostty|foot|footclient|"
-    r"wezterm|org\.wezfurlong\.wezterm|mpv|vlc|obsidian|spotify|folio|"
-    r"nautilus|org\.gnome\.Nautilus)$",
+    r"wezterm|org\.wezfurlong\.wezterm|"
+    r"mpv|io\.mpv\.Mpv|vlc|org\.videolan\.VLC|celluloid|io\.github\.celluloid_player\.Celluloid|"
+    r"totem|haruna|org\.kde\.haruna|smplayer|freetube|kodi|"
+    r"spotify|com\.spotify\.Client|spotifast|plexamp|youtube-music|pear-desktop|"
+    r"rhythmbox|org\.gnome\.Rhythmbox3|amberol|io\.bassi\.Amberol|lollypop|org\.gnome\.Lollypop|"
+    r"elisa|org\.kde\.elisa|clementine|strawberry|org\.strawberrymusicplayer\.strawberry|"
+    r"audacious|deadbeef|cider|tidal-hifi|feishin|supersonic|com\.github\.neithern\.g4music|"
+    r"cmus|ncmpcpp|musikcube|cantata|quodlibet|sayonara|shortwave|de\.haeckerfelix\.Shortwave|"
+    r"tauon|com\.github\.taiko2k\.tauonmb|org\.omarchy\..*|"
+    r"obs|com\.obsproject\.Studio|audacity|org\.audacityteam\.Audacity|ardour.*|bitwig.*|lmms|"
+    r"pavucontrol|org\.pulseaudio\.pavucontrol|helvum|qpwgraph|"
+    r"obsidian|folio|nautilus|org\.gnome\.Nautilus)$",
     re.I,
 )
+GPU_PROCESS_COMM_RE = re.compile(r"^(gpu-process|CrGpuMain|VizCompositorTh)", re.I)
+FLATPAK_SCOPE_RE = re.compile(r"^app-flatpak-(.+?)-[^-]+\.scope$")
+FLATPAK_GENERIC_SEGMENTS = frozenset({
+    "app", "bin", "client", "desktop", "gui", "launcher", "main", "player", "run",
+})
+FLATPAK_MAX_INSTANCES = 128
+LINUX_PID_MAX_LIMIT = 4194304
 TERMINAL_CLASSES = re.compile(
     r"^(alacritty|kitty|foot|footclient|com\.mitchellh\.ghostty|ghostty|"
     r"org\.wezfurlong\.wezterm|wezterm|konsole|org\.gnome\.terminal|"
@@ -798,10 +824,36 @@ def cgroup_of(pid, proc_root=None):
         return None
 
 
+def dedicated_app_scope_of(cgroup):
+    """Return the dedicated leaf app-*.scope cgroup for cgroup (including delegated sub-cgroups like .scope/app)."""
+    if not cgroup or "/" not in cgroup:
+        return None
+    cur = cgroup.rstrip("/")
+    while cur and "/" in cur:
+        if is_dedicated_app_scope(cur):
+            return cur
+        cur = cur.rsplit("/", 1)[0]
+    return None
+
+
+def _subslice_of_scope(scope):
+    """Return parent app-*.slice cgroup path (e.g. .../app-graphical.slice) for a dedicated scope, or None."""
+    if not scope or "/" not in scope:
+        return None
+    parent = scope.rsplit("/", 1)[0]
+    parent_leaf = parent.rsplit("/", 1)[-1]
+    if parent_leaf.startswith("app-") and parent_leaf.endswith(".slice"):
+        return parent
+    return None
+
+
 def app_cgroups(cgroup, cgroup_root=None):
     """Return cgroup and sibling scopes belonging to the same app."""
     if not cgroup:
         return []
+    scope = dedicated_app_scope_of(cgroup)
+    if scope is not None:
+        cgroup = scope
     cgroup_root = CGROUP_ROOT if cgroup_root is None else cgroup_root
     parent, leaf = cgroup.rsplit("/", 1)
     match = re.match(r"(app-.+?)-[0-9a-f]+\.scope$", leaf)
@@ -828,13 +880,464 @@ def is_dedicated_app_scope(cgroup):
 def app_pids(cgroups, cgroup_root=None):
     cgroup_root = CGROUP_ROOT if cgroup_root is None else cgroup_root
     pids = set()
-    for cgroup in cgroups:
+    queue = deque(f"{cgroup_root}{cgroup}" for cgroup in cgroups)
+    while queue:
+        cur = queue.popleft()
         try:
-            with open(f"{cgroup_root}{cgroup}/cgroup.procs") as file:
+            with open(f"{cur}/cgroup.procs") as file:
                 pids |= {int(pid) for pid in file.read().split()}
         except (OSError, ValueError):
             pass
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            queue.append(entry.path)
+                    except OSError:
+                        pass
+        except OSError:
+            pass
     return pids
+
+
+def _children_of_pids(root_pids, proc_root=None):
+    """Fast BFS over /proc/<pid>/task/<tid>/children (no full /proc walk) to catch forked children."""
+    proc_root = PROC_ROOT if proc_root is None else proc_root
+    seen = set(root_pids)
+    queue = deque(root_pids)
+    while queue:
+        pid = queue.popleft()
+        task_dir = f"{proc_root}/{pid}/task"
+        try:
+            with os.scandir(task_dir) as it:
+                for entry in it:
+                    if not entry.name.isdigit():
+                        continue
+                    try:
+                        with open(f"{entry.path}/children") as file:
+                            for tok in file.read().split():
+                                child = int(tok)
+                                if child not in seen:
+                                    seen.add(child)
+                                    queue.append(child)
+                    except (OSError, ValueError):
+                        pass
+        except OSError:
+            pass
+    return seen
+
+
+def _cgroup_matches_scope(cg, scope):
+    return bool(cg) and (cg == scope or cg.startswith(scope + "/"))
+
+
+def _is_gpu_process(pid, proc_root=None):
+    """Return True for Chromium/Electron/browser GPU compositor processes (NUL or space-joined cmdline)."""
+    proc_root = PROC_ROOT if proc_root is None else proc_root
+    try:
+        with open(f"{proc_root}/{pid}/cmdline", "rb") as file:
+            raw = file.read(16384)
+        if b"--type=gpu-process" in re.split(rb"[\0\s]+", raw):
+            return True
+    except OSError:
+        pass
+    try:
+        with open(f"{proc_root}/{pid}/comm") as file:
+            comm = file.read().strip()
+        if comm and GPU_PROCESS_COMM_RE.match(comm):
+            return True
+    except OSError:
+        pass
+    return False
+
+
+def _read_proc_nspids(pid, proc_root=None):
+    """Read Linux /proc/<pid>/status NSpid chain (host PID first, nested namespace PIDs after)."""
+    proc_root = PROC_ROOT if proc_root is None else proc_root
+    try:
+        with open(f"{proc_root}/{pid}/status") as file:
+            for line in file:
+                if line.startswith("NSpid:"):
+                    vals = []
+                    for tok in line.split(":", 1)[1].split():
+                        vals.append(int(tok))
+                    return vals
+    except (OSError, ValueError):
+        pass
+    return []
+
+
+def _read_owned_small_file_at(dir_fd, name, uid, max_bytes=65536):
+    """Safely read a small regular file owned by uid via dir_fd with O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(name, flags, dir_fd=dir_fd)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if st.st_uid != uid or not stat.S_ISREG(st.st_mode):
+            return None
+        chunks = []
+        total = 0
+        while total < max_bytes:
+            chunk = os.read(fd, min(8192, max_bytes - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        return b"".join(chunks).decode("utf-8", "replace")
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def _valid_pid_int(val):
+    if isinstance(val, bool) or not isinstance(val, int):
+        return None
+    if 1 <= val <= LINUX_PID_MAX_LIMIT:
+        return val
+    return None
+
+
+def _parse_flatpak_info_file(text):
+    """Extract (app_id, command_basename) from a Flatpak instance info INI file."""
+    app_id = ""
+    cmd_base = ""
+    in_app = False
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or line.startswith(";"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            in_app = line[1:-1].strip() == "Application"
+            continue
+        if not in_app or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip()
+        if key == "name" and val:
+            app_id = val
+        elif key == "command" and val:
+            cmd_base = os.path.basename(val)
+    return app_id, cmd_base
+
+
+def _unescape_systemd_unit_part(text):
+    return re.sub(
+        r"\\x([0-9a-fA-F]{2})",
+        lambda m: chr(int(m.group(1), 16)),
+        text,
+    )
+
+
+def _normalize_flatpak_id(text):
+    return _unescape_systemd_unit_part(text).strip().lower().replace("_", "-")
+
+
+def _collect_flatpak_instances(proc_snap, uid, runtime_dir=None, proc_root=None):
+    """Collect live Flatpak instances from /run/user/<uid>/.flatpak and app-flatpak-*.scope cgroups."""
+    rt_dir = f"{RUNTIME_ROOT}/{uid}" if runtime_dir is None else runtime_dir
+    instances = []
+    seen_scopes = {}
+
+    def _scope_pids(sc):
+        out = set()
+        for cg, pids in proc_snap.cgroup_pids.items():
+            if _cgroup_matches_scope(cg, sc):
+                out |= pids
+        return out
+
+    def _extract_scope_app_id(sc):
+        m = FLATPAK_SCOPE_RE.match(sc.rsplit("/", 1)[-1])
+        return _unescape_systemd_unit_part(m.group(1)) if m else ""
+
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    fp_dir = os.path.join(rt_dir, ".flatpak")
+    fp_fd = None
+    try:
+        fp_fd = os.open(fp_dir, dir_flags)
+        fp_st = os.fstat(fp_fd)
+        if fp_st.st_uid != uid or not stat.S_ISDIR(fp_st.st_mode):
+            os.close(fp_fd)
+            fp_fd = None
+    except OSError:
+        if fp_fd is not None:
+            os.close(fp_fd)
+        fp_fd = None
+
+    if fp_fd is not None:
+        try:
+            try:
+                names = []
+                with os.scandir(fp_fd) as it:
+                    for entry in it:
+                        names.append(entry.name)
+                        if len(names) >= FLATPAK_MAX_INSTANCES:
+                            break
+                names.sort()
+            except OSError:
+                names = []
+
+            for inst_name in names:
+                inst_fd = None
+                try:
+                    inst_fd = os.open(inst_name, dir_flags, dir_fd=fp_fd)
+                    inst_st = os.fstat(inst_fd)
+                    if inst_st.st_uid != uid or not stat.S_ISDIR(inst_st.st_mode):
+                        continue
+                    host_pid = None
+                    pid_txt = _read_owned_small_file_at(inst_fd, "pid", uid, max_bytes=64)
+                    if pid_txt is not None:
+                        tok = pid_txt.strip()
+                        if 1 <= len(tok) <= 16 and tok.isascii() and tok.isdigit():
+                            try:
+                                host_pid = _valid_pid_int(int(tok))
+                            except ValueError:
+                                host_pid = None
+                    if host_pid is None:
+                        bwrap_txt = _read_owned_small_file_at(inst_fd, "bwrapinfo.json", uid)
+                        if bwrap_txt is not None:
+                            try:
+                                bwrap_obj = json.loads(bwrap_txt)
+                                if isinstance(bwrap_obj, dict):
+                                    host_pid = _valid_pid_int(bwrap_obj.get("child-pid"))
+                            except (ValueError, TypeError, OverflowError, RecursionError):
+                                host_pid = None
+                    app_id = ""
+                    cmd_base = ""
+                    info_txt = _read_owned_small_file_at(inst_fd, "info", uid)
+                    if info_txt is not None:
+                        app_id, cmd_base = _parse_flatpak_info_file(info_txt)
+                except OSError:
+                    continue
+                finally:
+                    if inst_fd is not None:
+                        os.close(inst_fd)
+
+                if host_pid is None:
+                    continue
+                desc = bfs_descendants({host_pid}, proc_snap.children_map)
+                live_pids = {p for p in desc if p in proc_snap.procs}
+                if not live_pids:
+                    continue
+                preferred_pid = host_pid if host_pid in proc_snap.procs else min(live_pids)
+
+                scope = None
+                scope_app_id = ""
+                has_non_flatpak_scope = False
+                for pid in sorted(live_pids):
+                    cg = proc_snap.procs[pid].cgroup
+                    sc = dedicated_app_scope_of(cg) if cg else None
+                    if sc:
+                        cand_aid = _extract_scope_app_id(sc)
+                        if cand_aid:
+                            scope = sc
+                            scope_app_id = cand_aid
+                            break
+                        has_non_flatpak_scope = True
+
+                # Guard against stale .flatpak/<instance> directories whose host_pid was recycled:
+                # require either a matching app-flatpak-*.scope or a nested PID namespace (NSpid)
+                # NOT living inside a non-Flatpak dedicated app scope (e.g. a Chromium sandbox).
+                if scope is not None:
+                    if app_id and _normalize_flatpak_id(app_id) != _normalize_flatpak_id(scope_app_id):
+                        continue
+                    live_pids |= _scope_pids(scope)
+                    if not app_id:
+                        app_id = scope_app_id
+                else:
+                    if has_non_flatpak_scope:
+                        continue
+                    has_nested_ns = any(
+                        len(_read_proc_nspids(p, proc_root=proc_root)) >= 2
+                        for p in sorted(live_pids)[:16]
+                    )
+                    if not has_nested_ns:
+                        continue
+
+                if preferred_pid not in live_pids:
+                    preferred_pid = min(live_pids)
+                rec = {
+                    "app_id": app_id,
+                    "cmd_base": cmd_base,
+                    "live_pids": live_pids,
+                    "preferred_pid": preferred_pid,
+                    "scope": scope,
+                }
+                if scope is not None and scope in seen_scopes:
+                    existing = seen_scopes[scope]
+                    existing["live_pids"] |= live_pids
+                    if not existing["app_id"] and app_id:
+                        existing["app_id"] = app_id
+                    if not existing["cmd_base"] and cmd_base:
+                        existing["cmd_base"] = cmd_base
+                else:
+                    instances.append(rec)
+                    if scope is not None:
+                        seen_scopes[scope] = rec
+        finally:
+            os.close(fp_fd)
+
+    # Also include any live app-flatpak-*.scope cgroups directly from proc_snap.
+    for cg in sorted(proc_snap.cgroup_pids.keys()):
+        sc = dedicated_app_scope_of(cg)
+        if not sc or sc in seen_scopes:
+            continue
+        scope_app_id = _extract_scope_app_id(sc)
+        if not scope_app_id:
+            continue
+        live_pids = _scope_pids(sc)
+        if not live_pids:
+            continue
+        rec = {
+            "app_id": scope_app_id,
+            "cmd_base": "",
+            "live_pids": live_pids,
+            "preferred_pid": min(live_pids),
+            "scope": sc,
+        }
+        instances.append(rec)
+        seen_scopes[sc] = rec
+
+    return instances
+
+
+def resolve_flatpak_client_pid(
+    client,
+    win_pid,
+    proc_snap,
+    instances,
+    nspid_cache=None,
+    proc_root=None,
+):
+    """Resolve an XWayland/Flatpak client whose PID is namespaced or missing to a host PID in proc_snap."""
+    if not instances or not isinstance(client, dict):
+        return None
+    if nspid_cache is None:
+        nspid_cache = {}
+
+    raw_candidates = []
+    for key in ("class", "initialClass"):
+        val = str(client.get(key, "") or "").strip()
+        if val and val not in raw_candidates:
+            raw_candidates.append(val)
+    cand_lower = [c.lower() for c in raw_candidates]
+    cand_norm = [_normalize_flatpak_id(c) for c in raw_candidates]
+
+    def _get_nspids(hpid):
+        if hpid not in nspid_cache:
+            nspid_cache[hpid] = _read_proc_nspids(hpid, proc_root=proc_root)
+        return nspid_cache[hpid]
+
+    def _nspid_match_pids(inst):
+        if not win_pid or win_pid <= 0:
+            return []
+        matched = []
+        for hpid in sorted(inst["live_pids"]):
+            ns = _get_nspids(hpid)
+            if len(ns) >= 2 and win_pid in ns[1:]:
+                matched.append(hpid)
+        return matched
+
+    def _comm_match_pids(inst):
+        if not cand_lower:
+            return []
+        matched = []
+        for hpid in sorted(inst["live_pids"]):
+            comm = (proc_snap.procs[hpid].comm or "").lower()
+            if not comm:
+                continue
+            for c in cand_lower:
+                if comm == c or (len(c) > 15 and len(comm) == 15 and c[:15] == comm):
+                    matched.append(hpid)
+                    break
+        return matched
+
+    def _pick_from_instances(matched_insts):
+        if not matched_insts:
+            return None
+        if len(matched_insts) > 1 and win_pid and win_pid > 0:
+            ns_filtered = [inst for inst in matched_insts if _nspid_match_pids(inst)]
+            if len(ns_filtered) == 1:
+                matched_insts = ns_filtered
+        if len(matched_insts) > 1:
+            # Collapse multiple instances of the same Flatpak app_id (app_cgroups merges sibling scopes).
+            norm_ids = {_normalize_flatpak_id(inst["app_id"]) for inst in matched_insts if inst["app_id"]}
+            if len(norm_ids) == 1 and all(inst["app_id"] for inst in matched_insts):
+                matched_insts = [matched_insts[0]]
+            else:
+                return None
+        inst = matched_insts[0]
+        ns_pids = _nspid_match_pids(inst)
+        if ns_pids:
+            return ns_pids[0]
+        cm_pids = _comm_match_pids(inst)
+        if cm_pids:
+            return cm_pids[0]
+        return inst["preferred_pid"]
+
+    # Priority 1: Exact Flatpak app-id match against client class / initialClass.
+    if cand_norm:
+        p1 = [
+            inst
+            for inst in instances
+            if inst["app_id"] and _normalize_flatpak_id(inst["app_id"]) in cand_norm
+        ]
+        resolved = _pick_from_instances(p1)
+        if resolved is not None:
+            return resolved
+
+    # Priority 2: Exact process comm or Flatpak command basename match inside a Flatpak instance.
+    if cand_lower:
+        p2 = []
+        for inst in instances:
+            cmd_l = (inst["cmd_base"] or "").lower()
+            if (cmd_l and cmd_l in cand_lower) or _comm_match_pids(inst):
+                p2.append(inst)
+        resolved = _pick_from_instances(p2)
+        if resolved is not None:
+            return resolved
+
+    # Priority 3: Non-generic final dot-segment of Flatpak app-id (e.g. org.vinegarhq.Sober -> sober).
+    if cand_lower:
+        p3 = []
+        for inst in instances:
+            app_id = inst["app_id"] or ""
+            if "." in app_id:
+                tail = app_id.rsplit(".", 1)[-1].lower()
+                if tail and tail not in FLATPAK_GENERIC_SEGMENTS and tail in cand_lower:
+                    p3.append(inst)
+        resolved = _pick_from_instances(p3)
+        if resolved is not None:
+            return resolved
+
+    # Priority 4: Unambiguous nested PID namespace (NSpid) match across live Flatpak instances.
+    # Require win_pid > 2 (PID 1/2 collide across every bwrap/container) and reject class/app_id
+    # mismatches against known non-game Flatpaks (e.g. an unrelated sandbox window vs Spotify).
+    if win_pid and win_pid > 2:
+        cand_is_non_game = any(
+            NON_GAME_CLASSES.match(c) or TERMINAL_CLASSES.match(c) for c in raw_candidates
+        )
+        p4 = []
+        for inst in instances:
+            if not _nspid_match_pids(inst):
+                continue
+            inst_aid = inst["app_id"] or ""
+            inst_is_non_game = bool(
+                inst_aid and (NON_GAME_CLASSES.match(inst_aid) or TERMINAL_CLASSES.match(inst_aid))
+            )
+            if raw_candidates and (inst_is_non_game != cand_is_non_game):
+                continue
+            p4.append(inst)
+        resolved = _pick_from_instances(p4)
+        if resolved is not None:
+            return resolved
+
+    return None
 
 
 def app_cpu_usec(cgroups, cgroup_root=None):
@@ -2718,9 +3221,120 @@ class AffinityManager:
         if self.layers[level]:
             self.set_layer(level, {})
 
-    def clear_tids_in_layer(self, level, tids):
+    def _lookup_orig_cache(self, tid, orig_cache):
+        """Return cached original mask for tid if entry is valid (matching starttime when recorded)."""
+        if not orig_cache or tid not in orig_cache:
+            return None
+        entry = orig_cache[tid]
+        if isinstance(entry, tuple) and len(entry) == 3:
+            saved_tgid, saved_start, orig_mask = entry
+            if saved_start is not None:
+                cur_start = _read_tid_starttime(tid, proc_root=self._p_root(), tgid=saved_tgid)
+                if cur_start is None or cur_start != saved_start:
+                    return None
+            return set(orig_mask)
+        return set(entry)
+
+    def _resolve_inherited_orig_mask(self, tid, tgid=None, orig_cache=None, cpuset_cache=None):
+        """Fast original-mask lookup for an uncaptured TID known to hold a daemon-applied mask."""
+        cached_self = self._lookup_orig_cache(tid, orig_cache)
+        if cached_self is not None:
+            return cached_self
+        if tid in self.saved_orig:
+            return set(self.saved_orig[tid])
+        p_root = self._p_root()
+        found_tgid, ppid = _read_tid_tgid_ppid(tid, proc_root=p_root)
+        if tgid is None:
+            tgid = found_tgid
+        if tgid is not None:
+            cached_tgid = self._lookup_orig_cache(tgid, orig_cache)
+            if cached_tgid is not None:
+                return cached_tgid
+            if tgid in self.saved_orig:
+                return set(self.saved_orig[tgid])
+        # Walk up ancestor PIDs (bounded) so grandchildren of a custom-masked parent recover its exact mask.
+        cur_anc = ppid
+        seen = {tid}
+        if tgid is not None:
+            seen.add(tgid)
+        for _ in range(8):
+            if cur_anc is None or cur_anc <= 1 or cur_anc in seen:
+                break
+            seen.add(cur_anc)
+            cached_anc = self._lookup_orig_cache(cur_anc, orig_cache)
+            if cached_anc is not None:
+                return cached_anc
+            if cur_anc in self.saved_orig:
+                return set(self.saved_orig[cur_anc])
+            _, cur_anc = _read_tid_tgid_ppid(cur_anc, proc_root=p_root)
+        cg = cgroup_of(tgid if tgid is not None else tid, proc_root=p_root)
+        if cg:
+            if cpuset_cache is not None and cg in cpuset_cache:
+                eff = cpuset_cache[cg]
+            else:
+                eff = _read_cgroup_cpuset_effective(cg, cgroup_root=self._cg_root())
+                if cpuset_cache is not None:
+                    cpuset_cache[cg] = eff
+            if eff:
+                return set(eff)
+        return set(self.topology.all_cpus)
+
+    def clear_tids_in_layer(
+        self,
+        level,
+        tids,
+        tid_tgids=None,
+        restore_inherited_masks=None,
+        orig_cache=None,
+    ):
         layer = self.layers[level]
         removed = [tid for tid in tids if tid in layer]
+        all_fs = frozenset(self.topology.all_cpus)
+        if orig_cache is None:
+            orig_cache = {}
+        target_masks = set()
+        if restore_inherited_masks:
+            for mask in restore_inherited_masks:
+                if mask:
+                    m_fs = frozenset(mask)
+                    if m_fs != all_fs:
+                        target_masks.add(m_fs)
+        for tid in removed:
+            orig = self.saved_orig.get(tid)
+            if orig is not None:
+                meta = self.saved_meta.get(tid)
+                orig_cache.setdefault(
+                    tid,
+                    (meta[0] if meta else (tid_tgids.get(tid) if tid_tgids else None), meta[1] if meta else None, set(orig)),
+                )
+            applied = self.current_applied.get(tid)
+            if applied and (orig is None or set(applied) != set(orig)):
+                m_fs = frozenset(applied)
+                if m_fs != all_fs:
+                    target_masks.add(m_fs)
+        # Before popping saved_orig for removed parents, restore any uncaptured child/thread
+        # that inherited a daemon-applied mask from this group (e.g. forked after last guard tick).
+        if target_masks:
+            cpuset_cache = {}
+            for tid in tids:
+                if tid in layer or tid in self.saved_orig or self._effective_mask(tid) is not None:
+                    continue
+                try:
+                    cur = self.ops.sched_getaffinity(tid)
+                except OSError:
+                    continue
+                cur_set = set(cur)
+                if frozenset(cur_set) not in target_masks:
+                    continue
+                tgid = tid_tgids.get(tid) if tid_tgids else None
+                orig = self._resolve_inherited_orig_mask(
+                    tid, tgid=tgid, orig_cache=orig_cache, cpuset_cache=cpuset_cache
+                )
+                if orig and orig != cur_set:
+                    try:
+                        self.ops.sched_setaffinity(tid, orig)
+                    except OSError:
+                        pass
         for tid in removed:
             layer.pop(tid, None)
         cleared_any = False
@@ -2731,6 +3345,7 @@ class AffinityManager:
                 cleared_any = True
         if cleared_any and self.state_store is not None:
             self.state_store.flush()
+        return target_masks
 
     def drop_tids(self, tids):
         """Drop exited or reused TIDs from tracking without invoking sched_setaffinity."""
@@ -3357,7 +3972,7 @@ def should_cap_tier3_ecores(group, foreground_busy, on_ac):
     """Return True when a hidden Tier-3 group should also receive an E-core uclamp_max cap.
 
     Hidden groups always get work-conserving low scheduling/IO priority
-    (SCHED_BATCH, nice >= 10, cpu.weight=20, io.weight=20, idle IO) so they
+    (SCHED_OTHER, nice >= 10, cpu.weight=20, io.weight=20, low BE IO) so they
     yield immediately under foreground contention while still using idle P-cores.
     Hard E-core uclamp_max capping applies only when the foreground app is busy
     or on battery, and hidden terminal emulators are never E-core capped on AC
@@ -3368,6 +3983,20 @@ def should_cap_tier3_ecores(group, foreground_busy, on_ac):
     if on_ac and is_terminal:
         return False
     return (not on_ac) or bool(foreground_busy)
+
+
+def should_exempt_audio_group(group):
+    """Return True when a hidden audio-playing group should stay in Tier 2 instead of Tier 3.
+
+    Media players, browsers, voice/chat apps, DAWs, and terminals in NON_GAME_CLASSES
+    or TERMINAL_CLASSES keep Tier-2 audio exemption so music/voice playback never stutters.
+    Hidden 3D games (classes outside those sets) keep their non-RT render/physics threads
+    demoted in Tier 3 while RT audio threads remain untouched by CFS-only demotion.
+    """
+    classes = group.win_classes or ({group.win_class} if group.win_class else set())
+    return bool(classes) and any(
+        NON_GAME_CLASSES.match(c) or TERMINAL_CLASSES.match(c) for c in classes
+    )
 
 
 def classify_apps(
@@ -3381,6 +4010,7 @@ def classify_apps(
     pw_child_pid=None,
     cgroup_root=None,
     proc_root=None,
+    runtime_dir=None,
 ):
     """Classify all Hyprland windows into 4 tiers with Tier-0 hard shield and collision resolution."""
     active_ws_ids = set()
@@ -3412,12 +4042,42 @@ def classify_apps(
         if info.comm and TIER0_COMMS.match(info.comm):
             tier0_pids.add(pid)
 
+    def _pids_in_scope(sc):
+        out = set()
+        for cg_key, spids in proc_snap.cgroup_pids.items():
+            if _cgroup_matches_scope(cg_key, sc):
+                out |= spids
+        return out
+
+    def _scope_has_foreign(sc):
+        return any(_cgroup_matches_scope(fcg, sc) for fcg in proc_snap.foreign_cgroups)
+
     # Expand active audio PIDs to their dedicated app scopes (catches browser audio utility workers).
     audio_scopes = set()
     for apid in active_audio_pids:
         info = proc_snap.procs.get(apid)
-        if info and info.cgroup and is_dedicated_app_scope(info.cgroup):
-            audio_scopes.update(app_cgroups(info.cgroup, cgroup_root=cgroup_root))
+        if info and info.cgroup:
+            sc = dedicated_app_scope_of(info.cgroup)
+            if sc is not None:
+                audio_scopes.update(app_cgroups(sc, cgroup_root=cgroup_root))
+
+    flatpak_instances = None
+    nspid_cache = {}
+
+    def _resolve_missing_pid(win_obj, raw_pid):
+        nonlocal flatpak_instances
+        if flatpak_instances is None:
+            flatpak_instances = _collect_flatpak_instances(
+                proc_snap, uid, runtime_dir=runtime_dir, proc_root=proc_root
+            )
+        return resolve_flatpak_client_pid(
+            win_obj,
+            raw_pid,
+            proc_snap,
+            flatpak_instances,
+            nspid_cache=nspid_cache,
+            proc_root=proc_root,
+        )
 
     groups = {}
     window_cache = {}
@@ -3429,18 +4089,24 @@ def classify_apps(
         if not client.get("mapped", True):
             continue
         try:
-            win_pid = int(client.get("pid", 0))
+            raw_win_pid = int(client.get("pid", 0))
         except (TypeError, ValueError):
-            continue
+            raw_win_pid = 0
+        win_pid = raw_win_pid
         if win_pid <= 0 or win_pid not in proc_snap.procs:
-            continue
+            resolved = _resolve_missing_pid(client, raw_win_pid)
+            if resolved is None or resolved not in proc_snap.procs:
+                continue
+            win_pid = resolved
 
         addr = normalize_window_addr(client.get("address"))
         ws = client.get("workspace")
         ws_id = ws.get("id") if isinstance(ws, dict) else None
         is_hidden = bool(client.get("hidden", False))
         is_pinned = bool(client.get("pinned", False))
-        is_focused = bool(active_addr and addr == active_addr) or (not active_addr and active_pid == win_pid)
+        is_focused = bool(active_addr and addr == active_addr) or (
+            not active_addr and active_pid is not None and active_pid in (raw_win_pid, win_pid)
+        )
 
         if is_focused:
             win_tier = 1
@@ -3451,11 +4117,12 @@ def classify_apps(
 
         info = proc_snap.procs[win_pid]
         cg = info.cgroup
-        if cg and is_dedicated_app_scope(cg):
-            scopes = tuple(sorted(app_cgroups(cg, cgroup_root=cgroup_root)))
+        ded_sc = dedicated_app_scope_of(cg) if cg else None
+        if ded_sc is not None:
+            scopes = tuple(sorted(app_cgroups(ded_sc, cgroup_root=cgroup_root)))
             base = {win_pid}
             for sc in scopes:
-                base |= proc_snap.cgroup_pids.get(sc, set())
+                base |= _pids_in_scope(sc)
             members = bfs_descendants(base, proc_snap.children_map)
             members |= proton_wineserver_pids(members, uid, proc_snap=proc_snap, proc_root=proc_root)
             gkey = ("scope", scopes)
@@ -3482,7 +4149,7 @@ def classify_apps(
 
         if addr:
             group.window_addrs.add(addr)
-        cls_name = str(client.get("class", "") or "")
+        cls_name = str(client.get("class", "") or client.get("initialClass", "") or "")
         if cls_name:
             group.win_classes.add(cls_name)
         if is_focused:
@@ -3491,44 +4158,56 @@ def classify_apps(
             group.focus_pid = win_pid
 
     # Handle focused window absent from clients list (e.g. minimal mock sockets returning only activewindow).
-    if active_pid and active_pid in proc_snap.procs and not any(g.tier == 1 for g in groups.values()):
-        info = proc_snap.procs[active_pid]
-        cg = info.cgroup
-        if cg and is_dedicated_app_scope(cg):
-            scopes = tuple(sorted(app_cgroups(cg, cgroup_root=cgroup_root)))
-            base = {active_pid}
-            for sc in scopes:
-                base |= proc_snap.cgroup_pids.get(sc, set())
-            members = bfs_descendants(base, proc_snap.children_map)
-            members |= proton_wineserver_pids(members, uid, proc_snap=proc_snap, proc_root=proc_root)
-            gkey = ("scope", scopes)
-            dedicated = scopes
-        else:
-            members = bfs_descendants({active_pid}, proc_snap.children_map)
-            members |= proton_wineserver_pids(members, uid, proc_snap=proc_snap, proc_root=proc_root)
-            gkey = ("pid", active_pid)
-            dedicated = ()
-        group = AppGroup(
-            key=gkey,
-            tier=1,
-            dedicated_scopes=dedicated,
-            writable_scopes=(),
-            member_pids=set(members),
-            is_fullscreen=bool(active_win.get("fullscreen", 0)),
-            win_class=str(active_win.get("class", "") or ""),
-            win_classes={str(active_win.get("class", "") or "")} if active_win.get("class") else set(),
-            focus_pid=active_pid,
+    if isinstance(active_win, dict) and not any(g.tier == 1 for g in groups.values()):
+        has_active_identity = bool(
+            active_pid
+            or active_win.get("class")
+            or active_win.get("initialClass")
         )
-        if active_addr:
-            group.window_addrs.add(active_addr)
-        groups[gkey] = group
+        resolved_active_pid = active_pid
+        if has_active_identity and (not resolved_active_pid or resolved_active_pid not in proc_snap.procs):
+            resolved_active_pid = _resolve_missing_pid(active_win, active_pid or 0)
+        if resolved_active_pid and resolved_active_pid in proc_snap.procs:
+            info = proc_snap.procs[resolved_active_pid]
+            cg = info.cgroup
+            ded_sc = dedicated_app_scope_of(cg) if cg else None
+            if ded_sc is not None:
+                scopes = tuple(sorted(app_cgroups(ded_sc, cgroup_root=cgroup_root)))
+                base = {resolved_active_pid}
+                for sc in scopes:
+                    base |= _pids_in_scope(sc)
+                members = bfs_descendants(base, proc_snap.children_map)
+                members |= proton_wineserver_pids(members, uid, proc_snap=proc_snap, proc_root=proc_root)
+                gkey = ("scope", scopes)
+                dedicated = scopes
+            else:
+                members = bfs_descendants({resolved_active_pid}, proc_snap.children_map)
+                members |= proton_wineserver_pids(members, uid, proc_snap=proc_snap, proc_root=proc_root)
+                gkey = ("pid", resolved_active_pid)
+                dedicated = ()
+            active_cls = str(active_win.get("class", "") or active_win.get("initialClass", "") or "")
+            group = AppGroup(
+                key=gkey,
+                tier=1,
+                dedicated_scopes=dedicated,
+                writable_scopes=(),
+                member_pids=set(members),
+                is_fullscreen=bool(active_win.get("fullscreen", 0)),
+                win_class=active_cls,
+                win_classes={active_cls} if active_cls else set(),
+                focus_pid=resolved_active_pid,
+            )
+            if active_addr:
+                group.window_addrs.add(active_addr)
+            groups[gkey] = group
 
-    # Promote audio-playing groups to at least Tier 2 and resolve overlapping PIDs across all groups.
+    # Promote non-game audio-playing groups to at least Tier 2 and resolve overlapping PIDs across all groups.
     pid_min_tier = {}
     for group in groups.values():
         if (group.member_pids & active_audio_pids) or (set(group.dedicated_scopes) & audio_scopes):
             group.has_audio = True
-            group.tier = min(group.tier, 2)
+            if should_exempt_audio_group(group):
+                group.tier = min(group.tier, 2)
         for pid in group.member_pids:
             prev = pid_min_tier.get(pid)
             if prev is None or group.tier < prev:
@@ -3539,7 +4218,7 @@ def classify_apps(
     # Also record scope tier collisions when a PID inside a scope belongs to a higher-priority group.
     for group in groups.values():
         for sc in group.dedicated_scopes:
-            for spid in proc_snap.cgroup_pids.get(sc, set()):
+            for spid in _pids_in_scope(sc):
                 ptier = pid_min_tier.get(spid)
                 if ptier is not None:
                     scope_tiers.setdefault(sc, set()).add(ptier)
@@ -3557,9 +4236,9 @@ def classify_apps(
                 continue
             if len(scope_tiers.get(sc, ())) > 1:
                 continue
-            if sc in proc_snap.foreign_cgroups:
+            if _scope_has_foreign(sc):
                 continue
-            if proc_snap.cgroup_pids.get(sc, set()) & tier0_pids:
+            if _pids_in_scope(sc) & tier0_pids:
                 continue
             writable.append(sc)
         group.writable_scopes = tuple(writable)
@@ -3615,6 +4294,10 @@ class QosEnforcer:
         self.applied_tids = {}     # {tid: (tier, uclamp_min, uclamp_max)}
         self.applied_boost_values = set()
         self.demoted_tgids = set()
+        self.demoted_scopes = set()
+        self.guarded_group_masks = {}             # {group_key: set[frozenset[int]]}
+        self.guarded_group_origs = {}             # {group_key: {tid: (tgid, starttime, set[int])}}
+        self.recently_promoted_guarded_groups = {}  # {group_key: (set[frozenset[int]], dict[int, tuple])}
         self.inherited_demoted_tids = set()
         self.tid_cpu_prev = {}     # {tid: (mono, ticks)}
         self.tid_cold_samples = {} # {tid: consecutive_cold_count}
@@ -3622,6 +4305,8 @@ class QosEnforcer:
         self.decayed_tids = set()  # helper TIDs decayed to uclamp_min=0 while sleeping
         self.saved_scopes = {}     # {scope: SavedScopeState}
         self.applied_scopes = {}   # {scope: (uclamp_max_str, cpu_weight, io_weight)}
+        self.saved_subslice_weights = {}    # {subslice: orig_cpu_weight_str}
+        self.applied_subslice_weights = {}  # {subslice: applied_cpu_weight_str}
         self.pending_demote = {}   # {group_key: deadline_mono}
         self.demoted_groups = set()
         self.window_cache = {}     # {norm_addr: AppGroup}
@@ -3708,6 +4393,102 @@ class QosEnforcer:
             self._write_text(f"{base}/io.weight", target[2])
         self.applied_scopes[scope] = target
 
+    def _set_subslice_cpu_weight(self, subslice, weight):
+        target = str(weight)
+        if self.applied_subslice_weights.get(subslice) == target:
+            return
+        path = f"{self._cg_root()}{subslice}/cpu.weight"
+        if subslice not in self.saved_subslice_weights:
+            orig = self._read_text(path)
+            if orig is None:
+                return
+            self.saved_subslice_weights[subslice] = orig
+            if self.state_store is not None:
+                self.state_store.set_scope_field(subslice, "cpu_weight", orig, flush=True)
+        if self._write_text(path, target):
+            self.applied_subslice_weights[subslice] = target
+
+    def _restore_subslice_cpu_weight(self, subslice, flush_state=True):
+        if subslice not in self.saved_subslice_weights and subslice not in self.applied_subslice_weights:
+            return True
+        orig = self.saved_subslice_weights.get(subslice, str(TIER2_CPU_WEIGHT))
+        path = f"{self._cg_root()}{subslice}/cpu.weight"
+        try:
+            with open(path, "w") as file:
+                file.write(f"{orig}\n")
+            ok = True
+        except FileNotFoundError:
+            ok = True
+        except OSError:
+            ok = False
+        if ok:
+            self.saved_subslice_weights.pop(subslice, None)
+            self.applied_subslice_weights.pop(subslice, None)
+            if self.state_store is not None:
+                self.state_store.clear_scope_field(subslice, "cpu_weight", flush=flush_state)
+        return ok
+
+    def _reconcile_subslice_weights(
+        self,
+        tier1_groups,
+        tier2_groups,
+        tier3_active_groups,
+        tier3_active_pids,
+        tier0_pids,
+        qos_enabled=True,
+        known_owned_pids=None,
+    ):
+        """Mirror TIER3_CPU_WEIGHT onto app-*.slice (e.g. app-graphical.slice) when strictly Tier-3-only."""
+        if not qos_enabled:
+            for sub in list(self.saved_subslice_weights.keys()):
+                self._restore_subslice_cpu_weight(sub, flush_state=False)
+            return
+
+        non_t3_subslices = set()
+        for grp in tier1_groups:
+            for sc in grp.dedicated_scopes:
+                sub = _subslice_of_scope(sc)
+                if sub:
+                    non_t3_subslices.add(sub)
+        for grp in tier2_groups:
+            for sc in grp.dedicated_scopes:
+                sub = _subslice_of_scope(sc)
+                if sub:
+                    non_t3_subslices.add(sub)
+
+        candidate_subslices = set()
+        for grp in tier3_active_groups:
+            for sc in grp.writable_scopes:
+                sub = _subslice_of_scope(sc)
+                if sub:
+                    candidate_subslices.add(sub)
+
+        desired_demoted = set()
+        for sub in candidate_subslices - non_t3_subslices:
+            tree_pids = app_pids([sub], cgroup_root=self._cg_root())
+            if tree_pids & tier0_pids:
+                continue
+            if tree_pids and not (tree_pids <= tier3_active_pids):
+                continue
+            if isinstance(known_owned_pids, dict):
+                has_other_proc = False
+                for pid, info in known_owned_pids.items():
+                    if not isinstance(info, ProcInfo):
+                        continue
+                    if info.cgroup and _cgroup_matches_scope(info.cgroup, sub):
+                        if pid not in tier3_active_pids or pid in tier0_pids:
+                            has_other_proc = True
+                            break
+                if has_other_proc:
+                    continue
+            desired_demoted.add(sub)
+
+        for sub in list(self.saved_subslice_weights.keys()):
+            if sub not in desired_demoted:
+                self._restore_subslice_cpu_weight(sub, flush_state=False)
+        for sub in sorted(desired_demoted):
+            self._set_subslice_cpu_weight(sub, TIER3_CPU_WEIGHT)
+
     def _daemon_applied_uclamp_mins(self):
         vals = set(self.applied_boost_values)
         for _tier, umin, _umax in self.applied_tids.values():
@@ -3726,6 +4507,11 @@ class QosEnforcer:
         cls = ioprio_class(val)
         return cls == IOPRIO_CLASS_IDLE or (cls == IOPRIO_CLASS_BE and ioprio_data(val) == 7)
 
+    def _is_be7_ioprio(self, val):
+        if val is None:
+            return False
+        return ioprio_class(val) == IOPRIO_CLASS_BE and ioprio_data(val) == 7
+
     def _resolve_orig_sched(self, tid, live_attr, io_val, tgid=None):
         orig_policy = int(live_attr.sched_policy)
         orig_nice = int(live_attr.sched_nice)
@@ -3742,10 +4528,12 @@ class QosEnforcer:
             and self.topology.tier3_uclamp_max < UCLAMP_MAX_VALUE
             and orig_umax == int(self.topology.tier3_uclamp_max)
         )
+        be7_ioprio = self._is_be7_ioprio(io_val)
+        idle_ioprio = io_val is not None and ioprio_class(io_val) == IOPRIO_CLASS_IDLE
         maybe_demoted_sched = (
-            orig_policy == SCHED_BATCH
-            and orig_nice >= TIER3_NICE_FLOOR
-            and self._is_daemon_demoted_ioprio(io_val)
+            (orig_policy == SCHED_BATCH and orig_nice >= TIER3_NICE_FLOOR)
+            or (orig_policy == SCHED_NORMAL and orig_nice >= TIER3_NICE_FLOOR)
+            or be7_ioprio
         )
         if not inherited_umin and not inherited_umax and not maybe_demoted_sched:
             return orig_policy, orig_nice, orig_umin, orig_umax, orig_ioprio, False
@@ -3770,18 +4558,49 @@ class QosEnforcer:
             or (tgid is not None and self.applied_tids.get(tgid, (0,))[0] == 3)
             or (ppid is not None and self.applied_tids.get(ppid, (0,))[0] == 3)
         )
+        scope_was_demoted = False
+        if self.demoted_scopes:
+            cg = cgroup_of(tgid if tgid is not None else tid, proc_root=self._p_root())
+            ded_sc = dedicated_app_scope_of(cg) if cg else None
+            if ded_sc is not None and ded_sc in self.demoted_scopes:
+                scope_was_demoted = True
+
+        from_demoted_origin = parent_was_demoted or scope_was_demoted or inherited_umax
+        parent_policy = int(parent_saved.policy) if parent_saved is not None else SCHED_NORMAL
         parent_nice = int(parent_saved.nice) if parent_saved is not None else 0
+        parent_ioprio = (
+            parent_saved.ioprio
+            if parent_saved is not None
+            else ioprio_value(IOPRIO_CLASS_NONE, 0)
+        )
         expected_demoted_nice = max(parent_nice, TIER3_NICE_FLOOR)
-        exact_demoted_sched = maybe_demoted_sched and orig_nice == expected_demoted_nice
         inherited_demoted = False
-        if exact_demoted_sched and (parent_was_demoted or inherited_umax):
-            orig_policy = int(parent_saved.policy) if parent_saved is not None else SCHED_NORMAL
-            orig_nice = parent_nice
-            orig_ioprio = (
-                parent_saved.ioprio
-                if parent_saved is not None
-                else ioprio_value(IOPRIO_CLASS_NONE, 0)
-            )
+        if from_demoted_origin:
+            if orig_policy == SCHED_BATCH and orig_nice == expected_demoted_nice:
+                orig_policy = parent_policy
+                orig_nice = parent_nice
+                if idle_ioprio or be7_ioprio:
+                    orig_ioprio = parent_ioprio
+            elif (
+                orig_policy == SCHED_NORMAL
+                and orig_nice == expected_demoted_nice
+                and (
+                    be7_ioprio
+                    or inherited_umax
+                    or (
+                        idle_ioprio
+                        and parent_saved is not None
+                        and parent_saved.ioprio is not None
+                        and ioprio_class(parent_saved.ioprio) == IOPRIO_CLASS_IDLE
+                    )
+                    or _is_gpu_process(tgid if tgid is not None else tid, proc_root=self._p_root())
+                )
+            ):
+                orig_nice = parent_nice
+                if be7_ioprio:
+                    orig_ioprio = parent_ioprio
+            elif be7_ioprio:
+                orig_ioprio = parent_ioprio
             inherited_demoted = (
                 orig_policy != int(live_attr.sched_policy)
                 or orig_nice != int(live_attr.sched_nice)
@@ -3838,15 +4657,11 @@ class QosEnforcer:
             )
         return saved
 
-    def _set_ioprio_idle(self, tid):
+    def _set_ioprio_tier3(self, tid):
         try:
-            self.ops.ioprio_set(tid, ioprio_value(IOPRIO_CLASS_IDLE, 0))
-        except OSError as exc:
-            if exc.errno == errno.EPERM:
-                try:
-                    self.ops.ioprio_set(tid, ioprio_value(IOPRIO_CLASS_BE, 7))
-                except OSError:
-                    pass
+            self.ops.ioprio_set(tid, ioprio_value(IOPRIO_CLASS_BE, 7))
+        except OSError:
+            pass
 
     def _is_default_ioprio(self, val):
         if val is None:
@@ -3974,10 +4789,20 @@ class QosEnforcer:
         target_umax = UCLAMP_RESET
         try:
             if was_demoted and saved.policy in CFS_POLICIES:
+                # Respect any priority lower than what Tier 3 applied (e.g. worker self-reniced to 19 or SCHED_BATCH).
+                restore_pol = saved.policy
+                restore_nice = saved.nice
+                if tid not in self.inherited_demoted_tids:
+                    if int(live.sched_nice) > max(saved.nice, TIER3_NICE_FLOOR):
+                        restore_nice = int(live.sched_nice)
+                        saved.nice = restore_nice
+                    if live.sched_policy == SCHED_BATCH and saved.policy == SCHED_NORMAL:
+                        restore_pol = SCHED_BATCH
+                        saved.policy = SCHED_BATCH
                 self.ops.sched_setattr(
                     tid,
-                    saved.policy,
-                    saved.nice,
+                    restore_pol,
+                    restore_nice,
                     saved.priority,
                     SCHED_FLAG_UTIL_CLAMP_MIN | SCHED_FLAG_UTIL_CLAMP_MAX,
                     target_umin,
@@ -4011,10 +4836,53 @@ class QosEnforcer:
                 pass
         self.applied_tids[tid] = state_key
 
-    def _apply_tid_tier2(self, tid, flush_state=True):
+    def _apply_tid_tier2(self, tid, tgid=None, flush_state=True, check_inherited=False):
         saved = self.saved_tids.get(tid)
         if saved is None:
             self.applied_tids.pop(tid, None)
+            if not check_inherited:
+                return True
+            try:
+                live = self.ops.sched_getattr(tid)
+            except OSError as exc:
+                return exc.errno == errno.ESRCH
+            if live.sched_policy not in CFS_POLICIES:
+                return True
+            try:
+                io_val = self.ops.ioprio_get(tid)
+            except OSError:
+                io_val = None
+            orig_policy, orig_nice, orig_umin, orig_umax, orig_ioprio, inherited_demoted = (
+                self._resolve_orig_sched(tid, live, io_val, tgid=tgid)
+            )
+            live_umax = int(live.sched_util_max) if live.sched_util_max > 0 else UCLAMP_MAX_VALUE
+            uclamp_changed = (
+                orig_umin != int(live.sched_util_min) or orig_umax != live_umax
+            )
+            if not inherited_demoted and not uclamp_changed:
+                return True
+            umin, umax = _uclamp_restore_values(orig_umin, orig_umax, orig_policy)
+            flags = SCHED_FLAG_UTIL_CLAMP_MIN | SCHED_FLAG_UTIL_CLAMP_MAX
+            if not inherited_demoted:
+                flags |= SCHED_FLAG_KEEP_POLICY | SCHED_FLAG_KEEP_PARAMS
+            try:
+                self.ops.sched_setattr(
+                    tid,
+                    orig_policy,
+                    orig_nice,
+                    int(live.sched_priority),
+                    flags,
+                    umin,
+                    umax,
+                )
+            except OSError as exc:
+                return exc.errno == errno.ESRCH
+            if orig_ioprio is not None and orig_ioprio != io_val:
+                try:
+                    self.ops.ioprio_set(tid, orig_ioprio)
+                except OSError as exc:
+                    if exc.errno != errno.ESRCH:
+                        return False
             return True
         try:
             live = self.ops.sched_getattr(tid)
@@ -4031,10 +4899,19 @@ class QosEnforcer:
         was_demoted = (self.applied_tids.get(tid, (0,))[0] == 3) or (tid in self.inherited_demoted_tids)
         try:
             if was_demoted and saved.policy in CFS_POLICIES:
+                restore_pol = saved.policy
+                restore_nice = saved.nice
+                if tid not in self.inherited_demoted_tids:
+                    if int(live.sched_nice) > max(saved.nice, TIER3_NICE_FLOOR):
+                        restore_nice = int(live.sched_nice)
+                        saved.nice = restore_nice
+                    if live.sched_policy == SCHED_BATCH and saved.policy == SCHED_NORMAL:
+                        restore_pol = SCHED_BATCH
+                        saved.policy = SCHED_BATCH
                 self.ops.sched_setattr(
                     tid,
-                    saved.policy,
-                    saved.nice,
+                    restore_pol,
+                    restore_nice,
                     saved.priority,
                     SCHED_FLAG_UTIL_CLAMP_MIN | SCHED_FLAG_UTIL_CLAMP_MAX,
                     umin,
@@ -4067,7 +4944,15 @@ class QosEnforcer:
         self._drop_tid_tracking(tid, flush_state=flush_state)
         return True
 
-    def _apply_tid_tier3(self, tid, tgid=None, flush_state=True, cap_ecores=True):
+    def _apply_tid_tier3(
+        self,
+        tid,
+        tgid=None,
+        flush_state=True,
+        cap_ecores=True,
+        skip_ioprio=None,
+        record_demoted=True,
+    ):
         # Always re-read live sched_getattr right before demoting so rtkit-promoted RT threads are NEVER demoted.
         try:
             live = self.ops.sched_getattr(tid)
@@ -4079,26 +4964,56 @@ class QosEnforcer:
             return
         umax = self.topology.tier3_uclamp_max if cap_ecores else UCLAMP_MAX_VALUE
         state_key = (3, 0, umax)
-        if self.applied_tids.get(tid) == state_key and live.sched_policy == SCHED_BATCH:
-            return
+        saved = self.saved_tids.get(tid)
+        if saved is not None:
+            expected_nice = max(saved.nice, TIER3_NICE_FLOOR)
+            if (
+                self.applied_tids.get(tid) == state_key
+                and live.sched_policy in CFS_POLICIES
+                and live.sched_nice >= expected_nice
+            ):
+                return
         saved = self._capture_tid(tid, tgid=tgid, live_attr=live, flush_state=flush_state)
         if saved is None:
             return
-        target_nice = max(saved.nice, TIER3_NICE_FLOOR)
+        # Never raise a worker's CPU priority (respect self-chosen SCHED_BATCH or nice > 10).
+        if live.sched_policy == SCHED_BATCH:
+            target_policy = SCHED_BATCH
+        else:
+            target_policy = saved.policy if saved.policy in CFS_POLICIES else SCHED_NORMAL
+        target_nice = max(saved.nice, int(live.sched_nice), TIER3_NICE_FLOOR)
         target_umax = UCLAMP_RESET if umax >= UCLAMP_MAX_VALUE else umax
         flags = SCHED_FLAG_UTIL_CLAMP_MIN | SCHED_FLAG_UTIL_CLAMP_MAX
         try:
-            self.ops.sched_setattr(tid, SCHED_BATCH, target_nice, 0, flags, UCLAMP_RESET, target_umax)
+            self.ops.sched_setattr(tid, target_policy, target_nice, 0, flags, UCLAMP_RESET, target_umax)
         except OSError:
             return
-        self._set_ioprio_idle(tid)
-        self.demoted_tgids.add(tid)
-        if saved.tgid is not None:
-            self.demoted_tgids.add(saved.tgid)
+        if skip_ioprio is None:
+            skip_ioprio = _is_gpu_process(tgid if tgid is not None else tid, proc_root=self._p_root())
+        if not skip_ioprio:
+            # Never raise a voluntary IOPRIO_CLASS_IDLE worker up to BE/7.
+            try:
+                live_io = self.ops.ioprio_get(tid)
+            except OSError:
+                live_io = saved.ioprio
+            if live_io is None or ioprio_class(live_io) != IOPRIO_CLASS_IDLE:
+                self._set_ioprio_tier3(tid)
+        if record_demoted:
+            self.demoted_tgids.add(tid)
+            if saved.tgid is not None:
+                self.demoted_tgids.add(saved.tgid)
         self.inherited_demoted_tids.discard(tid)
         self.applied_tids[tid] = state_key
 
-    def promote_fast(self, raw_addr, eff_boost, low_power=False):
+    def _expand_group_pids(self, base_pids, dedicated_scopes):
+        pids = set(base_pids)
+        if dedicated_scopes:
+            pids |= app_pids(dedicated_scopes, cgroup_root=self._cg_root())
+        else:
+            pids |= _children_of_pids(pids, proc_root=self._p_root())
+        return pids
+
+    def promote_fast(self, raw_addr, eff_boost, low_power=False, qos_enabled=True):
         """Instant (< 5 ms) Tier-1 promotion from cached window state on activewindowv2."""
         addr = normalize_window_addr(raw_addr)
         group = self.window_cache.get(addr)
@@ -4112,26 +5027,90 @@ class QosEnforcer:
         if self.state_store is not None:
             self.state_store._batch_depth += 1
         try:
-            tids_by_pid = list_tids(group.member_pids, proc_root=self._p_root())
-            all_tids = set().union(*tids_by_pid.values()) if tids_by_pid else set()
-            if all_tids:
-                self.affinity_mgr.clear_tids_in_layer(AFF_TIER3_GUARD, all_tids)
-                self.guarded_tids -= all_tids
+            # Restore any demoted parent sub-slice (e.g. app-graphical.slice) immediately.
+            if qos_enabled:
+                for sc in group.dedicated_scopes:
+                    sub = _subslice_of_scope(sc)
+                    if sub and sub in self.saved_subslice_weights:
+                        self._restore_subslice_cpu_weight(sub, flush_state=False)
 
             boost_val = 0 if low_power else int(eff_boost)
-            for pid, tids in tids_by_pid.items():
-                if not owned(pid, self.uid, proc_root=self._p_root()):
-                    continue
-                for tid in tids:
-                    self._apply_tid_tier1(tid, boost_val, tgid=pid, flush_state=False)
-                self.demoted_tgids.discard(pid)
-                self.demoted_tgids.difference_update(tids)
+            promoted_pids = set()
+            promoted_tids = set()
+            aff_guard_tids = self.affinity_mgr.layers[AFF_TIER3_GUARD]
+            guard_masks = set(self.guarded_group_masks.get(group.key, ()))
+            guard_orig_cache = dict(self.guarded_group_origs.get(group.key, {}))
+            recent_guard = self.recently_promoted_guarded_groups.get(group.key)
+            if recent_guard is not None:
+                guard_masks |= recent_guard[0]
+                guard_orig_cache.update(recent_guard[1])
+            group_was_demoted = bool(
+                (group.member_pids & self.demoted_tgids)
+                or (group.member_pids & self.guarded_tids)
+                or any(p in aff_guard_tids for p in group.member_pids)
+                or bool(guard_masks)
+                or (set(group.dedicated_scopes) & self.demoted_scopes)
+            )
 
-            for sc in group.writable_scopes:
-                self._apply_scope(sc, "max", TIER1_CPU_WEIGHT, TIER1_IO_WEIGHT)
+            # Bounded multi-pass promotion by TID (catches both newly forked child PIDs and
+            # newly cloned threads inside already-known PIDs) before clearing demotion tracking.
+            for pass_idx in range(3):
+                pids = self._expand_group_pids(group.member_pids | promoted_pids, group.dedicated_scopes)
+                tids_by_pid = list_tids(pids, proc_root=self._p_root())
+                owned_pending = []
+                new_tids = set()
+                new_tid_tgids = {}
+                for pid, tids in tids_by_pid.items():
+                    pending = [tid for tid in tids if tid not in promoted_tids]
+                    if not pending:
+                        continue
+                    if not owned(pid, self.uid, proc_root=self._p_root()):
+                        continue
+                    owned_pending.append((pid, pending))
+                    for tid in pending:
+                        new_tids.add(tid)
+                        new_tid_tgids[tid] = pid
+                if not new_tids:
+                    break
+                if not group_was_demoted and (
+                    (pids & self.demoted_tgids)
+                    or (new_tids & self.demoted_tgids)
+                    or (new_tids & self.guarded_tids)
+                    or any(t in aff_guard_tids for t in new_tids)
+                ):
+                    group_was_demoted = True
+                used_masks = self.affinity_mgr.clear_tids_in_layer(
+                    AFF_TIER3_GUARD,
+                    new_tids,
+                    tid_tgids=new_tid_tgids,
+                    restore_inherited_masks=guard_masks if guard_masks else None,
+                    orig_cache=guard_orig_cache,
+                )
+                guard_masks |= used_masks
+                self.guarded_tids -= new_tids
+                for pid, pending in owned_pending:
+                    promoted_pids.add(pid)
+                    for tid in pending:
+                        self._apply_tid_tier1(tid, boost_val, tgid=pid, flush_state=False)
+                        promoted_tids.add(tid)
+                if not group_was_demoted:
+                    break
 
-            focus_scope = group.writable_scopes[0] if group.writable_scopes else None
-            self.mem_low_ctrl.set_focused_scope(focus_scope, low_power=low_power)
+            # Pass 2: Now discard promoted PIDs/TIDs and scopes from demotion tracking.
+            if guard_masks:
+                self.recently_promoted_guarded_groups[group.key] = (guard_masks, guard_orig_cache)
+            self.guarded_group_masks.pop(group.key, None)
+            self.guarded_group_origs.pop(group.key, None)
+            self.demoted_tgids.difference_update(promoted_pids)
+            self.demoted_tgids.difference_update(promoted_tids)
+            self.demoted_scopes.difference_update(group.dedicated_scopes)
+
+            if qos_enabled:
+                for sc in group.writable_scopes:
+                    self._apply_scope(sc, "max", TIER1_CPU_WEIGHT, TIER1_IO_WEIGHT)
+
+                focus_scope = group.writable_scopes[0] if group.writable_scopes else None
+                self.mem_low_ctrl.set_focused_scope(focus_scope, low_power=low_power)
         finally:
             if self.state_store is not None:
                 self.state_store._batch_depth = max(0, self.state_store._batch_depth - 1)
@@ -4194,6 +5173,19 @@ class QosEnforcer:
             if stale_key not in live_keys:
                 self.pending_demote.pop(stale_key, None)
         self.demoted_groups.intersection_update(live_keys)
+        for stale_gk in list(self.guarded_group_masks.keys()):
+            if stale_gk not in live_keys:
+                self.guarded_group_masks.pop(stale_gk, None)
+        for stale_gk in list(self.guarded_group_origs.keys()):
+            if stale_gk not in live_keys:
+                self.guarded_group_origs.pop(stale_gk, None)
+        for stale_gk in list(self.recently_promoted_guarded_groups.keys()):
+            if stale_gk not in live_keys:
+                self.recently_promoted_guarded_groups.pop(stale_gk, None)
+        live_scopes = {sc for g in groups.values() for sc in g.dedicated_scopes}
+        for stale_sc in list(self.demoted_scopes):
+            if stale_sc not in live_scopes and not os.path.isdir(f"{self._cg_root()}{stale_sc}"):
+                self.demoted_scopes.discard(stale_sc)
 
         tier1_groups = []
         tier2_groups = []
@@ -4235,10 +5227,11 @@ class QosEnforcer:
                     break
         self.mem_low_ctrl.set_focused_scope(focus_scope, low_power=low_power)
 
-        # Apply Tier 1.
+        # Apply Tier 1 (bounded multi-pass by TID so newly forked children/threads resolve inherited Tier-3 state before clearing).
         t1_boost = 0 if low_power else int(tier1_boost)
         if t1_boost <= 0:
             self.reset_tid_decay()
+        aff_guard_tids = self.affinity_mgr.layers[AFF_TIER3_GUARD]
         for grp in tier1_groups:
             if qos_enabled:
                 for sc in grp.writable_scopes:
@@ -4246,24 +5239,75 @@ class QosEnforcer:
                     claimed_scopes.add(sc)
             grp_pids = grp.member_pids - claimed_pids
             claimed_pids |= grp_pids
-            tids_map = list_tids(grp_pids, proc_root=self._p_root())
-            tids = set().union(*tids_map.values()) if tids_map else set()
-            active_tids_all |= tids
-            if tids:
-                self.affinity_mgr.clear_tids_in_layer(AFF_TIER3_GUARD, tids)
-                self.guarded_tids -= tids
-            for pid, ptids in tids_map.items():
-                if (known_owned_pids is None or pid not in known_owned_pids) and not owned(
-                    pid, self.uid, proc_root=self._p_root()
+            promoted_pids = set()
+            promoted_tids = set()
+            guard_masks = set(self.guarded_group_masks.pop(grp.key, ()))
+            guard_orig_cache = dict(self.guarded_group_origs.pop(grp.key, {}))
+            recent_guard = self.recently_promoted_guarded_groups.pop(grp.key, None)
+            if recent_guard is not None:
+                guard_masks |= recent_guard[0]
+                guard_orig_cache.update(recent_guard[1])
+            group_was_demoted = bool(
+                bool(guard_masks)
+                or (grp_pids & self.demoted_tgids)
+                or (grp_pids & self.guarded_tids)
+                or any(p in aff_guard_tids for p in grp_pids)
+                or (set(grp.dedicated_scopes) & self.demoted_scopes)
+            )
+            for pass_idx in range(3):
+                if pass_idx == 0:
+                    cur_pids = grp_pids
+                else:
+                    expanded = self._expand_group_pids(grp_pids | promoted_pids, grp.dedicated_scopes)
+                    cur_pids = (expanded - claimed_pids) | grp_pids | promoted_pids
+                    claimed_pids |= cur_pids - grp_pids
+                tids_map = list_tids(cur_pids, proc_root=self._p_root())
+                owned_pending = []
+                new_tids = set()
+                new_tid_tgids = {}
+                for pid, ptids in tids_map.items():
+                    pending = [tid for tid in ptids if tid not in promoted_tids]
+                    if not pending:
+                        continue
+                    if (known_owned_pids is None or pid not in known_owned_pids) and not owned(
+                        pid, self.uid, proc_root=self._p_root()
+                    ):
+                        continue
+                    owned_pending.append((pid, pending))
+                    for tid in pending:
+                        new_tids.add(tid)
+                        new_tid_tgids[tid] = pid
+                if not new_tids:
+                    break
+                if not group_was_demoted and (
+                    (new_tids & self.demoted_tgids)
+                    or (new_tids & self.guarded_tids)
+                    or any(t in aff_guard_tids for t in new_tids)
                 ):
-                    continue
-                for tid in ptids:
-                    tid_boost = self.effective_tid_boost(tid, pid, t1_boost)
-                    self._apply_tid_tier1(tid, tid_boost, tgid=pid, flush_state=False)
-                self.demoted_tgids.discard(pid)
-                self.demoted_tgids.difference_update(ptids)
+                    group_was_demoted = True
+                active_tids_all |= new_tids
+                used_masks = self.affinity_mgr.clear_tids_in_layer(
+                    AFF_TIER3_GUARD,
+                    new_tids,
+                    tid_tgids=new_tid_tgids,
+                    restore_inherited_masks=guard_masks if guard_masks else None,
+                    orig_cache=guard_orig_cache,
+                )
+                guard_masks |= used_masks
+                self.guarded_tids -= new_tids
+                for pid, pending in owned_pending:
+                    promoted_pids.add(pid)
+                    for tid in pending:
+                        tid_boost = self.effective_tid_boost(tid, pid, t1_boost)
+                        self._apply_tid_tier1(tid, tid_boost, tgid=pid, flush_state=False)
+                        promoted_tids.add(tid)
+                if not group_was_demoted:
+                    break
+            self.demoted_tgids.difference_update(promoted_pids)
+            self.demoted_tgids.difference_update(promoted_tids)
+            self.demoted_scopes.difference_update(grp.dedicated_scopes)
 
-        # Apply Tier 2.
+        # Apply Tier 2 (bounded multi-pass by TID; also clean up uncaptured inherited-demoted children).
         for grp in tier2_groups:
             if qos_enabled:
                 for sc in grp.writable_scopes:
@@ -4272,26 +5316,85 @@ class QosEnforcer:
                         claimed_scopes.add(sc)
             grp_pids = grp.member_pids - claimed_pids
             claimed_pids |= grp_pids
-            tids_map = list_tids(grp_pids, proc_root=self._p_root())
-            tids = set().union(*tids_map.values()) if tids_map else set()
-            active_tids_all |= tids
-            if tids:
-                self.affinity_mgr.clear_tids_in_layer(AFF_TIER3_GUARD, tids)
-                self.guarded_tids -= tids
-            for pid, ptids in tids_map.items():
-                if (known_owned_pids is None or pid not in known_owned_pids) and not owned(
-                    pid, self.uid, proc_root=self._p_root()
+            restored_pids = set()
+            restored_tids = set()
+            guard_masks = set(self.guarded_group_masks.pop(grp.key, ()))
+            guard_orig_cache = dict(self.guarded_group_origs.pop(grp.key, {}))
+            recent_guard = self.recently_promoted_guarded_groups.pop(grp.key, None)
+            if recent_guard is not None:
+                guard_masks |= recent_guard[0]
+                guard_orig_cache.update(recent_guard[1])
+            group_was_demoted = bool(
+                bool(guard_masks)
+                or (grp_pids & self.demoted_tgids)
+                or (grp_pids & self.guarded_tids)
+                or any(p in aff_guard_tids for p in grp_pids)
+                or (set(grp.dedicated_scopes) & self.demoted_scopes)
+            )
+            for pass_idx in range(3):
+                if pass_idx == 0:
+                    cur_pids = grp_pids
+                else:
+                    expanded = self._expand_group_pids(grp_pids | restored_pids, grp.dedicated_scopes)
+                    cur_pids = (expanded - claimed_pids) | grp_pids | restored_pids
+                    claimed_pids |= cur_pids - grp_pids
+                tids_map = list_tids(cur_pids, proc_root=self._p_root())
+                owned_pending = []
+                new_tids = set()
+                new_tid_tgids = {}
+                for pid, ptids in tids_map.items():
+                    pending = [tid for tid in ptids if tid not in restored_tids]
+                    if not pending:
+                        continue
+                    if (known_owned_pids is None or pid not in known_owned_pids) and not owned(
+                        pid, self.uid, proc_root=self._p_root()
+                    ):
+                        continue
+                    owned_pending.append((pid, pending))
+                    for tid in pending:
+                        new_tids.add(tid)
+                        new_tid_tgids[tid] = pid
+                if not new_tids:
+                    break
+                if not group_was_demoted and (
+                    (new_tids & self.demoted_tgids)
+                    or (new_tids & self.guarded_tids)
+                    or any(t in aff_guard_tids for t in new_tids)
                 ):
-                    continue
-                for tid in ptids:
-                    self._apply_tid_tier2(tid, flush_state=False)
-                self.demoted_tgids.discard(pid)
-                self.demoted_tgids.difference_update(ptids)
+                    group_was_demoted = True
+                active_tids_all |= new_tids
+                used_masks = self.affinity_mgr.clear_tids_in_layer(
+                    AFF_TIER3_GUARD,
+                    new_tids,
+                    tid_tgids=new_tid_tgids,
+                    restore_inherited_masks=guard_masks if guard_masks else None,
+                    orig_cache=guard_orig_cache,
+                )
+                guard_masks |= used_masks
+                self.guarded_tids -= new_tids
+                for pid, pending in owned_pending:
+                    restored_pids.add(pid)
+                    for tid in pending:
+                        self._apply_tid_tier2(
+                            tid,
+                            tgid=pid,
+                            flush_state=False,
+                            check_inherited=group_was_demoted,
+                        )
+                        restored_tids.add(tid)
+                if not group_was_demoted:
+                    break
+            self.demoted_tgids.difference_update(restored_pids)
+            self.demoted_tgids.difference_update(restored_tids)
+            self.demoted_scopes.difference_update(grp.dedicated_scopes)
 
-        # Apply Tier 3.
+        # Apply Tier 3 (pre-capture all existing TIDs before marking group demoted so voluntary
+        # nice=10 / ionice -c3 workers are never mistaken for inherited-demoted children).
+        tier3_active_pids = set()
         for grp in tier3_active_groups:
             safe_pids = (grp.member_pids - tier0_pids) - claimed_pids
             claimed_pids |= safe_pids
+            tier3_active_pids |= safe_pids
             cap_ecores = should_cap_tier3_ecores(
                 grp, foreground_busy=foreground_busy, on_ac=on_ac
             )
@@ -4311,13 +5414,62 @@ class QosEnforcer:
             tids_map = list_tids(safe_pids, proc_root=self._p_root())
             tids = set().union(*tids_map.values()) if tids_map else set()
             active_tids_all |= tids
+            owned_items = []
             for pid, ptids in tids_map.items():
                 if (known_owned_pids is None or pid not in known_owned_pids) and not owned(
                     pid, self.uid, proc_root=self._p_root()
                 ):
                     continue
+                owned_items.append((pid, ptids))
+
+            # Pre-capture Pass: snapshot original attributes using pre-pass demoted_tgids/demoted_scopes.
+            for pid, ptids in owned_items:
                 for tid in ptids:
-                    self._apply_tid_tier3(tid, tgid=pid, flush_state=False, cap_ecores=cap_ecores)
+                    if tid in self.saved_tids:
+                        continue
+                    try:
+                        live = self.ops.sched_getattr(tid)
+                    except OSError:
+                        continue
+                    if live.sched_policy not in CFS_POLICIES:
+                        continue
+                    self._capture_tid(tid, tgid=pid, live_attr=live, flush_state=False)
+
+            # Demote Pass: apply Tier-3 settings without mutating demoted_tgids mid-loop.
+            newly_demoted_tids = set()
+            newly_demoted_pids = set()
+            for pid, ptids in owned_items:
+                skip_io = _is_gpu_process(pid, proc_root=self._p_root())
+                for tid in ptids:
+                    self._apply_tid_tier3(
+                        tid,
+                        tgid=pid,
+                        flush_state=False,
+                        cap_ecores=cap_ecores,
+                        skip_ioprio=skip_io,
+                        record_demoted=False,
+                    )
+                    if self.applied_tids.get(tid, (0,))[0] == 3:
+                        newly_demoted_tids.add(tid)
+                        newly_demoted_pids.add(pid)
+
+            # Record Pass: mark group's demoted PIDs/TIDs and scopes only after all captures completed.
+            self.demoted_tgids |= newly_demoted_pids
+            self.demoted_tgids |= newly_demoted_tids
+            for sc in grp.dedicated_scopes:
+                if is_dedicated_app_scope(sc):
+                    self.demoted_scopes.add(sc)
+
+        # Mirror TIER3_CPU_WEIGHT onto app-*.slice (e.g. app-graphical.slice) when strictly Tier-3-only.
+        self._reconcile_subslice_weights(
+            tier1_groups=tier1_groups,
+            tier2_groups=tier2_groups,
+            tier3_active_groups=tier3_active_groups,
+            tier3_active_pids=tier3_active_pids,
+            tier0_pids=tier0_pids,
+            qos_enabled=qos_enabled,
+            known_owned_pids=known_owned_pids,
+        )
 
         # Any previously managed TID not in current active window groups gets checked before touching.
         orphaned = set(self.applied_tids.keys()) - active_tids_all
@@ -4437,6 +5589,7 @@ class QosEnforcer:
 
         desired = {}
         tid_tgids = {}
+        grp_guarded_tids = {}
         for grp in tier3_groups:
             if group_cores.get(grp.key, 0.0) < CONTENTION_APP_CORES:
                 continue
@@ -4445,11 +5598,36 @@ class QosEnforcer:
                 if not owned(pid, self.uid, proc_root=self._p_root()):
                     continue
                 for tid in ptids:
+                    try:
+                        live = self.ops.sched_getattr(tid)
+                    except OSError:
+                        continue
+                    if live.sched_policy not in CFS_POLICIES:
+                        continue
                     desired[tid] = self.topology.e_cpus
                     tid_tgids[tid] = pid
+                    grp_guarded_tids.setdefault(grp.key, set()).add(tid)
 
         self.affinity_mgr.set_layer(AFF_TIER3_GUARD, desired, tid_tgids=tid_tgids)
         self.guarded_tids = set(desired.keys())
+        all_fs = frozenset(self.topology.all_cpus)
+        for gkey, gtids in grp_guarded_tids.items():
+            masks = self.guarded_group_masks.setdefault(gkey, set())
+            origs = self.guarded_group_origs.setdefault(gkey, {})
+            for tid in gtids:
+                orig = self.affinity_mgr.saved_orig.get(tid)
+                if orig is not None:
+                    meta = self.affinity_mgr.saved_meta.get(tid)
+                    origs[tid] = (
+                        meta[0] if meta else tid_tgids.get(tid),
+                        meta[1] if meta else None,
+                        set(orig),
+                    )
+                applied = self.affinity_mgr.current_applied.get(tid)
+                if applied and (orig is None or set(applied) != set(orig)):
+                    m_fs = frozenset(applied)
+                    if m_fs != all_fs:
+                        masks.add(m_fs)
         return True
 
     def reset_cgroups_uclamp(self, cgroups, exclude_pids=None):
@@ -4536,11 +5714,18 @@ class QosEnforcer:
                 self.saved_scopes.pop(scope, None)
                 self.applied_scopes.pop(scope, None)
 
+        for sub in list(self.saved_subslice_weights.keys()):
+            self._restore_subslice_cpu_weight(sub, flush_state=False)
+
         if self.state_store is not None:
             self.state_store.flush()
         self.pending_demote.clear()
         self.demoted_groups.clear()
+        self.guarded_group_masks.clear()
+        self.guarded_group_origs.clear()
+        self.recently_promoted_guarded_groups.clear()
         self.demoted_tgids.clear()
+        self.demoted_scopes.clear()
         self.inherited_demoted_tids.clear()
         self.contention_active = False
         self.contention_enter_hits = 0
@@ -6349,7 +7534,7 @@ def follow(
                         last_input = now
                         last_burst_input = now
                         eff = current_eff_boost(now) if not low_power else 0
-                        if enforcer.promote_fast(raw_addr, eff, low_power=low_power):
+                        if enforcer.promote_fast(raw_addr, eff, low_power=low_power, qos_enabled=qos_enabled):
                             boost_active = eff > 0
                             applied_boost_val = eff
                         dirty = True
@@ -6421,6 +7606,7 @@ def follow(
                 uid=uid,
                 self_pid=self_pid,
                 pw_child_pid=pw_monitor.child_pid if pw_monitor is not None else None,
+                runtime_dir=os.path.dirname(os.path.dirname(directory)),
             )
             new_focus = next((g for g in groups.values() if g.tier == 1), None)
             new_key = new_focus.key if new_focus is not None else None

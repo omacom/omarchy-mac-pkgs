@@ -221,6 +221,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import shutil
 import sys
 import time
 
@@ -548,7 +549,7 @@ ops.attrs[402].sched_priority = 25
 ops.attrs[402].sched_util_min = 1024
 
 # After 1.6 s: Tier 3 engages for sc_build (hidden kitty terminal) and sc_idle_bg (hidden GUI notes);
-# TID 401 demotes to SCHED_BATCH/nice 10, rtkit-promoted TID 402 stays SCHED_RR!
+# TID 401 demotes to SCHED_NORMAL/nice 10, rtkit-promoted TID 402 stays SCHED_RR!
 # On AC, hidden terminal sc_build stays work-conserving (uclamp_max="max" / 1024) so background builds
 # keep using idle P-cores, while hidden GUI app sc_idle_bg caps to 34.38% when foreground_busy=True.
 t1 = 101.6
@@ -557,7 +558,7 @@ assert any(g.key == g_build.key for g in t3_now)
 assert open(f"{cg_root}{sc_build}/cpu.uclamp.max").read().strip() == "max", "hidden terminal on AC skips cpu.uclamp.max"
 assert open(f"{cg_root}{sc_build}/cpu.weight").read().strip() == "20"
 assert open(f"{cg_root}{sc_build}/io.weight").read().strip() == "20"
-assert ops.attrs[401].sched_policy == focus.SCHED_BATCH and ops.attrs[401].sched_nice == 10
+assert ops.attrs[401].sched_policy == focus.SCHED_NORMAL and ops.attrs[401].sched_nice == 10
 assert ops.attrs[401].sched_util_max == 1024
 assert ops.attrs[402].sched_policy == focus.SCHED_RR and ops.attrs[402].sched_priority == 25 and ops.attrs[402].sched_util_min == 1024
 assert focus.ioprio_class(ops.ioprios[401]) == focus.IOPRIO_CLASS_BE and focus.ioprio_data(ops.ioprios[401]) == 7
@@ -576,7 +577,7 @@ assert ops.attrs[401].sched_util_max == 352
 ops.seed_tid(402, policy=focus.SCHED_NORMAL, nice=0)
 enf.reconcile(groups, wcache, tier0, 101.7, tier1_boost=819, foreground_busy=False, on_ac=False)
 assert open(f"{cg_root}{sc_build}/cpu.uclamp.max").read().strip() == "34.38"
-assert ops.attrs[402].sched_policy == focus.SCHED_BATCH
+assert ops.attrs[402].sched_policy == focus.SCHED_NORMAL and ops.attrs[402].sched_nice == 10
 # Restore sc_idle_bg to busy foreground on AC for subsequent checks
 enf.reconcile(groups, wcache, tier0, 101.75, tier1_boost=819, foreground_busy=True, on_ac=True)
 
@@ -600,7 +601,7 @@ enf.reconcile(groups2, wcache2, tier0_2, 103.6, tier1_boost=819)
 assert open(f"{cg_root}{sc_spotify}/cpu.uclamp.max").read().strip() == "max", "RT/DEADLINE members skip scope cpu.uclamp.max"
 assert open(f"{cg_root}{sc_spotify}/cpu.weight").read().strip() == "20"
 assert open(f"{cg_root}{sc_spotify}/io.weight").read().strip() == "20"
-assert ops.attrs[300].sched_policy == focus.SCHED_BATCH and ops.attrs[300].sched_nice == 10 and ops.attrs[300].sched_util_max == 352
+assert ops.attrs[300].sched_policy == focus.SCHED_NORMAL and ops.attrs[300].sched_nice == 10 and ops.attrs[300].sched_util_max == 352
 assert ops.attrs[302].sched_policy == focus.SCHED_RR and ops.attrs[302].sched_priority == 20 and ops.attrs[302].sched_util_min == 1024
 assert ops.attrs[303].sched_policy == focus.SCHED_FIFO and ops.attrs[303].sched_priority == 30 and ops.attrs[303].sched_util_min == 1024
 assert ops.attrs[304].sched_policy == focus.SCHED_DEADLINE and ops.attrs[304].sched_util_min == 1024
@@ -635,7 +636,7 @@ enf_ov = focus.QosEnforcer(uid, ops, topo, focus.AffinityManager(ops, topo), foc
 enf_ov.reconcile(ov_groups, ov_wcache, ov_t0, 10.0, tier1_boost=819)
 enf_ov.reconcile(ov_groups, ov_wcache, ov_t0, 12.0, tier1_boost=819)
 assert ops.attrs[711].sched_policy == focus.SCHED_NORMAL and ops.attrs[711].sched_util_min == 819
-assert ops.attrs[710].sched_policy == focus.SCHED_BATCH
+assert ops.attrs[710].sched_policy == focus.SCHED_NORMAL and ops.attrs[710].sched_nice == 10
 enf_ov.restore_all()
 
 # ---------------------------------------------------------------------------
@@ -760,7 +761,7 @@ assert open(f"{cg_root}{sc_browser}/cpu.weight").read().strip() == "100"
 assert open(f"{cg_root}{sc_build}/cpu.weight").read().strip() == "100"
 assert not os.path.exists(focus.STATE_FILE), "clean restore_all must remove empty state file"
 
-# Symmetric topology still demotes with SCHED_BATCH / nice +10 / weight 20
+# Symmetric topology still demotes with SCHED_NORMAL / nice +10 / weight 20
 t_sym = focus.Topology(
     all_cpus={0, 1, 2, 3}, p_policies=[], e_policies=[], solo_cpu=None, solo_cluster=set(),
     other_cpus=set(), other_p_cpus=set(), all_p_cpus={0, 1, 2, 3}, e_cpus=set(),
@@ -771,7 +772,7 @@ ops_sym = FakeSyscallOps(t_sym.all_cpus)
 enf_sym = focus.QosEnforcer(uid, ops_sym, t_sym, focus.AffinityManager(ops_sym, t_sym), focus.MemoryLowController(uid))
 enf_sym.reconcile(groups, wcache, tier0, 300.0, tier1_boost=819)
 enf_sym.reconcile(groups, wcache, tier0, 302.0, tier1_boost=819)
-assert ops_sym.attrs[401].sched_policy == focus.SCHED_BATCH
+assert ops_sym.attrs[401].sched_policy == focus.SCHED_NORMAL
 assert ops_sym.attrs[401].sched_nice == 10
 assert ops_sym.attrs[401].sched_util_max == 1024
 assert open(f"{cg_root}{sc_build}/cpu.uclamp.max").read().strip() == "max"
@@ -1250,7 +1251,11 @@ def drive_live():
     stream, _ = ev_srv.accept()
     try:
         results["demoted"] = wait_pred(
-            lambda: rec_ops.attrs.get(220) is not None and rec_ops.attrs[220].sched_policy == focus.SCHED_BATCH
+            lambda: (
+                rec_ops.attrs.get(220) is not None
+                and rec_ops.attrs[220].sched_policy == focus.SCHED_NORMAL
+                and rec_ops.attrs[220].sched_nice == focus.TIER3_NICE_FLOOR
+            )
         )
         live_state["active_addr"] = "0xbb"
         live_state["active_pid"] = 220
@@ -1541,7 +1546,7 @@ assert open(idle_p).read().strip() == "16"
 assert open(focus.SCHED_BORE_PATH).read().strip() == "0"
 assert open(f"{focus.CGROUP_ROOT}{sc_crash}/cpu.weight").read().strip() == "20"
 assert open(f"{focus.CGROUP_ROOT}{sc_crash}/memory.low").read().strip() == "2147483648"
-assert c_ops.attrs[950].sched_policy == focus.SCHED_BATCH and c_ops.attrs[950].sched_nice == 10
+assert c_ops.attrs[950].sched_policy == focus.SCHED_NORMAL and c_ops.attrs[950].sched_nice == 10
 assert c_ops.affs[950] == {0, 1, 2, 3}
 assert os.path.exists(focus.STATE_FILE)
 assert stat.S_IMODE(os.lstat(focus.STATE_FILE).st_mode) == 0o600, "state file must be 0600"
@@ -2801,7 +2806,7 @@ n3_enf = focus.QosEnforcer(uid, n3_ops, t_max, b4_aff, focus.MemoryLowController
 # Demote 700 and 720 to Tier-3
 n3_enf._apply_tid_tier3(700, tgid=700, flush_state=False)
 n3_enf._apply_tid_tier3(720, tgid=720, flush_state=False)
-assert n3_ops.attrs[700].sched_policy == focus.SCHED_BATCH and n3_ops.attrs[700].sched_nice == 10
+assert n3_ops.attrs[700].sched_policy == focus.SCHED_NORMAL and n3_ops.attrs[700].sched_nice == 10
 
 # Now 701, 702 inherit Tier-3 scheduling from 700; 721 inherits Tier-3 scheduling from 720
 for tid_inh in (701, 702, 721):
@@ -2855,7 +2860,7 @@ grp_focus = {("pid", 730): focus.AppGroup(key=("pid", 730), tier=1, dedicated_sc
 # Cycle 1: grace (Tier 2) -> hide (Tier 3) -> focus (Tier 1)
 n3w_enf.reconcile(grp_hide, {}, set(), now=100.0, tier1_boost=819, qos_enabled=True, on_ac=False)
 n3w_enf.reconcile(grp_hide, {}, set(), now=102.0, tier1_boost=819, qos_enabled=True, on_ac=False)
-assert n3w_ops.attrs[731].sched_policy == focus.SCHED_BATCH and n3w_ops.attrs[731].sched_nice == 15
+assert n3w_ops.attrs[731].sched_policy == focus.SCHED_NORMAL and n3w_ops.attrs[731].sched_nice == 15
 n3w_enf.reconcile(grp_focus, {}, set(), now=103.0, tier1_boost=819, qos_enabled=True, on_ac=False)
 assert n3w_ops.attrs[731].sched_policy == focus.SCHED_NORMAL and n3w_ops.attrs[731].sched_nice == 15, f"cycle 1 broke nice-15 worker: {n3w_ops.attrs[731].sched_nice}"
 assert 730 not in n3w_enf.demoted_tgids, "promoted tgid must be removed from demoted_tgids"
@@ -3408,3 +3413,912 @@ assert gt_empty.sample({902}, 46.0)[1] is True
 assert empty_scans["n"] == 3, "must rescan at +30s once DRM fd found"
 PY
 pass 'verifies EVIOCSMASK zero-latency clicks (<30ms), tap-to-click, zero-gap 200ms burst->heavy handoff, AC hands-off & WebGL GPU boost, inherited uclamp cleanup, windowed GPU Stage-1 floor, fullscreen non-game isolation exclusion, M1/M2/T6041 compositor RT uclamp_min, and Wave 2 per-TID decay + idle polling elimination'
+
+# ---------------------------------------------------------------------------
+# 8. Regression tests for Helium focus lag & background Flatpak 3D game fixes:
+#    - Bug 1: Two-pass Tier-3->Tier-1/2 promotion, scope app_pids union in promote_fast,
+#             demoted_scopes tracking for reparented/inherited-demoted children
+#    - Bug 2: Zero SCHED_BATCH / IOPRIO_CLASS_IDLE in Tier-3 + gpu-process ioprio skip
+#    - Bug 3: Non-game PipeWire audio exemption (games stay Tier-3 while RT audio untouched),
+#             Flatpak XWayland PID resolution (.flatpak/pid, bwrapinfo, scope, NSpid),
+#             and app-graphical.slice cpu.weight parity + restore + crash recovery
+# ---------------------------------------------------------------------------
+python3 -B -I - "$ROOT/bin/omarchy-mac-focus-boost" "$work" <<'PY'
+import importlib.machinery
+import importlib.util
+import json
+import os
+import shutil
+import sys
+
+src_path, work = sys.argv[1], sys.argv[2]
+loader = importlib.machinery.SourceFileLoader("focus_boost_bugfix", src_path)
+spec = importlib.util.spec_from_loader(loader.name, loader)
+focus = importlib.util.module_from_spec(spec)
+loader.exec_module(focus)
+
+uid = os.getuid()
+root = f"{work}/bugfix-regress"
+cg_root = f"{root}/cgroup"
+proc_root = f"{root}/proc"
+rt_root = f"{root}/run-user"
+rt_dir = f"{rt_root}/{uid}"
+state_file = f"{root}/state.json"
+os.makedirs(cg_root, exist_ok=True)
+os.makedirs(proc_root, exist_ok=True)
+os.makedirs(rt_dir, exist_ok=True)
+
+focus.CGROUP_ROOT = cg_root
+focus.PROC_ROOT = proc_root
+focus.RUNTIME_ROOT = rt_root
+focus.STATE_FILE = state_file
+
+user_base = f"/user.slice/user-{uid}.slice/user@{uid}.service"
+app_slice = f"{user_base}/app.slice"
+app_graphical = f"{app_slice}/app-graphical.slice"
+session_slice = f"{user_base}/session.slice"
+
+def mk_cg(rel, pids=(), weight=100, io_weight=100, uclamp_max="max", mem_low="0"):
+    p = f"{cg_root}{rel}"
+    os.makedirs(p, exist_ok=True)
+    with open(f"{p}/cgroup.procs", "w") as f:
+        f.write("\n".join(str(x) for x in pids) + ("\n" if pids else ""))
+    with open(f"{p}/cpu.weight", "w") as f:
+        f.write(f"{weight}\n")
+    with open(f"{p}/io.weight", "w") as f:
+        f.write(f"{io_weight}\n")
+    with open(f"{p}/cpu.uclamp.max", "w") as f:
+        f.write(f"{uclamp_max}\n")
+    with open(f"{p}/memory.low", "w") as f:
+        f.write(f"{mem_low}\n")
+    with open(f"{p}/cpu.stat", "w") as f:
+        f.write("usage_usec 1000\n")
+
+def mk_proc(pid, ppid, comm, cg, tids=None, cmdline=None, nspids=None, starttime=500):
+    tids = [pid] if tids is None else list(tids)
+    pdir = f"{proc_root}/{pid}"
+    os.makedirs(f"{pdir}/task", exist_ok=True)
+    with open(f"{pdir}/comm", "w") as f:
+        f.write(f"{comm}\n")
+    with open(f"{pdir}/cmdline", "wb") as f:
+        if cmdline is not None:
+            f.write(b"\0".join(x.encode() for x in cmdline) + b"\0")
+        else:
+            f.write(comm.encode() + b"\0")
+    with open(f"{pdir}/cgroup", "w") as f:
+        f.write(f"0::{cg}\n")
+    ns_line = f"NSpid:\t" + "\t".join(str(x) for x in nspids) + "\n" if nspids else f"NSpid:\t{pid}\n"
+    with open(f"{pdir}/status", "w") as f:
+        f.write(f"Name:\t{comm}\nTgid:\t{pid}\nPid:\t{pid}\nPPid:\t{ppid}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n{ns_line}")
+    stat_tail = " ".join(["0"] * 18) + f" {starttime} " + " ".join(["0"] * 10)
+    with open(f"{pdir}/stat", "w") as f:
+        f.write(f"{pid} ({comm}) S {ppid} {stat_tail}\n")
+    for t in tids:
+        tdir = f"{pdir}/task/{t}"
+        os.makedirs(tdir, exist_ok=True)
+        with open(f"{tdir}/status", "w") as f:
+            f.write(f"Name:\t{comm}\nTgid:\t{pid}\nPid:\t{t}\nPPid:\t{ppid}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n{ns_line}")
+        with open(f"{tdir}/stat", "w") as f:
+            f.write(f"{t} ({comm}) S {ppid} {stat_tail}\n")
+
+class MockOps(focus.SyscallOps):
+    def __init__(self, all_cpus):
+        self.all_cpus = set(all_cpus)
+        self.attrs = {}
+        self.ioprios = {}
+        self.affs = {}
+        self.calls = []
+
+    def seed(self, tid, policy=focus.SCHED_NORMAL, nice=0, prio=0, umin=0, umax=1024, ioprio=0):
+        a = focus.SchedAttr()
+        a.sched_policy = policy
+        a.sched_nice = nice
+        a.sched_priority = prio
+        a.sched_util_min = umin
+        a.sched_util_max = umax
+        self.attrs[tid] = a
+        self.ioprios[tid] = ioprio
+        self.affs[tid] = set(self.all_cpus)
+
+    def sched_getattr(self, tid):
+        if tid not in self.attrs:
+            self.seed(tid)
+        src = self.attrs[tid]
+        out = focus.SchedAttr()
+        out.sched_policy = src.sched_policy
+        out.sched_nice = src.sched_nice
+        out.sched_priority = src.sched_priority
+        out.sched_util_min = src.sched_util_min
+        out.sched_util_max = src.sched_util_max
+        return out
+
+    def sched_setattr(self, tid, policy, nice, priority, flags, util_min, util_max):
+        if tid not in self.attrs:
+            self.seed(tid)
+        cur = self.attrs[tid]
+        if not (flags & focus.SCHED_FLAG_KEEP_POLICY):
+            cur.sched_policy = policy
+        if not (flags & focus.SCHED_FLAG_KEEP_PARAMS):
+            cur.sched_nice = nice
+            cur.sched_priority = priority
+        if flags & focus.SCHED_FLAG_UTIL_CLAMP_MIN:
+            cur.sched_util_min = 0 if util_min == focus.UCLAMP_RESET else util_min
+        if flags & focus.SCHED_FLAG_UTIL_CLAMP_MAX:
+            cur.sched_util_max = 1024 if util_max == focus.UCLAMP_RESET else util_max
+        self.calls.append(("sched_setattr", tid, cur.sched_policy, cur.sched_nice, cur.sched_util_min, cur.sched_util_max))
+
+    def ioprio_get(self, tid):
+        return self.ioprios.get(tid, 0)
+
+    def ioprio_set(self, tid, ioprio):
+        self.ioprios[tid] = ioprio
+        self.calls.append(("ioprio_set", tid, focus.ioprio_class(ioprio), focus.ioprio_data(ioprio)))
+
+    def sched_getaffinity(self, tid):
+        return set(self.affs.get(tid, self.all_cpus))
+
+    def sched_setaffinity(self, tid, cpus):
+        self.affs[tid] = set(cpus)
+        self.calls.append(("sched_setaffinity", tid, sorted(cpus)))
+
+topo = focus.Topology(
+    all_cpus=set(range(14)), p_policies=[], e_policies=[], solo_cpu=9,
+    solo_cluster={9, 10, 11, 12, 13}, other_cpus=set(range(9)), other_p_cpus={4, 5, 6, 7, 8},
+    all_p_cpus=set(range(4, 14)), e_cpus={0, 1, 2, 3}, e_cap=383, max_cap=1024,
+    asymmetric=True, tier3_uclamp_max=352, tier3_uclamp_max_pct="34.38",
+    default_boost=819, stage1_min_boost=512,
+)
+
+for d in ("/user.slice", f"/user.slice/user-{uid}.slice", user_base, session_slice, app_slice, app_graphical):
+    mk_cg(d)
+
+# ---------------------------------------------------------------------------
+# 8a. Bug 1 + Bug 2: Helium gpu-process never gets SCHED_BATCH/IOPRIO_CLASS_IDLE;
+#     newly forked renderer + reparented helper in demoted scope promoted cleanly
+#     by promote_fast() (with app_pids union + two-pass) AND by reconcile() Tier-2!
+# ---------------------------------------------------------------------------
+sc_helium = f"{app_slice}/app-helium-1001.scope"
+sc_other = f"{app_slice}/app-kitty-1002.scope"
+mk_cg(sc_helium, pids=(100, 101))
+mk_cg(sc_other, pids=(200,))
+mk_proc(100, 1, "helium", sc_helium, tids=[100])
+mk_proc(101, 100, "helium", sc_helium, tids=[101, 102], cmdline=["/usr/bin/helium", "--type=gpu-process"])
+mk_proc(200, 1, "kitty", sc_other, tids=[200])
+
+ops = MockOps(topo.all_cpus)
+for t in (100, 101, 102, 200):
+    ops.seed(t, policy=focus.SCHED_NORMAL, nice=0, ioprio=0)
+# Give gpu-process explicit default BE/4 ioprio so we can prove it stays untouched
+ops.ioprios[101] = focus.ioprio_value(focus.IOPRIO_CLASS_BE, 4)
+ops.ioprios[102] = focus.ioprio_value(focus.IOPRIO_CLASS_BE, 4)
+
+store = focus.StateStore(path=state_file)
+aff = focus.AffinityManager(ops, topo, proc_root=proc_root, cgroup_root=cg_root, state_store=store)
+mem = focus.MemoryLowController(uid, cgroup_root=cg_root, state_store=store)
+enf = focus.QosEnforcer(uid, ops, topo, aff, mem, cgroup_root=cg_root, proc_root=proc_root, state_store=store)
+
+monitors = [{"id": 0, "activeWorkspace": {"id": 1}, "specialWorkspace": {"id": 0}}]
+clients = [
+    {"address": "0xaa01", "mapped": True, "hidden": False, "pinned": False, "pid": 200, "workspace": {"id": 1}, "fullscreen": 0, "class": "kitty"},
+    {"address": "0xbb01", "mapped": True, "hidden": False, "pinned": False, "pid": 100, "workspace": {"id": 4}, "fullscreen": 0, "class": "helium"},
+]
+active_win = {"address": "0xaa01", "pid": 200, "fullscreen": 0, "class": "kitty"}
+snap = focus.scan_user_procs(uid, proc_root=proc_root)
+groups, wcache, tier0 = focus.classify_apps(monitors, clients, active_win, snap, set(), uid, os.getpid(), cgroup_root=cg_root, proc_root=proc_root, runtime_dir=rt_dir)
+
+# Grace -> Tier-3 demotion (AC idle foreground: cap_ecores=False so inherited_umax is False!)
+enf.reconcile(groups, wcache, tier0, 10.0, tier1_boost=819, foreground_busy=False, on_ac=True, known_owned_pids=snap.procs)
+enf.reconcile(groups, wcache, tier0, 12.0, tier1_boost=819, foreground_busy=False, on_ac=True, known_owned_pids=snap.procs)
+
+# Bug 2 assertions: NO SCHED_BATCH and NO IOPRIO_CLASS_IDLE anywhere!
+assert ops.attrs[100].sched_policy == focus.SCHED_NORMAL and ops.attrs[100].sched_nice == 10
+assert focus.ioprio_class(ops.ioprios[100]) == focus.IOPRIO_CLASS_BE and focus.ioprio_data(ops.ioprios[100]) == 7
+assert ops.attrs[101].sched_policy == focus.SCHED_NORMAL and ops.attrs[101].sched_nice == 10
+assert ops.attrs[102].sched_policy == focus.SCHED_NORMAL and ops.attrs[102].sched_nice == 10
+assert ops.ioprios[101] == focus.ioprio_value(focus.IOPRIO_CLASS_BE, 4), "gpu-process must skip Tier-3 ioprio demotion"
+assert ops.ioprios[102] == focus.ioprio_value(focus.IOPRIO_CLASS_BE, 4), "gpu-process threads must skip Tier-3 ioprio demotion"
+assert sc_helium in enf.demoted_scopes
+
+# Now while Helium is demoted, spawn TWO new processes inside sc_helium AFTER last reconcile
+# (NOT present in cached group.member_pids!):
+# - PID 103: forked from 100 (ppid=100), inheriting SCHED_NORMAL + nice=10 + BE/7
+# - PID 104: reparented to init (ppid=1), carrying legacy SCHED_BATCH + nice=10 + IOPRIO_CLASS_IDLE
+# - PID 105: gpu-process child (ppid=101), inheriting SCHED_NORMAL + nice=10 + default ioprio (BE/4)
+mk_proc(103, 100, "helium", sc_helium, tids=[103])
+mk_proc(104, 1, "helium-worker", sc_helium, tids=[104])
+mk_proc(105, 101, "CrGpuMain", sc_helium, tids=[105])
+mk_cg(sc_helium, pids=(100, 101, 103, 104, 105), weight=20, io_weight=20)
+ops.seed(103, policy=focus.SCHED_NORMAL, nice=10, umax=1024, ioprio=focus.ioprio_value(focus.IOPRIO_CLASS_BE, 7))
+ops.seed(104, policy=focus.SCHED_BATCH, nice=10, umax=1024, ioprio=focus.ioprio_value(focus.IOPRIO_CLASS_IDLE, 0))
+ops.seed(105, policy=focus.SCHED_NORMAL, nice=10, umax=1024, ioprio=focus.ioprio_value(focus.IOPRIO_CLASS_BE, 4))
+
+# Confirm cached member_pids does NOT know about 103/104/105 yet
+assert 103 not in wcache["bb01"].member_pids
+assert 104 not in wcache["bb01"].member_pids
+assert 105 not in wcache["bb01"].member_pids
+
+# Instant focus switch via promote_fast(): MUST union app_pids(dedicated_scopes) & run two-pass!
+assert enf.promote_fast("0xbb01", 819, low_power=False) is True
+for tid_chk in (100, 101, 102, 103, 104, 105):
+    assert ops.attrs[tid_chk].sched_policy == focus.SCHED_NORMAL, f"TID {tid_chk} stuck in policy {ops.attrs[tid_chk].sched_policy}"
+    assert ops.attrs[tid_chk].sched_nice == 0, f"TID {tid_chk} stuck at nice {ops.attrs[tid_chk].sched_nice}"
+    assert ops.attrs[tid_chk].sched_util_min == 819, f"TID {tid_chk} missed Tier-1 boost"
+    assert ops.attrs[tid_chk].sched_util_max == 1024
+    assert ops.ioprios[tid_chk] == focus.ioprio_value(focus.IOPRIO_CLASS_BE, 0), f"TID {tid_chk} ioprio not promoted: {ops.ioprios[tid_chk]}"
+    assert enf.saved_tids[tid_chk].policy == focus.SCHED_NORMAL
+    assert enf.saved_tids[tid_chk].nice == 0
+assert sc_helium not in enf.demoted_scopes
+assert 100 not in enf.demoted_tgids
+
+# Contrasting check: after refocus, a voluntary nice=10 worker spawned in sc_helium keeps nice=10
+mk_proc(106, 100, "helium-bg-opt", sc_helium, tids=[106])
+mk_cg(sc_helium, pids=(100, 101, 103, 104, 105, 106), weight=200, io_weight=200)
+ops.seed(106, policy=focus.SCHED_NORMAL, nice=10, umax=1024, ioprio=0)
+enf.refresh_tier1_group(wcache["bb01"], 819, low_power=False)
+assert ops.attrs[106].sched_nice == 10, "voluntary post-focus nice=10 worker must keep nice=10"
+
+# Also verify Tier-3 -> Tier-2 transition cleans up uncaptured inherited-demoted children via two-pass reconcile!
+snap = focus.scan_user_procs(uid, proc_root=proc_root)
+groups, wcache, tier0 = focus.classify_apps(monitors, clients, active_win, snap, set(), uid, os.getpid(), cgroup_root=cg_root, proc_root=proc_root, runtime_dir=rt_dir)
+enf.reconcile(groups, wcache, tier0, 20.0, tier1_boost=819, foreground_busy=False, on_ac=True, known_owned_pids=snap.procs)
+enf.reconcile(groups, wcache, tier0, 22.0, tier1_boost=819, foreground_busy=False, on_ac=True, known_owned_pids=snap.procs)
+assert sc_helium in enf.demoted_scopes
+mk_proc(107, 100, "helium-t2-child", sc_helium, tids=[107])
+mk_cg(sc_helium, pids=(100, 101, 103, 104, 105, 106, 107), weight=20, io_weight=20)
+ops.seed(107, policy=focus.SCHED_BATCH, nice=10, umax=1024, ioprio=focus.ioprio_value(focus.IOPRIO_CLASS_IDLE, 0))
+# Move Helium to workspace 1 (visible unfocused -> Tier 2) without ever focusing it
+clients_t2 = [
+    {"address": "0xaa01", "mapped": True, "hidden": False, "pinned": False, "pid": 200, "workspace": {"id": 1}, "fullscreen": 0, "class": "kitty"},
+    {"address": "0xbb01", "mapped": True, "hidden": False, "pinned": False, "pid": 100, "workspace": {"id": 1}, "fullscreen": 0, "class": "helium"},
+]
+snap_t2 = focus.scan_user_procs(uid, proc_root=proc_root)
+groups_t2, wcache_t2, tier0_t2 = focus.classify_apps(monitors, clients_t2, active_win, snap_t2, set(), uid, os.getpid(), cgroup_root=cg_root, proc_root=proc_root, runtime_dir=rt_dir)
+assert wcache_t2["bb01"].tier == 2
+enf.reconcile(groups_t2, wcache_t2, tier0_t2, 23.0, tier1_boost=819, foreground_busy=False, on_ac=True, known_owned_pids=snap_t2.procs)
+assert ops.attrs[107].sched_policy == focus.SCHED_NORMAL and ops.attrs[107].sched_nice == 0, f"Tier-3->Tier-2 leaked inherited state on 107: pol={ops.attrs[107].sched_policy} nice={ops.attrs[107].sched_nice}"
+assert ops.ioprios[107] == focus.ioprio_value(focus.IOPRIO_CLASS_NONE, 0)
+assert sc_helium not in enf.demoted_scopes
+enf.restore_all()
+
+# ---------------------------------------------------------------------------
+# 8b. Bug 3A + 3B + 3C: Hidden Flatpak Roblox (cordial-run) with PipeWire audio,
+#     delegated .scope/app sub-cgroup, namespaced XWayland PID=2, and app-graphical.slice
+#     cpu.weight parity vs hidden Spotifast/Yapfast/Firefox audio exemption!
+# ---------------------------------------------------------------------------
+sc_cordial = f"{app_graphical}/app-flatpak-io.github.AxxzyWasTaken.CordialSilicon-4242.scope"
+sc_cordial_app = f"{sc_cordial}/app"
+sc_spotifast = f"{app_graphical}/app-flatpak-com.spotify.Client-5555.scope"
+sc_yapfast = f"{app_slice}/app-yapfast-6666.scope"
+
+mk_cg(sc_cordial, pids=(300,))
+mk_cg(sc_cordial_app, pids=(301,))
+mk_cg(sc_spotifast, pids=(400,))
+mk_cg(sc_yapfast, pids=(500,))
+
+# Host PIDs for Flatpak Cordial (300=bwrap monitor, 301=cordial-run with NSpid 2 + RT audio TID 302)
+mk_proc(300, 1, "bwrap", sc_cordial, tids=[300], nspids=[300])
+mk_proc(301, 300, "cordial-run", sc_cordial_app, tids=[301, 302], nspids=[301, 2])
+# Host PID for Flatpak Spotify (400=spotify ALSO has NSpid 2 -> tests disambiguation!)
+mk_proc(400, 1, "spotify", sc_spotifast, tids=[400], nspids=[400, 2])
+# Host PID for native Yapfast voice app
+mk_proc(500, 1, "yapfast", sc_yapfast, tids=[500])
+
+# Create /run/user/<uid>/.flatpak/<instance>/{pid,info} for Cordial and bwrapinfo.json for Spotify
+fp_cordial = f"{rt_dir}/.flatpak/inst-cordial"
+fp_spotify = f"{rt_dir}/.flatpak/inst-spotify"
+os.makedirs(fp_cordial, exist_ok=True)
+os.makedirs(fp_spotify, exist_ok=True)
+with open(f"{fp_cordial}/pid", "w") as f:
+    f.write("300\n")
+with open(f"{fp_cordial}/info", "w") as f:
+    f.write("[Application]\nname=io.github.AxxzyWasTaken.CordialSilicon\ncommand=/app/bin/cordial-run\n")
+with open(f"{fp_spotify}/bwrapinfo.json", "w") as f:
+    f.write(json.dumps({"child-pid": 400}))
+with open(f"{fp_spotify}/info", "w") as f:
+    f.write("[Application]\nname=com.spotify.Client\n")
+
+for t in (300, 301, 400, 500):
+    ops.seed(t, policy=focus.SCHED_NORMAL, nice=0, ioprio=0)
+# Cordial RT audio thread 302 must NEVER be demoted or pinned to E-cores!
+ops.seed(302, policy=focus.SCHED_RR, nice=0, prio=20, umin=1024, umax=1024, ioprio=0)
+
+# Hyprland reports XWayland namespaced pid=2 for BOTH hidden cordial-run and hidden com.spotify.Client,
+# plus hidden yapfast, plus foreign dead pid=99999!
+clients_fp = [
+    {"address": "0xaa01", "mapped": True, "hidden": False, "pinned": False, "pid": 200, "workspace": {"id": 1}, "fullscreen": 0, "class": "kitty"},
+    {"address": "0xcc01", "mapped": True, "hidden": False, "pinned": False, "pid": 2, "workspace": {"id": 5}, "fullscreen": 0, "class": "cordial-run", "xwayland": True},
+    {"address": "0xdd01", "mapped": True, "hidden": False, "pinned": False, "pid": 2, "workspace": {"id": 6}, "fullscreen": 0, "class": "com.spotify.Client", "xwayland": True},
+    {"address": "0xee01", "mapped": True, "hidden": False, "pinned": False, "pid": 500, "workspace": {"id": 7}, "fullscreen": 0, "class": "yapfast"},
+    {"address": "0xff01", "mapped": True, "hidden": False, "pinned": False, "pid": 99999, "workspace": {"id": 8}, "fullscreen": 0, "class": "nonexistent"},
+]
+snap_fp = focus.scan_user_procs(uid, proc_root=proc_root)
+# ALL THREE hidden apps have active PipeWire audio streams!
+audio_pids = {301, 400, 500}
+groups_fp, wcache_fp, tier0_fp = focus.classify_apps(
+    monitors, clients_fp, active_win, snap_fp, audio_pids, uid, os.getpid(),
+    cgroup_root=cg_root, proc_root=proc_root, runtime_dir=rt_dir,
+)
+
+# Bug 3B: Flatpak XWayland PID resolution resolved cordial-run -> 301 (with scope sc_cordial!)
+# and disambiguated com.spotify.Client -> 400 even though BOTH had NSpid=2, while skipping dead 99999!
+assert "cc01" in wcache_fp, "Flatpak XWayland cordial-run with namespaced PID 2 must resolve"
+assert "dd01" in wcache_fp, "Flatpak com.spotify.Client with namespaced PID 2 must resolve"
+assert "ff01" not in wcache_fp, "Unmatched dead PID must not resolve"
+g_cordial = wcache_fp["cc01"]
+g_spotify = wcache_fp["dd01"]
+g_yapfast = wcache_fp["ee01"]
+assert 300 in g_cordial.member_pids and 301 in g_cordial.member_pids
+assert sc_cordial in g_cordial.writable_scopes, f"delegated .scope/app must map to writable parent scope: {g_cordial.writable_scopes}"
+assert 400 in g_spotify.member_pids and sc_spotifast in g_spotify.writable_scopes
+
+# Bug 3A: Hidden 3D game cordial-run stays Tier 3 despite active PipeWire audio;
+# hidden com.spotify.Client & yapfast stay Tier 2!
+assert g_cordial.has_audio is True and g_cordial.tier == 3, f"hidden game must NOT escape Tier 3 via PipeWire audio: tier={g_cordial.tier}"
+assert g_spotify.has_audio is True and g_spotify.tier == 2, f"hidden Spotify playing audio must stay Tier 2: tier={g_spotify.tier}"
+assert g_yapfast.has_audio is True and g_yapfast.tier == 2, f"hidden Yapfast playing audio must stay Tier 2: tier={g_yapfast.tier}"
+
+# Also verify scope-only Flatpak resolution (no .flatpak dir, win_pid=-1) and unique NSpid resolution!
+sc_sober = f"{app_slice}/app-flatpak-org.vinegarhq.Sober-7777.scope"
+mk_cg(sc_sober, pids=(700,))
+mk_proc(700, 1, "sober-bin", sc_sober, tids=[700], nspids=[700, 42])
+snap_sober = focus.scan_user_procs(uid, proc_root=proc_root)
+clients_sober = [
+    {"address": "0xaa01", "mapped": True, "hidden": False, "pinned": False, "pid": 200, "workspace": {"id": 1}, "fullscreen": 0, "class": "kitty"},
+    {"address": "0xab01", "mapped": True, "hidden": False, "pinned": False, "pid": -1, "workspace": {"id": 5}, "fullscreen": 0, "class": "org.vinegarhq.Sober"},
+    {"address": "0xab02", "mapped": True, "hidden": False, "pinned": False, "pid": 42, "workspace": {"id": 5}, "fullscreen": 0, "class": "Roblox"},
+]
+_, wcache_sober, _ = focus.classify_apps(
+    monitors, clients_sober, active_win, snap_sober, {700}, uid, os.getpid(),
+    cgroup_root=cg_root, proc_root=proc_root, runtime_dir=f"{root}/empty-rt",
+)
+assert "ab01" in wcache_sober and 700 in wcache_sober["ab01"].member_pids and wcache_sober["ab01"].tier == 3
+assert "ab02" in wcache_sober and 700 in wcache_sober["ab02"].member_pids and wcache_sober["ab02"].tier == 3
+
+# Bug 3C: Sub-slice cpu.weight parity on app-graphical.slice!
+# Step 1: While Spotify (Tier 2) ALSO lives in app-graphical.slice alongside Cordial (Tier 3),
+# app-graphical.slice/cpu.weight MUST stay 100!
+enf.reconcile(groups_fp, wcache_fp, tier0_fp, 100.0, tier1_boost=819, foreground_busy=True, on_ac=True, known_owned_pids=snap_fp.procs)
+t3_fp = enf.reconcile(groups_fp, wcache_fp, tier0_fp, 102.0, tier1_boost=819, foreground_busy=True, on_ac=True, known_owned_pids=snap_fp.procs)
+assert open(f"{cg_root}{sc_cordial}/cpu.weight").read().strip() == "20"
+assert open(f"{cg_root}{sc_cordial}/cpu.uclamp.max").read().strip() == "max", "scope with RT audio thread 302 must skip scope uclamp.max"
+assert ops.attrs[301].sched_policy == focus.SCHED_NORMAL and ops.attrs[301].sched_nice == 10 and ops.attrs[301].sched_util_max == 352
+assert ops.attrs[302].sched_policy == focus.SCHED_RR and ops.attrs[302].sched_priority == 20 and ops.attrs[302].sched_util_min == 1024
+assert ops.attrs[400].sched_nice == 0 and open(f"{cg_root}{sc_spotifast}/cpu.weight").read().strip() == "100"
+assert open(f"{cg_root}{app_graphical}/cpu.weight").read().strip() == "100", "app-graphical.slice with Tier-2 Spotify sibling must keep weight 100"
+
+# Contention guard on hidden Cordial must pin CFS TID 301 to e_cpus while leaving RT audio TID 302 unpinned!
+with open(f"{cg_root}{sc_cordial}/cpu.stat", "w") as f:
+    f.write("usage_usec 1000000\n")
+enf.update_contention_guard(t3_fp, snap_fp, 103.0, tier1_busy_or_input_hold=True, p_gov_perf=False)
+with open(f"{cg_root}{sc_cordial}/cpu.stat", "w") as f:
+    f.write("usage_usec 5000000\n")
+enf.update_contention_guard(t3_fp, snap_fp, 104.0, tier1_busy_or_input_hold=True, p_gov_perf=False)
+with open(f"{cg_root}{sc_cordial}/cpu.stat", "w") as f:
+    f.write("usage_usec 9000000\n")
+enf.update_contention_guard(t3_fp, snap_fp, 105.0, tier1_busy_or_input_hold=True, p_gov_perf=False)
+assert enf.contention_active is True
+assert ops.affs[301] == topo.e_cpus, "CFS game render thread must be guarded on E-cores under contention"
+assert ops.affs[302] == topo.all_cpus, "RT audio thread 302 must NOT be pinned to E-cores by contention guard"
+
+# Step 2: Spotify audio pauses -> BOTH Cordial & Spotify in app-graphical.slice are now Tier 3!
+# Wait out Spotify's grace -> app-graphical.slice/cpu.weight MUST mirror TIER3_CPU_WEIGHT (20)!
+groups_fp2, wcache_fp2, tier0_fp2 = focus.classify_apps(
+    monitors, clients_fp, active_win, snap_fp, {301, 500}, uid, os.getpid(),
+    cgroup_root=cg_root, proc_root=proc_root, runtime_dir=rt_dir,
+)
+assert wcache_fp2["dd01"].tier == 3
+enf.reconcile(groups_fp2, wcache_fp2, tier0_fp2, 110.0, tier1_boost=819, foreground_busy=True, on_ac=True, known_owned_pids=snap_fp.procs)
+assert open(f"{cg_root}{app_graphical}/cpu.weight").read().strip() == "100", "Spotify still in grace (Tier 2) -> keep 100"
+enf.reconcile(groups_fp2, wcache_fp2, tier0_fp2, 112.0, tier1_boost=819, foreground_busy=True, on_ac=True, known_owned_pids=snap_fp.procs)
+assert open(f"{cg_root}{app_graphical}/cpu.weight").read().strip() == "20", "Tier-3-only app-graphical.slice must mirror cpu.weight=20"
+
+# Verify app-graphical.slice cpu_weight is persisted in StateStore for crash recovery!
+persisted = json.loads(open(state_file).read())
+assert app_graphical in persisted["scopes"] and persisted["scopes"][app_graphical]["cpu_weight"] == "100"
+
+# Step 3: Instant focus switch to Cordial via promote_fast() MUST immediately restore app-graphical.slice to 100!
+assert enf.promote_fast("0xcc01", 819, low_power=False) is True
+assert open(f"{cg_root}{app_graphical}/cpu.weight").read().strip() == "100", "promote_fast must immediately restore app-graphical.slice weight to 100"
+assert ops.attrs[301].sched_nice == 0 and ops.attrs[301].sched_util_min == 819
+
+# Step 4: Re-demote app-graphical.slice, then verify unclassified headless PID inside app-graphical.slice blocks demotion!
+enf.reconcile(groups_fp2, wcache_fp2, tier0_fp2, 120.0, tier1_boost=819, foreground_busy=True, on_ac=True, known_owned_pids=snap_fp.procs)
+enf.reconcile(groups_fp2, wcache_fp2, tier0_fp2, 122.0, tier1_boost=819, foreground_busy=True, on_ac=True, known_owned_pids=snap_fp.procs)
+assert open(f"{cg_root}{app_graphical}/cpu.weight").read().strip() == "20"
+sc_headless = f"{app_graphical}/app-headless-8888.scope"
+mk_cg(sc_headless, pids=(888,))
+mk_proc(888, 1, "bg-daemon", sc_headless, tids=[888])
+snap_hl = focus.scan_user_procs(uid, proc_root=proc_root)
+enf.reconcile(groups_fp2, wcache_fp2, tier0_fp2, 123.0, tier1_boost=819, foreground_busy=True, on_ac=True, known_owned_pids=snap_hl.procs)
+assert open(f"{cg_root}{app_graphical}/cpu.weight").read().strip() == "100", "unclassified headless process in app-graphical.slice must restore weight to 100"
+
+# Step 5: Remove headless PID, re-demote to 20, then verify crash recovery (--recover / recover_state) restores app-graphical.slice!
+mk_cg(sc_headless, pids=())
+shutil.rmtree(f"{proc_root}/888")
+snap_hl2 = focus.scan_user_procs(uid, proc_root=proc_root)
+enf.reconcile(groups_fp2, wcache_fp2, tier0_fp2, 124.0, tier1_boost=819, foreground_busy=True, on_ac=True, known_owned_pids=snap_hl2.procs)
+assert open(f"{cg_root}{app_graphical}/cpu.weight").read().strip() == "20"
+assert focus.recover_state(ops, state_path=state_file, proc_root=proc_root, cgroup_root=cg_root) is True
+assert open(f"{cg_root}{app_graphical}/cpu.weight").read().strip() == "100", "crash recovery must restore app-graphical.slice cpu.weight"
+assert not os.path.exists(state_file)
+
+# ---------------------------------------------------------------------------
+# 8c. Adversarial review regression tests (B1, B2, I1..I7):
+#     1) Voluntary nice=10 and ionice -c3 workers survive hide->refocus->hide->refocus->restore_all & --recover
+#     2) Hidden worker renicing to 19 or voluntary SCHED_BATCH is never raised back to nice 10 / SCHED_NORMAL
+#     3) Late child in PID-only group (via task/*/children) + thread cloned during Pass 1 of promote_fast
+#     4) .flatpak FIFO / symlink / Infinity / huge PID / deeply nested JSON never hang or crash
+#     5) Two instances of same Flatpak resolve; stale reused PID rejected; unrelated pid=2 not attached to Spotify
+#     6) Terminals (konsole), PWA browsers (brave-music-Default), and mixed-class browser groups keep audio Tier-2
+#     7) Space-joined Chromium /proc/<pid>/cmdline detected by _is_gpu_process
+#     8) Failed app-graphical.slice restore retains saved state and succeeds on retry
+# ---------------------------------------------------------------------------
+enf.restore_all()
+
+# (1) & (2) & (7): Voluntary nice=10, ionice -c3, renice-to-19, space-joined gpu-process cmdline
+sc_adv = f"{app_slice}/app-helium-9901.scope"
+mk_cg(sc_adv, pids=(900, 901))
+mk_proc(900, 1, "helium", sc_adv, tids=[900, 902, 903, 904])
+mk_proc(901, 900, "helium", sc_adv, tids=[901])
+# Space-joined Chromium cmdline (single NUL-terminated string with spaces!)
+with open(f"{proc_root}/901/cmdline", "wb") as f:
+    f.write(b"/usr/bin/helium --type=gpu-process --gpu-preferences=abc\0")
+assert focus._is_gpu_process(901, proc_root=proc_root) is True, "space-joined Chromium cmdline must be detected"
+
+adv_ops = MockOps(topo.all_cpus)
+adv_ops.seed(900, policy=focus.SCHED_NORMAL, nice=0, ioprio=0)
+adv_ops.seed(901, policy=focus.SCHED_NORMAL, nice=0, ioprio=focus.ioprio_value(focus.IOPRIO_CLASS_BE, 4))
+adv_ops.seed(902, policy=focus.SCHED_NORMAL, nice=10, ioprio=0)  # voluntary nice=10 Chromium bg thread
+adv_ops.seed(903, policy=focus.SCHED_NORMAL, nice=0, ioprio=focus.ioprio_value(focus.IOPRIO_CLASS_IDLE, 0))  # voluntary ionice -c3
+adv_ops.seed(904, policy=focus.SCHED_NORMAL, nice=0, ioprio=0)  # will self-renice to 19 while hidden
+
+adv_store = focus.StateStore(path=state_file)
+adv_aff = focus.AffinityManager(adv_ops, topo, proc_root=proc_root, cgroup_root=cg_root, state_store=adv_store)
+adv_mem = focus.MemoryLowController(uid, cgroup_root=cg_root, state_store=adv_store)
+adv_enf = focus.QosEnforcer(uid, adv_ops, topo, adv_aff, adv_mem, cgroup_root=cg_root, proc_root=proc_root, state_store=adv_store)
+
+grp_adv_t3 = {
+    ("scope", (sc_adv,)): focus.AppGroup(
+        key=("scope", (sc_adv,)), tier=3, dedicated_scopes=(sc_adv,), writable_scopes=(sc_adv,),
+        member_pids={900, 901}, win_classes={"helium"},
+    )
+}
+grp_adv_t1 = {
+    ("scope", (sc_adv,)): focus.AppGroup(
+        key=("scope", (sc_adv,)), tier=1, dedicated_scopes=(sc_adv,), writable_scopes=(sc_adv,),
+        member_pids={900, 901}, win_classes={"helium"}, focus_pid=900,
+    )
+}
+
+# Cycle 1: Grace (Tier 2) -> Hide (Tier 3)
+adv_enf.reconcile(grp_adv_t3, {}, set(), 200.0, tier1_boost=819, foreground_busy=False, on_ac=True)
+adv_enf.reconcile(grp_adv_t3, {}, set(), 202.0, tier1_boost=819, foreground_busy=False, on_ac=True)
+# Voluntary nice=10 (902) captured as nice=10; voluntary ionice -c3 (903) NOT raised to BE/7;
+# space-joined gpu-process (901) skips ioprio demotion!
+assert adv_enf.saved_tids[902].nice == 10, f"B1: voluntary nice=10 erased to {adv_enf.saved_tids[902].nice}"
+assert adv_enf.saved_tids[903].ioprio == focus.ioprio_value(focus.IOPRIO_CLASS_IDLE, 0), "B1: voluntary ionice -c3 erased"
+assert adv_ops.ioprios[903] == focus.ioprio_value(focus.IOPRIO_CLASS_IDLE, 0), "I2: ionice -c3 must not be raised to BE/7"
+assert adv_ops.ioprios[901] == focus.ioprio_value(focus.IOPRIO_CLASS_BE, 4), "I6: space-joined gpu-process must skip ioprio demotion"
+
+# While hidden, 904 renices itself to 19 and switches to SCHED_BATCH -> next reconcile must NOT raise it!
+adv_ops.attrs[904].sched_nice = 19
+adv_ops.attrs[904].sched_policy = focus.SCHED_BATCH
+adv_enf.reconcile(grp_adv_t3, {}, set(), 203.0, tier1_boost=819, foreground_busy=True, on_ac=True)
+assert adv_ops.attrs[904].sched_nice == 19, f"I2: reniced nice=19 pulled back to {adv_ops.attrs[904].sched_nice}"
+assert adv_ops.attrs[904].sched_policy == focus.SCHED_BATCH, "I2: voluntary SCHED_BATCH reverted"
+
+# R1: Separate ionice -c3 process (like `ionice -c3 make`) hidden on AC with foreground_busy=False
+# forks a child while hidden (inheriting SCHED_NORMAL + nice=10 + IDLE ioprio):
+# on refocus, the child MUST restore to nice=0 while keeping IDLE ioprio!
+mk_proc(905, 900, "make", sc_adv, tids=[905])
+mk_cg(sc_adv, pids=(900, 901, 905), weight=20, io_weight=20)
+adv_ops.seed(905, policy=focus.SCHED_NORMAL, nice=0, ioprio=focus.ioprio_value(focus.IOPRIO_CLASS_IDLE, 0))
+grp_adv_t3[("scope", (sc_adv,))].member_pids.add(905)
+grp_adv_t1[("scope", (sc_adv,))].member_pids.add(905)
+# First focus -> hide so 905 is captured before demotion with orig nice=0, ioprio=IDLE
+adv_enf.reconcile(grp_adv_t1, {}, set(), 203.2, tier1_boost=819, foreground_busy=False, on_ac=True)
+# R3: verify 904 kept its self-lowered nice=19 and SCHED_BATCH on refocus!
+assert adv_ops.attrs[904].sched_nice == 19 and adv_ops.attrs[904].sched_policy == focus.SCHED_BATCH, "R3: self-lowered 904 raised on refocus"
+adv_enf.reconcile(grp_adv_t3, {}, set(), 203.4, tier1_boost=819, foreground_busy=False, on_ac=True)
+adv_enf.reconcile(grp_adv_t3, {}, set(), 205.5, tier1_boost=819, foreground_busy=False, on_ac=True)
+assert adv_ops.attrs[905].sched_nice == 10 and adv_ops.ioprios[905] == focus.ioprio_value(focus.IOPRIO_CLASS_IDLE, 0)
+# Fork compiler child 906 from 905 while hidden (AC, foreground_busy=False -> uclamp_max=1024)
+mk_proc(906, 905, "cc1", sc_adv, tids=[906])
+mk_cg(sc_adv, pids=(900, 901, 905, 906), weight=20, io_weight=20)
+adv_ops.seed(906, policy=focus.SCHED_NORMAL, nice=10, umax=1024, ioprio=focus.ioprio_value(focus.IOPRIO_CLASS_IDLE, 0))
+grp_adv_t1[("scope", (sc_adv,))].member_pids.add(906)
+grp_adv_t3[("scope", (sc_adv,))].member_pids.add(906)
+
+# Refocus (Tier 1) -> Cycle 2 hide -> Refocus -> restore_all:
+# 902 stays nice=10, 903 stays ionice -c3, 904 stays nice=19/SCHED_BATCH, 906 restores nice=0 + IDLE!
+adv_enf.reconcile(grp_adv_t1, {}, set(), 206.0, tier1_boost=819, foreground_busy=False, on_ac=True)
+assert adv_ops.attrs[902].sched_nice == 10, "B1: voluntary nice=10 lost on refocus"
+assert adv_ops.ioprios[903] == focus.ioprio_value(focus.IOPRIO_CLASS_IDLE, 0), "B1: voluntary ionice -c3 lost on refocus"
+assert adv_ops.attrs[904].sched_nice == 19 and adv_ops.attrs[904].sched_policy == focus.SCHED_BATCH, "R3: 904 raised"
+assert adv_ops.attrs[906].sched_nice == 0, f"R1: child of ionice -c3 parent stuck at nice={adv_ops.attrs[906].sched_nice}"
+assert adv_ops.ioprios[906] == focus.ioprio_value(focus.IOPRIO_CLASS_IDLE, 0), "R1: child of ionice -c3 parent lost IDLE ioprio"
+adv_enf.reconcile(grp_adv_t3, {}, set(), 207.0, tier1_boost=819, foreground_busy=False, on_ac=True)
+adv_enf.reconcile(grp_adv_t3, {}, set(), 209.0, tier1_boost=819, foreground_busy=False, on_ac=True)
+adv_enf.reconcile(grp_adv_t1, {}, set(), 210.0, tier1_boost=819, foreground_busy=False, on_ac=True)
+assert adv_ops.attrs[902].sched_nice == 10, "B1: voluntary nice=10 lost on cycle 2"
+assert adv_ops.ioprios[903] == focus.ioprio_value(focus.IOPRIO_CLASS_IDLE, 0), "B1: voluntary ionice -c3 lost on cycle 2"
+assert adv_ops.attrs[904].sched_nice == 19 and adv_ops.attrs[904].sched_policy == focus.SCHED_BATCH
+adv_enf.restore_all()
+assert adv_ops.attrs[902].sched_nice == 10 and adv_ops.ioprios[903] == focus.ioprio_value(focus.IOPRIO_CLASS_IDLE, 0)
+assert adv_ops.attrs[904].sched_nice == 19 and adv_ops.attrs[904].sched_policy == focus.SCHED_BATCH
+assert adv_ops.attrs[906].sched_nice == 0 and adv_ops.ioprios[906] == focus.ioprio_value(focus.IOPRIO_CLASS_IDLE, 0)
+
+# (3) Late child in PID-only group (via /proc/<pid>/task/<tid>/children) + thread cloned during Pass 1 of promote_fast
+mk_proc(920, 1, "pidonly-app", f"{user_base}/other.slice", tids=[920])
+adv_ops.seed(920, policy=focus.SCHED_NORMAL, nice=0, ioprio=0)
+grp_pidonly = focus.AppGroup(
+    key=("pid", 920), tier=3, dedicated_scopes=(), writable_scopes=(),
+    member_pids={920}, window_addrs={"9200"},
+)
+adv_enf.reconcile({("pid", 920): grp_pidonly}, {"9200": grp_pidonly}, set(), 300.0, tier1_boost=819, on_ac=True, foreground_busy=False)
+adv_enf.reconcile({("pid", 920): grp_pidonly}, {"9200": grp_pidonly}, set(), 302.0, tier1_boost=819, on_ac=True, foreground_busy=False)
+# Fork child 921 (linked via /proc/920/task/920/children, NOT in cached member_pids!)
+mk_proc(921, 920, "pidonly-child", f"{user_base}/other.slice", tids=[921])
+with open(f"{proc_root}/920/task/920/children", "w") as f:
+    f.write("921\n")
+adv_ops.seed(921, policy=focus.SCHED_NORMAL, nice=10, ioprio=focus.ioprio_value(focus.IOPRIO_CLASS_BE, 7))
+# Also simulate thread 922 being cloned inside PID 920 DURING Pass 1 of promote_fast!
+orig_apply_t1 = adv_enf._apply_tid_tier1
+cloned_mid_pass = {"done": False}
+def _apply_t1_with_mid_clone(tid, uclamp_min, tgid=None, flush_state=True):
+    orig_apply_t1(tid, uclamp_min, tgid=tgid, flush_state=flush_state)
+    if tid == 920 and not cloned_mid_pass["done"]:
+        cloned_mid_pass["done"] = True
+        os.makedirs(f"{proc_root}/920/task/922", exist_ok=True)
+        with open(f"{proc_root}/920/task/922/status", "w") as f:
+            f.write(f"Name:\tpidonly-app\nTgid:\t920\nPid:\t922\nPPid:\t1\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n")
+        adv_ops.seed(922, policy=focus.SCHED_NORMAL, nice=10, ioprio=focus.ioprio_value(focus.IOPRIO_CLASS_BE, 7))
+adv_enf._apply_tid_tier1 = _apply_t1_with_mid_clone
+try:
+    assert adv_enf.promote_fast("0x9200", 819, low_power=False) is True
+finally:
+    adv_enf._apply_tid_tier1 = orig_apply_t1
+for t_chk in (920, 921, 922):
+    assert adv_ops.attrs[t_chk].sched_nice == 0, f"I1: TID {t_chk} leaked nice={adv_ops.attrs[t_chk].sched_nice}"
+    assert adv_ops.attrs[t_chk].sched_util_min == 819, f"I1: TID {t_chk} missed boost"
+    assert adv_ops.ioprios[t_chk] == focus.ioprio_value(focus.IOPRIO_CLASS_BE, 0)
+adv_enf.restore_all()
+
+# (4) Security hardening in .flatpak: FIFO, symlink, Infinity, huge PID, deeply nested JSON
+sec_rt = f"{root}/sec-rt"
+sec_fp = f"{sec_rt}/.flatpak"
+os.makedirs(f"{sec_fp}/fifo-inst", exist_ok=True)
+os.mkfifo(f"{sec_fp}/fifo-inst/pid")
+os.makedirs(f"{sec_fp}/inf-inst", exist_ok=True)
+with open(f"{sec_fp}/inf-inst/bwrapinfo.json", "w") as f:
+    f.write('{"child-pid": Infinity}')
+os.makedirs(f"{sec_fp}/huge-inst", exist_ok=True)
+with open(f"{sec_fp}/huge-inst/bwrapinfo.json", "w") as f:
+    f.write('{"child-pid": 99999999999999999999999999}')
+os.makedirs(f"{sec_fp}/nest-inst", exist_ok=True)
+with open(f"{sec_fp}/nest-inst/bwrapinfo.json", "w") as f:
+    f.write("[" * 5000 + "]" * 5000)
+# R2: Non-ASCII Unicode digit (`²`.isdigit() == True, int("²") raises ValueError) must not crash!
+os.makedirs(f"{sec_fp}/unicode-pid-inst", exist_ok=True)
+with open(f"{sec_fp}/unicode-pid-inst/pid", "w", encoding="utf-8") as f:
+    f.write("\u00b2\n")
+os.makedirs(f"{root}/symlink-target", exist_ok=True)
+os.symlink(f"{root}/symlink-target", f"{sec_fp}/sym-inst")
+# Must return promptly without hanging or raising!
+sec_insts = focus._collect_flatpak_instances(snap_fp, uid, runtime_dir=sec_rt, proc_root=proc_root)
+assert isinstance(sec_insts, list)
+
+# (5) Two instances of same Flatpak app-id resolve; stale reused PID rejected; unrelated pid=2 not attached to Spotify
+sc_dup1 = f"{app_slice}/app-flatpak-org.example.MultiGame-1111.scope"
+sc_dup2 = f"{app_slice}/app-flatpak-org.example.MultiGame-2222.scope"
+sc_recycled = f"{app_slice}/app-kitty-9400.scope"
+sc_recycled_chrom = f"{app_slice}/app-chromium-9401.scope"
+mk_cg(sc_dup1, pids=(931,))
+mk_cg(sc_dup2, pids=(932,))
+mk_cg(sc_recycled, pids=(933,))
+mk_cg(sc_recycled_chrom, pids=(934,))
+mk_proc(931, 1, "multigame", sc_dup1, tids=[931], nspids=[931, 2])
+mk_proc(932, 1, "multigame", sc_dup2, tids=[932], nspids=[932, 2])
+mk_proc(933, 1, "bash", sc_recycled, tids=[933], nspids=[933])  # NOT in a Flatpak or nested PID ns!
+mk_proc(934, 1, "chrome", sc_recycled_chrom, tids=[934], nspids=[934, 2])  # R5: nested NSpid in non-Flatpak scope!
+stale_rt = f"{root}/stale-rt"
+os.makedirs(f"{stale_rt}/.flatpak/old-stale", exist_ok=True)
+with open(f"{stale_rt}/.flatpak/old-stale/pid", "w") as f:
+    f.write("933\n")
+with open(f"{stale_rt}/.flatpak/old-stale/info", "w") as f:
+    f.write("[Application]\nname=org.stale.RecycledApp\n")
+os.makedirs(f"{stale_rt}/.flatpak/old-stale-chrom", exist_ok=True)
+with open(f"{stale_rt}/.flatpak/old-stale-chrom/pid", "w") as f:
+    f.write("934\n")
+with open(f"{stale_rt}/.flatpak/old-stale-chrom/info", "w") as f:
+    f.write("[Application]\nname=org.stale.ChromRecycled\n")
+snap_i5 = focus.scan_user_procs(uid, proc_root=proc_root)
+clients_i5 = [
+    {"address": "0xaa01", "mapped": True, "hidden": False, "pinned": False, "pid": 200, "workspace": {"id": 1}, "fullscreen": 0, "class": "kitty"},
+    {"address": "0xd101", "mapped": True, "hidden": False, "pinned": False, "pid": 2, "workspace": {"id": 5}, "fullscreen": 0, "class": "org.example.MultiGame"},
+    {"address": "0xd201", "mapped": True, "hidden": False, "pinned": False, "pid": 2, "workspace": {"id": 6}, "fullscreen": 0, "class": "org.stale.RecycledApp"},
+    {"address": "0xd202", "mapped": True, "hidden": False, "pinned": False, "pid": 2, "workspace": {"id": 6}, "fullscreen": 0, "class": "org.stale.ChromRecycled"},
+    {"address": "0xd301", "mapped": True, "hidden": False, "pinned": False, "pid": 2, "workspace": {"id": 7}, "fullscreen": 0, "class": "unrelated-sandbox"},
+]
+_, wcache_i5, _ = focus.classify_apps(
+    monitors, clients_i5, active_win, snap_i5, set(), uid, os.getpid(),
+    cgroup_root=cg_root, proc_root=proc_root, runtime_dir=stale_rt,
+)
+assert "d101" in wcache_i5 and 931 in wcache_i5["d101"].member_pids and 932 in wcache_i5["d101"].member_pids, "I5: duplicate Flatpak instances must collapse and resolve"
+assert "d201" not in wcache_i5, "I7: stale .flatpak dir with recycled non-Flatpak PID must be rejected"
+assert "d202" not in wcache_i5, "R5: stale .flatpak dir recycled by Chromium sandbox in non-Flatpak scope must be rejected"
+assert "d301" not in wcache_i5, "I4: unrelated pid=2 window must NOT attach to another Flatpak"
+
+# (6) Terminals (konsole), PWA web apps (brave-music-Default), and mixed-class browser groups keep audio Tier-2
+for cls_set, want_exempt in (
+    ({"konsole"}, True),
+    ({"brave-music-Default"}, True),
+    ({"org.kde.elisa"}, True),
+    ({"helium", "popup-dialog"}, True),
+    ({"cordial-run"}, False),
+    ({"org.vinegarhq.Sober"}, False),
+    (set(), False),
+):
+    g_tmp = focus.AppGroup(key=("pid", 1), tier=3, dedicated_scopes=(), writable_scopes=(), member_pids={1}, win_classes=cls_set)
+    assert focus.should_exempt_audio_group(g_tmp) is want_exempt, f"I3: {cls_set} expected {want_exempt}"
+
+# (8) Failed app-graphical.slice restore retains saved state and retries cleanly when writable
+sub_enf = focus.QosEnforcer(uid, adv_ops, topo, adv_aff, adv_mem, cgroup_root=cg_root, proc_root=proc_root, state_store=adv_store)
+sub_enf._set_subslice_cpu_weight(app_graphical, focus.TIER3_CPU_WEIGHT)
+assert open(f"{cg_root}{app_graphical}/cpu.weight").read().strip() == "20"
+os.chmod(f"{cg_root}{app_graphical}/cpu.weight", 0o444)
+assert sub_enf._restore_subslice_cpu_weight(app_graphical, flush_state=True) is False
+assert app_graphical in sub_enf.saved_subslice_weights, "failed restore must retain saved subslice weight"
+os.chmod(f"{cg_root}{app_graphical}/cpu.weight", 0o644)
+assert sub_enf._restore_subslice_cpu_weight(app_graphical, flush_state=True) is True
+assert open(f"{cg_root}{app_graphical}/cpu.weight").read().strip() == "100"
+assert app_graphical not in sub_enf.saved_subslice_weights
+
+# (9) Window switches via promote_fast must honor --no-qos (even with non-zero memory.low budget)
+sc_noqos = f"{app_graphical}/app-noqos-9500.scope"
+mk_cg(sc_noqos, pids=(950,), weight=100, io_weight=100, uclamp_max="max", mem_low="0")
+with open(f"{cg_root}{sc_noqos}/memory.current", "w") as f:
+    f.write(str(512 * 1024 * 1024) + "\n")
+# Give app.slice and ancestors a real non-zero memory.low budget so memory.low WOULD be written if qos_enabled=True!
+for anc_rel in (f"/user.slice", f"/user.slice/user-{uid}.slice", f"/user.slice/user-{uid}.slice/user@{uid}.service", app_slice, app_graphical):
+    os.makedirs(f"{cg_root}{anc_rel}", exist_ok=True)
+    with open(f"{cg_root}{anc_rel}/memory.low", "w") as f:
+        f.write(str(4 * 1024 * 1024 * 1024) + "\n")
+mk_proc(950, 1, "noqos-app", sc_noqos, tids=[950])
+noqos_ops = MockOps(topo.all_cpus)
+noqos_ops.seed(950, policy=focus.SCHED_NORMAL, nice=0, ioprio=0)
+noqos_store = focus.StateStore(path=f"{root}/noqos-state.json")
+noqos_aff = focus.AffinityManager(noqos_ops, topo, proc_root=proc_root, cgroup_root=cg_root, state_store=noqos_store)
+noqos_mem = focus.MemoryLowController(uid, cgroup_root=cg_root, state_store=noqos_store)
+assert noqos_mem.compute_budget(sc_noqos) > 0, "test setup: memory.low budget must be non-zero"
+noqos_enf = focus.QosEnforcer(uid, noqos_ops, topo, noqos_aff, noqos_mem, cgroup_root=cg_root, proc_root=proc_root, state_store=noqos_store)
+grp_noqos = focus.AppGroup(
+    key=("scope", (sc_noqos,)), tier=1, dedicated_scopes=(sc_noqos,), writable_scopes=(sc_noqos,),
+    member_pids={950}, window_addrs={"9500"}, focus_pid=950,
+)
+noqos_enf.reconcile(
+    {grp_noqos.key: grp_noqos}, {"9500": grp_noqos}, set(), 400.0,
+    tier1_boost=819, qos_enabled=False, on_ac=True,
+)
+assert noqos_enf.promote_fast("0x9500", 819, low_power=False, qos_enabled=False) is True
+assert noqos_ops.attrs[950].sched_util_min == 819, "P1-1: promote_fast with --no-qos must still apply Tier-1 uclamp_min boost"
+assert open(f"{cg_root}{sc_noqos}/cpu.weight").read().strip() == "100", "P1-1: --no-qos promote_fast must not write cpu.weight"
+assert open(f"{cg_root}{sc_noqos}/io.weight").read().strip() == "100", "P1-1: --no-qos promote_fast must not write io.weight"
+assert open(f"{cg_root}{sc_noqos}/cpu.uclamp.max").read().strip() == "max", "P1-1: --no-qos promote_fast must not write cpu.uclamp.max"
+assert open(f"{cg_root}{sc_noqos}/memory.low").read().strip() == "0", "P1-1: --no-qos promote_fast must not write memory.low"
+assert not noqos_enf.saved_scopes and noqos_mem.current_scope is None, "P1-1: --no-qos must leave cgroup QoS untouched"
+noqos_enf.reconcile(
+    {grp_noqos.key: grp_noqos}, {"9500": grp_noqos}, set(), 401.0,
+    tier1_boost=819, qos_enabled=False, on_ac=True,
+)
+assert open(f"{cg_root}{sc_noqos}/cpu.weight").read().strip() == "100"
+assert open(f"{cg_root}{sc_noqos}/io.weight").read().strip() == "100"
+assert open(f"{cg_root}{sc_noqos}/memory.low").read().strip() == "0"
+# Verify follow() wires qos_enabled=qos_enabled into promote_fast on activewindowv2
+import inspect as _inspect
+_follow_src = _inspect.getsource(focus.follow)
+assert "promote_fast(raw_addr, eff, low_power=low_power, qos_enabled=qos_enabled)" in _follow_src, "P1-1: follow() must pass qos_enabled to promote_fast()"
+noqos_enf.restore_all()
+
+# (10) Promoted children forked after last contention guard tick must not remain stuck on E-cores
+guard_ops = MockOps(topo.all_cpus)
+guard_store = focus.StateStore(path=f"{root}/guard-state.json")
+guard_aff = focus.AffinityManager(guard_ops, topo, proc_root=proc_root, cgroup_root=cg_root, state_store=guard_store)
+guard_mem = focus.MemoryLowController(uid, cgroup_root=cg_root, state_store=guard_store)
+guard_enf = focus.QosEnforcer(uid, guard_ops, topo, guard_aff, guard_mem, cgroup_root=cg_root, proc_root=proc_root, state_store=guard_store)
+
+# 10a: Custom-masked parent 963 ({2,3,4,5}) guarded via real update_contention_guard() -> {2,3};
+# late child 964 + grandchild 969 inherit {2,3} without AffinityManager entries.
+sc_guard2 = f"{app_graphical}/app-guard-9610.scope"
+mk_cg(sc_guard2, pids=(963,), weight=100, io_weight=100, uclamp_max="max")
+mk_proc(963, 1, "guard-parent2", sc_guard2, tids=[963])
+custom_mask = {2, 3, 4, 5}
+guard_ops.seed(963, policy=focus.SCHED_NORMAL, nice=0, ioprio=0)
+guard_ops.affs[963] = set(custom_mask)
+grp_guard2_t3 = focus.AppGroup(
+    key=("scope", (sc_guard2,)), tier=3, dedicated_scopes=(sc_guard2,), writable_scopes=(sc_guard2,),
+    member_pids={963}, window_addrs={"9630"},
+)
+t3_list = guard_enf.reconcile({grp_guard2_t3.key: grp_guard2_t3}, {"9630": grp_guard2_t3}, set(), 503.0, tier1_boost=819, on_ac=True, foreground_busy=True)
+t3_list = guard_enf.reconcile({grp_guard2_t3.key: grp_guard2_t3}, {"9630": grp_guard2_t3}, set(), 505.0, tier1_boost=819, on_ac=True, foreground_busy=True)
+# Drive real update_contention_guard() across baseline + 2 heavy ticks (4.0 cores >= 0.75 * 4 E-cores)
+with open(f"{cg_root}{sc_guard2}/cpu.stat", "w") as f:
+    f.write("usage_usec 1000000\n")
+assert guard_enf.update_contention_guard(t3_list, None, 505.0, True, False, qos_enabled=True) is False
+with open(f"{cg_root}{sc_guard2}/cpu.stat", "w") as f:
+    f.write("usage_usec 5000000\n")
+assert guard_enf.update_contention_guard(t3_list, None, 506.0, True, False, qos_enabled=True) is False
+with open(f"{cg_root}{sc_guard2}/cpu.stat", "w") as f:
+    f.write("usage_usec 9000000\n")
+assert guard_enf.update_contention_guard(t3_list, None, 507.0, True, False, qos_enabled=True) is True
+assert guard_ops.affs[963] == {2, 3}, f"expected custom_mask & e_cpus == {{2,3}}, got {guard_ops.affs[963]}"
+
+# Fork child 964 and grandchild 969 AFTER update_contention_guard() last ran: inherit {2,3} without AffinityManager entry!
+mk_proc(964, 963, "guard-child", sc_guard2, tids=[964])
+mk_proc(969, 964, "guard-grandchild", sc_guard2, tids=[969])
+mk_cg(sc_guard2, pids=(963, 964, 969), weight=20, io_weight=20, uclamp_max="max")
+for cpid in (964, 969):
+    guard_ops.seed(cpid, policy=focus.SCHED_NORMAL, nice=10, ioprio=focus.ioprio_value(focus.IOPRIO_CLASS_BE, 7))
+    guard_ops.affs[cpid] = {2, 3}
+    assert cpid not in guard_aff.layers[focus.AFF_TIER3_GUARD] and cpid not in guard_aff.saved_orig
+
+# Promote via promote_fast: parent 963, child 964, AND grandchild 969 must all restore to exact custom_mask {2,3,4,5}!
+assert guard_enf.promote_fast("0x9630", 819, low_power=False, qos_enabled=True) is True
+assert guard_ops.affs[963] == custom_mask, f"P1-2: parent 963 got {guard_ops.affs[963]}"
+assert guard_ops.affs[964] == custom_mask, f"P1-2: promoted child 964 stuck on {guard_ops.affs[964]}"
+assert guard_ops.affs[969] == custom_mask, f"P1-2: promoted grandchild 969 got {guard_ops.affs[969]}"
+
+# 10b: Late child 965 discovered only in follow-up Tier-1 reconcile (after promote_fast popped saved_orig[963]):
+mk_proc(965, 963, "guard-late-child", sc_guard2, tids=[965])
+mk_cg(sc_guard2, pids=(963, 964, 965, 969), weight=200, io_weight=200, uclamp_max="max")
+guard_ops.seed(965, policy=focus.SCHED_NORMAL, nice=10, ioprio=focus.ioprio_value(focus.IOPRIO_CLASS_BE, 7))
+guard_ops.affs[965] = {2, 3}
+grp_guard2_t1 = focus.AppGroup(
+    key=("scope", (sc_guard2,)), tier=1, dedicated_scopes=(sc_guard2,), writable_scopes=(sc_guard2,),
+    member_pids={963, 964, 965, 969}, window_addrs={"9630"}, focus_pid=963,
+)
+guard_enf.reconcile({grp_guard2_t1.key: grp_guard2_t1}, {"9630": grp_guard2_t1}, set(), 508.0, tier1_boost=819, on_ac=True, foreground_busy=True)
+assert guard_ops.affs[965] == custom_mask, f"P1-2: follow-up reconcile child 965 got {guard_ops.affs[965]}"
+
+# 10c: Tier-3 -> Tier-2 transition (direct reconcile, no promote_fast) after real guard + guard exit:
+sc_guard_t2 = f"{app_graphical}/app-guard-9660.scope"
+mk_cg(sc_guard_t2, pids=(966,), weight=100, io_weight=100, uclamp_max="max")
+mk_proc(966, 1, "guard-t2-parent", sc_guard_t2, tids=[966])
+guard_ops.seed(966, policy=focus.SCHED_NORMAL, nice=0, ioprio=0)
+grp_t2_demote = focus.AppGroup(
+    key=("scope", (sc_guard_t2,)), tier=3, dedicated_scopes=(sc_guard_t2,), writable_scopes=(sc_guard_t2,),
+    member_pids={966}, window_addrs={"9660"},
+)
+t3_t2 = guard_enf.reconcile({grp_t2_demote.key: grp_t2_demote}, {"9660": grp_t2_demote}, set(), 510.0, tier1_boost=819, on_ac=True, foreground_busy=True)
+t3_t2 = guard_enf.reconcile({grp_t2_demote.key: grp_t2_demote}, {"9660": grp_t2_demote}, set(), 512.0, tier1_boost=819, on_ac=True, foreground_busy=True)
+with open(f"{cg_root}{sc_guard_t2}/cpu.stat", "w") as f:
+    f.write("usage_usec 1000000\n")
+guard_enf.update_contention_guard(t3_t2, None, 512.0, True, False, qos_enabled=True)
+with open(f"{cg_root}{sc_guard_t2}/cpu.stat", "w") as f:
+    f.write("usage_usec 5000000\n")
+guard_enf.update_contention_guard(t3_t2, None, 513.0, True, False, qos_enabled=True)
+with open(f"{cg_root}{sc_guard_t2}/cpu.stat", "w") as f:
+    f.write("usage_usec 9000000\n")
+assert guard_enf.update_contention_guard(t3_t2, None, 514.0, True, False, qos_enabled=True) is True
+assert guard_ops.affs[966] == set(topo.e_cpus)
+mk_proc(967, 966, "guard-t2-child", sc_guard_t2, tids=[967])
+mk_cg(sc_guard_t2, pids=(966, 967), weight=20, io_weight=20, uclamp_max="max")
+guard_ops.seed(967, policy=focus.SCHED_NORMAL, nice=10, ioprio=focus.ioprio_value(focus.IOPRIO_CLASS_BE, 7))
+guard_ops.affs[967] = set(topo.e_cpus)
+grp_t2_visible = focus.AppGroup(
+    key=("scope", (sc_guard_t2,)), tier=2, dedicated_scopes=(sc_guard_t2,), writable_scopes=(sc_guard_t2,),
+    member_pids={966, 967}, window_addrs={"9660"},
+)
+guard_enf.reconcile({grp_t2_visible.key: grp_t2_visible}, {"9660": grp_t2_visible}, set(), 515.0, tier1_boost=819, on_ac=True, foreground_busy=True)
+assert guard_ops.affs[966] == set(topo.all_cpus)
+assert guard_ops.affs[967] == set(topo.all_cpus), f"P1-2: Tier-2 restored child 967 stuck on E-cores {guard_ops.affs[967]}"
+
+# 10d: Negative check — deliberately E-core-pinned app (taskset -c 0-3) hidden past grace into Tier 3,
+# NEVER guarded by update_contention_guard(), then refocused via promote_fast + reconcile MUST keep e_cpus!
+sc_vol = f"{app_graphical}/app-vol-9680.scope"
+mk_cg(sc_vol, pids=(968,), weight=100, io_weight=100, uclamp_max="max")
+mk_proc(968, 1, "voluntary-ecore", sc_vol, tids=[968])
+guard_ops.seed(968, policy=focus.SCHED_NORMAL, nice=0, ioprio=0)
+guard_ops.affs[968] = set(topo.e_cpus)
+grp_vol_t3 = focus.AppGroup(
+    key=("scope", (sc_vol,)), tier=3, dedicated_scopes=(sc_vol,), writable_scopes=(sc_vol,),
+    member_pids={968}, window_addrs={"9680"},
+)
+grp_vol_t1 = focus.AppGroup(
+    key=("scope", (sc_vol,)), tier=1, dedicated_scopes=(sc_vol,), writable_scopes=(sc_vol,),
+    member_pids={968}, window_addrs={"9680"}, focus_pid=968,
+)
+guard_enf.reconcile({grp_vol_t3.key: grp_vol_t3}, {"9680": grp_vol_t3}, set(), 520.0, tier1_boost=819, on_ac=True, foreground_busy=True)
+guard_enf.reconcile({grp_vol_t3.key: grp_vol_t3}, {"9680": grp_vol_t3}, set(), 522.0, tier1_boost=819, on_ac=True, foreground_busy=True)
+assert guard_enf.promote_fast("0x9680", 819, low_power=False, qos_enabled=True) is True
+assert guard_ops.affs[968] == set(topo.e_cpus), "deliberate E-core pin on hidden never-guarded app must NOT be erased by promote_fast"
+guard_enf.reconcile({grp_vol_t1.key: grp_vol_t1}, {"9680": grp_vol_t1}, set(), 523.0, tier1_boost=819, on_ac=True, foreground_busy=True)
+assert guard_ops.affs[968] == set(topo.e_cpus), "deliberate E-core pin on hidden never-guarded app must NOT be erased by reconcile"
+
+# 10e: Pinned worker thread {2} inside a guarded multi-thread process survives promote_fast AND follow-up reconcile
+sc_mt = f"{app_graphical}/app-guard-9700.scope"
+mk_cg(sc_mt, pids=(970,), weight=100, io_weight=100, uclamp_max="max")
+mk_proc(970, 1, "mt-app", sc_mt, tids=[970, 971, 972])
+guard_ops.seed(970, policy=focus.SCHED_NORMAL, nice=0, ioprio=0)
+guard_ops.seed(971, policy=focus.SCHED_NORMAL, nice=0, ioprio=0)
+guard_ops.seed(972, policy=focus.SCHED_NORMAL, nice=0, ioprio=0)
+guard_ops.affs[971] = {2}           # deliberate per-CPU pinned worker
+guard_ops.affs[972] = {2, 4, 5}     # narrowed to {2} by guard -> {2} enters target_masks!
+grp_mt_t3 = focus.AppGroup(
+    key=("scope", (sc_mt,)), tier=3, dedicated_scopes=(sc_mt,), writable_scopes=(sc_mt,),
+    member_pids={970}, window_addrs={"9700"},
+)
+t3_mt = guard_enf.reconcile({grp_mt_t3.key: grp_mt_t3}, {"9700": grp_mt_t3}, set(), 530.0, tier1_boost=819, on_ac=True, foreground_busy=True)
+t3_mt = guard_enf.reconcile({grp_mt_t3.key: grp_mt_t3}, {"9700": grp_mt_t3}, set(), 532.0, tier1_boost=819, on_ac=True, foreground_busy=True)
+with open(f"{cg_root}{sc_mt}/cpu.stat", "w") as f:
+    f.write("usage_usec 1000000\n")
+guard_enf.update_contention_guard(t3_mt, None, 532.0, True, False, qos_enabled=True)
+with open(f"{cg_root}{sc_mt}/cpu.stat", "w") as f:
+    f.write("usage_usec 5000000\n")
+guard_enf.update_contention_guard(t3_mt, None, 533.0, True, False, qos_enabled=True)
+with open(f"{cg_root}{sc_mt}/cpu.stat", "w") as f:
+    f.write("usage_usec 9000000\n")
+assert guard_enf.update_contention_guard(t3_mt, None, 534.0, True, False, qos_enabled=True) is True
+assert guard_ops.affs[971] == {2} and guard_ops.affs[972] == {2}
+assert guard_enf.promote_fast("0x9700", 819, low_power=False, qos_enabled=True) is True
+assert guard_ops.affs[970] == set(topo.all_cpus)
+assert guard_ops.affs[971] == {2}, f"pinned worker 971 unpinned in promote_fast: {guard_ops.affs[971]}"
+assert guard_ops.affs[972] == {2, 4, 5}, f"thread 972 got {guard_ops.affs[972]}"
+grp_mt_t1 = focus.AppGroup(
+    key=("scope", (sc_mt,)), tier=1, dedicated_scopes=(sc_mt,), writable_scopes=(sc_mt,),
+    member_pids={970}, window_addrs={"9700"}, focus_pid=970,
+)
+guard_enf.reconcile({grp_mt_t1.key: grp_mt_t1}, {"9700": grp_mt_t1}, set(), 535.0, tier1_boost=819, on_ac=True, foreground_busy=True)
+assert guard_ops.affs[971] == {2}, f"pinned worker 971 unpinned in follow-up reconcile: {guard_ops.affs[971]}"
+assert guard_ops.affs[972] == {2, 4, 5}
+
+# 10f: Real guard exit (CONTENTION_EXIT_MISSES quiet ticks) -> refocus preserves deliberate {2,3} pin
+# AND restores a late child of a {2,3,4,5} parent to exact {2,3,4,5} (not widened to all_cpus)!
+sc_exit = f"{app_graphical}/app-guard-9750.scope"
+mk_cg(sc_exit, pids=(975, 976), weight=100, io_weight=100, uclamp_max="max")
+mk_proc(975, 1, "exit-parent", sc_exit, tids=[975])
+mk_proc(976, 1, "exit-pinned", sc_exit, tids=[976])
+guard_ops.seed(975, policy=focus.SCHED_NORMAL, nice=0, ioprio=0)
+guard_ops.seed(976, policy=focus.SCHED_NORMAL, nice=0, ioprio=0)
+guard_ops.affs[975] = {2, 3, 4, 5}
+guard_ops.affs[976] = {2, 3}  # deliberate E-core subset pin
+grp_exit_t3 = focus.AppGroup(
+    key=("scope", (sc_exit,)), tier=3, dedicated_scopes=(sc_exit,), writable_scopes=(sc_exit,),
+    member_pids={975, 976}, window_addrs={"9750"},
+)
+t3_ex = guard_enf.reconcile({grp_exit_t3.key: grp_exit_t3}, {"9750": grp_exit_t3}, set(), 540.0, tier1_boost=819, on_ac=True, foreground_busy=True)
+t3_ex = guard_enf.reconcile({grp_exit_t3.key: grp_exit_t3}, {"9750": grp_exit_t3}, set(), 542.0, tier1_boost=819, on_ac=True, foreground_busy=True)
+with open(f"{cg_root}{sc_exit}/cpu.stat", "w") as f:
+    f.write("usage_usec 1000000\n")
+guard_enf.update_contention_guard(t3_ex, None, 542.0, True, False, qos_enabled=True)
+with open(f"{cg_root}{sc_exit}/cpu.stat", "w") as f:
+    f.write("usage_usec 5000000\n")
+guard_enf.update_contention_guard(t3_ex, None, 543.0, True, False, qos_enabled=True)
+with open(f"{cg_root}{sc_exit}/cpu.stat", "w") as f:
+    f.write("usage_usec 9000000\n")
+assert guard_enf.update_contention_guard(t3_ex, None, 544.0, True, False, qos_enabled=True) is True
+assert guard_ops.affs[975] == {2, 3} and guard_ops.affs[976] == {2, 3}
+# Fork late child 977 from 975 while guarded (inherits {2,3}), BEFORE guard exits!
+mk_proc(977, 975, "exit-late-child", sc_exit, tids=[977])
+mk_cg(sc_exit, pids=(975, 976, 977), weight=20, io_weight=20, uclamp_max="max")
+guard_ops.seed(977, policy=focus.SCHED_NORMAL, nice=10, ioprio=focus.ioprio_value(focus.IOPRIO_CLASS_BE, 7))
+guard_ops.affs[977] = {2, 3}
+# Drive CONTENTION_EXIT_MISSES quiet ticks so update_contention_guard() exits and clears AFF_TIER3_GUARD!
+for q_t in (545.0, 546.0, 547.0):
+    guard_enf.update_contention_guard(t3_ex, None, q_t, False, False, qos_enabled=True)
+assert guard_enf.contention_active is False and not guard_aff.layers[focus.AFF_TIER3_GUARD]
+assert guard_ops.affs[975] == {2, 3, 4, 5} and guard_ops.affs[976] == {2, 3}
+# Now refocus via promote_fast + follow-up reconcile: 976 MUST keep {2,3}, and late child 977 MUST get {2,3,4,5}!
+assert guard_enf.promote_fast("0x9750", 819, low_power=False, qos_enabled=True) is True
+assert guard_ops.affs[976] == {2, 3}, f"deliberate {{2,3}} pin erased after guard exit: {guard_ops.affs[976]}"
+assert guard_ops.affs[977] == {2, 3, 4, 5}, f"late child 977 after guard exit got {guard_ops.affs[977]}"
+grp_exit_t1 = focus.AppGroup(
+    key=("scope", (sc_exit,)), tier=1, dedicated_scopes=(sc_exit,), writable_scopes=(sc_exit,),
+    member_pids={975, 976, 977}, window_addrs={"9750"}, focus_pid=975,
+)
+guard_enf.reconcile({grp_exit_t1.key: grp_exit_t1}, {"9750": grp_exit_t1}, set(), 548.0, tier1_boost=819, on_ac=True, foreground_busy=True)
+assert guard_ops.affs[976] == {2, 3}, f"deliberate {{2,3}} pin erased in follow-up reconcile: {guard_ops.affs[976]}"
+assert guard_ops.affs[977] == {2, 3, 4, 5}
+guard_enf.restore_all()
+PY
+pass 'verifies Bug 1 (two-pass Tier-3->1/2 & scope union inheritance cleanup), Bug 2 (no SCHED_BATCH/IDLE + gpu-process ioprio skip), Bug 3 (non-game PipeWire audio exemption, Flatpak XWayland PID resolution, and app-graphical.slice cpu.weight parity), --no-qos promote_fast guard, and inherited E-core affinity restoration'
