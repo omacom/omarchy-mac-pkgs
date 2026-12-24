@@ -173,21 +173,11 @@ def sleep_section():
 
 def power_profile_section():
     try:
-        result = subprocess.run(['powerprofilesctl', 'list'], capture_output=True, text=True, timeout=5)
+        result = subprocess.run(['powerprofilesctl', 'get'], capture_output=True, text=True, timeout=5)
     except (OSError, subprocess.SubprocessError):
         return []
-    active = driver = None
-    for line in result.stdout.splitlines():
-        if line.startswith('* '):
-            active = line[2:].rstrip(':')
-        elif active and driver is None and 'PlatformDriver:' in line:
-            driver = line.split(':', 1)[1].strip()
-    if not active:
-        return []
-    line = 'Power profile: %s' % active
-    if driver == 'placeholder':
-        line += ' (no platform driver, so profiles change nothing on this Mac)'
-    return [line]
+    active = result.stdout.strip()
+    return ['Power profile: ' + active] if result.returncode == 0 and active else []
 
 
 def main():

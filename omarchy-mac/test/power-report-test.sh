@@ -55,7 +55,8 @@ put "$proc/77/stat" '77 (hypr land) S 1 77 77 0 -1 4194560 0 0 0 0 5 5 0 0 20 0 
 mkdir -p "$work/bin" "$work/state"
 cat >"$work/bin/powerprofilesctl" <<'STUB'
 #!/bin/bash
-printf '  performance:\n    PlatformDriver:\tplaceholder\n\n* balanced:\n    PlatformDriver:\tplaceholder\n\n  power-saver:\n    PlatformDriver:\tplaceholder\n'
+[[ ${1:-} == "get" ]] || exit 1
+echo balanced
 STUB
 printf '#!/bin/bash\nexit 0\n' >"$work/bin/omarchy-hw-apple-silicon"
 chmod +x "$work/bin/powerprofilesctl" "$work/bin/omarchy-hw-apple-silicon"
@@ -66,7 +67,7 @@ report=$("$stage/usr/bin/omarchy-power-report" --sample 0.1 2>/dev/null)
 expect() { grep -Fq -- "$1" <<<"$report" || fail "$2" "$(printf '\n%s' "$report")"; }
 expect 'Mac: Apple MacBook Pro (14-inch, M1 Pro, 2021)' 'names the Mac'
 expect 'Kernel: 7.1.12-2-12-ARCH' 'names the kernel'
-expect 'Power profile: balanced (no platform driver, so profiles change nothing on this Mac)' 'says the power profiles do nothing'
+grep -Fxq '  Power profile: balanced' <<<"$report" || fail 'reports the active profile without guessing what it controls' "$report"
 expect 'macsmc-battery: Discharging, 45.0 of 60.0 Wh (75%)' 'reports the charge'
 expect 'Battery draw now: 6.25 W' 'reports the draw, unsigned'
 expect 'macsmc-ac (Mains power): not connected' 'reports the adapter'

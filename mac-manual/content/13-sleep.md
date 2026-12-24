@@ -7,7 +7,7 @@ Sleep works: close the lid and the Mac suspends, open it and the desktop is back
 
 ## What sleep costs today
 
-Linux on Apple Silicon has one sleep state, suspend-to-idle (`s2idle`): the desktop stops and the CPUs idle, but much of the chip stays powered. On the 14" M1 Pro this draws about 2 W with the lid closed, 3 to 4 % of the battery an hour, so a full battery is flat in about a day. macOS on the same Mac uses a deeper sleep state that the Linux kernel for these Macs does not have yet. Upstream tracks the work in [AsahiLinux/linux#262](https://github.com/AsahiLinux/linux/issues/262).
+The sleep states available depend on the Mac and kernel. In suspend-to-idle (`s2idle`), the desktop stops and the CPUs idle, but much of the chip stays powered. On a 14" M1 Pro this can draw about 2 W with the lid closed, enough to drain a full battery in about a day. Some Macs also offer deep sleep. Check [Hardware support]({{page:hardware}}) for your model.
 
 There is no fallback either:
 
@@ -22,13 +22,13 @@ Plugged in, sleep costs nothing from the battery, and leaving the lid closed ove
 
 ## Seeing what sleep used
 
-Around every sleep, `omarchy-mac` records the battery's stored energy and the time, and keeps one line per sleep in `/var/lib/omarchy-mac/sleep-cost.log`. The time comes from the clock that counts suspended time, checked against the wall clock. A sleep is not counted when a charger was connected, the battery was charging, a reading is missing or the two clocks disagree.
+When the Mac suspends and resumes, `omarchy-mac` records the battery's stored energy and the time, and keeps one line per sleep in `/var/lib/omarchy-mac/sleep-cost.log`. The time comes from the clock that counts suspended time, checked against the wall clock. A Mac that runs out of battery before resuming leaves no record of that sleep. A sleep is not counted when a charger was connected, the battery was charging, a reading is missing or the two clocks disagree.
 
 After a counted sleep of half an hour or more, the first unlock shows what it used:
 
 > Suspend used 14.8 Wh over 7.5 h. Overnight suspend can substantially drain this Mac.
 
-Sleeps since the last unlock add up, so a quick look at the lock screen in the morning does not hide the night. To stop the notice, run `systemctl --user mask --now omarchy-sleep-cost.service`. To stop the recording as well, add `NoExtract = usr/lib/systemd/system-sleep/omarchy-mac-sleep-cost` under `[options]` in `/etc/pacman.conf`, delete that file, and the next updates leave it out.
+Sleeps since the last unlock add up, so a quick look at the lock screen in the morning does not hide the night. To stop the notice, run `systemctl --user mask --now omarchy-sleep-cost.service`. To stop the recording as well, add `NoExtract = usr/lib/systemd/system-sleep/omarchy-mac-sleep-cost` under `[options]` in `/etc/pacman.conf`, delete `/usr/lib/systemd/system-sleep/omarchy-mac-sleep-cost`, and the next updates leave it out.
 
 ## The power report
 
@@ -36,7 +36,7 @@ Sleeps since the last unlock add up, so a quick look at the lock screen in the m
 
 - The battery's charge and the draw now. While a charger is connected, the battery shows no draw, because the charger powers the Mac; unplug it to measure.
 - Whether the adapter and each USB-C port are supplying power.
-- The kernel, and the power profile. Profiles can be selected, but power-profiles-daemon has no driver for Apple Silicon, so they change nothing.
+- The kernel and the active power profile. On supported Omarchy runtimes the profile can set a CPU frequency floor even when the platform driver is a placeholder.
 - Each CPU cluster's frequency range and current limit, and the CPU idle states.
 - Whether the power management processor (PMP) driver is bound. The kernel carries it, but it is off unless the device tree enables it.
 - The sleep states the kernel offers, and what the last sleep used.
