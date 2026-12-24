@@ -24,6 +24,17 @@ unit=omarchy-mac-sep-readonly.service
 helper=$work/stage/usr/lib/omarchy-mac/sep-readonly
 [[ -x $helper && $(readlink "$units/multi-user.target.wants/$unit") == "../$unit" ]] ||
   fail 'the package installs one read-only loader at boot'
+# Which rows are "default" is decided Mac by Mac, so test the rest on copies of
+# the helper in which every such row is "opt-in", or every one "default".
+shipped_helper=$helper
+for state in opt-in default; do
+  mkdir "$work/$state"
+  sed '/^sleep_models/,/^}/s/^\(j[^ ]* t[^ ]* [^ ]* [^ ]* [^ ]*\) \(opt-in\|default\)/\1 '$state'/' "$shipped_helper" >"$work/$state/sep-readonly"
+  chmod +x "$work/$state/sep-readonly"
+done
+opt_in_helper=$work/opt-in/sep-readonly
+default_helper=$work/default/sep-readonly
+helper=$opt_in_helper
 for line in 'ExecCondition=/usr/bin/omarchy-hw-apple-silicon' \
   'ExecCondition=/usr/lib/omarchy-mac/sep-readonly --needed' \
   'ExecStart=/usr/lib/omarchy-mac/sep-readonly' \
@@ -1162,17 +1173,28 @@ pass 'a restart after a failed start does not bring back a deep sleep that gave 
 
 # A row's state is one word: with "default" in place of "opt-in" the same Mac
 # starts the enclave without a file, and nothing else about its row changes.
-default_helper=$work/default/sep-readonly
-mkdir "$work/default"
-sed '/^sleep_models/,/^}/s/^\(j[^ ]* t[^ ]* [^ ]* [^ ]* [^ ]*\) opt-in/\1 default/' "$helper" >"$default_helper"
-chmod +x "$default_helper"
-opt_in_helper=$helper
 default_mac() {
   mac "$@"
   rm "$settings/"*
   # The kernel leaves these to the loader.
   if [[ $1 == @(t8112-j41[35]|t6001-j314c) ]]; then echo '[s2idle] deep' >"$mode"; fi
 }
+# The Macs that passed with this package. The manual names the same ones.
+declare -A by_default=([t8132-j604/26.6.2]=1 [t8112-j415/13.5]=1 [t6001-j314c/13.5]=1)
+helper=$shipped_helper
+for key in "${!oldest[@]}"; do
+  default_mac "${key%/*}" "${key#*/}" "${oldest[$key]}-1-ARCH"
+  before=$(<"$mode")
+  if [[ -n ${by_default[$key]:-} ]]; then
+    one_load "$key as shipped"
+    [[ $(<"$mode") == "deep" ]] || fail "$key must sleep deeply as shipped"
+  else
+    if "$helper" --needed; then fail "$key must wait for its owner as shipped"; fi
+    "$helper"
+    [[ ! -s $root/calls && $(<"$mode") == "$before" ]] || fail "$key must be left alone as shipped"
+  fi
+done
+pass 'as shipped, only the Macs that passed sleep deeply by default'
 helper=$default_helper
 for key in "${!oldest[@]}"; do
   release=${oldest[$key]}
