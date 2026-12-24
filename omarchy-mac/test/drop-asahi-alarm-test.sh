@@ -291,16 +291,16 @@ for holder in required listed; do
 done
 pass 'the repository stays, with its keyring and key, while a package requires the keyring or the platform root lists it'
 
-# An update's transaction ends while the helper is running and the next one is
-# about to start: the helper must not take the database in between.
+# Release the lock only if the helper waits, so a slow start can't look like a retry.
 case_dir=$(new_case busy)
 : >"$case_dir/db.lck"
 original=$(cat "$case_dir/etc/pacman.conf")
-{ sleep 1; rm "$case_dir/db.lck"; } &
+printf '#!/bin/bash\nrm "$OMARCHY_MAC_PACMAN_LOCK"\n' >"$stubs/sleep"
+chmod +x "$stubs/sleep"
 run_helper "$case_dir" >"$case_dir/out" 2>&1 || fail 'a busy pacman is not a failure'
-wait
 grep -q 'pacman is busy' "$case_dir/out" && changed_nothing "$case_dir" "$original" && [[ ! -s $case_dir/log ]] ||
   fail 'the helper never runs pacman between two transactions of an update' "$(cat "$case_dir/log")"
+rm "$case_dir/db.lck" "$stubs/sleep"
 run_helper "$case_dir" >/dev/null 2>&1 && [[ -e $case_dir/state/done ]] || fail 'the next boot finishes the move'
 pass 'a busy pacman is left alone even once it lets go, and the next boot finishes the move'
 
