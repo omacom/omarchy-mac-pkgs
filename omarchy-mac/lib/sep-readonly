@@ -492,10 +492,11 @@ sleep_reason() {
   fi
 }
 
-# For an owner whose Mac sleeps deeply, in the unit's journal.
+# For an owner whose Mac sleeps deeply, in the unit's journal. From 7.3.0-23 the
+# kernel itself sleeps lightly on an M2 laptop while a display is attached.
 display_advice() {
   if compatible "$tree" t8112; then
-    echo "Unplug USB-C displays before this Mac sleeps: with one connected, an M2 Air has restarted instead of waking (aurora-silicon/linux#7130)."
+    kernel_at_least 7.3.0-23 || echo "Unplug USB-C displays before this Mac sleeps: with one connected, an M2 Air has restarted instead of waking (aurora-silicon/linux#7130)."
   elif compatible "$tree" t6000 || compatible "$tree" t6001; then
     echo "Unplug external displays before this Mac sleeps: its deep sleep has been tested only with the built-in one."
   fi

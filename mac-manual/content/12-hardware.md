@@ -110,7 +110,7 @@ A Mac that would sleep deeply by default keeps its own sleep mode if its OS firm
 - **Not yet:** the 13-inch M2 MacBook Pro, and the M2 MacBook Airs on other OS firmware, which have not been tested enough; the 14-inch and 16-inch M2 Pro and 14-inch M2 Max, which could restart if the charger changed while they fell asleep, until a Mac passes with the fix; and the 16-inch M1 Max, 16-inch M2 Max, 14-inch M3, 14-inch M3 Pro, 14-inch M3 Max and 14-core M3 Max models, whose kernel support is unfinished.
 - **Never:** 10-core M1 Pro models, which have restarted entering deep sleep, and desktop Macs.
 
-**Unplug external displays before the Mac sleeps.** On an M2 MacBook Air, deep sleep with a USB-C display connected has ended in a restart instead of a wake, three times out of three ([aurora-silicon/linux#7130](https://github.com/aurora-silicon/linux/issues/7130)), and unsaved work is lost. On the M1 Pro and M1 Max it has been tested only with the built-in display. Without a display connected, these Macs woke normally.
+**External displays:** with a USB-C display attached, an M2 MacBook Air on kernel 7.3.0-23 or newer sleeps lightly instead, because deep sleep there has ended in a restart instead of a wake ([aurora-silicon/linux#7130](https://github.com/aurora-silicon/linux/issues/7130)). A display that is switched off but still plugged in can look unplugged, and then the Mac sleeps deeply. On an older kernel, unplug the display first. On the M1 Pro and M1 Max deep sleep has been tested only with the built-in display, so unplug others before the Mac sleeps.
 
 With an SD card mounted in the built-in slot, the Mac sleeps lightly instead, because deep sleep has disconnected a mounted card and lost writes that were still pending. Eject the card to sleep deeply again. The same goes for a USB disk in use.
 
@@ -135,7 +135,7 @@ If verification fails after the driver loads, or another tool reloads the driver
 
 **To turn deep sleep off**, whatever turned it on, run `omarchy-mac-deep-sleep off`. It takes effect at once. `omarchy-mac-deep-sleep on` turns it back on with the next restart, and `omarchy-mac-deep-sleep status` says whether it is on, off or not available on your Mac, and why.
 
-The off switch is the file `/etc/omarchy-mac/no-deep-sleep`. It wins over the options here, Touch ID, `mem_sleep_default=deep` and `MemorySleepMode=deep`.
+The off switch is the file `/etc/omarchy-mac/no-deep-sleep`. It wins over the options here, Touch ID, `mem_sleep_default=deep` and `MemorySleepMode=deep`. If you create the file by hand instead, it applies from the next sleep that systemd starts, which includes closing the lid. Tools that put the Mac to sleep in another way, such as `rtcwake`, use the mode already selected, and the SD card check doesn't cover them.
 
 To undo the microphone option, remove its file with `sudo rm /etc/omarchy-mac/m1-microphone` and restart.
 

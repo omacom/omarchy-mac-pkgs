@@ -1126,7 +1126,9 @@ for name in t8112-j413 t8112-j415 t6001-j314c; do
     "$helper" >"$work/log" 2>&1 || fail "$name ($scenario) must exit cleanly" "$(cat "$work/log")"
     [[ $(<"$mode") == "$expected" ]] || fail "$name ($scenario) must end in $expected" "$(cat "$work/log")"
     if [[ $scenario == "offered" ]]; then
-      grep -q '^Unplug .*displays before this Mac sleeps' "$work/log" || fail "$name must warn about displays once it opts in"
+      # On the M2 Airs this kernel sleeps lightly itself with a display attached.
+      if [[ $name == t8112-* ]]; then advice=0; else advice=1; fi
+      [[ $(grep -c '^Unplug .*displays before this Mac sleeps' "$work/log") == "$advice" ]] || fail "$name must warn about displays only where the kernel doesn't take care of them"
     fi
   done
 done
@@ -1455,12 +1457,15 @@ for name in t8112-j413 t8112-j415 t8112-j493 t6001-j314c; do
         ;;
       no-firmware) rm "$tree/chosen/asahi,os-fw-version"; expected=s2idle needed=yes says='untested on this model with its startup firmware\|not been tested' ;;
       cmdline) echo 'quiet mem_sleep_default=deep' >"$root/proc/cmdline" ;;
-      chosen) touch "$settings/sep-deep-sleep"; needed=yes says='^Unplug .*displays before this Mac sleeps' ;;
+      chosen)
+        touch "$settings/sep-deep-sleep"
+        if [[ $name == t6001-* ]]; then needed=yes says='^Unplug .*displays before this Mac sleeps'; fi
+        ;;
       chosen-offered)
         touch "$settings/sep-deep-sleep"
         echo '[s2idle] deep' >"$mode"
         # The 13-inch MacBook Pro with M2 has no opt-in yet.
-        if [[ $name == *-j493 ]]; then expected='[s2idle] deep'; else expected=deep needed=yes says='^Unplug .*displays before this Mac sleeps'; fi
+        if [[ $name == *-j493 ]]; then expected='[s2idle] deep'; else expected=deep needed=yes says='^Deep sleep is on, as '; fi
         ;;
       chosen-explicit)
         touch "$settings/sep-deep-sleep"
@@ -1499,6 +1504,16 @@ for name in t8112-j413 t8112-j415 t8112-j493 t6001-j314c; do
     [[ $scenario == "unchosen" && $name != *-j493 ]] || ! grep -q 'omarchy-mac-deep-sleep on' "$work/log" || fail "$name ($scenario) must not be told to opt in" "$(cat "$work/log")"
     [[ $(snapshot) == "$before" && ! -s $root/calls ]] || fail "$name ($scenario): Touch ID's driver must be left alone"
   done
+  if [[ $name == t8112-j41* ]]; then
+    # On 27.x startup firmware they sleep deeply on kernels without that check too.
+    for release in 7.3.0-22-1-ARCH 7.3.0-23-1-ARCH; do
+      touchid_mac "$name" 27.2 "$release"
+      touch "$settings/sep-deep-sleep"
+      "$helper" >"$work/log" 2>&1
+      if [[ $release == 7.3.0-22-* ]]; then advice=1; else advice=0; fi
+      [[ $(grep -c '^Unplug USB-C displays' "$work/log") == "$advice" ]] || fail "$name on $release: wrong display advice" "$(cat "$work/log")"
+    done
+  fi
   # The driver is bound before its enclave is up, and stays bound if that fails.
   if [[ $name != *-j493 ]]; then
     for state in 'attach failed' 'keystore closed' 'sleep held' 'sleep missing' slow; do
