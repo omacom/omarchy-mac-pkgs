@@ -642,26 +642,35 @@ for signal in TERM KILL; do
   done
 done
 # Nor may a stop while Touch ID holds the lock, before anything is selected.
-fixture
-touch "$settings/sep-deep-sleep"
-mkdir -p "$root/run/omarchy-mac"
-exec 8>>"$root/run/omarchy-mac/touchid.lock"
-"$real_flock" 8
-OMARCHY_MAC_SEP_LOCK_WAIT=30 setsid "$helper" >"$work/log" 2>&1 8>&- &
-stopped=$!
-bg_pids+=("$stopped")
-for ((i = 0; i < 60; i++)); do
-  pgrep -g "$stopped" -x flock >/dev/null && break
-  "$real_sleep" 0.05
+# With the enclave already running, it must not end a deep sleep that works.
+for scenario in first repeat refused-repeat; do
+  fixture
+  touch "$settings/sep-deep-sleep"
+  expected=s2idle
+  if [[ $scenario != "first" ]]; then
+    one_load 'the start before a stopped one'
+    show_mode
+    if [[ $scenario == "repeat" ]]; then expected='s2idle [deep]'; else kernel 7.3.0-21-1-ARCH; fi
+  fi
+  mkdir -p "$root/run/omarchy-mac"
+  exec 8>>"$root/run/omarchy-mac/touchid.lock"
+  "$real_flock" 8
+  OMARCHY_MAC_SEP_LOCK_WAIT=30 setsid "$helper" >"$work/log" 2>&1 8>&- &
+  stopped=$!
+  bg_pids+=("$stopped")
+  for ((i = 0; i < 60; i++)); do
+    pgrep -g "$stopped" -x flock >/dev/null && break
+    "$real_sleep" 0.05
+  done
+  pgrep -g "$stopped" -x flock >/dev/null || fail 'the helper never waited for the lock'
+  kill -TERM -- "-$stopped"
+  stopped_rc=0
+  wait "$stopped" || stopped_rc=$?
+  bg_pids=()
+  exec 8>&-
+  (( stopped_rc == 143 )) && [[ $(<"$mode") == "$expected" ]] || fail "a helper stopped while it waits for the lock must end in $expected ($scenario)" "$stopped_rc $(<"$mode")"
 done
-pgrep -g "$stopped" -x flock >/dev/null || fail 'the helper never waited for the lock'
-kill -TERM -- "-$stopped"
-stopped_rc=0
-wait "$stopped" || stopped_rc=$?
-bg_pids=()
-exec 8>&-
-(( stopped_rc == 143 )) && [[ $(<"$mode") == "s2idle" ]] || fail 'a helper stopped while it waits for the lock must sleep lightly' "$stopped_rc $(<"$mode")"
-pass 'a stop or timeout while waiting for the partition or the lock ends in s2idle'
+pass 'a stop or timeout while waiting for the partition or the lock ends in s2idle unless the enclave already runs'
 for parameter in keystore_only xart_guard trusted_keys filevault_api; do
   for change in missing type; do
     fixture

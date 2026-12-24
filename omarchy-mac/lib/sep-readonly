@@ -286,7 +286,9 @@ hold_for_deep() {
 # so a Mac that asked for one and can't have it would stay awake, lid closed.
 sleep_lightly_on_failure() {
   local status=$?
-  if (( status != 0 )) && [[ $sleep_decision != "none" ]]; then
+  # A repeat start that fails loses nothing while the enclave still runs.
+  if (( status != 0 )) && [[ $sleep_decision != "none" ]] &&
+    ! { [[ $sleep_decision == "allow" ]] && stamp_still_healthy; }; then
     ( hold_for_deep ) || true
   fi
   exit "$status"
@@ -309,9 +311,6 @@ acquire_lock() {
       hold_for_deep
     elif has_opt_in && driver_loaded && [[ ! -e $stamp && ! -L $stamp ]]; then
       hold_s2idle
-    elif stamp_still_healthy; then
-      # The enclave is already running, so a repeat start loses nothing.
-      sleep_decision=none
     fi
     fail "Touch ID setup is in progress"
   fi
