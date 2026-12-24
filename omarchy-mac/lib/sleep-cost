@@ -213,11 +213,11 @@ def describe(record):
     return text + '.'
 
 
-def unannounced(system, since, shown):
+def unannounced(system, since):
     # Counted sleeps of this boot that ended after `since` on the boot clock.
     return [record for record in records()
             if record.get('verdict') == 'valid' and record.get('boot_id') == system.boot_id()
-            and float(record['end_boot']) >= since and record['end_real'] not in shown]
+            and float(record['end_boot']) > since]
 
 
 def notice(found):
@@ -232,9 +232,9 @@ def notice(found):
 
 def after_resume(system, shown):
     # logind reports the resume once systemd-sleep, and so the record, is done.
-    since = system.clocks()[1] - RECENT
-    if not unannounced(system, since, shown):
-        return
+    since = max(shown, system.clocks()[1] - RECENT)
+    if not unannounced(system, since):
+        return shown
     unknown = 0.0
     while True:
         state = system.lock_state()
@@ -242,7 +242,7 @@ def after_resume(system, shown):
             break
         unknown = unknown + 5 if state == 'unknown' else 0.0
         system.sleep(5)
-    found = unannounced(system, since, shown)
+    found = unannounced(system, since)
     headline = notice(found)
     if headline is not None:
         system.sleep(2)
@@ -251,16 +251,27 @@ def after_resume(system, shown):
                 break
             if attempt == 2:
                 # A quick re-suspend can retry records still in the recent window.
-                return
+                return shown
             system.sleep(10)
-    shown.update(record['end_real'] for record in found)
+    return float(found[-1]['end_boot']) if found else shown
 
 
 def watch(system):
-    shown = set()
+    # The user runtime directory survives a service restart but not a reboot.
+    marker = Path(os.environ['XDG_RUNTIME_DIR']) / 'omarchy-sleep-cost'
+    try:
+        shown = float(read(marker) or 0)
+    except ValueError:
+        shown = 0
     for starting in system.sleep_events():
         if not starting:
-            after_resume(system, shown)
+            latest = after_resume(system, shown)
+            if latest > shown:
+                shown = latest
+                try:
+                    marker.write_text(str(shown))
+                except OSError as error:
+                    print('sleep-cost watch: %s' % error, file=sys.stderr)
 
 
 def apple_silicon():

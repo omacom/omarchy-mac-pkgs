@@ -76,7 +76,7 @@ class Fake(s.System):
 
 def announced(fake):
     fake.notices = []
-    s.after_resume(fake, set())
+    s.after_resume(fake, 0)
     return fake.notices[0][0] if fake.notices else None
 
 
@@ -167,8 +167,7 @@ BODY = 'Overnight suspend can substantially drain this Mac.'
 fake = Fake(); fake.boot_identity = 'boot-d'
 record = suspend(fake, 8, 50000000, 34000000)
 fake.locks = ['locked', 'locked', 'locked']
-shown = set()
-s.after_resume(fake, shown)
+shown = s.after_resume(fake, 0)
 if fake.notices != [('Suspend used 16.0 Wh over 8.0 h.', BODY, True)] or fake.locks:
     fail('the notice waits for the unlock: %s' % fake.notices)
 s.after_resume(fake, shown)
@@ -189,8 +188,7 @@ class Sleeps(Fake):
 fake = Sleeps(); fake.boot_identity = 'boot-e'
 suspend(fake, 8, 50000000, 34000000)
 fake.locks = ['locked']
-shown = set()
-s.after_resume(fake, shown)
+shown = s.after_resume(fake, 0)
 if [notice[0] for notice in fake.notices] != ['Suspend used 17.0 Wh over 8.5 h.']:
     fail('a sleep before the unlock adds to the night instead of hiding it: %s' % fake.notices)
 s.after_resume(fake, shown)
@@ -201,25 +199,38 @@ print('ok - the notice appears once, after the unlock, for every sleep since the
 fake = Fake(); fake.boot_identity = 'boot-f'
 suspend(fake, 8, 50000000, 34000000)
 fake.locks = ['unknown'] * 3 + ['locked'] + ['unknown'] * 100
-s.after_resume(fake, set())
+s.after_resume(fake, 0)
 if len(fake.notices) != 1 or len(fake.locks) != 100 - int(s.UNKNOWN_LIMIT / 5) - 1:
     fail('an unreadable lock state holds the notice back for a while: %d left' % len(fake.locks))
 fake = Fake(); fake.boot_identity = 'boot-g'
 suspend(fake, 8, 50000000, 34000000)
 fake.sends = [False, False, True]
-s.after_resume(fake, set())
+s.after_resume(fake, 0)
 if [notice[2] for notice in fake.notices] != [False, False, True]:
     fail('a failed send is retried: %s' % fake.notices)
 fake.notices = []; fake.sends = [False, False, False]
 fake.real += 60; fake.boot += 60
 suspend(fake, 1, 34000000, 33000000)
-shown = set()
-s.after_resume(fake, shown)
+shown = s.after_resume(fake, 0)
 fake.boot += 60
 s.after_resume(fake, shown)
 if [notice[0] for notice in fake.notices] != ['Suspend used 1.0 Wh over 1.0 h.'] * 4:
     fail('an undelivered notice is tried again at the next resume: %s' % fake.notices)
 print('ok - an unknown lock state waits, then shows; a failed send is retried')
+
+os.environ['XDG_RUNTIME_DIR'] = str(work)
+fake = Fake(); fake.boot_identity = 'boot-h'
+fake.sleep_events = lambda: iter([True, False])
+suspend(fake, 8, 50000000, 34000000)
+s.watch(fake)
+suspend(fake, 1/60, 34000000, 33900000)
+s.watch(fake)
+if [notice[0] for notice in fake.notices] != ['Suspend used 16.0 Wh over 8.0 h.']:
+    fail('restarting the watcher does not announce the night twice', str(fake.notices))
+suspend(fake, 1, 33900000, 31900000)
+s.watch(fake)
+if len(fake.notices) != 2 or fake.notices[-1][0] != 'Suspend used 2.0 Wh over 1.0 h.':
+    fail('a restarted watcher still announces a new long sleep', str(fake.notices))
 
 fake = Fake()
 for _ in range(s.KEEP + 5):
