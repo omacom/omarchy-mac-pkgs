@@ -1401,7 +1401,7 @@ for name in t8112-j413 t8112-j415 t8112-j493 t6001-j314c; do
     touchid_mac "$name" 13.5 7.3.0-23-1-ARCH
     expected='s2idle [deep]' needed=no says=""
     case $scenario in
-      unchosen) expected=s2idle needed=yes says='create /etc/omarchy-mac/sep-deep-sleep and restart' ;;
+      unchosen) expected=s2idle needed=yes says='run omarchy-mac-deep-sleep on and restart' ;;
       *-aurora)
         [[ $scenario == "unchosen-aurora" ]] || touch "$settings/sep-deep-sleep"
         kernel 7.3.0-1-99-ARCH
@@ -1450,7 +1450,7 @@ for name in t8112-j413 t8112-j415 t8112-j493 t6001-j314c; do
     "$helper" >"$work/log" 2>&1 || fail "$name ($scenario) must exit cleanly" "$(cat "$work/log")"
     [[ $(<"$mode") == "$expected" ]] || fail "$name ($scenario) must end in $expected" "$(cat "$work/log")"
     [[ -z $says ]] || grep -q "$says" "$work/log" || fail "$name ($scenario) must tell the owner" "$(cat "$work/log")"
-    [[ $scenario == "unchosen" && $name != *-j493 ]] || ! grep -q 'create /etc' "$work/log" || fail "$name ($scenario) must not be told to opt in" "$(cat "$work/log")"
+    [[ $scenario == "unchosen" && $name != *-j493 ]] || ! grep -q 'omarchy-mac-deep-sleep on' "$work/log" || fail "$name ($scenario) must not be told to opt in" "$(cat "$work/log")"
     [[ $(snapshot) == "$before" && ! -s $root/calls ]] || fail "$name ($scenario): Touch ID's driver must be left alone"
   done
   # The driver is bound before its enclave is up, and stays bound if that fails.

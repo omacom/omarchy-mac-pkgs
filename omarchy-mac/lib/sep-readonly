@@ -288,8 +288,11 @@ TABLE
 # Touch ID owns the driver, so nothing here loads, checks or stops it: only the
 # sleep mode changes, and only on a kernel known to have one of those faults.
 touchid_sleep_faulty() {
+  mem_sleep_is_deep && touchid_sleep_has_fault
+}
+
+touchid_sleep_has_fault() {
   local boards chip kernel fault
-  mem_sleep_is_deep || return 1
   while read -r boards chip kernel fault; do
     [[ $boards != "#" ]] && one_of_boards "$boards" && compatible "$tree" "$chip" || continue
     kernel_older_than "$kernel" || continue
@@ -303,19 +306,21 @@ touchid_sleep_faulty() {
 # build does select it, their Touch ID owners still never chose it, and may only
 # choose it where the Mac's row allows it. The M2 Airs on 27.x startup firmware
 # default to deep already, so nothing changes there.
-touchid_sleep_unchosen() {
-  mem_sleep_is_deep || return 1
+touchid_sleep_follows_row() {
   if compatible "$tree" t8112 && one_of_boards j413,j415; then
-    ! tr '\0' '\n' 2>/dev/null <"$tree/chosen/asahi,os-fw-version" | grep -q '^27\.' || return 1
-  elif ! { compatible "$tree" t8112 && compatible "$tree" j493; } &&
-    ! { compatible "$tree" t6001 && compatible "$tree" j314c; }; then
-    return 1
+    ! tr '\0' '\n' 2>/dev/null <"$tree/chosen/asahi,os-fw-version" | grep -q '^27\.'
+  else
+    { compatible "$tree" t8112 && compatible "$tree" j493; } ||
+      { compatible "$tree" t6001 && compatible "$tree" j314c; }
   fi
-  [[ $(chosen_mode) != "deep" ]] || return 1
+}
+
+touchid_sleep_unchosen() {
+  mem_sleep_is_deep && touchid_sleep_follows_row && [[ $(chosen_mode) != "deep" ]] || return 1
   evaluate_model 1
   if [[ $sleep_decision == "allow" ]]; then
     ! sleep_opted_in && ! sleep_is_default || return 1
-    sleep_refusal="it is off until you choose it. To turn it on, create ${settings#"$root"}/sep-deep-sleep and restart"
+    sleep_refusal="it is off until you choose it. To turn it on, run omarchy-mac-deep-sleep on and restart"
   fi
 }
 
@@ -367,6 +372,73 @@ choose_touchid_sleep() {
     display_advice
   elif [[ ${1:-} == "start" ]] && mem_sleep_is_deep && sleep_opted_in; then
     display_advice
+  fi
+}
+
+# The first MemorySleepMode= in systemd's sleep.conf, if any.
+systemd_mode() {
+  local modes
+  modes=$(systemd-analyze --root="${root:-/}" cat-config systemd/sleep.conf 2>/dev/null |
+    sed -n 's/^[[:space:]]*MemorySleepMode[[:space:]]*=[[:space:]]*//p' | tail -n 1) || true
+  echo "${modes%%[[:space:]]*}"
+}
+
+enclave_running() {
+  local diag
+  for diag in "$driver"/*.sep/diag; do
+    if [[ -d $diag ]] && ! grep -qx failed "$diag/attach" 2>/dev/null; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# For omarchy-mac-deep-sleep: state, code, whether a restart changes it, and why,
+# separated by tabs. Reads only, and needs no root.
+report() {
+  printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4"
+  exit 0
+}
+report_status() {
+  local modes="" wanted=1 chosen configured
+  [[ ! -r $mode ]] || modes=$(<"$mode")
+  chosen=$(chosen_mode)
+  configured=$(systemd_mode)
+  if [[ $modes == *"[deep]"* && ! -e $off && ( -z $configured || $configured == "deep" ) ]] && enclave_running; then
+    if [[ -e $settings/touchid-on ]]; then
+      report on touch-id no "Touch ID's driver runs the Secure Enclave"
+    elif [[ ! -e $stamp ]]; then
+      report on other-loader no "another tool started the Secure Enclave"
+    elif sleep_opted_in; then
+      report on chosen no "you turned it on"
+    else
+      report on default no "it is the default on this Mac"
+    fi
+  fi
+  if [[ " ${modes//[\[\]]/} " != *" deep "* ]]; then
+    report unavailable kernel no "this kernel does not offer it here"
+  elif [[ -e $settings/touchid-on ]] && touchid_sleep_has_fault; then
+    report unavailable kernel no "$sleep_refusal"
+  elif [[ ! -e $settings/touchid-on ]] || touchid_sleep_follows_row; then
+    evaluate_model 1
+    if [[ $sleep_decision != "allow" ]]; then
+      report unavailable model no "$sleep_refusal"
+    elif [[ $model_state != "default" && ! -f $settings/sep-deep-sleep ]]; then
+      wanted=0
+    fi
+  fi
+  if [[ -e $off ]]; then
+    report off turned-off no "you turned it off"
+  elif (( ! wanted )); then
+    report off not-chosen no "it is available, but not turned on"
+  elif [[ -n $configured && $configured != "deep" ]]; then
+    report off systemd no "MemorySleepMode=$configured in systemd's sleep.conf keeps it off"
+  elif [[ -n $chosen && $chosen != "deep" ]]; then
+    report off command-line no "mem_sleep_default=$chosen on the kernel command line keeps it off"
+  elif [[ -e $gave_up ]]; then
+    report off failed yes "it failed three times in a row, so it stays off until you restart"
+  else
+    report off not-running yes "it is turned on but not running. Restart to start it; if you have, 'journalctl -b -u omarchy-mac-sep-readonly' says why"
   fi
 }
 
@@ -766,6 +838,9 @@ if [[ ${1:-} == "--needed" ]]; then
 fi
 
 omarchy-hw-apple-silicon || exit 0
+if [[ ${1:-} == "--status" ]]; then
+  report_status
+fi
 # lib/touchid-enable asks for this alone, just before it loads the driver, and
 # 90-omarchy-mac-touchid-sleep.hook after an update.
 if [[ ${1:-} == "--touchid-sleep" ]]; then

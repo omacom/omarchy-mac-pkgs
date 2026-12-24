@@ -106,17 +106,16 @@ On any other Mac, OS firmware or kernel, asking for deep sleep loads nothing and
 
 On an M4 Max, deep sleep has disconnected a mounted SD card and lost writes that were still pending, so eject the card first. With a USB disk in use, the Mac sleeps lightly instead, to keep the disk connected.
 
-With Touch ID on, its driver makes deep sleep available without this option, and the table does not apply. The M2 MacBook Airs and 14-inch M1 Max are the exception: they stay in suspend-to-idle until you choose deep sleep with the same file and restart, on the OS firmware and kernel in the table. The 13-inch M2 MacBook Pro stays in suspend-to-idle for now. M2 MacBook Airs on 27.x OS firmware already sleep deeply by default with Touch ID on, and keep doing so. These models use suspend-to-idle until `uname -r` shows 7.3.0-22 or newer, even if you set `mem_sleep_default=deep`, because older kernels have a known fault in their deep sleep: the 13-inch and 15-inch M4 MacBook Air and 14-inch M4 MacBook Pro can lose the keyboard and trackpad, and the M2 MacBook Airs, 13-inch M2 MacBook Pro, 14-inch and 16-inch M2 Pro and 14-inch M2 Max can restart if the charger changes while they fall asleep. Touch ID itself is not affected, and other Macs with Touch ID keep their sleep mode. If you run a kernel other than Omarchy's `linux-aurora`, Omarchy can't tell whether it has these fixes, so with Touch ID on it leaves your sleep mode alone, and without Touch ID the option above stays off on Macs that need a minimum kernel. To choose suspend-to-idle yourself, add `mem_sleep_default=s2idle` to the kernel command line.
+With Touch ID on, its driver makes deep sleep available without this option, and the table does not apply. The M2 MacBook Airs and 14-inch M1 Max are the exception: they stay in suspend-to-idle until you turn on deep sleep in the same way, on the OS firmware and kernel in the table. The 13-inch M2 MacBook Pro stays in suspend-to-idle for now. M2 MacBook Airs on 27.x OS firmware already sleep deeply by default with Touch ID on, and keep doing so. These models use suspend-to-idle until `uname -r` shows 7.3.0-22 or newer, even if you set `mem_sleep_default=deep`, because older kernels have a known fault in their deep sleep: the 13-inch and 15-inch M4 MacBook Air and 14-inch M4 MacBook Pro can lose the keyboard and trackpad, and the M2 MacBook Airs, 13-inch M2 MacBook Pro, 14-inch and 16-inch M2 Pro and 14-inch M2 Max can restart if the charger changes while they fall asleep. Touch ID itself is not affected, and other Macs with Touch ID keep their sleep mode. If you run a kernel other than Omarchy's `linux-aurora`, Omarchy can't tell whether it has these fixes, so with Touch ID on it leaves your sleep mode alone, and without Touch ID the option above stays off on Macs that need a minimum kernel. To choose suspend-to-idle yourself, add `mem_sleep_default=s2idle` to the kernel command line.
 
 The microphone option is for the M1 MacBook Air only, with any OS firmware and kernel.
 
 Check the board with `tr '\0' '\n' < /proc/device-tree/compatible` and the OS firmware with `tr -d '\0' < /proc/device-tree/chosen/asahi,os-fw-version`. Older kernels can restart an M1 MacBook if the charger changes while it falls asleep, or leave an M4 MacBook's keyboard and trackpad dead after waking. Sleep also needs a kernel that offers `deep` in `/sys/power/mem_sleep` and a boot loader that supplies `/chosen/aurora,s2r-mailbox`. It leaves `mem_sleep_default=s2idle` on the kernel command line alone.
 
-Deep sleep is off until you ask for it. It takes one file and a restart. Run the first command, then only the `touch` commands for the options you want, and restart.
+Deep sleep is off until you ask for it. To turn it on, run `omarchy-mac-deep-sleep on` and restart. For the microphone, create its file and restart:
 
 ```bash
 sudo install -d /etc/omarchy-mac
-sudo touch /etc/omarchy-mac/sep-deep-sleep
 sudo touch /etc/omarchy-mac/m1-microphone
 ```
 
@@ -126,16 +125,11 @@ Check the startup result with `journalctl -b -u omarchy-mac-sep-readonly`. To ch
 
 If verification fails after the driver loads, or another tool reloads the driver, restarting the service can leave the Mac in `s2idle` with a warning. Check the log, disable any competing loader and restart the Mac before trying again. If the service failed before it loaded the driver, `sudo systemctl restart omarchy-mac-sep-readonly` is enough once the cause is fixed.
 
-**To turn deep sleep off**, whatever turned it on, create one file. It takes effect at the next sleep and stays until you remove it and restart:
+**To turn deep sleep off**, whatever turned it on, run `omarchy-mac-deep-sleep off`. It takes effect at once. `omarchy-mac-deep-sleep on` turns it back on with the next restart, and `omarchy-mac-deep-sleep status` says whether it is on, off or not available on your Mac, and why.
 
-```bash
-sudo install -d /etc/omarchy-mac
-sudo touch /etc/omarchy-mac/no-deep-sleep
-```
+The off switch is the file `/etc/omarchy-mac/no-deep-sleep`. It wins over the options here, Touch ID, `mem_sleep_default=deep` and `MemorySleepMode=deep`.
 
-It wins over the options here, Touch ID, `mem_sleep_default=deep` and `MemorySleepMode=deep`.
-
-To undo an option, remove its file with `sudo rm /etc/omarchy-mac/sep-deep-sleep` or `sudo rm /etc/omarchy-mac/m1-microphone` and restart. Remove both to stop read-only startup if you chose both.
+To undo the microphone option, remove its file with `sudo rm /etc/omarchy-mac/m1-microphone` and restart.
 
 ### M1 Pro MacBooks: suspend-to-idle
 

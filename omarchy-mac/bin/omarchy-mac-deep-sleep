@@ -1,0 +1,110 @@
+#!/bin/bash
+
+# omarchy:summary=Turn deep sleep on or off, or show whether it is on
+# omarchy:args=[on|off|status [--json]]
+# omarchy:examples=omarchy mac deep sleep status | omarchy mac deep sleep off | omarchy mac deep sleep status --json
+
+set -euo pipefail
+
+root=${OMARCHY_MAC_SEP_ROOT:-}
+helper=${OMARCHY_MAC_SEP_HELPER:-/usr/lib/omarchy-mac/sep-readonly}
+settings=$root/etc/omarchy-mac
+opt_in=$settings/sep-deep-sleep
+off=$settings/no-deep-sleep
+mode=$root/sys/power/mem_sleep
+
+usage() {
+  cat <<'USAGE'
+Usage: omarchy-mac-deep-sleep [on|off|status [--json]]
+
+  on      Turn deep sleep on. It starts with the next restart.
+  off     Turn deep sleep off now. This Mac uses light sleep instead.
+  status  Say whether deep sleep is on, off or not available here, and why.
+          This is the default. --json prints state (on, off or unavailable),
+          code, restart_needed and reason.
+
+Deep sleep uses much less battery with the lid closed. Back up macOS before you
+turn it on: it starts the Secure Enclave, which Linux and macOS share.
+USAGE
+}
+
+as_root() {
+  if (( EUID == 0 )); then
+    "$@"
+  else
+    sudo "$@"
+  fi
+}
+
+read_status() {
+  IFS=$'\t' read -r state code restart reason < <("$helper" --status) || true
+  if [[ -z ${state:-} ]]; then
+    echo "The state of deep sleep could not be read." >&2
+    exit 1
+  fi
+}
+
+json_string() {
+  local text=${1//\\/\\\\}
+  printf '"%s"' "${text//\"/\\\"}"
+}
+
+print_status() {
+  case $state in
+    on) echo "Deep sleep is on: $reason." ;;
+    off) echo "Deep sleep is off: $reason." ;;
+    *) echo "Deep sleep is not available on this Mac: $reason." ;;
+  esac
+}
+
+command=${1:-status} json=""
+if [[ $command == "-h" || $command == "--help" ]]; then
+  usage
+  exit 0
+elif [[ $command == "status" && ${2:-} == "--json" ]]; then
+  json=1
+elif (( $# > 1 )) || [[ $command != @(on|off|status) ]]; then
+  usage >&2
+  exit 2
+fi
+(( $# <= 2 )) || { usage >&2; exit 2; }
+
+if ! omarchy-hw-apple-silicon; then
+  echo "Deep sleep can only be chosen on Apple Silicon Macs." >&2
+  exit 1
+fi
+
+if [[ $command == "status" ]]; then
+  read_status
+  if [[ -n $json ]]; then
+    if [[ $restart == "yes" ]]; then restart=true; else restart=false; fi
+    printf '{"state":%s,"code":%s,"restart_needed":%s,"reason":%s}\n' \
+      "$(json_string "$state")" "$(json_string "$code")" "$restart" "$(json_string "$reason")"
+  else
+    print_status
+  fi
+elif [[ $command == "off" ]]; then
+  as_root install -d -m 0755 "$settings"
+  as_root touch "$off"
+  # The sleep hook does this too, before every sleep.
+  if [[ -r $mode && $(<"$mode") == *"[deep]"* ]]; then
+    echo s2idle | as_root tee "$mode" >/dev/null
+  fi
+  echo "Deep sleep is off. This Mac uses light sleep from now on; no restart is needed."
+else
+  if [[ -e $off ]]; then as_root rm -f "$off"; fi
+  read_status
+  if [[ $state == "off" && $code == "not-chosen" ]]; then
+    as_root install -d -m 0755 "$settings"
+    as_root touch "$opt_in"
+    read_status
+  fi
+  if [[ $state == "on" ]]; then
+    echo "Deep sleep is already on; no restart is needed."
+  elif [[ $restart == "yes" ]]; then
+    echo "Deep sleep is turned on. Restart this Mac to start it."
+  else
+    print_status >&2
+    exit 1
+  fi
+fi
