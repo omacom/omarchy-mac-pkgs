@@ -1163,7 +1163,7 @@ cases=()
 for name in t8132-j604 t8132-j713 t8132-j715; do
   cases+=("$name 26.6.2 7.3.0-21-1-ARCH $keyboard" "$name 27.2 7.3.0-21-1-ARCH $keyboard" "$name 26.6.2 7.3.0-14-2-ARCH $keyboard")
 done
-for name in t6020-j414s t6020-j416s t6021-j414c; do
+for name in t6020-j414s t6020-j416s t6021-j414c t8112-j413 t8112-j415 t8112-j493; do
   cases+=("$name 13.5 7.3.0-21-1-ARCH $charger" "$name 27.2 7.3.0-21-1-ARCH $charger")
 done
 for name in t8132-j604 t8132-j713 t8132-j715 t6020-j414s t6020-j416s t6021-j414c; do
@@ -1171,7 +1171,7 @@ for name in t8132-j604 t8132-j713 t8132-j715 t6020-j414s t6020-j416s t6021-j414c
   # A kernel that can't be compared is not limited, Aurora's own among them.
   cases+=("$name 27.2 7.3.0-1-92-ARCH" "$name 27.2 7.3.0-1-1-ARCH" "$name 27.2 7.3.0-0lab47a4-1-ARCH" "$name 27.2 7.3.0-21-1-ARCH linux-other")
 done
-for name in t6040-j614s t6040-j616s t6041-j614c t6041-j616c t8122-j613 t8122-j615 t8112-j413 t8112-j493 t6021-j416c t6030-j514s \
+for name in t6040-j614s t6040-j616s t6041-j614c t6041-j616c t8122-j613 t8122-j615 t6021-j416c t6030-j514s \
   t8140-j700 t8132-j773g t6020-j474s t8142-j815; do
   for firmware in 14.8.3 26.6.2 27.2 27.3; do cases+=("$name $firmware 7.3.0-21-1-ARCH"); done
 done

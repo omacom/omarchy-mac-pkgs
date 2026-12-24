@@ -239,6 +239,7 @@ touchid_sleep_faults() {
 j604,j713,j715 t8132 7.3.0-22 the keyboard and trackpad can stop working after a deep sleep (aurora-silicon/linux#6746)
 j414s,j416s t6020 7.3.0-22 a charger change while falling asleep can restart it (aurora-silicon/linux#5619)
 j414c t6021 7.3.0-22 a charger change while falling asleep can restart it (aurora-silicon/linux#5619)
+j413,j415,j493 t8112 7.3.0-22 a charger change while falling asleep can restart it (aurora-silicon/linux#5619)
 TABLE
 }
 
