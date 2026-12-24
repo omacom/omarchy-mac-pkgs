@@ -1003,6 +1003,7 @@ declare -A oldest=(
   [t8132-j604/26.6.2]=7.3.0-22 [t8132-j713/26.6.2]=7.3.0-22 [t8132-j715/26.6.2]=7.3.0-22
   [t6040-j614s/26.6.2]=7.3.0-22 [t6040-j616s/26.6.2]=7.3.0-22 [t6041-j614c/26.6.2]=7.3.0-22
   [t6041-j616c/26.6.2]=7.3.0-22 [t6041-j616c/27.2]=7.3.0-22
+  [t8112-j415/13.5]=7.3.0-23
   [t8140-j700/13.5]=7.3.0-11 [t8140-j700/14.8.3]=7.3.0-11 [t8140-j700/26.6.2]=7.3.0-11 [t8140-j700/27.2]=7.3.0-11
 )
 loads() {
@@ -1040,7 +1041,7 @@ pass 'each Mac, startup firmware and kernel gets deep sleep only where the model
 # Known to restart or lose the display: refused whatever the firmware or kernel.
 for unsafe in 't6000-j314s 13.5 10 restarted' 't6000-j314s 27.2 10 restarted' 't6000-j316s 13.5 10 restarted' \
   't6020-j416s 13.5 12 linux#5619' \
-  't8112-j413 13.5 8 linux#7344' 't8112-j415 13.5 8 linux#7344' 't8112-j413 27.2 8 read-only' 't8112-j415 27.2 8 read-only' \
+  't8112-j413 13.5 8 linux#7344' 't8112-j413 27.2 8 read-only' 't8112-j415 27.2 8 read-only' \
   't8112-j493 13.5 8 untested' 't8112-j493 27.2 8 untested' \
   't8122-j613 14.8.3 8 untested' 't8132-j773g 26.6.2 10 desktop'; do
   read -r name firmware cpus reason <<<"$unsafe"
@@ -1137,7 +1138,7 @@ pass 'a restart after a failed start does not bring back a deep sleep that gave 
 
 # Consent stays the owner's: without an opt-in or Touch ID nothing changes,
 # even on a kernel or startup firmware below the model's floor.
-for name in t8132-j604 t8132-j713 t6040-j616s t8122-j613 t6020-j416s t8142-j815; do
+for name in t8132-j604 t8132-j713 t6040-j616s t8122-j613 t6020-j416s t8142-j815 t8112-j415; do
   mac "$name" 14.8.3 7.3.0-21-1-ARCH
   rm "$settings/"*
   if "$helper" --needed; then fail "$name without an opt-in must be skipped"; fi
