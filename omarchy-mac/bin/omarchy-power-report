@@ -191,8 +191,9 @@ def main():
     parser = argparse.ArgumentParser(prog='omarchy-power-report')
     parser.add_argument('--sample', type=float, default=10.0, help='seconds of CPU activity to sample')
     arguments = parser.parse_args()
-    if arguments.sample <= 0:
-        parser.error('--sample must be positive')
+    # time.sleep converts seconds to signed 64-bit nanoseconds.
+    if not 0 < arguments.sample <= (2**63 - 1) // 1_000_000_000:
+        parser.error('--sample must be a positive, representable duration in seconds')
     model = read(SYS / 'firmware/devicetree/base/model')
     sections = [
         ('System', [line for line in ('Mac: ' + model if model else None, 'Kernel: ' + (read(PROC / 'sys/kernel/osrelease') or 'unknown')) if line]

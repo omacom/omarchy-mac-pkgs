@@ -63,6 +63,13 @@ chmod +x "$work/bin/powerprofilesctl" "$work/bin/omarchy-hw-apple-silicon"
 printf 'start_boot_id=b action=suspend start_real=1791500000.000 start_boot=100.000 start_energy=50000000 start_status=Discharging start_charger=0 boot_id=b end_real=1791528800.000 end_boot=28900.000 end_energy=34000000 end_status=Discharging end_charger=0 energy_full=60000000 verdict=valid\n' >"$work/state/sleep-cost.log"
 export OMARCHY_SYS_ROOT="$sys" OMARCHY_PROC_ROOT="$proc" OMARCHY_MAC_SLEEP_LOG="$work/state/sleep-cost.log" TZ=UTC PATH="$work/bin:$PATH"
 
+for invalid in nan 1e999 1e100; do
+  status=0
+  "$stage/usr/bin/omarchy-power-report" --sample "$invalid" >"$work/out" 2>"$work/error" || status=$?
+  (( status == 2 )) && [[ ! -s $work/out ]] && grep -q 'error: --sample' "$work/error" ||
+    fail "rejects --sample $invalid before printing the report" "$(cat "$work/error")"
+done
+
 report=$("$stage/usr/bin/omarchy-power-report" --sample 0.1 2>/dev/null)
 expect() { grep -Fq -- "$1" <<<"$report" || fail "$2" "$(printf '\n%s' "$report")"; }
 expect 'Mac: Apple MacBook Pro (14-inch, M1 Pro, 2021)' 'names the Mac'
