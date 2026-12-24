@@ -240,6 +240,7 @@ check_policy() {
     case $directive in
       options | install | blacklist | mask | alias)
         # modprobe -c prints names and patterns with _ for -, except in [...].
+        # Before kmod 34.4, modprobe.blacklist= names kept their dashes.
         # shellcheck disable=SC2053
         if [[ "apple_sep" == $first || ( $directive == "alias" && $second == "apple_sep" ) ]]; then
           fail "apple-sep has custom module settings"
