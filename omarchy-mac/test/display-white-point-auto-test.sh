@@ -74,7 +74,13 @@ case $2 in
       cat "$SCREEN"
     fi
     ;;
-  identity) echo identity >>"$CALLS"; echo ok ;;
+  identity)
+    if [[ ${3:-} == get ]]; then
+      echo "${IDENTITY:-false}"
+    else
+      echo identity >>"$CALLS"; echo ok
+    fi
+    ;;
 esac
 SH
 printf '#!/bin/bash\nexit 1\n' >"$t/bin/pgrep"
@@ -323,6 +329,13 @@ kill -TERM "$loop"; wait "$loop" || true; loop=""
 reset 4800; room 1000 7000; "$auto" --once
 [[ ! -s $CALLS ]] || fail "a night light at the old value is not claimed after the stop" "$(tr '\n' ' ' <"$CALLS")"
 pass "a stop while night light holds the screen clears the record"
+
+# The daylight profile reports 6000 K even while the panel is at native white.
+reset 6000; room 300 5000
+IDENTITY=true "$auto" --once
+[[ $(grep -m1 '^temperature' "$CALLS") == "temperature 6480" && $(screen) == 6050 ]] ||
+  fail "identity fades from native white even when the target is within 100 K of 6000"
+pass "the reported temperature of the identity profile does not mask a warm target"
 
 # A white point of 6000 to 6499 K that the loop did not write is faded from where it is, not from 6500 K.
 for start in 6000 6200; do

@@ -161,10 +161,15 @@ save_state() {
   fi
 }
 
+# A stalled compositor must not keep the service in its stop handler.
+hyprsunset_ctl() {
+  timeout 3 hyprctl hyprsunset "$@" 2>/dev/null
+}
+
 # Sets current from hyprsunset; fails when hyprsunset does not answer.
 read_current() {
   local output=""
-  output=$(hyprctl hyprsunset temperature 2>/dev/null) || return 1
+  output=$(hyprsunset_ctl temperature) || return 1
   [[ $output =~ ([0-9]+) ]] || return 1
   current=${BASH_REMATCH[1]}
 }
@@ -176,9 +181,9 @@ start_hyprsunset() {
 
 # hyprsunset tints slightly even at 6500 K, so native white is its identity matrix.
 set_temperature() {
-  hyprctl hyprsunset temperature "$1" >/dev/null 2>&1 || return 1
+  hyprsunset_ctl temperature "$1" >/dev/null || return 1
   if (( $1 >= NATIVE_KELVIN )); then
-    hyprctl hyprsunset identity >/dev/null 2>&1 || true
+    hyprsunset_ctl identity >/dev/null || true
   fi
 }
 
@@ -250,15 +255,12 @@ tick() {
   [[ -n $average ]] || return 0
   millimired_to_target "$average"
 
-  if (( polls % RECHECK_POLLS != 0 )); then
-    if [[ -n $aside_target ]]; then
-      # Stepped aside on native white: the room shifting is the cue to look again.
-      moved=$(( target - aside_target ))
-      (( moved < 0 )) && moved=$(( -moved ))
-      (( moved >= DEADBAND_KELVIN )) || return 0
-    elif [[ $target == "$settled" ]] || (( stepped_aside )); then
-      return 0
-    fi
+  if [[ -n $aside_target ]]; then
+    moved=$(( target - aside_target ))
+    (( moved < 0 )) && moved=$(( -moved ))
+    (( moved >= DEADBAND_KELVIN || polls % RECHECK_POLLS == 0 )) || return 0
+  elif (( polls % RECHECK_POLLS != 0 )) && { [[ $target == "$settled" ]] || (( stepped_aside )); }; then
+    return 0
   fi
 
   if ! read_current; then
@@ -268,8 +270,6 @@ tick() {
   fi
 
   if [[ -n $aside_target ]]; then
-    moved=$(( target - aside_target ))
-    (( moved < 0 )) && moved=$(( -moved ))
     if [[ $current == "$aside_value" ]] && (( moved < DEADBAND_KELVIN )); then
       return 0
     fi
@@ -300,6 +300,12 @@ tick() {
     effective=$current
   fi
   stepped_aside=0
+
+  # The stock daylight profile reports 6000 K even while showing native white.
+  if (( effective >= IDENTITY_KELVIN && effective < NATIVE_KELVIN )) && [[ $(hyprsunset_ctl identity get) == "true" ]]; then
+    effective=$NATIVE_KELVIN
+    [[ -z $last_set ]] || let_go
+  fi
 
   local difference=$(( target - effective ))
   (( difference < 0 )) && difference=$(( -difference ))
