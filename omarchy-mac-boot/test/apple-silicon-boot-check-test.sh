@@ -219,7 +219,7 @@ cat >"$stub_bin/systemctl" <<'SH'
 #!/bin/bash
 printf 'systemctl %s\n' "$*" >>"$TEST_CALLS"
 case "$*" in
-  "show -p LoadState,ActiveState,SubState,UnitFileState aurora-stage2-commit.service")
+  "show -p LoadState,ActiveState,SubState,UnitFileState,Job aurora-stage2-commit.service")
     [[ ! -e $TEST_FILES/systemctl-fail ]] || exit 1
     [[ ! -e $TEST_FILES/systemctl-show-hook ]] || source "$TEST_FILES/systemctl-show-hook"
     [[ -f $TEST_FILES/systemctl-show ]] || { echo "unexpected systemctl show without fixture" >&2; exit 99; }
@@ -1101,7 +1101,10 @@ aurora_commit_unit() {
   rm -f "$test_tmp/files"/systemctl-*
   printf 'LoadState=%s\nActiveState=%s\nSubState=%s\nUnitFileState=%s\n' \
     "$1" "$2" "$3" "$4" >"$test_tmp/files/systemctl-show"
-  [[ -z ${5:-} ]] || printf '%s\n' "$5" >"$test_tmp/files/systemctl-jobs"
+  if [[ -n ${5:-} ]]; then
+    printf '%s\n' "$5" >"$test_tmp/files/systemctl-jobs"
+    printf 'Job=%s\n' "${5%% *}" >>"$test_tmp/files/systemctl-show"
+  fi
 }
 
 no_systemctl_called() {
@@ -1208,6 +1211,12 @@ run_check --boot-chain
 expect_pass "this boot running the Stage 2 trial while aurora-stage2-commit.service has a queued start job"
 grep -Fq "this boot is the Stage 2 trial of m1n1/boot-ctxr.bin.next, what Aurora's update-m1n1 builds now" "$test_tmp/out" ||
   fail "a running trial with a queued start job is reported" "$(cat "$test_tmp/out")"
+aurora_commit_unit loaded failed failed enabled "43 aurora-stage2-commit.service start waiting"
+run_check --boot-chain
+expect_pass "a running trial whose failed commit service has a retry queued"
+printf '42 aurora-stage2-commit.service start waiting\n' >"$test_tmp/files/systemctl-jobs"
+run_check --boot-chain
+expect_fail "a running trial whose listed retry is no longer the current job" "aurora-stage2-commit.service failed"
 aurora_commit_unit loaded failed failed enabled
 run_check --boot-chain
 expect_fail "a running trial whose commit service failed" \

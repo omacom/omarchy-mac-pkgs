@@ -211,29 +211,33 @@ aurora_check_stage2() {
 # variables. Read before aura-try: with no start job left, nothing commits a
 # trial that aura-try still shows spent.
 aurora_read_commit_unit() {
-  local unit=aurora-stage2-commit.service jobs properties key value job_unit job_type
+  local unit=aurora-stage2-commit.service jobs properties key value current_job="" id job_unit job_type
   load_state="" active_state="" sub_state="" unit_file_state="" commit_job=""
   command -v systemctl >/dev/null 2>&1 &&
     jobs=$(systemctl list-jobs --no-legend "$unit" 2>/dev/null) &&
-    properties=$(systemctl show -p LoadState,ActiveState,SubState,UnitFileState "$unit" 2>/dev/null) || return 0
-  while read -r _ job_unit job_type _; do
-    [[ $job_unit != "$unit" || $commit_job == "start" ]] || commit_job=$job_type
-  done <<<"$jobs"
+    properties=$(systemctl show -p LoadState,ActiveState,SubState,UnitFileState,Job "$unit" 2>/dev/null) || return 0
   while IFS='=' read -r key value; do
     case "$key" in
       LoadState) load_state=$value ;;
       ActiveState) active_state=$value ;;
       SubState) sub_state=$value ;;
       UnitFileState) unit_file_state=$value ;;
+      Job) current_job=$value ;;
     esac
   done <<<"$properties"
+  # A failed unit can have a retry queued. Ignore jobs that ended between reads.
+  while read -r id job_unit job_type _; do
+    if [[ $job_unit == "$unit" && $id == "$current_job" ]]; then
+      commit_job=$job_type
+    fi
+  done <<<"$jobs"
 }
 
-# Fails unless aurora-stage2-commit.service is still to commit this boot's
-# running trial: activating now, or inactive with a start job queued.
+# A start on an already active oneshot won't run it again.
 aurora_check_commit() {
   local stage2=$1 relative=$2 unit=aurora-stage2-commit.service state_text outcome next_step
-  if [[ $load_state == "loaded" && ( $active_state == "activating" || ( $active_state == "inactive" && $commit_job == "start" ) ) ]]; then
+  if [[ $load_state == "loaded" && ( $active_state == "activating" ||
+    ( $commit_job == "start" && ( $active_state == "inactive" || $active_state == "failed" ) ) ) ]]; then
     return 0
   fi
   outcome="so the next boot will fall back to the previous $stage2"
