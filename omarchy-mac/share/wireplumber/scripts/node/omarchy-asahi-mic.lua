@@ -13,7 +13,6 @@ local MASTER_PROP = "omarchy.asahi-mic.master"
 local GEN_PROP = "omarchy.asahi-mic.generation"
 local DSP_KEY = "omarchy.asahi-mic.dsp"
 local EXPOSE_KEY = "omarchy.asahi-mic.expose"
-local DEFAULT_SOURCE_KEY = "default.audio.source"
 local UNITY = 1.0
 local UNITY_EPS = 1e-6
 
@@ -439,25 +438,6 @@ local function publishDsp (is_linked)
   end
 end
 
-local function isMappingDefault ()
-  local md = cutils.get_default_metadata_object ()
-  if not md then
-    return false
-  end
-  local raw = md:find (0, DEFAULT_SOURCE_KEY)
-  if type (raw) ~= "string" or raw == "" then
-    return false
-  end
-  local ok, parsed = pcall (function ()
-    local json = Json.Raw (raw)
-    if json and json:is_object () then
-      return json:parse ()
-    end
-    return nil
-  end)
-  return ok and type (parsed) == "table" and parsed ["name"] == MAPPING
-end
-
 local function dspChannelProps (node)
   for p in node:iterate_params ("Props") do
     local props = cutils.parseParam (p, "Props")
@@ -467,15 +447,18 @@ local function dspChannelProps (node)
   end
 end
 
--- Hold a non-zero, unmuted hidden DSP at unity while omarchy_asahi_mic is the
--- default source, leaving DSP mute and all-zero or muted states untouched.
+-- Hold a non-zero, unmuted hidden DSP at unity while the loopback is linked,
+-- leaving DSP mute and all-zero or muted states untouched.
 local function normalizeDspVolume ()
-  if not dsp or not dsp.node or not loopback or not dsp.linked
-      or isEntryExposed (dsp) or not isMappingDefault () then
+  if not dsp or not dsp.node or not loopback or not dsp.linked or isEntryExposed (dsp) then
     return
   end
   local ok, props = pcall (dspChannelProps, dsp.node)
-  if not ok or not props or props.mute ~= false or (props.volume ~= nil and props.volume <= 0) then
+  if not ok then
+    log:warning ("failed to read DSP volume for " .. dsp.name .. ": " .. tostring (props))
+    return
+  end
+  if not props or props.mute ~= false or (props.volume ~= nil and props.volume <= 0) then
     return
   end
   local any_nonzero = false
@@ -1003,18 +986,8 @@ SimpleEventHook {
       Constraint { "metadata.name", "=", "default" },
       Constraint { "event.subject.key", "=", EXPOSE_KEY },
     },
-    EventInterest {
-      Constraint { "event.type", "=", "metadata-changed" },
-      Constraint { "metadata.name", "=", "default" },
-      Constraint { "event.subject.key", "=", DEFAULT_SOURCE_KEY },
-    },
   },
-  execute = function (event)
-    local props = event and event:get_properties ()
-    if props and props ["event.subject.key"] == DEFAULT_SOURCE_KEY then
-      normalizeDspVolume ()
-      return
-    end
+  execute = function ()
     last_published = nil
     updateExpose ()
   end
