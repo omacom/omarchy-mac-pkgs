@@ -57,7 +57,9 @@ On an M3 Max, llvmpipe plays video but cannot keep up with it. These figures ass
 
 ## Video decode in GStreamer
 
-GStreamer's VA plugin (`gst-plugin-va`) filters VA-API drivers against a built-in allowlist that omits `v4l2_request`, so on Apple Silicon it registers no hardware video elements (`vah264dec`, `vah265dec`, `vavp9dec`, `vaav1dec`) unless `GST_VA_ALL_DRIVERS=1` is set in the session environment. The package ships `/usr/lib/environment.d/90-omarchy-mac-vaapi.conf` setting `GST_VA_ALL_DRIVERS=1` so GStreamer applications discover `libva-v4l2_request-avd` automatically once `gst-plugin-va` is installed; without `gst-plugin-va` the variable is inert. `LIBVA_DRIVER_NAME` is intentionally left unset so `libva` keeps auto-discovering the driver from the active DRM render node. Because the drop-in lives under `/usr/lib/environment.d`, removing `omarchy-mac` withdraws it cleanly, and an administrator or user can override or mask it via `/etc/environment.d/90-omarchy-mac-vaapi.conf` or `~/.config/environment.d/` (for example `GST_VA_ALL_DRIVERS=0`, or a symlink to `/dev/null`).
+GStreamer's VA plugin (`gst-plugin-va`) skips the Mac's `v4l2_request` driver (`libva-v4l2_request-avd`) by default. The package sets `GST_VA_ALL_DRIVERS=1` in `/usr/lib/environment.d/90-omarchy-mac-vaapi.conf` so GStreamer can register hardware decoders when the plugin is installed. It leaves `LIBVA_DRIVER_NAME` unset so libva selects the driver from the active render node.
+
+GStreamer checks whether the variable exists, so even `0` enables all drivers. To restore the filter, mask `90-omarchy-mac-vaapi.conf` with a same-name symlink to `/dev/null` in `/etc/environment.d/` or `~/.config/environment.d/` and start a fresh session.
 
 ## Battery charge limit
 
