@@ -125,7 +125,13 @@ find_sensor() {
 
 sensor=$(find_sensor || true)
 
-if [[ $available_only == 1 ]]; then
+if (( available_only )); then
+  # The session can start before the ambient light sensor appears.
+  for (( attempt = 0; attempt < 15; attempt++ )); do
+    [[ -z $sensor && -e $ON_TOGGLE ]] || break
+    sleep 1
+    sensor=$(find_sensor || true)
+  done
   if [[ -n $sensor ]]; then
     exit 0
   else

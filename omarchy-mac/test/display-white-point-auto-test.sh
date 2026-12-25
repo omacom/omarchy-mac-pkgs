@@ -138,6 +138,12 @@ reset 6000; room 300 2700
 mkdir -p "${toggle%/*}"; : >"$toggle"
 pass "the loop does nothing until its toggle is created"
 
+mkdir "$t/late"
+( "$REAL_SLEEP" 0.2; ln -s "$sensor" "$t/late/iio:device0" ) &
+OMARCHY_IIO_DEVICES_DIR="$t/late" "$auto" --available || fail "the session waits for a late colour sensor"
+wait "$!"
+pass "a late colour sensor can still start the unit"
+
 "$auto" --once
 [[ $(screen) == 4800 && $(<"$state") == 4800 ]] || fail "a warm room warms the screen" "$(screen) $(<"$state")"
 grep -q identity "$CALLS" && fail "a warm white point is not the identity matrix"
