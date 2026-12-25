@@ -257,29 +257,19 @@ pass "two association rejects confirm the wedge after 12s and reload the driver"
 # reconnect that succeeds within the 12s window, while staying disconnected for
 # the full 12s confirms a wedge. A single failure, status 160/161, or reason 16
 # must never reload.
-out=$(WIFI_STATE=connecting REJECT_FORMAT=iwd REJECT_TIMES="1 10" CONNECT_AT=11 run_fix) ||
-  fail "connecting at 11s after two iwd status 16 failures exits cleanly" "$out"
-grep -q 'wifi back after 11s on wlan0 - no reload needed' <<<"$out" ||
-  fail "connecting on the next poll after two iwd rejects reports reconnect" "$out"
-! grep -q 'wedged firmware confirmed' <<<"$out" ||
-  fail "connecting at 11s must not confirm a wedge" "$out"
-[[ $(<"$clock_file") == "11" ]] ||
-  fail "reconnect at 11s stops waiting immediately" "$(cat "$clock_file")"
-[[ ! -s $calls ]] ||
-  fail "connecting at 11s after two iwd rejects leaves the driver untouched" "$(cat "$calls")"
-pass "two iwd status 16 failures followed by reconnect at 11s leave the driver alone"
-
-out=$(WIFI_STATE=connecting REJECT_FORMAT=iwd REJECT_TIMES="1 10" CONNECT_AT=12 run_fix) ||
-  fail "connecting at 12s after two iwd status 16 failures exits cleanly" "$out"
-grep -q 'wifi back after 12s on wlan0 - no reload needed' <<<"$out" ||
-  fail "connecting at the 12s boundary reports reconnect without reload" "$out"
-! grep -q 'wedged firmware confirmed' <<<"$out" ||
-  fail "connecting at 12s must not confirm a wedge" "$out"
-[[ $(<"$clock_file") == "12" ]] ||
-  fail "reconnect at 12s finishes without an extra sleep" "$(cat "$clock_file")"
-[[ ! -s $calls ]] ||
-  fail "connecting at 12s after two iwd rejects leaves the driver untouched" "$(cat "$calls")"
-pass "two iwd status 16 failures followed by reconnect at 12s leave the driver alone"
+for connect_at in 11 12; do
+  out=$(WIFI_STATE=connecting REJECT_FORMAT=iwd REJECT_TIMES="1 10" CONNECT_AT=$connect_at run_fix) ||
+    fail "connecting at ${connect_at}s after two iwd status 16 failures exits cleanly" "$out"
+  grep -q "wifi back after ${connect_at}s on wlan0 - no reload needed" <<<"$out" ||
+    fail "connecting at ${connect_at}s reports reconnect without reload" "$out"
+  ! grep -q 'wedged firmware confirmed' <<<"$out" ||
+    fail "connecting at ${connect_at}s must not confirm a wedge" "$out"
+  [[ $(<"$clock_file") == $connect_at ]] ||
+    fail "reconnect at ${connect_at}s finishes without an extra sleep" "$(cat "$clock_file")"
+  [[ ! -s $calls ]] ||
+    fail "connecting at ${connect_at}s after two iwd rejects leaves the driver untouched" "$(cat "$calls")"
+  pass "two iwd status 16 failures followed by reconnect at ${connect_at}s leave the driver alone"
+done
 
 out=$(WIFI_STATE=connecting REJECT_FORMAT=iwd REJECT_TIMES="1 10" run_fix) ||
   fail "repeated iwd status 16 without reconnect confirms a wedge" "$out"
