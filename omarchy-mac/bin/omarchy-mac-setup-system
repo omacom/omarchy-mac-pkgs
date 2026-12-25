@@ -56,6 +56,16 @@ fi
 # Delegate to mpv-default-sync so setup and the pacman hook share one list.
 "$root/usr/lib/omarchy-mac/mpv-default-sync" "${root:-/}"
 
+# Sync kernel-dependent modprobe defaults for appledrm and apple_sep without
+# aborting Wi-Fi and speaker setup if a write fails or the Touch ID lock is busy.
+"$root/usr/lib/omarchy-mac/notch-modprobe-sync" "${root:-/}" ||
+  echo "Warning: Apple notch modprobe defaults could not be synced." >&2
+if [[ -e $root/etc/omarchy-mac/touchid-on ]] ||
+  [[ -f $root/etc/modprobe.d/omarchy-mac-touchid.conf && ! -L $root/etc/modprobe.d/omarchy-mac-touchid.conf ]]; then
+  "$root/usr/lib/omarchy-mac/touchid-options" --sync "${root:-/}" ||
+    echo "Warning: Touch ID modprobe options could not be synced." >&2
+fi
+
 unit=omarchy-wifi-resume-fix.service
 marker="$root/var/lib/omarchy-mac/wifi-configured"
 if "$root/usr/lib/omarchy-mac/wifi-supported" && [[ ! -f $marker ]]; then
@@ -84,16 +94,45 @@ if [[ ! -f $safety_marker ]]; then
   fi
 fi
 
+# schedutil ramps too slowly for bursty work on Apple Silicon; apply the vendor
+# preset once, so earlier-sorting or same-name /etc presets, masks and later
+# explicit disables stay the administrator's choice.
+floor=omarchy-mac-powerprofiles-floor.service
+floor_marker="$root/var/lib/omarchy-mac/powerprofiles-floor-configured"
+if [[ ! -f $floor_marker ]]; then
+  if [[ ! -x $root/usr/bin/omarchy-powerprofiles-floor ]]; then
+    echo "Deferring the CPU frequency floor: this Omarchy has no omarchy-powerprofiles-floor"
+  elif ! "$root/usr/bin/omarchy-powerprofiles-floor" supports smallest-core >/dev/null 2>&1; then
+    echo "Deferring the CPU frequency floor: this Omarchy's floor cannot follow the efficiency cores"
+  elif [[ $(systemctl --root="${root:-/}" is-enabled "$floor" 2>/dev/null) == masked* ]]; then
+    echo "Preserving masked CPU frequency floor unit: $floor"
+  else
+    # A failed preset must not stop the rest of setup; no marker, so the next run tries again.
+    if systemctl --root="${root:-/}" preset "$floor"; then
+      install -Dm644 /dev/null "$floor_marker"
+    else
+      echo "Warning: the CPU frequency floor could not be enabled; the next setup run tries again." >&2
+    fi
+  fi
+fi
+
 if [[ -z $root && -d /run/systemd/system ]]; then
   systemctl daemon-reload
   # cat exits nonzero for an intentional mask; report it without failing setup.
   systemctl cat "$unit" || true
   NetworkManager --print-config
   modprobe --showconfig | grep -E '^options appledrm ' || true
+  if ! systemd-detect-virt --quiet --chroot && systemd-notify --booted; then
+    "$root/usr/lib/omarchy-mac/notch-policy-apply" --if-unapplied || true
+  fi
   # A start-limit-hit after bad IV-sense data leaves the speakers locked at -100 dB.
   if systemctl is-enabled --quiet "$safety" && ! systemctl is-active --quiet "$safety"; then
     systemctl reset-failed "$safety" || true
     systemctl start "$safety" || echo "Warning: speakersafetyd did not start; the speakers stay muted." >&2
+  fi
+  # An image's first boot has queued its start jobs already, so start it there too.
+  if systemctl is-enabled --quiet "$floor" && ! systemctl is-active --quiet "$floor"; then
+    systemctl start --no-block "$floor" || echo "Warning: the CPU frequency floor did not start." >&2
   fi
 fi
 

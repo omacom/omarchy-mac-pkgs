@@ -41,7 +41,7 @@ printf 'UUID=root-uuid / btrfs subvol=@ 0 0\n' >"$fstab"
 
 run() {
   OMARCHY_LIMINE_GATE="$gate" OMARCHY_LIMINE_DEFAULT="$limine_default" OMARCHY_GRUB_DEFAULT="$grub_default" \
-    OMARCHY_FSTAB="$fstab" OMARCHY_CRYPTTAB_INITRAMFS="$test_tmp/crypttab.initramfs" \
+    OMARCHY_FSTAB="$fstab" OMARCHY_LIMINE_DROPINS="$test_tmp/limine-entry-tool.d" OMARCHY_CRYPTTAB_INITRAMFS="$test_tmp/crypttab.initramfs" \
     OMARCHY_CRYPTTAB="$test_tmp/crypttab" PATH="$stub_bin:$PATH" bash "$update"
 }
 
@@ -53,12 +53,12 @@ pass "a GRUB Mac regenerates GRUB only"
 
 # A Limine Mac: GRUB, then the command line, the UKI and the ESP's Limine.
 : >"$gate"
-printf 'ESP_PATH="/boot/efi"\nKERNEL_CMDLINE[default]="stale"\n' >"$limine_default"
+printf 'ESP_PATH="/boot/efi"\nKERNEL_CMDLINE[default]="root=UUID=stale rw"\n' >"$limine_default"
 : >"$calls"
 run || fail "boot update on a Limine Mac succeeds"
 [[ $(cat "$calls") == $'update-grub \nlimine-update \nomarchy-mac-limine-deploy ' ]] ||
   fail "a Limine Mac still refreshes the GRUB image it carries, then rebuilds and deploys Limine" "$(cat "$calls")"
-grep -Fxq 'KERNEL_CMDLINE[default]="root=UUID=root-uuid rw rootflags=subvol=@ rd.luks.name=abc=root quiet splash rd.luks.options=abc=tries=0"' "$limine_default" ||
+grep -Fxq 'KERNEL_CMDLINE[default]+="root=UUID=root-uuid rw rootflags=subvol=@ rd.luks.name=abc=root quiet splash rd.luks.options=abc=tries=0"' "$limine_default" ||
   fail "the Limine command line is re-derived from GRUB's defaults before limine-update" "$(cat "$limine_default")"
 pass "a Limine Mac rebuilds Limine from GRUB's defaults file"
 

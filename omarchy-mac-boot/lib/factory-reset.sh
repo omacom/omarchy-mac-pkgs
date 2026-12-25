@@ -80,19 +80,24 @@ arm_factory_first_boot() {
 # Firmware, m1n1 and its device trees are on the ESP, outside the snapshot, and
 # match the kernel in /boot. The factory root must carry that same kernel, or
 # its boot files would pair it with another kernel's device trees.
-factory_kernel_coherent() {
-  local next=$1 kernel pkgbase
+require_reset_kernel() {
+  local next=$1 kernel pkgbase status
   local -a images=()
-  kernel=$(omarchy-mac-kernel) || return 1
+  kernel=$(omarchy-mac-kernel) || refuse "Could not identify the installed Mac kernel."
   for pkgbase in "$next"/usr/lib/modules/*/pkgbase; do
     [[ -f $pkgbase && $(<"$pkgbase") == "$kernel" ]] || continue
     images+=("${pkgbase%/pkgbase}/vmlinuz")
   done
-  if (( ${#images[@]} == 1 )) && cmp -s "${images[0]}" "$LIVE_BOOT/vmlinuz-$kernel"; then
+  (( ${#images[@]} == 1 )) || refuse "Could not identify a single $kernel image in the factory snapshot."
+  if cmp -s "${images[0]}" "$LIVE_BOOT/vmlinuz-$kernel"; then
     return 0
+  else
+    status=$?
   fi
-  log_step "the factory kernel differs from /boot/vmlinuz-$kernel"
-  return 1
+  if (( status == 1 )); then
+    refuse "The factory kernel differs from /boot/vmlinuz-$kernel. Back up your files and reinstall from macOS: https://github.com/omacom/omarchy-mac-installer#update-remove-and-recover"
+  fi
+  refuse "Could not read the kernel images. Check the factory snapshot and /boot/vmlinuz-$kernel."
 }
 
 # The ESP this Mac boots from, relative to /boot (efi, or empty for /boot).
@@ -481,8 +486,7 @@ reset_prepare() {
     uuid=$(cryptsetup luksUUID "$device") && [[ $uuid =~ ^[0-9a-fA-F-]+$ ]] ||
       refuse "Could not read the LUKS UUID of $device."
   fi
-  factory_kernel_coherent "$next" ||
-    refuse "The factory system's kernel differs from the one this Mac boots. Resetting needs a coordinated boot-package restore."
+  require_reset_kernel "$next"
   esp=$(reset_esp) ||
     refuse "The EFI partition this Mac boots from is not where its boot files are written."
 
@@ -517,8 +521,7 @@ reset_verify() {
   esp=$(esp_prefix "$(reset_state_get esp)")
   uuid=$(reset_state_get luks_uuid)
 
-  factory_kernel_coherent "$next" ||
-    refuse "The factory system's kernel differs from the one this Mac boots."
+  require_reset_kernel "$next"
   kernel=$(omarchy-mac-kernel) || refuse "Cannot tell which Apple kernel this Mac boots."
   [[ -s $LIVE_BOOT/initramfs-$kernel.img ]] || refuse "There is no rebuilt initramfs for $kernel."
   if [[ -n $uuid ]]; then
