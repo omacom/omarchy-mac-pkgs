@@ -280,12 +280,13 @@ end
 -- Built-in 3.5 mm headset mics use ALSA UCM JackControl, but WirePlumber's
 -- haveAvailableRoutes treats "unknown" as available. Require an explicit "yes"
 -- input route so priority.session = 2100 cannot pick an unconfirmed jack.
-local function isUnconfirmedHeadsetJack (props, devices_om)
+local function isUnconfirmedHeadsetJack (props)
   if not isHeadsetJackName (props ["node.name"]) then
     return false
   end
   local device_id = tonumber (props ["device.id"])
   local cpd = tonumber (props ["card.profile.device"])
+  local devices_om = cutils.get_object_manager ("device")
   if not device_id or not cpd or not devices_om then
     return true
   end
@@ -982,22 +983,10 @@ SimpleEventHook {
       return
     end
     local has_dsps = next (active_dsps) ~= nil
-    local devices_om = nil
-    local devices_loaded = false
     local kept = {}
     local skipped = false
     for _, props in ipairs (available) do
-      local skip = has_dsps and isHiddenDefaultCandidate (props)
-      if not skip and isHeadsetJackName (props ["node.name"]) then
-        if not devices_loaded then
-          local source = type (event.get_source) == "function" and event:get_source () or nil
-          devices_om = (source and source:call ("get-object-manager", "device"))
-              or cutils.get_object_manager ("device")
-          devices_loaded = true
-        end
-        skip = isUnconfirmedHeadsetJack (props, devices_om)
-      end
-      if skip then
+      if (has_dsps and isHiddenDefaultCandidate (props)) or isUnconfirmedHeadsetJack (props) then
         skipped = true
       else
         table.insert (kept, Json.Object (props))

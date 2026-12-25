@@ -3100,20 +3100,10 @@ local function make_device(bound_id, routes, enum_routes)
   end
   return dev
 end
-local function filter_names(nodes, use_event_source)
+local function filter_names(nodes)
   local ev = simple_ev(nil, { ["default-node.type"] = "audio.source" }, {
     ["available-nodes"] = make_json(nodes),
   })
-  if use_event_source then
-    function ev:get_source()
-      return {
-        call = function(_, op, kind)
-          if op == "get-object-manager" and kind == "device" then return iter_list(devices) end
-          return nil
-        end,
-      }
-    end
-  end
   fire("default-nodes/omarchy-skip-hidden-dsp", ev)
   local out = {}
   for _, n in ipairs(ev:get_data("available-nodes"):parse()) do
@@ -3130,17 +3120,20 @@ devices = {
                   { { direction = "Input", devices = { 1 }, available = "unknown" } }),
   make_device(41, {}, { { direction = "Input", devices = { 2 }, available = "unknown" } }),
 }
-local kept_desktop = filter_names({ headset_main, headset_jack, usb_node }, true)
+local kept_desktop = filter_names({ headset_main, headset_jack, usb_node })
 assert(#kept_desktop == 1 and kept_desktop[1] == "alsa_input.usb-mic", "unconfirmed headset jacks must be filtered even without an active DSP")
 -- Confirmed TRRS headset (Route yes on main card, EnumRoute yes on jack-only card) stays eligible.
 devices = {
   make_device(40, { { direction = "Input", device = 1, available = "yes" } }, {}),
   make_device(41, {}, { { direction = "Input", devices = { 2 }, available = "yes" } }),
 }
-local kept_plugged = filter_names({ headset_main, headset_jack, usb_node }, true)
+local kept_plugged = filter_names({ headset_main, headset_jack, usb_node })
 assert(#kept_plugged == 3, "confirmed headset jacks with available=yes must remain default candidates")
--- Also verify cutils.get_object_manager fallback when event:get_source is absent.
-assert(#filter_names({ headset_main, headset_jack, usb_node }, false) == 3, "cutils fallback must keep confirmed headset jacks")
+-- A stale EnumRoute cannot confirm a jack whose active input state is unknown.
+devices[1] = make_device(40, { { direction = "Input", device = 1, available = "unknown" } },
+                            { { direction = "Input", devices = { 1 }, available = "yes" } })
+local kept_mixed = filter_names({ headset_main, headset_jack, usb_node })
+assert(#kept_mixed == 2 and kept_mixed[1] == headset_jack["node.name"] and kept_mixed[2] == usb_node["node.name"], "only the confirmed jack and USB mic should remain")
 -- Missing device metadata or missing device proxy fails closed on headset jacks.
 devices = {}
 local kept_missing = filter_names({ headset_main, { ["node.name"] = "alsa_input.platform-sound.HiFi__Headset__source" }, usb_node })
