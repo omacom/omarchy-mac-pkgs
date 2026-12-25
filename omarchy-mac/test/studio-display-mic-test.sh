@@ -50,9 +50,8 @@ pass 'studio display mic: only the display mic node (05ac:1114, Audio/Source) ke
 
 rules=$stage/usr/lib/udev/rules.d/99-omarchy-mac-studio-display-audio.rules
 [[ -f $rules && ! -L $rules ]] || fail 'stages the Studio Display udev rule'
-grep -q 'ATTR{idVendor}=="05ac"' "$rules" && grep -q 'ATTR{idProduct}=="1114"' "$rules" &&
-  grep -q 'ATTR{power/control}="on"' "$rules" ||
-  fail 'the udev rule pins power/control to on for 05ac:1114'
+grep -Fxq 'ACTION=="add|change", SUBSYSTEM=="usb", ATTR{idVendor}=="05ac", ATTR{idProduct}=="1114", ATTR{power/control}="on"' "$rules" ||
+  fail 'the Studio Display power rule must handle both a new connection and the change event from the upgrade hook'
 
 # The update that installs the rule sends no add event for a display already
 # plugged in, so a pacman hook re-triggers it, as AGENTS.md asks.
