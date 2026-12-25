@@ -22,7 +22,8 @@ rebuilt=(/usr/lib/firmware/updates/apple/msrk-j700.bin /usr/lib/firmware/updates
   /usr/lib/firmware/updates/apple/mesacal-j616s.bin /usr/lib/firmware/updates/apple/msrk-j616c.bin
   /usr/lib/firmware/updates/apple/mesacal-j616c.bin /usr/lib/firmware/updates/apple/msrk-j713.bin
   /usr/lib/firmware/updates/apple/mesacal-j713.bin /usr/lib/firmware/updates/apple/msrk-j614s.bin
-  /usr/lib/firmware/updates/apple/mesacal-j614s.bin)
+  /usr/lib/firmware/updates/apple/mesacal-j614s.bin /usr/lib/firmware/updates/apple/msrk-j714s.bin
+  /usr/lib/firmware/updates/apple/mesacal-j714s.bin)
 options=/etc/modprobe.d/omarchy-mac-touchid.conf
 records=(/etc/omarchy-mac/touchid-on)
 kept_owner_options=0
