@@ -13,8 +13,11 @@ if [ -e "$record" ]; then
         grep -Fq " $vendorfw_dir " "$proc_mounts" 2>/dev/null; then
         mkdir -p "$dst"
         mount --bind "$extract" "$dst"
-        umount "$vendorfw_dir"
-        umount "$extract"
+        # The firmware is now in the new root. A driver still loading through
+        # /lib/firmware/vendor keeps these busy; detach them lazily rather than
+        # failing the unit (the mounts go with the initramfs at switch-root).
+        umount "$vendorfw_dir" || umount -l "$vendorfw_dir"
+        umount "$extract" || umount -l "$extract"
         rmdir "$extract" 2>/dev/null || true
         exit 0
     fi

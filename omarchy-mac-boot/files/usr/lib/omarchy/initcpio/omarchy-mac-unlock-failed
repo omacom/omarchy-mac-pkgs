@@ -1,0 +1,15 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Surface a root LUKS unlock failure on Plymouth and console instead of
+# leaving the splash stuck on a fake progress bar with no error text.
+
+msg="Could not unlock the disk. Hold power to restart, or press Esc for details."
+console=${OMARCHY_MAC_UNLOCK_CONSOLE:-/dev/console}
+printf 'omarchy-mac-unlock: %s\n' "$msg" >&2
+if [[ -w $console ]]; then
+  printf 'omarchy-mac-unlock: %s\n' "$msg" >"$console" 2>/dev/null || true
+fi
+if command -v plymouth >/dev/null 2>&1 && plymouth --ping 2>/dev/null; then
+  plymouth system-update --progress=0 2>/dev/null || true
+  plymouth display-message --text="$msg" 2>/dev/null || true
+fi

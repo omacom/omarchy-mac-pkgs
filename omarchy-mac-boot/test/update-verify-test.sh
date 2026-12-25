@@ -357,6 +357,18 @@ verify
 expect_refused "a busybox encrypt Mac whose cryptdevice= names another partition" "cryptdevice= does not name the LUKS partition of the root"
 pass "update-verify passes a busybox encrypt Mac and refuses one whose GRUB entry cannot unlock or mount its root"
 
+# When the GRUB pacman hook failed during the update, update-verify surfaces its recorded cause.
+limine_mac
+limine_mac_busybox
+sed -i 's/vmlinuz-linux-aurora/vmlinuz-linux-asahi/g' "$mac_root/boot/grub/grub.cfg"
+mkdir -p "$mac_root/var/lib/omarchy-mac-boot"
+printf 'grub-mkconfig failed; leaving /boot/grub/grub.cfg untouched\n' >"$mac_root/var/lib/omarchy-mac-boot/grub-refresh-failed"
+verify
+expect_refused "a GRUB Mac whose grub.cfg refresh failed" "The GRUB configuration refresh failed during the update: grub-mkconfig failed"
+grep -Fq "sudo omarchy-mac-boot-update --grub" "$tmp/err" ||
+  fail "a failed GRUB refresh names the single GRUB repair command" "$(cat "$tmp/err")"
+pass "update-verify reports a recorded GRUB refresh failure without mutating the marker"
+
 # The disk passphrase prompt types with the layout the boot image carries.
 danish=(KEYMAP=dk-latin1 XKBLAYOUT=dk XKBMODEL=pc105)
 limine_mac

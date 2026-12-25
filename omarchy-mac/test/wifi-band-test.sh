@@ -68,11 +68,18 @@ iwd_start() {
   "$root/usr/lib/omarchy-mac/iwd-config" "$root"
 }
 
+check_n1_interface() {
+  local quirk
+  quirk=$(awk -F= '/^\[/ { section = $0 } section == "[DriverQuirks]" && $1 == "DefaultInterface" { print $2 }' "$config")
+  [[ ,$quirk, == *,apple_centauri\*,* ]] || fail "iwd keeps the kernel's interface on the Apple N1" "$quirk"
+}
+
 # The BCM4388, BCM4387, BCM4378, a MediaTek chip, a T2 Mac with the N1's ID,
 # and a failing lspci: the Apple default, 2.4 and 5 GHz but never 6 GHz.
 apple_default() {
   config=$(iwd_config) || fail "iwd finds a configuration ($1)"
   [[ $config == "$root/usr/lib/omarchy-mac/iwd/main.conf" ]] || fail "iwd loads the Apple default ($1)" "$config"
+  check_n1_interface
   ! band_enabled "$config" BandModifier6GHz || fail "iwd never joins 6 GHz ($1)"
   # iwd refuses to start unless 2.4 GHz and 5 GHz stay enabled.
   band_enabled "$config" BandModifier2_4GHz && band_enabled "$config" BandModifier5GHz ||
@@ -97,11 +104,12 @@ for wifi in 106b:1900 106b:1901; do
   WIFI_ID=$wifi iwd_start
   config=$(iwd_config) || fail "iwd finds a configuration on the N1 ($wifi)"
   [[ $config == "$root/usr/lib/omarchy-mac/iwd-centauri/main.conf" ]] || fail "iwd loads the N1 default ($wifi)" "$config"
+  check_n1_interface
   band_enabled "$config" BandModifier6GHz || fail "iwd joins 6 GHz on the N1 ($wifi)"
   WIFI_ID=14e4:4434 iwd_start
   apple_default "after the N1 ($wifi)"
 done
-pass "iwd keeps its own defaults, 6 GHz included, on the N1 only"
+pass "iwd keeps the kernel's interface and allows 6 GHz on the N1"
 
 # The administrator overrides, with the N1 link in place.
 WIFI_ID=106b:1900 iwd_start

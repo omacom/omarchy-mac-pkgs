@@ -25,6 +25,13 @@ cat >"$stubs/pacman" <<'EOF'
 #!/bin/bash
 echo "pacman $*" >>"$TEST_CASE/log"
 installed() { grep "^$1 " "$TEST_CASE/installed"; }
+# Like pacman, every sync query fails while a configured repository's database
+# is signed by a key pacman no longer has.
+if [[ $1 == -S* ]] && pacman-conf --config "$OMARCHY_MAC_PACMAN_CONF" --repo-list | grep -qx asahi-alarm &&
+  ! grep -qx 12CE6799A94A3F1B5DDFFE88F576553597FB8FEB "$TEST_CASE/keys"; then
+  echo "error: database 'asahi-alarm' is not valid (invalid or corrupted database (PGP signature))" >&2
+  exit 1
+fi
 case $1 in
   -Q) installed "$3" ;;
   -Qq) cut -d' ' -f1 "$TEST_CASE/installed" ;;
@@ -188,6 +195,16 @@ grep -q '^\[asahi-alarm\] is back in ' "$case_dir/out" || fail 'it says the repo
 [[ $(repos "$case_dir/etc/pacman.conf") == "omarchy core extra alarm custom " && -e $case_dir/state/done ]] ||
   fail 'the returned repository is dropped again and the machine marked again' "$(repos "$case_dir/etc/pacman.conf")"
 ! grep -Eq '^pacman -(R|S|Su|Sy|Syu|U) ' "$case_dir/log" || fail 'only pacman.conf changes' "$(cat "$case_dir/log")"
+! grep -q '^error:' "$case_dir/out" || fail 'no pacman query runs into the untrusted repository' "$(cat "$case_dir/out")"
+
+# A channel switch can also land on a channel whose [omarchy] lacks an import
+# this Mac has, such as edge's fex-emu-rootfs-arch on rc.
+write_conf "$case_dir/etc/pacman.conf" "$case_dir"
+sed -i '/^fex-emu-rootfs-arch /d' "$case_dir/synced"
+run_helper "$case_dir" >"$case_dir/out" 2>&1 || fail 'the helper runs after a switch to a channel without an import' "$(cat "$case_dir/out")"
+[[ $(repos "$case_dir/etc/pacman.conf") == "omarchy core extra alarm custom " && -e $case_dir/state/done ]] ||
+  fail 'without its key the returned repository is dropped even while an import is missing' "$(cat "$case_dir/out")"
+! grep -q '^error:' "$case_dir/out" || fail 'and without querying it' "$(cat "$case_dir/out")"
 
 write_conf "$case_dir/etc/pacman.conf" "$case_dir"
 echo 'asahi-alarm-keyring 20241216-1' >>"$case_dir/installed"
@@ -196,7 +213,7 @@ returned=$(cat "$case_dir/etc/pacman.conf")
 run_helper "$case_dir" >"$case_dir/out" 2>&1 || fail 'a returned repository that is still needed is not a failure' "$(cat "$case_dir/out")"
 grep -q 'omarchy-mac-boot still requires asahi-alarm-keyring' "$case_dir/out" && [[ $(cat "$case_dir/etc/pacman.conf") == "$returned" && ! -e $case_dir/state/done ]] ||
   fail 'the guards still hold, and the machine is pending again' "$(cat "$case_dir/out")"
-pass 'a repository that comes back after the move is dropped again, behind the same guards'
+pass 'a repository that comes back after the move is dropped again; without its key nothing waits on [omarchy], and a needed keyring still holds it'
 
 # ── no-ops ───────────────────────────────────────────────────────────────────
 
@@ -217,6 +234,14 @@ run_helper "$case_dir" >/dev/null 2>&1 || fail 'the helper completes on a Mac wi
   fail 'a Mac that never had [asahi-alarm] is marked done, untouched'
 ! grep -q '^pacman -R\|^pacman-key --delete' "$case_dir/log" || fail 'it is only looked at' "$(cat "$case_dir/log")"
 pass 'a Mac without [asahi-alarm], its keyring or its key is marked done untouched'
+
+write_conf "$case_dir/etc/pacman.conf" "$case_dir"
+run_helper "$case_dir" >"$case_dir/out" 2>&1 || fail 'the helper runs when [asahi-alarm] appears on a Mac that never had it' "$(cat "$case_dir/out")"
+[[ $(repos "$case_dir/etc/pacman.conf") == "omarchy core extra alarm custom " && -e $case_dir/state/done ]] ||
+  fail 'the repository is dropped with no inventory to go on' "$(cat "$case_dir/out")"
+! grep -q '^error:' "$case_dir/out" && [[ ! -e $case_dir/state/inventory ]] ||
+  fail 'nothing is listed from the untrusted repository' "$(cat "$case_dir/out")"
+pass 'a template that adds [asahi-alarm] to a Mac that never trusted it is undone, recording no inventory'
 
 case_dir=$(new_case stray-key)
 sed -i '/^\[asahi-alarm\]/,/^$/d' "$case_dir/etc/pacman.conf"

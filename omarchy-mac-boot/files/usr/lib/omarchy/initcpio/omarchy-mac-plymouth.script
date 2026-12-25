@@ -19,6 +19,17 @@ fun mac_system_update_callback(progress) {
   update_progress_bar(progress / 100);
 }
 
+# While first boot or an unlock error owns the splash, normal mode must not
+# restart the theme's fake progress bar after the password prompt closes.
+fun mac_display_normal_callback() {
+  if (global.mac_update_active == 0) {
+    display_normal_callback();
+  } else {
+    hide_password_dialog();
+    show_progress_bar();
+  }
+}
+
 # While first boot reports its own progress, boot progress must not move the bar.
 fun mac_boot_progress_callback(duration, progress) {
   if (global.mac_update_active == 0) {
@@ -26,21 +37,337 @@ fun mac_boot_progress_callback(duration, progress) {
   }
 }
 
-# Messages sit centred under the bar instead of in the top-left corner, and
-# follow it when the theme re-centres for a display that comes up late.
+# Messages sit centred under the bar instead of in the top-left corner, sized
+# for the narrowest active display, wrapped onto centred lines when needed, and
+# re-rendered if displays arrive or change size.
+global.mac_message_text = "";
 global.mac_message_width = 0;
+global.mac_message_height = 0;
+global.mac_message_layout_width = 0;
+global.mac_message_layout_height = 0;
+global.mac_message_layout_box_y = 0;
+
+# UTF-8 continuation bytes are 0x80..0xBF, extracted from printable two-byte
+# literals ("À" = C3 80, "¿" = C2 BF) because Plymouth only decodes \n/\e/\0/\".
+global.mac_utf8_cont_min = String("À").CharAt(1);
+global.mac_utf8_cont_max = String("¿").CharAt(1);
+
+fun mac_is_utf8_cont(ch) {
+  return ch != "" && ch >= global.mac_utf8_cont_min && ch <= global.mac_utf8_cont_max;
+}
+
+fun mac_min_display_width() {
+  min_width = Window.GetWidth();
+  i = 0;
+  while (1) {
+    w = Window.GetWidth(i);
+    if (w == NULL) break;
+    if (w > 0 && (min_width <= 0 || w < min_width)) min_width = w;
+    i++;
+  }
+  return min_width;
+}
+
+fun mac_min_display_height() {
+  min_height = Window.GetHeight();
+  i = 0;
+  while (1) {
+    h = Window.GetHeight(i);
+    if (h == NULL) break;
+    if (h > 0 && (min_height <= 0 || h < min_height)) min_height = h;
+    i++;
+  }
+  return min_height;
+}
+
+fun mac_message_font(width) {
+  if (width >= 3200) return "Sans 28";
+  if (width >= 2200) return "Sans 24";
+  return "Sans 16";
+}
+
+fun mac_smaller_font(font) {
+  if (font == "Sans 28") return "Sans 24";
+  if (font == "Sans 24") return "Sans 16";
+  if (font == "Sans 16") return "Sans 12";
+  return NULL;
+}
+
+fun mac_text_image(text, font) {
+  return Image.Text(text, 0.753, 0.792, 0.961, 1, font, "center");
+}
+
+fun mac_fits_width(text, font, max_width) {
+  img = mac_text_image(text, font);
+  if (!img) return 1;
+  return img.GetWidth() <= max_width;
+}
+
+fun mac_is_word_sep(ch) {
+  return ch == "/" || ch == ":" || ch == "-" || ch == "=" || ch == "," || ch == "." || ch == "_";
+}
+
+fun mac_wrap_paragraph(para, font, max_width) {
+  s = String(para);
+  len = s.Length();
+  if (len == 0) return "";
+
+  # Collect UTF-8 codepoint boundaries once so binary search never splits a glyph.
+  bounds = [];
+  bcount = 0;
+  pos = 0;
+  while (pos <= len) {
+    if (pos == len || !mac_is_utf8_cont(s.CharAt(pos))) {
+      bounds[bcount] = pos;
+      bcount++;
+    }
+    pos++;
+  }
+
+  out = "";
+  bstart = 0;
+  while (bstart < bcount - 1) {
+    rest = s.SubString(bounds[bstart], len);
+    if (mac_fits_width(rest, font, max_width)) {
+      if (out != "") out = out + "\n" + rest;
+      else out = rest;
+      break;
+    }
+
+    # Binary-search the longest fitting prefix in O(log n) Image.Text calls.
+    lo = bstart + 1;
+    hi = bcount - 2;
+    best = bstart;
+    while (lo <= hi) {
+      mid = Math.Int((lo + hi) / 2);
+      if (mac_fits_width(s.SubString(bounds[bstart], bounds[mid]), font, max_width)) {
+        best = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+
+    if (best == bstart) {
+      cut = bstart + 1;
+      next_start = cut;
+    } else {
+      # Skip leading spaces when searching for a word break, keeping interior
+      # spaces verbatim and falling back to separators inside long tokens.
+      first_non_space = bstart;
+      while (first_non_space < best && s.CharAt(bounds[first_non_space]) == " ") {
+        first_non_space++;
+      }
+
+      space_cut = 0;
+      k = best;
+      while (k > first_non_space) {
+        if (s.CharAt(bounds[k]) == " ") {
+          space_cut = k;
+          break;
+        }
+        k--;
+      }
+
+      if (space_cut > first_non_space) {
+        cut = space_cut;
+        next_start = space_cut + 1;
+      } else {
+        cut = best;
+        k = best;
+        while (k > bstart) {
+          if (mac_is_word_sep(s.CharAt(bounds[k] - 1))) {
+            cut = k;
+            break;
+          }
+          k--;
+        }
+        next_start = cut;
+      }
+    }
+
+    chunk = s.SubString(bounds[bstart], bounds[cut]);
+    if (out != "") out = out + "\n" + chunk;
+    else out = chunk;
+    bstart = next_start;
+  }
+  return out;
+}
+
+fun mac_wrap_message(text, font, max_width) {
+  s = String(text);
+  len = s.Length();
+  result = "";
+  has_result = 0;
+  para_start = 0;
+  i = 0;
+  while (i <= len) {
+    if (i == len || s.CharAt(i) == "\n") {
+      if (i == len && para_start == len && has_result) break;
+      para = s.SubString(para_start, i);
+      wrapped_para = mac_wrap_paragraph(para, font, max_width);
+      if (has_result) result = result + "\n" + wrapped_para;
+      else {
+        result = wrapped_para;
+        has_result = 1;
+      }
+      para_start = i + 1;
+    }
+    i++;
+  }
+  return result;
+}
+
+fun mac_render_message_with_font(text, font, max_width) {
+  message = mac_text_image(text, font);
+  if (!message || message.GetWidth() <= 0) return NULL;
+  if (max_width > 0 && message.GetWidth() > max_width) {
+    wrapped = mac_wrap_message(text, font, max_width);
+    if (wrapped == "") return NULL;
+    message = mac_text_image(wrapped, font);
+  }
+  return message;
+}
+
+fun mac_fit_message_in_band(text, start_font, max_width, band_height) {
+  font = start_font;
+  message = mac_render_message_with_font(text, font, max_width);
+  if (!message || message.GetWidth() <= 0) return NULL;
+  while (band_height > 0 && message.GetHeight() > band_height) {
+    next_font = mac_smaller_font(font);
+    if (next_font == NULL) break;
+    font = next_font;
+    candidate = mac_render_message_with_font(text, font, max_width);
+    if (!candidate || candidate.GetWidth() <= 0) break;
+    message = candidate;
+  }
+  return message;
+}
+
+fun mac_render_message() {
+  min_width = mac_min_display_width();
+  min_height = mac_min_display_height();
+  global.mac_message_layout_width = min_width;
+  global.mac_message_layout_height = min_height;
+  global.mac_message_layout_box_y = progress_box.y;
+
+  start_font = mac_message_font(min_width);
+  max_width = min_width - 80;
+
+  below_space = 0;
+  above_logo = 0;
+  if (min_height > 0) {
+    top_edge = (Window.GetHeight() - min_height) / 2;
+    bottom_edge = (Window.GetHeight() + min_height) / 2;
+    default_y = progress_box.y + progress_box.image.GetHeight() + 28;
+    below_space = bottom_edge - default_y - 24;
+    above_logo = logo.sprite.GetY() - top_edge - 16;
+  }
+
+  # Prefer the lower band below the bar; if the message will not fit there even
+  # after stepping down fonts, try the taller free band above the logo before scaling.
+  max_height = below_space;
+  if (below_space >= 24) {
+    message = mac_fit_message_in_band(global.mac_message_text, start_font, max_width, below_space);
+  } else {
+    message = NULL;
+  }
+
+  if ((!message || message.GetHeight() > below_space) && above_logo > below_space && above_logo >= 24) {
+    max_height = above_logo;
+    message = mac_fit_message_in_band(global.mac_message_text, start_font, max_width, above_logo);
+  } else if (!message) {
+    max_height = min_height - 16;
+    if (max_height <= 0) max_height = min_height;
+    message = mac_fit_message_in_band(global.mac_message_text, start_font, max_width, max_height);
+  }
+
+  if (!message || message.GetWidth() <= 0) {
+    global.mac_message_width = 0;
+    global.mac_message_height = 0;
+    message_sprite.SetOpacity(0);
+    return;
+  }
+
+  # Final safety clamp if an unbreakable token or tall block still overflows.
+  scale = 1.0;
+  if (max_width > 0 && message.GetWidth() > max_width) {
+    w_scale = max_width / message.GetWidth();
+    if (w_scale < scale) scale = w_scale;
+  }
+  if (max_height > 0 && message.GetHeight() > max_height) {
+    h_scale = max_height / message.GetHeight();
+    if (h_scale < scale) scale = h_scale;
+  }
+  if (scale < 1.0) {
+    scaled_width = Math.Int(message.GetWidth() * scale);
+    scaled_height = Math.Int(message.GetHeight() * scale);
+    if (scaled_width < 1) scaled_width = 1;
+    if (scaled_height < 1) scaled_height = 1;
+    message = message.Scale(scaled_width, scaled_height);
+  }
+
+  global.mac_message_width = message.GetWidth();
+  global.mac_message_height = message.GetHeight();
+  message_sprite.SetImage(message);
+  message_sprite.SetOpacity(1);
+}
 
 fun mac_place_message() {
-  message_sprite.SetPosition(Window.GetWidth() / 2 - global.mac_message_width / 2,
-                             progress_box.y + progress_box.image.GetHeight() + 24, 10000);
+  if (global.mac_message_text != "") {
+    if (mac_min_display_width() != global.mac_message_layout_width ||
+        mac_min_display_height() != global.mac_message_layout_height ||
+        progress_box.y != global.mac_message_layout_box_y) {
+      mac_render_message();
+    }
+  }
+  y = progress_box.y + progress_box.image.GetHeight() + 28;
+  z = 10000;
+  min_height = mac_min_display_height();
+  if (min_height > 0 && global.mac_message_height > 0) {
+    margin = 24;
+    top_edge = (Window.GetHeight() - min_height) / 2;
+    bottom_edge = (Window.GetHeight() + min_height) / 2;
+    if (y + global.mac_message_height > bottom_edge - margin) {
+      logo_top = logo.sprite.GetY();
+      if (logo_top - top_edge >= global.mac_message_height + 16) {
+        y = top_edge + Math.Int((logo_top - top_edge - global.mac_message_height) / 2);
+      } else {
+        y = top_edge + 8;
+        if (y + global.mac_message_height > bottom_edge) {
+          y = bottom_edge - global.mac_message_height;
+        }
+        if (y < top_edge) y = top_edge;
+        z = 10003;
+      }
+    }
+  }
+  message_sprite.SetPosition(Window.GetWidth() / 2 - global.mac_message_width / 2, y, z);
+}
+
+fun mac_clear_message() {
+  global.mac_message_text = "";
+  global.mac_message_width = 0;
+  global.mac_message_height = 0;
+  global.mac_message_layout_width = 0;
+  global.mac_message_layout_height = 0;
+  global.mac_message_layout_box_y = 0;
+  message_sprite.SetOpacity(0);
+}
+
+fun mac_hide_message_callback(text) {
+  if (text != global.mac_message_text) return;
+  mac_clear_message();
 }
 
 fun mac_display_message_callback(text) {
-  message = Image.Text(text, 0.753, 0.792, 0.961);
-  global.mac_message_width = message.GetWidth();
-  message_sprite.SetImage(message);
+  if (!text || text == "") {
+    mac_clear_message();
+    return;
+  }
+  global.mac_message_text = text;
+  mac_render_message();
   mac_place_message();
-  message_sprite.SetOpacity(1);
 }
 
 fun mac_refresh_callback() {
@@ -49,6 +376,8 @@ fun mac_refresh_callback() {
 }
 
 Plymouth.SetSystemUpdateFunction(mac_system_update_callback);
+Plymouth.SetDisplayNormalFunction(mac_display_normal_callback);
 Plymouth.SetBootProgressFunction(mac_boot_progress_callback);
 Plymouth.SetDisplayMessageFunction(mac_display_message_callback);
+Plymouth.SetHideMessageFunction(mac_hide_message_callback);
 Plymouth.SetRefreshFunction(mac_refresh_callback);

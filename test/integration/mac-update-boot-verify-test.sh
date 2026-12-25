@@ -14,12 +14,17 @@ require_command b2sum
 # omarchy update runs inside the runtime's sudo boundary fixture, as upstream's
 # update-boot-verify test runs it: every step but its boot check is a stub, and
 # the boot check runs the real omarchy-update-boot, dispatcher and detector.
+# Only the update gets the fixture's stand-ins (cp among them), not this shell.
+host_path=$PATH
 source "$OMARCHY_TEST_RUNTIME/test/shell.d/fixtures/sudo-boundary-test.sh"
+PATH=$host_path
 copy_boundary_file bin/omarchy-update
 rm "$SUDO_TEST_ROOT/bin/omarchy-update-boot"
 for command in omarchy-update-boot omarchy-lifecycle-dispatch omarchy-hw-platform; do
   ln -sfn "$ROOT/bin/$command" "$SUDO_TEST_ROOT/bin/$command"
 done
+# The update marks its first run with omarchy-done, a recorded stub here.
+ln -sfn test-step "$SUDO_TEST_ROOT/bin/omarchy-done"
 export OMARCHY_UPDATE_LOGGED=1
 
 tmp=$boundary_tmp/mac-update
@@ -27,13 +32,13 @@ mkdir -p "$tmp"
 fake_platform "$tmp/aarch64-apple" "$(runtime_platform aarch64-apple)"
 
 # omarchy update -y on platform $1, with the boot package's entrypoints in the
-# lifecycle root $2. The update's PATH is fixed, so uname goes beside the stubs.
+# lifecycle root $2, with the stand-ins first on its PATH and uname beside them.
 run_update() {
   local platform=$1 lifecycle=$2
   reset_boundary
   cp "$tmp/$platform/bin/uname" "$SUDO_TEST_ROOT/bin/uname"
   status=0
-  OMARCHY_PROC_ROOT="$tmp/$platform/proc" OMARCHY_LIFECYCLE_ROOT="$lifecycle" \
+  PATH="$SUDO_TEST_ROOT/bin:$PATH" OMARCHY_PROC_ROOT="$tmp/$platform/proc" OMARCHY_LIFECYCLE_ROOT="$lifecycle" \
     "$SUDO_TEST_ROOT/bin/omarchy-update" -y >"$tmp/out" 2>"$tmp/err" || status=$?
 }
 

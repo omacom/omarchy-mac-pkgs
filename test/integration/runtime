@@ -1,4 +1,5 @@
 # The Omarchy runtime CI tests the packages against: a repository and a full commit.
-# Move it deliberately, like a recipe pin. At 2fca7fe0, upstream quattro's
-# "Update translations (#16604)"; fixtures follow its repositories and reset.
-omacom/omarchy 2fca7fe073e5ef71cd066ddb0d2294ad067deaf5
+# Move it deliberately, like a recipe pin. At f03edf86, upstream quattro's "Take the
+# Apple Silicon packages from Omarchy instead of Asahi ALARM (#19261)"; fixtures
+# follow its repositories and reset.
+omacom/omarchy f03edf861f9b453ea259fc1db3a2e26a07893fb8

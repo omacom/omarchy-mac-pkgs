@@ -361,6 +361,21 @@ limine_cmdline() {
 
 # ── the generic kernel, the Apple device tree and the image's own initramfs ──
 declare -A image_ships=()
+kmscon_xkb="us - - -"
+
+# Matches install/provisioning/kmscon.sh's omarchy_keymap_xkb for the default
+# "us" layout so keyboard_form does not ask kmscon to relaunch when running
+# directly on the headless serial console.
+kmscon_us_xkb() {
+  local row layout="" model=- variant=- options=- xkb
+  row=$(awk '$1 == "us" { print $2, $3, $4, $5; exit }') || return 1
+  if [[ -n $row ]]; then
+    read -r layout model variant options <<<"$row" || true
+  fi
+  xkb="${layout:-us} ${model:--} ${variant:--} ${options:--}"
+  [[ $xkb =~ ^[A-Za-z0-9_,+:./\ -]+$ ]] || return 1
+  printf '%s\n' "$xkb"
+}
 
 build_generic_kernel() {
   say "building the generic ALARM kernel and an initramfs from the image's mkinitcpio hooks"
@@ -395,6 +410,20 @@ build_generic_kernel() {
       factory-reset:/usr/lib/omarchy/mac-boot/reset-prepare; do
     ! sudo -n test -e "$lower${path#*:}" || image_ships[${path%%:*}]=${path#*:}
   done
+  local kbd_map="" kbd_map_status=0
+  kbd_map=$(sudo -n python3 -c 'import sys
+try:
+    sys.stdout.write(open(sys.argv[1], encoding="utf-8", errors="surrogateescape").read())
+except FileNotFoundError:
+    sys.exit(3)' "$lower/usr/share/systemd/kbd-model-map") || kbd_map_status=$?
+  if ((kbd_map_status == 0)); then
+    kmscon_xkb=$(kmscon_us_xkb <<<"$kbd_map") ||
+      fail "unexpected us entry in the image root's /usr/share/systemd/kbd-model-map"
+  elif ((kbd_map_status == 3)); then
+    kmscon_xkb="us - - -"
+  else
+    fail "could not read /usr/share/systemd/kbd-model-map from the image root"
+  fi
   local image_kernel
   image_kernel=$(ls "$lower/usr/lib/modules")
   [[ $(wc -l <<<"$image_kernel") == 1 ]] || fail "the image root holds more than one kernel: $image_kernel"
@@ -517,11 +546,25 @@ disk_cmdline() {
 # ── the guest ────────────────────────────────────────────────────────────────
 # Owner setup asks on tty1; the guest has no display, so credential drop-ins
 # move it to the serial console, and the serial login waits for it.
-provision_dropin=$'[Service]\nTTYPath=/dev/ttyAMA0\nTTYRows=40\nTTYColumns=120\n'
-getty_dropin=$'[Unit]\nAfter=omarchy-provision-owner.service\n'
-vm_append="console=ttyAMA0,115200 loglevel=7 systemd.show_status=true systemd.journald.forward_to_console=1 plymouth.enable=0"
-vm_append+=" systemd.set_credential_binary=systemd.unit-dropin.omarchy-provision-owner.service:$(printf '%s' "$provision_dropin" | base64 -w0)"
-vm_append+=" systemd.set_credential_binary=systemd.unit-dropin.serial-getty@ttyAMA0.service:$(printf '%s' "$getty_dropin" | base64 -w0)"
+# Since omacom/omarchy#19762, omarchy-provision-owner wraps itself in kmscon
+# unless OMARCHY_KMSCON=1 is set; kmscon needs a Linux VT and a framebuffer,
+# which this headless serial guest lacks. Passing the default us/en XKB and
+# font identity keeps setup on /dev/ttyAMA0 without triggering a kmscon
+# relaunch, and older images that predate kmscon ignore these variables.
+provision_dropin_text() {
+  local xkb=${1:-us - - -}
+  printf '[Service]\nTTYPath=/dev/ttyAMA0\nTTYRows=40\nTTYColumns=120\nEnvironment=OMARCHY_KMSCON=1\nEnvironment="OMARCHY_KMSCON_XKB=%s"\nEnvironment="OMARCHY_KMSCON_FACE=Noto Sans Mono CJK SC"\n' "$xkb"
+}
+
+vm_append_cmdline() {
+  local provision_dropin getty_dropin append
+  provision_dropin=$(provision_dropin_text "$kmscon_xkb")
+  getty_dropin=$'[Unit]\nAfter=omarchy-provision-owner.service\n'
+  append="console=ttyAMA0,115200 loglevel=7 systemd.show_status=true systemd.journald.forward_to_console=1 plymouth.enable=0"
+  append+=" systemd.set_credential_binary=systemd.unit-dropin.omarchy-provision-owner.service:$(printf '%s\n' "$provision_dropin" | base64 -w0)"
+  append+=" systemd.set_credential_binary=systemd.unit-dropin.serial-getty@ttyAMA0.service:$(printf '%s' "$getty_dropin" | base64 -w0)"
+  printf '%s' "$append"
+}
 
 serial_log=""
 serial_pos=0
@@ -530,13 +573,14 @@ serial_match=""
 # Boots a disk with the command line given; "offline" as the fourth argument
 # gives the guest no network device.
 boot_guest() {
-  local disk=$1 log=$2 cmdline=$3 net=(-netdev user,id=n0 -device virtio-net-pci,netdev=n0,romfile=)
+  local disk=$1 log=$2 cmdline=$3 net=(-netdev user,id=n0 -device virtio-net-pci,netdev=n0,romfile=) append
   [[ ${4:-} != offline ]] || net=(-nic none)
+  append=$(vm_append_cmdline)
   rm -f "$log" "$serial_sock"
   echo "$cmdline" >"${log%.log}.cmdline"
   qemu-system-aarch64 -M "$machine" -cpu host -m "$vm_memory_mb" -smp "$vm_cpus" \
     -bios "$work/generic/QEMU_EFI.fd" -dtb "$work/apple.dtb" -kernel "$work/generic/Image-generic" -initrd "$work/generic/initramfs-generic.img" \
-    -append "$cmdline $vm_append" \
+    -append "$cmdline $append" \
     -drive "file=$disk,format=raw,if=none,id=d0,cache=writeback" -device virtio-blk-pci,drive=d0,romfile= \
     "${net[@]}" \
     -device virtio-rng-pci -device qemu-xhci -device usb-kbd \
@@ -719,7 +763,7 @@ unlock_prompt() {
 }
 
 no_emergency() {
-  ! grep -aq "Emergency Mode\|Failed to start .*Encrypt the Omarchy Mac root\|Failed to mount /run/systemd/cryptsetup/keydev-root" "$serial_log" ||
+  ! grep -aqE "Emergency Mode|Failed to start .*(Encrypt the Omarchy Mac root|Check Omarchy Mac root encryption)|Failed to mount /run/systemd/cryptsetup/keydev-root" "$serial_log" ||
     fail "$1: emergency mode or a failed unlock (see ${serial_log##*/})"
   boot_writable "$1"
 }
@@ -873,6 +917,75 @@ scenario_first_boot() {
 
 conversion_disk=""
 
+# True when cmdline gives the root LUKS volume an effective tries=0 under
+# systemd-cryptsetup-generator's exact UUID, last-wins, and safe_atou() rules.
+cmdline_root_tries_zero() {
+  local cmdline=$1 root_uuid=${2:-} word val prefix uuid_opts="" global_opts="" effective item v last_tries=""
+  local -a words=() items=()
+  read -ra words <<<"$cmdline"
+  if [[ -z $root_uuid ]]; then
+    for word in "${words[@]+"${words[@]}"}"; do
+      case $word in
+        rd.luks.name=*=root | luks.name=*=root)
+          val=${word#*=}
+          root_uuid=${val%=root}
+          ;;
+      esac
+    done
+  fi
+  [[ -n $root_uuid ]] || return 1
+  for word in "${words[@]+"${words[@]}"}"; do
+    case $word in
+      rd.luks.options=* | luks.options=*)
+        val=${word#*=}
+        prefix=${val%%=*}
+        if [[ $val == *=?* && $prefix =~ ^[0-9a-fA-F-]+$ ]]; then
+          [[ $prefix == "$root_uuid" ]] && uuid_opts=${val#*=}
+        else
+          global_opts=$val
+        fi
+        ;;
+    esac
+  done
+  effective=${uuid_opts:-$global_opts}
+  IFS=, read -r -a items <<<"$effective"
+  for item in "${items[@]+"${items[@]}"}"; do
+    [[ $item == tries=* ]] || continue
+    v=${item#tries=}
+    if [[ $v =~ ^0[bB]-0+$ || $v =~ ^0[oO]-0+$ || $v =~ ^-0([0]*|[xX]0+)$ ]]; then
+      last_tries=0
+      continue
+    elif [[ $v =~ ^0[bB]\+?([01]+)$ ]]; then
+      v=${BASH_REMATCH[1]}
+      v=${v#"${v%%[!0]*}"}
+      (( ${#v} <= 32 )) && last_tries=${v:-0}
+      continue
+    elif [[ $v =~ ^0[oO]\+?([0-7]+)$ ]]; then
+      v=${BASH_REMATCH[1]}
+      v=${v#"${v%%[!0]*}"}
+      if [[ -z $v ]] || (( ${#v} <= 11 && 8#$v <= 4294967295 )); then
+        last_tries=${v:-0}
+      fi
+      continue
+    fi
+    v=${v#+}
+    if [[ $v =~ ^0[xX]([0-9a-fA-F]+)$ ]]; then
+      v=${BASH_REMATCH[1]}
+      v=${v#"${v%%[!0]*}"}
+      (( ${#v} <= 8 )) && last_tries=${v:-0}
+    elif [[ $v =~ ^0([0-7]*)$ ]]; then
+      v=${BASH_REMATCH[1]}
+      v=${v#"${v%%[!0]*}"}
+      if [[ -z $v ]] || (( ${#v} <= 11 && 8#$v <= 4294967295 )); then
+        last_tries=${v:-0}
+      fi
+    elif [[ $v =~ ^[1-9][0-9]*$ ]]; then
+      (( ${#v} <= 10 && 10#$v <= 4294967295 )) && last_tries=$v
+    fi
+  done
+  [[ $last_tries == "0" ]]
+}
+
 scenario_conversion() {
   local disk=$work/conversion.img log=$evidence_dir/conversion-serial.log dev luks owner_key cmdline owner_slot
   make_disk "$disk" ""
@@ -883,7 +996,7 @@ scenario_conversion() {
   serial_expect 'rebuilding the Limine UKI and entries' "conversion: Limine rebuilt for the LUKS root"
   serial_expect 'sysroot.mount drop-in What=/dev/mapper/root' "conversion: sysroot repointed"
   first_boot_finished conversion
-  ! grep -aq 'Failed to start .*Encrypt the Omarchy Mac root\|update-grub failed\|mkinitcpio -P failed\|omarchy-mac-boot-update failed' "$log" ||
+  ! grep -aqE 'Failed to start .*(Encrypt the Omarchy Mac root|Check Omarchy Mac root encryption)|update-grub failed|mkinitcpio -P failed|omarchy-mac-boot-update failed' "$log" ||
     fail "conversion: the encrypt unit reported a failure"
   local conversion
   conversion=$(grep -a -o 'conversion finished in [0-9]*s ([0-9]* MiB/s)' "$log" | tail -n 1)
@@ -920,6 +1033,10 @@ scenario_conversion() {
   cmdline=$(limine_cmdline "$work/esp/limine.conf")
   [[ $cmdline == *"rd.luks.name=$luks=root"* ]] || fail "conversion: Limine's command line does not unlock $luks: $cmdline"
   [[ $cmdline != *rd.luks.key=* ]] || fail "conversion: Limine's command line still names the temporary key: $cmdline"
+  sudo -n test -x "$work/mnt/usr/lib/omarchy/initcpio/omarchy-mac-unlock-failed" ||
+    fail "conversion: /usr/lib/omarchy/initcpio/omarchy-mac-unlock-failed is missing or not executable"
+  cmdline_root_tries_zero "$cmdline" "$luks" ||
+    fail "conversion: Limine's command line does not set effective tries=0 for $luks: $cmdline"
   umount_root "${dev}p3"
   detach_last
   ok "conversion: encrypt.state finished, temporary key files gone, crypttab set, Limine unlocks $luks with no key file"
@@ -940,14 +1057,20 @@ scenario_second_boot() {
   say "second-boot: Limine's command line, unlocked at the password prompt"
   boot_guest "$disk" "$log" "$DISK_CMDLINE"
   unlock_prompt second-boot
-  serial_type not-the-password
-  serial_expect 'passphrase for disk' "second-boot: the prompt again after a wrong password" 120
+  cmdline_root_tries_zero "$DISK_CMDLINE" ||
+    fail "second-boot: Limine's command line does not set effective tries=0 for root: $DISK_CMDLINE"
+  local wrong_tries=4 attempt
+  for ((attempt = 1; attempt <= wrong_tries; attempt++)); do
+    serial_type "not-the-password-$attempt"
+    serial_expect 'passphrase for disk' "second-boot: the prompt again after wrong password #$attempt" 120
+  done
   serial_type "$owner_password"
   serial_expect 'login: ' "second-boot: login prompt"
-  grep -aq 'Failed to activate with specified passphrase' "$log" || fail "second-boot: the wrong password was not reported as refused"
+  (( $(grep -ac 'Failed to activate with specified passphrase' "$log") >= wrong_tries )) ||
+    fail "second-boot: fewer than $wrong_tries wrong password rejections recorded"
   no_emergency second-boot
   stop_guest
-  ok "second-boot: Limine's command line asks for the disk password, refuses a wrong one, unlocks with the owner's and reaches the login prompt"
+  ok "second-boot: Limine's command line asks for the disk password, refuses $wrong_tries wrong attempt(s), unlocks with the owner's and reaches the login prompt"
 }
 
 scenario_password_change() {

@@ -1,11 +1,54 @@
 #!/bin/bash
-# speakersafetyd's ExecCondition: exits 1, so systemd skips the unit, when the
-# daemon has no profile for this Mac. It reads its profile as here, by the first
-# compatible less its letter suffix (apple,j614c is apple/j614.conf), and panics without one.
+# speakersafetyd's ExecCondition: exits 1 when speakerguardd v2 owns audio or
+# no loadable profile exists. Mirrors speakersafetyd 3.0.0's required integer
+# [Globals]/visense_pcm; revisit when bumping speakersafetyd.
 
 tree=${OMARCHY_MAC_SPEAKER_TREE:-/proc/device-tree}
 profiles=${OMARCHY_MAC_SPEAKER_PROFILES:-/usr/share/speakersafetyd}
+usr_root=/usr
+if (( EUID != 0 )); then
+  usr_root=${OMARCHY_USR_ROOT:-/usr}
+fi
 omarchy-hw-apple-silicon || exit 1
+
+if [[ -x $usr_root/libexec/speakerguardd/speakerguardd-gate || -x $usr_root/lib/speakerguardd/speakerguardd-gate ]]; then
+  exit 1
+fi
+
+profile_has_visense_pcm() {
+  local file=$1 line section="" key val found=0
+  while IFS= read -r line || [[ -n $line ]]; do
+    line=${line%$'\r'}
+    line=${line%%[#;]*}
+    line=${line#"${line%%[![:space:]]*}"}
+    line=${line%"${line##*[![:space:]]}"}
+    [[ -z $line ]] && continue
+    if [[ $line == '['*']' ]]; then
+      section=${line#\[}
+      section=${section%\]}
+      section=${section#"${section%%[![:space:]]*}"}
+      section=${section%"${section##*[![:space:]]}"}
+      continue
+    fi
+    if [[ $section == "Globals" && ( $line == *=* || $line == *:* ) ]]; then
+      key=${line%%[=:]*}
+      val=${line#"$key"}
+      val=${val:1}
+      key=${key%"${key##*[![:space:]]}"}
+      val=${val#"${val%%[![:space:]]*}"}
+      if [[ $key == "visense_pcm" ]]; then
+        if [[ $val =~ ^[0-9]+$ ]]; then
+          found=1
+        else
+          found=0
+        fi
+      fi
+    elif [[ $section == "Globals" && $line == "visense_pcm" ]]; then
+      found=0
+    fi
+  done <"$file"
+  (( found == 1 ))
+}
 
 machine=""
 if [[ -r $tree/compatible ]]; then
@@ -14,8 +57,17 @@ fi
 machine=${machine%"${machine##*[![:alpha:]]}"}
 maker=${machine%%,*}
 model=${machine#*,}
-if [[ $machine == *,* && -n $maker && -n $model && -f $profiles/$maker/$model.conf ]]; then
-  exit 0
+profile=$profiles/$maker/$model.conf
+if [[ $machine == *,* && -n $maker && -n $model && -f $profile ]]; then
+  if [[ ! -r $profile ]]; then
+    printf 'speaker-safety-profile: skipping %s: unreadable profile; speakers remain locked by kernel\n' "$profile" >&2
+    exit 1
+  elif profile_has_visense_pcm "$profile"; then
+    exit 0
+  else
+    printf 'speaker-safety-profile: skipping %s: missing [Globals]/visense_pcm; speakers remain locked by kernel\n' "$profile" >&2
+    exit 1
+  fi
 else
   exit 1
 fi

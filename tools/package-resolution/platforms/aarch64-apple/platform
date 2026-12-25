@@ -4,10 +4,10 @@ lists=(install/omarchy-base.packages install/omarchy-aarch64.packages install/om
 # Aurora's Mesa is named as the image builder names it: as omarchy-mac's
 # dependency alone it comes after stock mesa was picked, and conflicts with it.
 packages=(omarchy omarchy-settings omarchy-mac-boot linux-aurora linux-aurora-headers aura uboot-aurora
-  limine limine-mkinitcpio-hook limine-snapper-sync asahi-alarm-keyring
+  limine limine-mkinitcpio-hook limine-snapper-sync aurora-bless
   mesa-aurora vulkan-aurora
   aurora-fwextract aurora-scripts alsa-ucm-conf-aurora lzfse)
-forbidden_repos=(omarchy-aarch64)
+forbidden_repos=('asahi*' omarchy-aarch64)
 transitions=(omarchy omarchy-settings omarchy-mac omarchy-mac-boot linux-aurora aura uboot-aurora
   hyprland aquamarine limine-mkinitcpio-hook)
 kernel=linux-aurora

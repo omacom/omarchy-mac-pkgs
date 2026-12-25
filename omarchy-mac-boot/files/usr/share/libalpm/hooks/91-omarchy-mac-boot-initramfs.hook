@@ -2,6 +2,8 @@
 Type = Path
 Operation = Install
 Operation = Upgrade
+Target = etc/mkinitcpio.conf.d/00-omarchy-hooks.conf
+Target = etc/mkinitcpio.conf.d/omarchy_*.conf
 Target = etc/mkinitcpio.conf.d/90-omarchy-mac.conf
 Target = etc/mkinitcpio.conf.d/91-omarchy-mac-encrypt.conf
 Target = etc/mkinitcpio.conf.d/92-omarchy-mac-cpufreq.conf

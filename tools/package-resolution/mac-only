@@ -17,6 +17,7 @@ alsa-ucm-conf-aurora
 aura
 aurora-audio
 aurora-bless
+aurora-flatpak-gl
 aurora-fwextract
 aurora-scripts
 aurora-userpages
@@ -35,8 +36,10 @@ omarchy-aurora-firmware
 omarchy-mlx
 omarchy-mlx-vulkan
 omarchy-steam-fex
+opencl-aurora
 speakerguardd
 speakersafetyd
+tiny-dfr
 triforce-lv2
 uboot-aurora
 vulkan-aurora

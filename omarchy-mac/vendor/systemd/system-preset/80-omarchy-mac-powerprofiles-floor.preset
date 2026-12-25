@@ -1,0 +1,2 @@
+# Give Apple Silicon power profiles a CPU frequency floor that follows the active profile.
+enable omarchy-mac-powerprofiles-floor.service

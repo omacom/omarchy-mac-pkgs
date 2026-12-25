@@ -54,16 +54,20 @@ has_repo() { grep -qx "$repo" <<<"$repos"; }
 if has_repo; then
   # What came from the repository, kept from the first run so a retry after
   # the section is gone still knows.
-  if [[ ! -e $state/inventory ]]; then
-    comm -12 <(pacman -Slq "$repo" | sort -u) <(pacman -Qq | sort) >"$state/inventory.new"
+  if [[ ! -e $state/inventory ]] && listed=$(pacman -Slq "$repo" 2>/dev/null); then
+    comm -12 <(sort -u <<<"$listed") <(pacman -Qq | sort) >"$state/inventory.new"
     mv -f "$state/inventory.new" "$state/inventory"
   fi
 
-  for import in "${imports[@]}"; do
-    pacman -Q -- "${import%%:*}" &>/dev/null || continue
-    pacman -Si "omarchy/${import#*:}" &>/dev/null ||
-      pending "omarchy/${import#*:} is not in this channel's database yet"
-  done
+  # Without its key the repository delivers nothing, and pacman refuses every
+  # sync query while it is configured, so waiting on [omarchy] could never end.
+  if pacman-key --list-keys "$key" &>/dev/null; then
+    for import in "${imports[@]}"; do
+      pacman -Q -- "${import%%:*}" &>/dev/null || continue
+      pacman -Si "omarchy/${import#*:}" &>/dev/null ||
+        pending "omarchy/${import#*:} is not in this channel's database yet"
+    done
+  fi
   if pacman -Q -- "$keyring" &>/dev/null; then
     required_by=$(LC_ALL=C pacman -Qi -- "$keyring" | sed -n 's/^Required By *: //p')
     [[ $required_by == "None" ]] || pending "$required_by still requires $keyring"
