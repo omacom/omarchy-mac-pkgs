@@ -319,6 +319,12 @@ kernel_update
 near_limit 1
 kernel_update
 (( status == 1 )) && [[ ! -s $tmp/syncs && $(snapshots) == "uki_1 " ]] || fail "the newest snapshot entry is never trimmed" "$(snapshots)"
+# An interrupted sync can leave an image that no snapshot entry owns.
+near_limit 2
+write_manifest "omarchy_linux-aurora.efi_sha256_2"
+kernel_update
+(( status == 1 )) && [[ ! -s $tmp/syncs && $(snapshots) == "uki_1 uki_2 " ]] ||
+  fail "an unreferenced image never triggers pruning of the only rollback entry" "$(snapshots)"
 # Two snapshot entries sharing the exact same UKI file: dropping the older entry frees 0 bytes, so never trim.
 near_limit 1
 write_manifest "omarchy_linux-aurora.efi_sha256_1" "omarchy_linux-aurora.efi_sha256_1"

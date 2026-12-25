@@ -89,15 +89,16 @@ percent=$(( (size - reserve) * 100 / size ))
 # exists) plus 1 MiB for limine-snapper-sync's metadata/delta headroom.
 used=$(( size - avail ))
 (( used >= 0 )) || used=0
-history_total=0 newest_kib=0 older=0 largest_history=0 manifest_ok=0 newest_names=""
+history_total=0 newest_kib=0 older=0 largest_history=0
 machine_id=$(cat "${OMARCHY_MACHINE_ID:-/etc/machine-id}" 2>/dev/null || true)
 history=""
 [[ -z $machine_id ]] || history=$esp/$machine_id/limine_history
 if [[ -n $history && -d $history ]]; then
   manifest=$history/snapshots.json
   if [[ -f $manifest ]] && command -v python3 >/dev/null 2>&1; then
-    if newest_names=$(python3 -I - "$manifest" <<'PY' 2>/dev/null
+    if sizes=$(python3 -I - "$manifest" <<'PY' 2>/dev/null
 import json, sys
+from pathlib import Path
 
 try:
     with open(sys.argv[1], "r", encoding="utf-8") as fh:
@@ -109,9 +110,7 @@ entries = data.get("snapshotEntries")
 if not isinstance(entries, list) or not entries:
     sys.exit(3)
 
-newest = set()
-
-def collect(kernels):
+def collect(kernels, names):
     for kernel in kernels or []:
         if not isinstance(kernel, dict):
             continue
@@ -127,53 +126,45 @@ def collect(kernels):
                 and "\n" not in name
                 and "\r" not in name
             ):
-                newest.add(name)
-        collect(kernel.get("subKernels"))
+                names.add(name)
+        collect(kernel.get("subKernels"), names)
 
-last = entries[-1]
-if isinstance(last, dict):
-    collect(last.get("kernelEntries"))
+history = Path(sys.argv[1]).parent
 
-for name in sorted(newest):
-    print(name)
+def kib(names):
+    files = (history / name for name in names)
+    return sum((path.stat().st_blocks + 1) // 2 for path in files if path.is_file())
+
+# Only images referenced exclusively by older entries can be reclaimed by pruning.
+newest, older = set(), set()
+collect(entries[-1].get("kernelEntries"), newest)
+for entry in entries[:-1]:
+    collect(entry.get("kernelEntries"), older)
+print(kib(newest), kib(older - newest))
 PY
     ); then
-      manifest_ok=1
-      while IFS= read -r name; do
-        [[ -n $name && -f $history/$name ]] || continue
-        fsize=$(kib "$history/$name")
-        [[ $fsize =~ ^[0-9]+$ ]] || continue
-        newest_kib=$(( newest_kib + fsize ))
-      done <<<"$newest_names"
-    else
-      newest_names=""
+      read -r newest_kib older <<<"$sizes"
     fi
   fi
-  for f in "$history"/*; do
-    [[ -f $f ]] || continue
-    base=${f##*/}
-    case $base in
-      snapshots.json | snapshots.json.*) continue ;;
-    esac
-    fsize=$(kib "$f")
-    [[ $fsize =~ ^[0-9]+$ ]] || continue
-    (( fsize <= largest_history )) || largest_history=$fsize
-    if (( manifest_ok )); then
-      if [[ -z $newest_names || $'\n'$newest_names$'\n' != *$'\n'"$base"$'\n'* ]]; then
-        older=$(( older + fsize ))
-      fi
-    else
-      history_total=$(( history_total + fsize ))
-    fi
-  done
-  if (( manifest_ok )); then
+  if (( newest_kib > 0 )); then
     history_total=$(( newest_kib + older ))
+  else
+    for f in "$history"/*; do
+      [[ -f $f ]] || continue
+      case ${f##*/} in
+        snapshots.json | snapshots.json.*) continue ;;
+      esac
+      fsize=$(kib "$f")
+      [[ $fsize =~ ^[0-9]+$ ]] || continue
+      (( fsize <= largest_history )) || largest_history=$fsize
+      history_total=$(( history_total + fsize ))
+    done
   fi
 fi
 
 bare=$(( used - history_total ))
 (( bare >= 0 )) || bare=0
-if (( manifest_ok && newest_kib > 0 )); then
+if (( newest_kib > 0 )); then
   one_entry=$newest_kib
 else
   one_entry=$largest_history
@@ -197,7 +188,7 @@ if [[ $mode == print_percent ]]; then
   exit 0
 fi
 if [[ $mode == trim_keeps_newest ]]; then
-  (( manifest_ok && newest_kib > 0 && older > 0 )) || exit 1
+  (( newest_kib > 0 && older > 0 )) || exit 1
   after=$(( used - older ))
   (( after >= 0 )) || after=0
   (( (after + 1024) * 100 <= size * percent ))
