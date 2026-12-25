@@ -1,16 +1,22 @@
 #!/bin/bash
-# udev runs this as the Apple ISP camera appears. Its auto exposure avoids the
-# flicker of lights on 50 Hz mains unless it is told the mains run at 60 Hz;
-# macOS takes that from the region, so this takes it from the country of the
-# system timezone. It never fails the event: anything unexpected keeps 50 Hz.
+# Apple ISP defaults to 50 Hz. Use the timezone's country to select 60 Hz.
 set -uo pipefail
 
 omarchy-hw-apple-silicon 2>/dev/null || exit 0
 
+# The camera's add event usually predates the upgrade that installs the rule.
+if [[ ${1:-} == "--present" ]]; then
+  override=/etc/udev/rules.d/94-omarchy-mac-camera-mains.rules
+  [[ -e $override || -L $override ]] && exit 0
+  for node in /sys/class/video4linux/video[0-9]*; do
+    [[ $(readlink "$node/device/driver") == */apple-isp ]] && "$0" "/dev/${node##*/}"
+  done
+  exit 0
+fi
+
 device=${1:-}
 localtime=${CAMERA_MAINS_LOCALTIME:-/etc/localtime}
 zonetab=${CAMERA_MAINS_ZONETAB:-/usr/share/zoneinfo/zone.tab}
-python=${CAMERA_MAINS_PYTHON:-python3}
 
 [[ -c $device ]] || exit 0
 zone=$(readlink -f -- "$localtime" 2>/dev/null) || exit 0
@@ -27,12 +33,12 @@ case $country in
 esac
 
 # VIDIOC_S_CTRL with V4L2_CID_POWER_LINE_FREQUENCY = V4L2_CID_POWER_LINE_FREQUENCY_60HZ.
-"$python" - "$device" <<'EOF' || true
+python3 - "$device" <<'EOF' || true
 import fcntl, os, struct, sys
-fd = os.open(sys.argv[1], os.O_RDWR | os.O_NONBLOCK)
 try:
+    fd = os.open(sys.argv[1], os.O_RDWR | os.O_NONBLOCK)
     fcntl.ioctl(fd, 0xC008561C, struct.pack("Ii", 0x00980918, 2))
-finally:
-    os.close(fd)
+except OSError:
+    pass  # Older ISP firmware lacks this control.
 EOF
 exit 0

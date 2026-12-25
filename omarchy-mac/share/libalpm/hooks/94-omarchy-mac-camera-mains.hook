@@ -1,0 +1,10 @@
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Target = usr/lib/udev/rules.d/94-omarchy-mac-camera-mains.rules
+
+[Action]
+Description = Setting Apple camera anti-flicker frequency...
+When = PostTransaction
+Exec = /usr/bin/sh -c 'systemd-detect-virt --quiet --chroot || ! systemd-notify --booted || /usr/lib/omarchy-mac/camera-mains --present || true'
