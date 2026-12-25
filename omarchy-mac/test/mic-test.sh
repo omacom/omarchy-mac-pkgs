@@ -959,6 +959,8 @@ with tempfile.TemporaryDirectory() as temporary:
         '{ api.alsa.path = "hw:AppleJ716Mic,0" }\n'
         '{ api.alsa.path = "hw:AppleK114Mic,0" }\n'
         '{ api.alsa.path = "hw:AppleK114HPAI,0" }\n'
+        '{ api.alsa.path = "hw:AppleK114AOP,1" }\n'
+        '{ api.alsa.path = "hw:AppleX999HPAI,0" }\n'
         '{ api.alsa.path = "hw:AppleJ416HPAI,0" }\n'
         '{ api.alsa.path = "hw:AppleJ604HPAI,0" }\n'
         '{ api.alsa.path = "hw:AppleJ716HPAI,0" }\n'
@@ -984,12 +986,14 @@ with tempfile.TemporaryDirectory() as temporary:
                                (' 0 [AppleJ716Mic   ]: macaudio - MacBook Pro J716 Mic\n 1 [AppleJ716      ]: macaudio - MacBook Pro J716\n', True),
                                (' 0 [AppleJ716      ]: macaudio - MacBook Pro J716\n', False),
                                (' 0 [AppleK114HPAI  ]: aop_audio - MacBook Pro K114 HPAI\n 1 [AppleK114      ]: macaudio - MacBook Pro K114\n', True),
+                               (' 0 [AppleK114AOP   ]: aop_audio - MacBook Pro K114 AOP\n', True),
                                (' 0 [AppleK116HPAI  ]: aop_audio - MacBook Pro K116 HPAI\n', False),
                                (' 0 [AppleJ274Mic   ]: aop_audio - Mac mini Microphones\n', False),
                                (' 0 [AppleJ623Mic   ]: aop_audio - iMac Microphones\n', False),
                                (' 0 [AppleK114Mic   ]: aop_audio - MacBook Pro Microphones\n', True),
                                (' 0 [AppleK116Mic   ]: aop_audio - MacBook Pro Microphones\n', False),
                                (' 0 [AppleX999Mic   ]: aop_audio - unknown letter\n', False),
+                               (' 0 [AppleX999HPAI  ]: aop_audio - unknown letter\n', False),
                                (' 0 [AppleJ274HPAI  ]: aop_audio - Mac mini J274 HPAI\n', False),
                                (' 0 [AppleJ274      ]: macaudio - Mac mini J274\n 1 [Device         ]: USB-Audio - USB Audio Device\n', False)):
             cards.write_text(text)
