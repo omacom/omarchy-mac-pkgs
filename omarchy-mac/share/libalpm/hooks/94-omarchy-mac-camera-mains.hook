@@ -3,8 +3,10 @@ Type = Path
 Operation = Install
 Operation = Upgrade
 Target = usr/lib/udev/rules.d/94-omarchy-mac-camera-mains.rules
+Target = usr/lib/omarchy-mac/camera-mains
+Target = usr/lib/systemd/system/omarchy-mac-camera-mains.path
 
 [Action]
 Description = Setting Apple camera anti-flicker frequency...
 When = PostTransaction
-Exec = /usr/bin/sh -c 'systemd-detect-virt --quiet --chroot || ! systemd-notify --booted || /usr/lib/omarchy-mac/camera-mains --present || true'
+Exec = /usr/bin/sh -c 'systemd-detect-virt --quiet --chroot || ! systemd-notify --booted || { systemctl --quiet start omarchy-mac-camera-mains.path 2>/dev/null || true; /usr/lib/omarchy-mac/camera-mains --present || true; }'
