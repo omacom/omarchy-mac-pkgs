@@ -57,7 +57,7 @@ M1_M2_M3_SOCS = frozenset(
         "t6034",
     }
 )
-BASE_GPU_DISABLE_MODULES = frozenset({"asahi", "aurora", "drm_aurora", "apple_drm"})
+BASE_GPU_DISABLE_MODULES = frozenset({"asahi", "aurora", "apple_drm"})
 
 
 def relevant_gpu_modules(soc):
@@ -111,7 +111,7 @@ RE_UNSUPPORTED_BOARD = re.compile(
     r"unsupported GPU hardware: version [^\r\n]*)"
 )
 RE_GPU_ERROR = re.compile(
-    r"([^\r\n]*(?:asahi|aurora|G15:|G16:|G17:|G18:)[^\r\n]*(?:failed|error|refus|mismatch|not admitted)[^\r\n]*)",
+    r"([^\r\n]*(?:asahi|aurora|G1[5-8]:)[^\r\n]*(?:failed|error|refus|mismatch|not admitted)[^\r\n]*)",
     re.IGNORECASE,
 )
 
@@ -619,14 +619,9 @@ def parse_kernel_log(log_text):
         m = RE_FW_UNSUPPORTED.search(line)
         if m:
             findings["fw_unsupported"] = m.group(1).strip()
-            if (
-                last_refusal_idx is None
-                or idx - last_refusal_idx > REFUSAL_HINT_WINDOW_LINES
-                or dev != last_refusal_dev
-            ):
-                findings["fw_accept_prefix"] = None
-                last_refusal_idx = idx
-                last_refusal_dev = dev
+            findings["fw_accept_prefix"] = None
+            last_refusal_idx = idx
+            last_refusal_dev = dev
 
         m = RE_FW_MISMATCH.search(line)
         if m:

@@ -322,8 +322,8 @@ cmd_re_enabled = make_fixture("cmd-re-enabled", cmdline="aurora.enable=0 aurora.
 res = run_tool(["--json", "--root", str(cmd_re_enabled), "--dmesg", str(empty_dmesg), "--renderer", "llvmpipe"])
 check(res.returncode == 1 and json.loads(res.stdout)["cause"] == "driver_failed", res.stdout)
 
-# Repeated module_blacklist=: last wins (replaces earlier asahi).
-cmd_bl_replaced = make_fixture("cmd-bl-replaced", cmdline="module_blacklist=asahi module_blacklist=other", renders=())
+# The last module_blacklist wins. The packaged kernel builds aurora.ko, so a DRM driver name alone has no effect.
+cmd_bl_replaced = make_fixture("cmd-bl-replaced", cmdline="module_blacklist=asahi module_blacklist=drm_aurora", renders=())
 res = run_tool(["--json", "--root", str(cmd_bl_replaced), "--dmesg", str(empty_dmesg), "--renderer", "llvmpipe"])
 check(res.returncode == 1 and json.loads(res.stdout)["cause"] == "driver_failed", res.stdout)
 
@@ -361,6 +361,13 @@ res = run_tool(["--json", "--root", str(fw_root), "--dmesg", str(fw_log), "--ren
 data = json.loads(res.stdout)
 check(res.returncode == 1 and data["cause"] == "firmware_refused", data)
 check(data["kernel_findings"]["fw_accept_prefix"] == "aurora.g15_accept_text_prefix=0x669913fb01020304", data)
+
+# A new build on the same device must not inherit the previous build's one-boot flag.
+fw_retry = work / "fw-retry.log"
+fw_retry.write_text(fw_log.read_text() + "aurora-g15 40a400000.gpu: unsupported GPU firmware build: TEXT 0x60000 sha256 1234\n")
+res = run_tool(["--json", "--root", str(fw_root), "--dmesg", str(fw_retry), "--renderer", "llvmpipe"])
+data = json.loads(res.stdout)
+check(res.returncode == 1 and data["cause"] == "firmware_refused" and data["kernel_findings"]["fw_accept_prefix"] is None, data)
 
 # Distant hint (>10 lines later) or different device prefix is NOT paired.
 fw_distant = work / "fw-distant.log"
@@ -406,9 +413,7 @@ check("hint only" in data["summary"], data)
 # Aurora's (AURORA_BOOTCHAIN); M1-M3 and aurora-boot roots use update-m1n1.
 m3_with_helper = make_fixture("m3-with-helper", gpu_status="disabled", renders=())
 (m3_with_helper / "usr/share/libalpm/scripts").mkdir(parents=True, exist_ok=True)
-m3_ctxr = m3_with_helper / "usr/share/libalpm/scripts/omarchy-mac-boot-ctxr"
-m3_ctxr.touch()
-m3_ctxr.chmod(0o755)
+(m3_with_helper / "usr/share/libalpm/scripts/omarchy-mac-boot-ctxr").touch()
 res = run_tool(["--json", "--root", str(m3_with_helper), "--dmesg", str(empty_dmesg), "--renderer", "llvmpipe"])
 data = json.loads(res.stdout)
 check(res.returncode == 1 and any("sudo update-m1n1" in step for step in data["steps"]), data)
@@ -525,7 +530,7 @@ check(res.returncode == 1 and data["cause"] == "mesa_software_override", data)
 check(any("vulkan-aurora" in step for step in data["steps"]), data)
 check(all("vulkan-asahi" not in step for step in data["steps"]), data)
 
-# 8. unsupported_board (missing DT node + G16/aurora hardware logs) vs firmware_refused (firmware mismatch logs).
+# 8. unsupported_board (missing DT node or hardware logs) vs firmware_refused.
 no_gpu = make_fixture("no-gpu", gpu_alias=None, gpu_status=None, renders=())
 res = run_tool(["--json", "--root", str(no_gpu), "--dmesg", str(empty_dmesg), "--renderer", "llvmpipe"])
 check(res.returncode == 1 and json.loads(res.stdout)["cause"] == "unsupported_board", res.stdout)
@@ -534,6 +539,8 @@ for idx, (log_line, expected_fragment) in enumerate(
     (
         ("aurora 582600000.gpu: G16: unsupported boot-loader handoff (version 3)", "G16: unsupported boot-loader handoff"),
         ("aurora 582600000.gpu: G16: unsupported coherent, IOMMU or custom DMA path", "G16: unsupported coherent"),
+        ("G17: unsupported test layout", "G17: unsupported test layout"),
+        ("G18: unsupported test layout", "G18: unsupported test layout"),
         ("aurora 582600000.gpu: Unsupported GPU core layout: 10 clusters", "Unsupported GPU core layout"),
         ("aurora 582600000.gpu: unsupported GPU hardware: version 18.0", "unsupported GPU hardware: version 18.0"),
     )
@@ -579,8 +586,8 @@ check(any("sudo omarchy-mac-gpu-check" in step for step in data["steps"]), data)
 check(any("g15|g16|g17|g18|drm" in step for step in data["steps"]), data)
 
 for tag, line in (
-    ("g17", "aurora 582600000.gpu: G17: firmware channel error on queue 0"),
-    ("g18", "aurora 582600000.gpu: G18: probe failed (-19)"),
+    ("g17", "G17: firmware channel error on queue 0"),
+    ("g18", "G18: probe failed (-19)"),
 ):
     err_log = work / f"err-{tag}.log"
     err_log.write_text(line + "\n")
