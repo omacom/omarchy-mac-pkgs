@@ -18,6 +18,7 @@ After=omarchy-mac-touchid-wait.service
 [Service]
 Type=oneshot
 ExecCondition=/usr/bin/omarchy-hw-apple-silicon
+ExecCondition=/usr/lib/omarchy-mac/touchid-eligibility kernel-ready
 # fprintd starts this at each of its own starts: once this boot's node has a
 # result, those starts go straight on.
 ExecCondition=/usr/lib/omarchy-mac/touchid-activate --needed
