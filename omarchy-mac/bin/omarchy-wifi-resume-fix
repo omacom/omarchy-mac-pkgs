@@ -17,10 +17,10 @@
 
 /usr/lib/omarchy-mac/wifi-supported || exit 0
 
-WAIT_BEFORE=12 # seconds to watch for reconnect or a confirmed wedge
+WAIT_BEFORE=12 # seconds to wait for reconnect before acting on status-16 rejects
 WAIT_AFTER=30  # seconds to wait for reconnect after a reload
-REJECTS=2      # ASSOC-REJECT status_code=16 events that confirm a wedge
-SCAN_ERRORS=2  # repeated -52 (EBADE) scan failures that confirm a wedge
+REJECTS=2      # status-16 join failures that confirm a wedge if still disconnected
+SCAN_ERRORS=2  # repeated -52 (EBADE) scan failures that confirm a wedge immediately
 
 START=$(date '+%Y-%m-%d %H:%M:%S')
 
@@ -41,11 +41,11 @@ wifi_state() {
     awk -F: -v d="$1" '$1 == d { print $2; exit }'
 }
 
-# The wedged firmware rejects every association with status 16, or rejects
-# every scan with -52 (EBADE), repeating every few seconds. Neither happens
-# repeatedly on a healthy resume, so seeing either signature more than once
-# confirms the wedge and triggers a reload without touching a healthy driver
-# when no known network is in range.
+# Repeated -52 (EBADE) scan errors confirm a wedged firmware immediately, while
+# status-16 join failures can also happen twice during an ordinary iwd join
+# (#80) that still succeeds on the next attempt. Wait out the full WAIT_BEFORE
+# window before reloading on status-16 rejects so an in-progress reconnect is
+# never interrupted, and stand down cleanly if no wedge signature appears.
 # quattro-mac uses iwd as NetworkManager's backend; keep the wpa_supplicant
 # ASSOC-REJECT and SCAN-FAILED forms too so a T2 leftover journal still matches.
 # Kernel and supplicant scan errors are counted separately so one failed scan
@@ -56,7 +56,7 @@ KERNEL_SCAN_SIGNATURE='brcmf_cfg80211_scan: scan error \(-52\)'
 SUPPLICANT_SCAN_SIGNATURE='CTRL-EVENT-SCAN-FAILED ret=-52\b'
 
 wedged() {
-  local log n_rejects n_kscans n_uscans
+  local mode=${1:-all} log n_rejects=0 n_kscans n_uscans
   if [[ -n $CURSOR ]]; then
     log=$(journalctl -q --after-cursor "$CURSOR" -t iwd -t NetworkManager -t wpa_supplicant -t kernel --no-pager 2>/dev/null)
   else
@@ -65,9 +65,11 @@ wedged() {
     # script stands down - history from before suspend must not count.
     log=$(journalctl -q --since "$START" -t iwd -t NetworkManager -t wpa_supplicant -t kernel --no-pager 2>/dev/null)
   fi
-  n_rejects=$(grep -cE "$REJECT_SIGNATURE" <<<"$log" || true)
   n_kscans=$(grep -cE "$KERNEL_SCAN_SIGNATURE" <<<"$log" || true)
   n_uscans=$(grep -cE "$SUPPLICANT_SCAN_SIGNATURE" <<<"$log" || true)
+  if [[ $mode == "all" ]]; then
+    n_rejects=$(grep -cE "$REJECT_SIGNATURE" <<<"$log" || true)
+  fi
   ((${n_rejects:-0} >= REJECTS || ${n_kscans:-0} >= SCAN_ERRORS || ${n_uscans:-0} >= SCAN_ERRORS))
 }
 
@@ -80,15 +82,22 @@ fi
 IFACE=$(wifi_iface)
 : "${IFACE:=wlan0}"
 
+wedged_at=""
 i=0
-while ((i < WAIT_BEFORE)); do
+while ((i <= WAIT_BEFORE)); do
   state=$(wifi_state "$IFACE")
   if [[ $state == "connected" ]]; then
     echo "wifi back after ${i}s on $IFACE - no reload needed"
     exit 0
   fi
-  if wedged; then
-    echo "wedged firmware confirmed after ${i}s (iface=$IFACE state=${state:-none}) - reloading brcmfmac"
+  if ((i == WAIT_BEFORE)); then
+    if wedged all; then
+      wedged_at=$i
+    fi
+    break
+  fi
+  if wedged scans; then
+    wedged_at=$i
     break
   fi
   i=$((i + 1))
@@ -98,10 +107,12 @@ done
 # Do not reload on a bare timeout: waking out of range of any known network
 # leaves the interface disconnected with a healthy driver, and unloading
 # brcmfmac after s2idle is disruptive (and can reset BCM4388 machines).
-if ((i >= WAIT_BEFORE)); then
+if [[ -z $wedged_at ]]; then
   echo "no wedge detected after ${WAIT_BEFORE}s (iface=$IFACE state=${state:-none}) - leaving brcmfmac alone"
   exit 0
 fi
+
+echo "wedged firmware confirmed after ${wedged_at}s (iface=$IFACE state=${state:-none}) - reloading brcmfmac"
 
 if ! modprobe -r brcmfmac_wcc brcmfmac; then
   echo "failed to unload brcmfmac - giving up, a reboot is needed"

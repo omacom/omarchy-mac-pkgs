@@ -11,6 +11,7 @@ trap 'rm -rf "$test_tmp"' EXIT
 
 stub_bin="$test_tmp/bin"
 calls="$test_tmp/calls.log"
+clock_file="$test_tmp/clock"
 service="$test_tmp/etc/systemd/system/omarchy-wifi-resume-fix.service"
 reload_marker="$test_tmp/reloaded"
 mkdir -p "$stub_bin"
@@ -65,7 +66,12 @@ if [[ $* == "radio wifi" ]]; then
   echo "${RADIO_STATE:-enabled}"
   exit 0
 fi
+now=0
+[[ -n ${CLOCK_FILE:-} && -f $CLOCK_FILE ]] && read -r now <"$CLOCK_FILE"
 state="${WIFI_STATE:-disconnected}"
+if [[ -n ${CONNECT_AT:-} ]] && (( now >= CONNECT_AT )); then
+  state="connected"
+fi
 if [[ -n ${RELOAD_MARKER:-} && -e ${RELOAD_MARKER:-} ]]; then
   state="connected"
 fi
@@ -105,10 +111,21 @@ kscan="ieee80211 phy0: brcmf_cfg80211_scan: scan error (${SCAN_ERR:--52})"
 uscan="wlan0: CTRL-EVENT-SCAN-FAILED ret=${SCAN_ERR:--52}"
 lines=()
 append_post_resume() {
-  local j
-  for ((j = 0; j < ${REJECT_LINES:-0}; j++)); do
-    lines+=("$reject")
-  done
+  local j now=0 ts
+  local -a reject_times=()
+  [[ -n ${CLOCK_FILE:-} && -f $CLOCK_FILE ]] && read -r now <"$CLOCK_FILE"
+  if [[ -n ${REJECT_TIMES:-} ]]; then
+    read -ra reject_times <<<"$REJECT_TIMES"
+    for ts in "${reject_times[@]}"; do
+      if (( now >= ts )); then
+        lines+=("$reject")
+      fi
+    done
+  else
+    for ((j = 0; j < ${REJECT_LINES:-0}; j++)); do
+      lines+=("$reject")
+    done
+  fi
   for ((j = 0; j < ${KERNEL_SCAN_LINES:-0}; j++)); do
     lines+=("$kscan")
   done
@@ -156,11 +173,16 @@ fi
 exit "${LOAD_FAILS:-0}"
 SH
 
-# The command waits out real seconds between polls; the logic under test does
-# not depend on the waiting.
+# The command waits out real seconds between polls; advance a virtual clock
+# without blocking so timed reconnect and reject sequences are deterministic.
 cat >"$stub_bin/sleep" <<'SH'
 #!/bin/bash
 
+if [[ -n ${CLOCK_FILE:-} ]]; then
+  now=0
+  [[ -f $CLOCK_FILE ]] && read -r now <"$CLOCK_FILE"
+  echo $((now + ${1:-1})) >"$CLOCK_FILE"
+fi
 exit 0
 SH
 
@@ -175,16 +197,18 @@ export PLATFORM=aarch64-apple WIFI_ID=4433
 # The recovery command itself: wedge detection and the decision to reload.
 run_fix() {
   : >"$calls"
+  echo 0 >"$clock_file"
   rm -f "$reload_marker"
 
   RADIO_STATE="${RADIO_STATE:-enabled}" WIFI_STATE="${WIFI_STATE:-disconnected}" \
+    CONNECT_AT="${CONNECT_AT:-}" REJECT_TIMES="${REJECT_TIMES:-}" \
     REJECT_LINES="${REJECT_LINES:-0}" KERNEL_SCAN_LINES="${KERNEL_SCAN_LINES:-0}" \
     SUPPLICANT_SCAN_LINES="${SUPPLICANT_SCAN_LINES:-0}" SCAN_ERR="${SCAN_ERR:--52}" \
     SINCE_EMPTY="${SINCE_EMPTY:-0}" \
     CURSOR_FAILS="${CURSOR_FAILS:-0}" STALE_REJECTS="${STALE_REJECTS:-0}" \
     STATUS_CODE="${STATUS_CODE:-16}" REJECT_FORMAT="${REJECT_FORMAT:-assoc-failed}" \
     UNLOAD_FAILS="${UNLOAD_FAILS:-0}" LOAD_FAILS="${LOAD_FAILS:-0}" \
-    RELOAD_MARKER="${RELOAD_MARKER-$reload_marker}" \
+    RELOAD_MARKER="${RELOAD_MARKER-$reload_marker}" CLOCK_FILE="$clock_file" \
     PATH="$stub_bin:$PATH" TEST_LOG="$calls" \
     "$fix"
 }
@@ -209,35 +233,65 @@ pass "wifi that comes back on its own is left alone"
 out=$(run_fix) || fail "waking without a known network exits cleanly" "$out"
 grep -q 'no wedge detected after 12s' <<<"$out" ||
   fail "no-network wake reports standing down" "$out"
+[[ $(<"$clock_file") == "12" ]] ||
+  fail "observation window sleeps exactly 12s" "$(cat "$clock_file")"
 [[ ! -s $calls ]] ||
   fail "waking without a known network leaves the driver untouched" "$(cat "$calls")"
 pass "waking out of range of known networks leaves the driver alone"
 
-# Two ASSOC-REJECT status_code=16 events confirm the wedge and reload immediately.
+# Two status-16 association rejects confirm the wedge after the 12s reconnect
+# window expires without connecting, then reload the driver.
 out=$(REJECT_LINES=2 run_fix) || fail "a confirmed wedge recovers" "$out"
-grep -q 'wedged firmware confirmed after 0s' <<<"$out" ||
-  fail "two rejects confirm the wedge immediately" "$out"
+grep -q 'wedged firmware confirmed after 12s' <<<"$out" ||
+  fail "two rejects confirm the wedge after waiting out the 12s reconnect window" "$out"
 grep -Fq $'modprobe\t-r\tbrcmfmac_wcc\tbrcmfmac' "$calls" ||
   fail "a confirmed wedge unloads the driver stack" "$(cat "$calls")"
 grep -Fxq $'modprobe\tbrcmfmac' "$calls" ||
   fail "a confirmed wedge reloads the driver" "$(cat "$calls")"
 grep -q 'reconnected' <<<"$out" ||
   fail "the reload is followed by a reconnect" "$out"
-pass "two association rejects confirm the wedge and reload the driver"
+pass "two association rejects confirm the wedge after 12s and reload the driver"
 
 # iwd 3.12 logs "event: connect-failed, status: 16" when a join is rejected with
-# status 16; repeated post-resume occurrences confirm a wedge, while a single
-# occurrence, status 160/161, or reason 16 must not reload.
-out=$(REJECT_FORMAT=iwd REJECT_LINES=2 run_fix) || fail "repeated iwd status 16 confirms a wedge" "$out"
-grep -q 'wedged firmware confirmed after 0s' <<<"$out" ||
-  fail "two iwd status 16 rejects confirm the wedge immediately" "$out"
+# status 16. Two failures during an ordinary join (#80) must not interrupt a
+# reconnect that succeeds within the 12s window, while staying disconnected for
+# the full 12s confirms a wedge. A single failure, status 160/161, or reason 16
+# must never reload.
+out=$(WIFI_STATE=connecting REJECT_FORMAT=iwd REJECT_TIMES="1 10" CONNECT_AT=11 run_fix) ||
+  fail "connecting at 11s after two iwd status 16 failures exits cleanly" "$out"
+grep -q 'wifi back after 11s on wlan0 - no reload needed' <<<"$out" ||
+  fail "connecting on the next poll after two iwd rejects reports reconnect" "$out"
+! grep -q 'wedged firmware confirmed' <<<"$out" ||
+  fail "connecting at 11s must not confirm a wedge" "$out"
+[[ $(<"$clock_file") == "11" ]] ||
+  fail "reconnect at 11s stops waiting immediately" "$(cat "$clock_file")"
+[[ ! -s $calls ]] ||
+  fail "connecting at 11s after two iwd rejects leaves the driver untouched" "$(cat "$calls")"
+pass "two iwd status 16 failures followed by reconnect at 11s leave the driver alone"
+
+out=$(WIFI_STATE=connecting REJECT_FORMAT=iwd REJECT_TIMES="1 10" CONNECT_AT=12 run_fix) ||
+  fail "connecting at 12s after two iwd status 16 failures exits cleanly" "$out"
+grep -q 'wifi back after 12s on wlan0 - no reload needed' <<<"$out" ||
+  fail "connecting at the 12s boundary reports reconnect without reload" "$out"
+! grep -q 'wedged firmware confirmed' <<<"$out" ||
+  fail "connecting at 12s must not confirm a wedge" "$out"
+[[ $(<"$clock_file") == "12" ]] ||
+  fail "reconnect at 12s finishes without an extra sleep" "$(cat "$clock_file")"
+[[ ! -s $calls ]] ||
+  fail "connecting at 12s after two iwd rejects leaves the driver untouched" "$(cat "$calls")"
+pass "two iwd status 16 failures followed by reconnect at 12s leave the driver alone"
+
+out=$(WIFI_STATE=connecting REJECT_FORMAT=iwd REJECT_TIMES="1 10" run_fix) ||
+  fail "repeated iwd status 16 without reconnect confirms a wedge" "$out"
+grep -q 'wedged firmware confirmed after 12s' <<<"$out" ||
+  fail "two iwd status 16 rejects confirm the wedge after the full 12s window" "$out"
 grep -Fq $'modprobe\t-r\tbrcmfmac_wcc\tbrcmfmac' "$calls" ||
   fail "confirmed iwd wedge unloads the driver stack" "$(cat "$calls")"
 grep -Fxq $'modprobe\tbrcmfmac' "$calls" ||
   fail "confirmed iwd wedge reloads the driver" "$(cat "$calls")"
 grep -q 'reconnected' <<<"$out" ||
   fail "confirmed iwd wedge reconnects after reload" "$out"
-pass "two iwd connect-failed status 16 lines confirm the wedge and reload the driver"
+pass "two iwd connect-failed status 16 lines confirm the wedge after 12s and reload"
 
 out=$(REJECT_FORMAT=iwd REJECT_LINES=1 run_fix) || fail "a single iwd status 16 stands down cleanly" "$out"
 ! grep -q 'wedged firmware confirmed' <<<"$out" ||
@@ -263,8 +317,8 @@ out=$(REJECT_FORMAT=iwd-reason REJECT_LINES=2 STATUS_CODE=16 run_fix) ||
 pass "iwd status 160/161 and reason 16 do not confirm a wedge"
 
 out=$(REJECT_FORMAT=wpa REJECT_LINES=2 run_fix) || fail "wpa_supplicant ASSOC-REJECT still recovers" "$out"
-grep -q 'wedged firmware confirmed after 0s' <<<"$out" ||
-  fail "two wpa_supplicant ASSOC-REJECT lines still confirm a wedge" "$out"
+grep -q 'wedged firmware confirmed after 12s' <<<"$out" ||
+  fail "two wpa_supplicant ASSOC-REJECT lines still confirm a wedge after 12s" "$out"
 grep -Fxq $'modprobe\tbrcmfmac' "$calls" ||
   fail "wpa_supplicant ASSOC-REJECT reloads the driver" "$(cat "$calls")"
 pass "wpa_supplicant ASSOC-REJECT status_code=16 still confirms the wedge"
@@ -327,14 +381,14 @@ pass "an unrelated status code does not confirm a wedge"
 # signature the way it empties a --since window.
 out=$(REJECT_LINES=2 SINCE_EMPTY=1 run_fix) ||
   fail "wedge detection survives a clock step" "$out"
-grep -q 'wedged firmware confirmed after 0s' <<<"$out" ||
+grep -q 'wedged firmware confirmed after 12s' <<<"$out" ||
   fail "the cursor is immune to the clock stepping backwards" "$out"
 pass "wedge detection survives the clock stepping backwards across resume"
 
 # Without a cursor the --since window still catches the signature.
 out=$(CURSOR_FAILS=1 REJECT_LINES=2 run_fix) ||
   fail "the --since fallback still recovers" "$out"
-grep -q 'wedged firmware confirmed after 0s' <<<"$out" ||
+grep -q 'wedged firmware confirmed after 12s' <<<"$out" ||
   fail "a failed cursor capture falls back to the --since window" "$out"
 pass "a failed cursor capture falls back to the --since window"
 
