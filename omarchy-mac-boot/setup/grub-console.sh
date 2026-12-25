@@ -20,6 +20,10 @@ omarchy-hw-apple-silicon || return 0
     sed -n "s/^$1=//p" "$grub_default" | tail -n 1 | sed -E "s/^\"(.*)\"$/\1/; s/^'(.*)'$/\1/"
   }
 
+  grub_console_mark_pending() {
+    sudo mkdir -p "$(dirname "$pending")" && sudo touch "$pending"
+  }
+
   grub_console_set() {
     local key=$1 value=$2 staged
     if [[ $(grub_console_get "$key") == "$value" && $(grep -Ec "^$key=" "$grub_default") == "1" ]]; then
@@ -50,8 +54,7 @@ omarchy-hw-apple-silicon || return 0
     fi
     # Journal before changing the defaults: a failed regeneration is retried
     # even if the next run finds the desired values already on disk.
-    if ! sudo mkdir -p "$(dirname "$pending")" || ! sudo touch "$pending" ||
-      ! sudo cp "$staged" "$grub_default"; then
+    if ! grub_console_mark_pending || ! sudo cp "$staged" "$grub_default"; then
       rm -f "$staged"
       return 1
     fi
@@ -391,6 +394,13 @@ omarchy-hw-apple-silicon || return 0
       return 1
     fi
   }
+
+  # A full setup can leave a stale entry after a skipped UKI build, even with no pending journal.
+  if (( ! changed )) && [[ ${OMARCHY_SETUP_BOOT_KERNEL_CMDLINE:-} == "1" ]] &&
+    omarchy-mac-limine-active && ! grub_console_limine_entry_built 2>/dev/null; then
+    grub_console_mark_pending || exit 1
+    changed=1
+  fi
 
   if (( changed )); then
     if omarchy-mac-limine-active; then

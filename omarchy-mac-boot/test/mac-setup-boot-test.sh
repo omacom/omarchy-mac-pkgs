@@ -159,6 +159,16 @@ grep -Eq '^    cmdline: .*arm64\.nosme' "$esp/limine.conf" || fail 'the retry bu
 [[ ! -e $mac/state/grub-console.pending ]] || fail 'a built Limine entry clears the journal'
 pass "kernel-cmdline keeps its journal and fails when the boot update leaves the Limine entry without the new word, and clears it once the entry is built"
 
+# A previous full setup can leave the defaults current and the menu stale without a journal.
+sed -i 's/ arm64\.nosme//' "$esp/limine.conf"
+if TEST_UKI_FAILS=1 mac_run kernel-cmdline >/dev/null 2>"$mac/err"; then fail 'kernel-cmdline accepted a stale Limine entry with unchanged defaults'; fi
+grep -Fxq limine-update "$mac/calls" || fail 'kernel-cmdline did not try to rebuild the stale entry'
+[[ -e $mac/state/grub-console.pending ]] || fail 'the stale entry repair stays pending'
+mac_run kernel-cmdline >/dev/null || fail 'kernel-cmdline retries the stale entry repair'
+grep -Eq '^    cmdline: .*arm64\.nosme' "$esp/limine.conf" || fail 'the retry left the Limine entry stale'
+[[ ! -e $mac/state/grub-console.pending ]] || fail 'the repaired entry clears the journal'
+pass 'kernel-cmdline repairs a stale Limine entry even when the defaults are current'
+
 # The same Mac through the whole setup-boot: the Limine activation runs again,
 # rewriting the defaults and relinking the hook over the owner's mask.
 mac_run >/dev/null || fail 'the whole setup-boot activates Limine again on the same Mac'
