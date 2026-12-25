@@ -110,6 +110,16 @@ case $3 in
   *) exit 1 ;;
 esac
 SH
+  cat >"$mac_stubs/omarchy-mac-esp" <<'SH'
+#!/bin/bash
+if [[ -d $OMARCHY_BOOT_CHECK_ROOT/boot/efi ]]; then
+  echo /boot/efi
+elif [[ -d $OMARCHY_BOOT_CHECK_ROOT/boot/m1n1 ]]; then
+  echo /boot
+else
+  exit 1
+fi
+SH
   # Tests that do not provide rebuild stubs must never reach the host's boot commands.
   for cmd in mkinitcpio update-m1n1 asahi-fwupdate omarchy-mac-boot-update; do
     printf '#!/bin/bash\nexit 1\n' >"$mac_stubs/$cmd"
