@@ -208,17 +208,27 @@ hook_command=$(sed -n "s/^Exec = \/usr\/bin\/sh -c '\(.*\)'$/\1/p" "$hook")
 hook_command=${hook_command//\/usr\/lib\/omarchy-mac\/battery-charge-limit-restore/$restore}
 cat >"$work/bin/systemd-detect-virt" <<'STUB'
 #!/bin/bash
+printf 'systemd-detect-virt %s\n' "$*" >>"$HOOK_LOG"
 [[ ${IN_CHROOT:-0} == 1 ]]
 STUB
 cat >"$work/bin/systemd-notify" <<'STUB'
 #!/bin/bash
+printf 'systemd-notify %s\n' "$*" >>"$HOOK_LOG"
 [[ ${SYSTEM_BOOTED:-1} == 1 ]]
 STUB
 chmod +x "$work/bin/systemd-detect-virt" "$work/bin/systemd-notify"
+export HOOK_LOG="$work/hook.log"
 smc 100 100
 printf 'CHARGE_CONTROL_END_THRESHOLD=80\n' >"$saved"
 sh -c "$hook_command" || fail 'the upgrade hook succeeds'
 [[ $(<"$battery/charge_control_end_threshold") == 80 ]] || fail 'the upgrade restores a saved limit without another device event'
+[[ $(<"$HOOK_LOG") == $'systemd-detect-virt --quiet --chroot\nsystemd-notify --booted' ]] || fail 'the hook asks only whether it is in a chroot and whether the system is booted'
+# asahi-scripts' own rule matches two digits, so only this hook restores 100.
+smc 75 80
+printf 'CHARGE_CONTROL_END_THRESHOLD=100\n' >"$saved"
+sh -c "$hook_command" || fail 'the upgrade hook succeeds with full charging saved'
+[[ $(<"$battery/charge_control_end_threshold") == 100 ]] || fail 'the upgrade restores saved full charging'
+printf 'CHARGE_CONTROL_END_THRESHOLD=80\n' >"$saved"
 pass 'installing the rule restores a saved limit on an already-present battery'
 
 for scenario in 'IN_CHROOT=1' 'SYSTEM_BOOTED=0' 'PLATFORM=x86'; do
