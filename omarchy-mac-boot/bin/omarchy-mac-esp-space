@@ -154,13 +154,7 @@ fi
 
 available=$(free_kib)
 [[ $available =~ ^[0-9]+$ ]] || { say "cannot read the free space on $esp"; exit 1; }
-# Whether older snapshots' images free enough to get under limine-esp-limit's limit: limine-snapper-sync
-# trims until it is, the entry this update rolls back to too. Delegate to limine-esp-limit so the
-# manifest order, newest-entry floor and limit share a single source of truth.
 limine_esp_limit=${OMARCHY_LIMINE_ESP_LIMIT:-/usr/lib/omarchy/mac-boot/limine-esp-limit}
-trim_keeps_newest() {
-  "$limine_esp_limit" --trim-keeps-newest "$esp"
-}
 
 # The limit limine-esp-limit keeps; an owner's own is left alone, and nothing trimmed for it.
 set_snapshot_limit() {
@@ -168,7 +162,8 @@ set_snapshot_limit() {
     "$limine_esp_limit" --is-managed "$limine_default"
 }
 
-if (( available < need )) && omarchy-mac-limine-active 2>/dev/null && trim_keeps_newest; then
+if (( available < need )) && omarchy-mac-limine-active 2>/dev/null &&
+  "$limine_esp_limit" --trim-keeps-newest "$esp" "$need"; then
   # limine-snapper-sync drops the oldest snapshot entries over its limit on any run, and
   # a Mac from before limine-esp-limit still has the 85% one, which leaves too little.
   say "the EFI system partition at $esp has $(( available >> 10 )) MiB free of the $(( need >> 10 )) MiB this update needs; removing the oldest snapshot boot entries over the limit"

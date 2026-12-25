@@ -1,5 +1,5 @@
 #!/bin/bash
-# Usage: limine-esp-limit [--is-managed [LIMINE_DEFAULT] | --trim-keeps-newest [ESP] | --print-percent [ESP] | [LIMINE_DEFAULT [ESP]]]
+# Usage: limine-esp-limit [--is-managed [LIMINE_DEFAULT] | --trim-keeps-newest [ESP [NEED_KIB]] | --print-percent [ESP] | [LIMINE_DEFAULT [ESP]]]
 # limine-snapper-sync fills up to 85% of the ESP with snapshot kernels, less room than a firmware
 # update stages on a 500 MB ESP. Sets the limit that leaves that room while still leaving room
 # for at least the newest snapshot boot entry, dropping the oldest entries first, unless the
@@ -188,7 +188,9 @@ if [[ $mode == print_percent ]]; then
   exit 0
 fi
 if [[ $mode == trim_keeps_newest ]]; then
-  (( newest_kib > 0 && older > 0 )) || exit 1
+  need=${3:-0}
+  [[ $need =~ ^[0-9]+$ ]] || exit 1
+  (( newest_kib > 0 && older > 0 && avail + older >= need )) || exit 1
   after=$(( used - older ))
   (( after >= 0 )) || after=0
   (( (after + 1024) * 100 <= size * percent ))

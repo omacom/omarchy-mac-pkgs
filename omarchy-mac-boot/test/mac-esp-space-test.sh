@@ -330,6 +330,11 @@ near_limit 1
 write_manifest "omarchy_linux-aurora.efi_sha256_1" "omarchy_linux-aurora.efi_sha256_1"
 kernel_update
 (( status == 1 )) && [[ ! -s $tmp/syncs && $(snapshots) == "uki_1 " ]] || fail "snapshots sharing the newest UKI never trigger pruning" "$(snapshots)"
+near_limit 2
+echo $(( 490 << 10 )) >"$tmp/used"
+kernel_update
+(( status == 1 )) && [[ ! -s $tmp/syncs && $(snapshots) == "uki_1 uki_2 " ]] ||
+  fail "keep older entries when freeing them cannot make the update fit" "$(snapshots)"
 # Missing snapshots.json: never trim blindly without knowing which entry is newest.
 near_limit 2
 rm "$history/snapshots.json"
