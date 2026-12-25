@@ -40,41 +40,33 @@ dt=${OMARCHY_VENDORFW_DEVICE_TREE_ESP:-/proc/device-tree/chosen/asahi,efi-system
 esp=$(tr -d '\0' <"$dt")
 [ -n "$esp" ] || exit 0
 
-mnt=${OMARCHY_VENDORFW_ESP_MOUNT:-/run/omarchy-vendorfw-esp}
-extract_root=${OMARCHY_VENDORFW_EXTRACT_ROOT:-/}
-esp_mnt=
-mounted_esp=0
-
-cleanup_esp() {
-    if [ "$mounted_esp" -eq 1 ]; then
-        umount "$esp_mnt" || umount -l "$esp_mnt" || true
-        rmdir "$esp_mnt" 2>/dev/null || true
-        mounted_esp=0
-    fi
-}
-trap cleanup_esp EXIT
-
-if command -v findmnt >/dev/null 2>&1; then
+find_esp() {
+    # Only a visible mount of the whole partition can supply the archive.
     IFS= read -r esp_mnt <<EOF
-$(findmnt -fnluo TARGET -S "PARTUUID=$esp" 2>/dev/null || true)
+$(findmnt -nluo TARGET -S "PARTUUID=$esp" --uniq --filter 'FSROOT == "/"' 2>/dev/null || true)
 EOF
-fi
+    [ -d "$esp_mnt" ]
+}
 
-if [ -z "$esp_mnt" ] || [ ! -d "$esp_mnt" ]; then
-    esp_mnt=$mnt
+if ! find_esp; then
+    esp_mnt=${OMARCHY_VENDORFW_ESP_MOUNT:-/run/omarchy-vendorfw-esp}
     mkdir -p "$esp_mnt"
-    if ! mount -o ro "PARTUUID=$esp" "$esp_mnt"; then
-        printf 'omarchy-vendorfw: failed to mount ESP (PARTUUID=%s); continuing without vendor firmware\n' "$esp" >&2
+    if mount -o ro "PARTUUID=$esp" "$esp_mnt"; then
+        trap 'umount "$esp_mnt" || umount -l "$esp_mnt" || true
+              rmdir "$esp_mnt" 2>/dev/null || true' EXIT
+    else
         rmdir "$esp_mnt" 2>/dev/null || true
-        exit 0
+        # Another unit may have mounted the ESP since our first lookup.
+        if ! find_esp; then
+            printf 'omarchy-vendorfw: failed to mount ESP (PARTUUID=%s); continuing without vendor firmware\n' "$esp" >&2
+            exit 0
+        fi
     fi
-    mounted_esp=1
 fi
 
 if [ -f "$esp_mnt/vendorfw/firmware.cpio" ]; then
-    (cd "$extract_root" && cpio -i <"$esp_mnt/vendorfw/firmware.cpio")
+    (cd "${OMARCHY_VENDORFW_EXTRACT_ROOT:-/}" && cpio -i <"$esp_mnt/vendorfw/firmware.cpio")
 fi
-cleanup_esp
 [ -d "$vendorfw_dir" ] || exit 0
 mkdir -p "$dst"
 mount -t tmpfs -o mode=0755 vendorfw "$dst"

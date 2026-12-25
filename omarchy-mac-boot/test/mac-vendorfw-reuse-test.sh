@@ -157,148 +157,85 @@ mkdir -p "$cpio_src/vendorfw/brcm"
 printf 'wifi-blob\n' >"$cpio_src/vendorfw/brcm/brcmfmac.bin"
 (cd "$cpio_src" && find . -print | "$cpio_bin" -o -H newc --quiet) >"$work/firmware.cpio"
 
-# Case 3: ESP already mounted (multiple targets, first with spaces) -> reuse existing mount and never mount or unmount it.
-work3=$work/case3
-existing_esp="$work3/existing esp"
-mkdir -p "$work3/bin" "$existing_esp/vendorfw" "$work3/root" "$work3/dst"
+# Cases 3–6 share a real archive. Only the mount table and mount calls are simulated.
+existing_esp="$work/existing esp"
+mkdir -p "$work/fallback-bin" "$existing_esp/vendorfw"
 cp "$work/firmware.cpio" "$existing_esp/vendorfw/firmware.cpio"
-printf '%s\0' "$esp_partuuid" >"$work3/dt-esp"
-calls3=$work3/calls
-: >"$calls3"
-cat >"$work3/bin/findmnt" <<SH
+printf '%s\0' "$esp_partuuid" >"$work/dt-esp"
+ln -s "$cpio_bin" "$work/fallback-bin/cpio"
+cat >"$work/fallback-bin/findmnt" <<'SH'
 #!/bin/sh
-printf 'findmnt %s\n' "\$*" >>"$calls3"
-printf '%s\n%s\n' "$existing_esp" "$work3/second-esp"
-SH
-cat >"$work3/bin/mount" <<SH
-#!/bin/sh
-printf 'mount %s\n' "\$*" >>"$calls3"
-exit 0
-SH
-cat >"$work3/bin/umount" <<SH
-#!/bin/sh
-printf 'umount %s\n' "\$*" >>"$calls3"
-exit 0
-SH
-chmod +x "$work3/bin"/{findmnt,mount,umount}
-ln -s "$cpio_bin" "$work3/bin/cpio"
-
-PATH="$work3/bin:$PATH" \
-  OMARCHY_VENDORFW_STAGED="$work3/no-staged" \
-  OMARCHY_VENDORFW_DEVICE_TREE_ESP="$work3/dt-esp" \
-  OMARCHY_VENDORFW_ESP_MOUNT="$work3/temp-esp" \
-  OMARCHY_VENDORFW_EXTRACT_ROOT="$work3/root" \
-  OMARCHY_VENDORFW_DIR="$work3/root/vendorfw" \
-  OMARCHY_VENDORFW_SYSROOT_DEST="$work3/dst" \
-  sh "$late_sh" || fail 'already-mounted ESP case exits 0' "$(cat "$calls3")"
-
-[[ $(cat "$work3/dst/brcm/brcmfmac.bin") == wifi-blob ]] ||
-  fail 'already-mounted ESP extracts and copies firmware to sysroot'
-grep -Fxq "findmnt -fnluo TARGET -S PARTUUID=$esp_partuuid" "$calls3" ||
-  fail 'late helper queries findmnt by ESP PARTUUID' "$(cat "$calls3")"
-if grep -q "^mount .*PARTUUID=$esp_partuuid" "$calls3"; then
-  fail 'already-mounted ESP must not be mounted again' "$(cat "$calls3")"
+printf 'findmnt %s\n' "$*" >>"$calls"
+if [ "$scenario" = mounted ] || { [ "$scenario" = race ] && grep -q '^mount -o ro ' "$calls"; }; then
+  printf '%s\n%s\n' "$existing_esp" "$work/second-esp"
+else
+  exit 1
 fi
-grep -Fxq "mount -t tmpfs -o mode=0755 vendorfw $work3/dst" "$calls3" ||
-  fail 'already-mounted ESP still mounts sysroot vendorfw tmpfs' "$(cat "$calls3")"
-if grep -q '^umount ' "$calls3"; then
-  fail 'already-mounted ESP must never be unmounted' "$(cat "$calls3")"
+SH
+cat >"$work/fallback-bin/mount" <<'SH'
+#!/bin/sh
+printf 'mount %s\n' "$*" >>"$calls"
+[ "$1" = -t ] && exit 0
+[ "$scenario" = unmounted ] || exit 32
+cp -a "$existing_esp"/. "$4"/
+SH
+cat >"$work/fallback-bin/umount" <<'SH'
+#!/bin/sh
+printf 'umount %s\n' "$*" >>"$calls"
+[ "$1" = "$fixture/temp-esp" ] || exit 1
+rm -r "$fixture/temp-esp/vendorfw"
+SH
+chmod +x "$work/fallback-bin"/{findmnt,mount,umount}
+
+run_fallback() {
+  local scenario=$1 fixture=$work/$1
+  calls=$fixture/calls
+  mkdir -p "$fixture/root" "$fixture/dst"
+  export work scenario fixture existing_esp calls
+  PATH="$work/fallback-bin:$PATH" \
+    OMARCHY_VENDORFW_STAGED="$fixture/no-staged" \
+    OMARCHY_VENDORFW_DEVICE_TREE_ESP="$work/dt-esp" \
+    OMARCHY_VENDORFW_ESP_MOUNT="$fixture/temp-esp" \
+    OMARCHY_VENDORFW_EXTRACT_ROOT="$fixture/root" \
+    OMARCHY_VENDORFW_DIR="$fixture/root/vendorfw" \
+    OMARCHY_VENDORFW_SYSROOT_DEST="$fixture/dst" \
+    sh "$late_sh" 2>"$fixture/stderr" || fail "$scenario exits 0" "$(cat "$fixture/stderr")"
+
+  [[ ! -e $fixture/temp-esp ]] || fail "$scenario leaves no temporary mountpoint"
+  [[ -d $existing_esp ]] || fail "$scenario leaves the existing ESP intact"
+  if [[ $scenario != unmounted ]] && grep -q '^umount ' "$calls"; then
+    fail "$scenario must never unmount an existing ESP" "$(cat "$calls")"
+  fi
+  if [[ $scenario != missing ]]; then
+    [[ $(cat "$fixture/dst/brcm/brcmfmac.bin") == wifi-blob ]] ||
+      fail "$scenario extracts and copies firmware to sysroot" "$(cat "$calls")"
+    grep -Fxq "mount -t tmpfs -o mode=0755 vendorfw $fixture/dst" "$calls" ||
+      fail "$scenario mounts sysroot vendorfw tmpfs" "$(cat "$calls")"
+  fi
+}
+
+run_fallback mounted
+grep -Fxq "findmnt -nluo TARGET -S PARTUUID=$esp_partuuid --uniq --filter FSROOT == \"/\"" "$calls" ||
+  fail 'late helper looks for visible whole mounts of the ESP by PARTUUID' "$(cat "$calls")"
+if grep -q "^mount .*PARTUUID=$esp_partuuid" "$calls"; then
+  fail 'already-mounted ESP must not be mounted again' "$(cat "$calls")"
 fi
-[[ -d $existing_esp ]] || fail 'existing ESP mount directory stays intact'
-[[ ! -e $work3/temp-esp ]] || fail 'temporary ESP mountpoint is not created when reusing an existing mount'
 pass 'already-mounted ESP is reused without remounting or unmounting'
 
-# Case 4: ESP not mounted -> mounts RO, extracts firmware, unmounts and removes temp mountpoint.
-work4=$work/case4
-mkdir -p "$work4/bin" "$work4/esp-src/vendorfw" "$work4/root" "$work4/dst"
-cp "$work/firmware.cpio" "$work4/esp-src/vendorfw/firmware.cpio"
-printf '%s\0' "$esp_partuuid" >"$work4/dt-esp"
-calls4=$work4/calls
-: >"$calls4"
-cat >"$work4/bin/findmnt" <<SH
-#!/bin/sh
-printf 'findmnt %s\n' "\$*" >>"$calls4"
-exit 1
-SH
-cat >"$work4/bin/mount" <<SH
-#!/bin/sh
-printf 'mount %s\n' "\$*" >>"$calls4"
-case " \$* " in
-  *" -t tmpfs "*) exit 0 ;;
-esac
-last=
-for last; do :; done
-cp -a "$work4/esp-src"/. "\$last"/
-exit 0
-SH
-cat >"$work4/bin/umount" <<SH
-#!/bin/sh
-printf 'umount %s\n' "\$*" >>"$calls4"
-rm -rf "\${1:?}"/*
-exit 0
-SH
-chmod +x "$work4/bin"/{findmnt,mount,umount}
-ln -s "$cpio_bin" "$work4/bin/cpio"
-
-PATH="$work4/bin:$PATH" \
-  OMARCHY_VENDORFW_STAGED="$work4/no-staged" \
-  OMARCHY_VENDORFW_DEVICE_TREE_ESP="$work4/dt-esp" \
-  OMARCHY_VENDORFW_ESP_MOUNT="$work4/temp-esp" \
-  OMARCHY_VENDORFW_EXTRACT_ROOT="$work4/root" \
-  OMARCHY_VENDORFW_DIR="$work4/root/vendorfw" \
-  OMARCHY_VENDORFW_SYSROOT_DEST="$work4/dst" \
-  sh "$late_sh" || fail 'unmounted ESP case exits 0' "$(cat "$calls4")"
-
-[[ $(cat "$work4/dst/brcm/brcmfmac.bin") == wifi-blob ]] ||
-  fail 'unmounted ESP extracts and copies firmware to sysroot'
-grep -Fxq "mount -o ro PARTUUID=$esp_partuuid $work4/temp-esp" "$calls4" ||
-  fail 'unmounted ESP is mounted read-only by PARTUUID' "$(cat "$calls4")"
-grep -Fxq "umount $work4/temp-esp" "$calls4" ||
-  fail 'unmounted ESP is unmounted after extraction' "$(cat "$calls4")"
-[[ ! -d $work4/temp-esp ]] || fail 'temporary ESP mountpoint is removed after unmount'
+run_fallback unmounted
+grep -Fxq "mount -o ro PARTUUID=$esp_partuuid $work/unmounted/temp-esp" "$calls" ||
+  fail 'unmounted ESP is mounted read-only by PARTUUID' "$(cat "$calls")"
+grep -Fxq "umount $work/unmounted/temp-esp" "$calls" ||
+  fail 'unmounted ESP is unmounted after extraction' "$(cat "$calls")"
 pass 'unmounted ESP mounts read-only, extracts firmware, and unmounts cleanly'
 
-# Case 5: mount fails -> logs non-fatal message, cleans up empty mountpoint, exits 0.
-work5=$work/case5
-mkdir -p "$work5/bin" "$work5/root" "$work5/dst"
-printf '%s\0' "$esp_partuuid" >"$work5/dt-esp"
-calls5=$work5/calls
-err5=$work5/stderr
-: >"$calls5"
-cat >"$work5/bin/findmnt" <<SH
-#!/bin/sh
-printf 'findmnt %s\n' "\$*" >>"$calls5"
-exit 1
-SH
-cat >"$work5/bin/mount" <<SH
-#!/bin/sh
-printf 'mount %s\n' "\$*" >>"$calls5"
-echo "mount: \$4: already mounted or unavailable" >&2
-exit 32
-SH
-cat >"$work5/bin/umount" <<SH
-#!/bin/sh
-printf 'umount %s\n' "\$*" >>"$calls5"
-exit 0
-SH
-chmod +x "$work5/bin"/{findmnt,mount,umount}
-
-PATH="$work5/bin:$PATH" \
-  OMARCHY_VENDORFW_STAGED="$work5/no-staged" \
-  OMARCHY_VENDORFW_DEVICE_TREE_ESP="$work5/dt-esp" \
-  OMARCHY_VENDORFW_ESP_MOUNT="$work5/temp-esp" \
-  OMARCHY_VENDORFW_EXTRACT_ROOT="$work5/root" \
-  OMARCHY_VENDORFW_DIR="$work5/root/vendorfw" \
-  OMARCHY_VENDORFW_SYSROOT_DEST="$work5/dst" \
-  sh "$late_sh" 2>"$err5" || fail 'failed ESP mount must exit 0 non-fatally' "$(cat "$err5")"
-
-grep -Fq "PARTUUID=$esp_partuuid" "$err5" ||
-  fail 'failed ESP mount logs the PARTUUID to stderr' "$(cat "$err5")"
-[[ ! -d $work5/temp-esp ]] || fail 'failed ESP mount cleans up empty temp mountpoint'
-if grep -q '^umount ' "$calls5"; then
-  fail 'failed ESP mount must not call umount' "$(cat "$calls5")"
-fi
-if grep -q 'tmpfs' "$calls5"; then
-  fail 'failed ESP mount must not mount sysroot vendorfw tmpfs' "$(cat "$calls5")"
+run_fallback missing
+grep -Fq "PARTUUID=$esp_partuuid" "$work/missing/stderr" ||
+  fail 'failed ESP mount logs the PARTUUID to stderr' "$(cat "$work/missing/stderr")"
+if grep -q 'tmpfs' "$calls"; then
+  fail 'failed ESP mount must not mount sysroot vendorfw tmpfs' "$(cat "$calls")"
 fi
 pass 'failed ESP mount logs non-fatally, cleans up temp mountpoint, and exits 0'
+
+run_fallback race
+pass 'an ESP mounted between lookup and mount is reused after mount fails'
