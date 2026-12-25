@@ -88,7 +88,7 @@ printf '#!/bin/bash\n[[ $1 == 0.* ]] && exit 0\n[[ $1 == 3 ]] && set -- "${POLL_
 chmod +x "$t/bin/"*
 export PATH="$t/bin:$PATH" HOME="$t/home" XDG_RUNTIME_DIR="$t/run" SCREEN="$t/screen" CALLS="$t/calls" PAUSED="$t/paused" RELEASE="$t/release"
 unset XDG_STATE_HOME
-state="$t/home/.local/state/omarchy/white-point-auto"
+state="$t/run/omarchy-display-white-point-auto"
 toggle="$t/home/.local/state/omarchy/toggles/white-point-auto-on"
 
 # A quarter of the way from the panel's 6500 K to the room, in mired, kept between 4800 K and 6500 K.
@@ -115,8 +115,6 @@ OMARCHY_IIO_DEVICES_DIR="$t/old" "$auto" --available && fail "--available with a
 OMARCHY_IIO_DEVICES_DIR="$t/lid" "$auto" --available && fail "--available with only the lid angle sensor"
 printf '#!/bin/bash\nexit 1\n' >"$t/bin/omarchy-hw-apple-silicon"
 OMARCHY_IIO_DEVICES_DIR="$t/iio" "$auto" --available && fail "--available off Apple Silicon"
-printf '#!/bin/bash\nexit 0\n' >"$t/bin/omarchy-hw-apple-silicon"
-printf '#!/bin/bash\nexit 1\n' >"$t/bin/omarchy-hw-apple-silicon"
 if map_out=$("$auto" --map-cct 2700 2>"$t/map-err"); then fail "--map-cct off Apple Silicon should fail"; fi
 [[ -z $map_out ]] || fail "--map-cct off Apple Silicon prints nothing" "$map_out"
 grep -q 'Apple Silicon' "$t/map-err" || fail "--map-cct off Apple Silicon says why" "$(<"$t/map-err")"
@@ -157,8 +155,14 @@ reset 6500; "$auto" --once
 [[ ! -s $CALLS ]] || fail "native white already shown is left" "$(tr '\n' ' ' <"$CALLS")"
 pass "daylight puts the identity matrix back and holds nothing"
 
-# Night light is any warm temperature this loop did not write, including one warmer than its own limit or not.
+# A stale record from another session must not claim a matching night light.
 echo 4800 >"$state"
+mkdir "$t/new-run"
+reset 4800; room 1000 7000
+XDG_RUNTIME_DIR="$t/new-run" "$auto" --once
+[[ ! -s $CALLS ]] || fail "night light in a new session belongs to that session"
+
+# Night light is any warm temperature this loop did not write, including one warmer than its own limit or not.
 for night in 4000 5000 5900; do
   reset "$night"; room 300 2700; "$auto" --once
   [[ ! -s $CALLS && $(screen) == "$night" ]] || fail "night light at $night K is left alone" "$(tr '\n' ' ' <"$CALLS")"
@@ -350,6 +354,9 @@ for _ in $(seq 50); do grep -q "^shell" "$CALLS" && break; "$REAL_SLEEP" 0.1; do
 [[ $(screen) == 4800 && $(<"$state") == 4800 ]] || fail "the loop warms the screen before the lock check" "$(screen) $(cat "$state" 2>/dev/null)"
 : >"$CALLS"; room 300 4000
 if "$auto" --once 2>"$t/lock-err"; then fail "--once should fail while the loop is running"; fi
+status=0
+env -u XDG_RUNTIME_DIR "$auto" --once 2>"$t/lock-err" || status=$?
+(( status == 75 )) || fail "--once without XDG_RUNTIME_DIR must take the unit's lock" "$status"
 grep -q 'already running' "$t/lock-err" || fail "--once says another instance is running" "$(<"$t/lock-err")"
 [[ ! -s $CALLS && $(screen) == 4800 && $(<"$state") == 4800 ]] ||
   fail "a refused --once writes nothing and leaves ownership intact" "$(screen) $(cat "$state" 2>/dev/null) $(tr '\n' ' ' <"$CALLS")"
