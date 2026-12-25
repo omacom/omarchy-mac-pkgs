@@ -57,7 +57,7 @@ A set limit is saved as `CHARGE_CONTROL_END_THRESHOLD=` in `/etc/udev/macsmc-bat
 
 asahi-scripts' path unit starts `macsmc-battery-charge-control-end-threshold.service`, which saves the limit, on every SMC battery event, so plugging in the charger or resuming can start it more than five times in ten seconds and leave it `failed` with `start-limit-hit`. Since it only rewrites the same line, the package's drop-in removes its start limit; the drop-in goes once AsahiLinux/asahi-scripts#78 fixes the unit upstream.
 
-UPower's `is_macbook()` heuristic ignores the kernel's `macsmc-battery/capacity` (the SMC's `BUIC` percentage that macOS shows) whenever `/sys/devices/virtual/dmi/id/product_name` begins with `MacBook`, so the bar and battery panel show a lower ratio from `energy_now/energy_full`. The `upower.service` drop-in bind-mounts `/usr/share/omarchy-mac/upower-product-name` (`Apple Silicon`) over that path inside UPower's mount namespace so `upowerd` reports the SMC percentage until upstream UPower scopes the workaround off `macsmc-battery`.
+UPower ignores `macsmc-battery/capacity` when the DMI product name starts with `MacBook`, so the bar and battery panel can show less charge than macOS. The `upower.service` drop-in hides `/sys/devices/virtual/dmi/id/product_name` from `upowerd` alone. With no readable name, UPower uses the SMC percentage and still starts on kernels that omit the file.
 
 ## Keyboard function-key mode
 
