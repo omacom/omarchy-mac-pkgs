@@ -3131,7 +3131,7 @@ assert(pulse.perms[801] == "all" and late_client2.perms[801] == "all", "re-adopt
 fire("node/omarchy-asahi-mic-node-removed", simple_ev({ id = 801 }))
 assert(metadata["0:omarchy.asahi-mic.dsp"] == nil)
 
--- 8. Hidden DSP volume normalization holds non-zero, unmuted hidden DSP at unity
+-- 9. Hidden DSP volume normalization holds non-zero, unmuted hidden DSP at unity
 --    only while linked, hidden, and omarchy_asahi_mic is default.audio.source.
 local function make_dsp_with_props(id, serial, initial_props)
   local state = {
@@ -3155,7 +3155,9 @@ local function make_dsp_with_props(id, serial, initial_props)
   }
   function node:iterate_params(kind)
     local done = false
-    return function()
+    -- WirePlumber returns the iterator and its state separately.
+    return function(context)
+      assert(context == state, "missing WirePlumber iterator state")
       if done or kind ~= "Props" then return nil end
       done = true
       return {
@@ -3171,7 +3173,7 @@ local function make_dsp_with_props(id, serial, initial_props)
           }
         end,
       }
-    end
+    end, state
   end
   function node:set_param(kind, pod)
     if state.fail_write then
@@ -3264,6 +3266,16 @@ dsp_v._state.fail_write = true
 fire("node/omarchy-asahi-mic-props", simple_ev(dsp_v))
 assert(#dsp_v._state.writes == 3, "set_param error must be caught cleanly")
 dsp_v._state.fail_write = false
+
+-- A Props change after link loss must wait until the capture link returns.
+local capture_link = links[1]
+links = {}
+fire("node/omarchy-asahi-mic-links", simple_ev(capture_link, { ["event.type"] = "link-removed", ["link.output.node"] = "901" }))
+fire("node/omarchy-asahi-mic-props", simple_ev(dsp_v))
+assert(#dsp_v._state.writes == 3, "unlinked DSP must remain untouched")
+links = { capture_link }
+fire("node/omarchy-asahi-mic-links", simple_ev(capture_link, { ["event.type"] = "link-added" }))
+assert(#dsp_v._state.writes == 4 and dsp_v._state.writes[4][1] == 1.0, "relinking the default mic must restore unity")
 fire("node/omarchy-asahi-mic-node-removed", simple_ev({ id = 901 }))
 assert(metadata["0:omarchy.asahi-mic.dsp"] == nil)
 

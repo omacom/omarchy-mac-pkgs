@@ -459,27 +459,12 @@ local function isMappingDefault ()
 end
 
 local function dspChannelProps (node)
-  if not node or type (node.iterate_params) ~= "function" then
-    return nil, nil, nil
-  end
-  local ok, iter = pcall (function () return node:iterate_params ("Props") end)
-  if not ok or not iter then
-    return nil, nil, nil
-  end
-  for p in iter do
+  for p in node:iterate_params ("Props") do
     local props = cutils.parseParam (p, "Props")
     if props and type (props.channelVolumes) == "table" and #props.channelVolumes > 0 then
-      local vols = {}
-      for _, v in ipairs (props.channelVolumes) do
-        if type (v) ~= "number" or v ~= v or v < 0 then
-          return nil, nil, nil
-        end
-        table.insert (vols, v)
-      end
-      return vols, props.mute, props.volume
+      return props
     end
   end
-  return nil, nil, nil
 end
 
 -- Hold a non-zero, unmuted hidden DSP at unity while omarchy_asahi_mic is the
@@ -489,13 +474,16 @@ local function normalizeDspVolume ()
       or isEntryExposed (dsp) or not isMappingDefault () then
     return
   end
-  local vols, mute, volume = dspChannelProps (dsp.node)
-  if not vols or mute ~= false or (volume ~= nil and volume <= 0) then
+  local ok, props = pcall (dspChannelProps, dsp.node)
+  if not ok or not props or props.mute ~= false or (props.volume ~= nil and props.volume <= 0) then
     return
   end
   local any_nonzero = false
   local all_unity = true
-  for _, v in ipairs (vols) do
+  for _, v in ipairs (props.channelVolumes) do
+    if type (v) ~= "number" or v ~= v or v < 0 then
+      return
+    end
     if v > 0 then
       any_nonzero = true
     end
@@ -507,7 +495,7 @@ local function normalizeDspVolume ()
     return
   end
   local pod = { "Spa:Float" }
-  for _ = 1, #vols do
+  for _ = 1, #props.channelVolumes do
     table.insert (pod, UNITY)
   end
   local ok, err = pcall (function ()
@@ -727,7 +715,6 @@ local function admitDsp (node)
   local entry = active_dsps [node.id] or {
     id = node ["bound-id"],
     obj = node.id,
-    node = node,
     name = props ["node.name"],
     serial = props ["object.serial"],
     desc = description (props),
