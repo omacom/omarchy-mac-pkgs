@@ -57,3 +57,36 @@ for target in suspend hibernate hybrid-sleep suspend-then-hibernate; do
 done
 [[ ! -e $work/fresh/etc/systemd/system/omarchy-wifi-resume-fix.service ]] || fail 'fresh setup writes no /etc unit'
 pass 'real systemctl enables recovery on a fresh BCM4388 Mac'
+
+# speakersafetyd waits for snd-soc-macaudio's ALSA control device before starting.
+dropin="$work/root/usr/lib/systemd/system/speakersafetyd.service.d/40-omarchy-mac-wait-for-macaudio.conf"
+wait_bin="$work/root/usr/lib/omarchy-mac/wait-for-macaudio"
+grep -qx 'ExecStartPre=-/usr/lib/omarchy-mac/wait-for-macaudio' "$dropin" ||
+  fail 'the speakersafetyd drop-in runs wait-for-macaudio before start'
+[[ -x $wait_bin ]] || fail 'wait-for-macaudio is installed executable'
+cp "$wait_bin" "$work/wait-for-macaudio"
+sed -i "s|^proc=/proc$|proc=$work/audio/proc|;s|^sys=/sys$|sys=$work/audio/sys|;s|^dev=/dev$|dev=$work/audio/dev|" "$work/wait-for-macaudio"
+mkdir -p "$work/audio/proc/device-tree/sound" "$work/audio/sys/bus/platform/devices/sound/sound" "$work/audio/dev/snd"
+# Without a card yet, the helper actively waits (does not return early before ALSA probes).
+wait_rc=0
+PATH="$work/bin:$PATH" OMARCHY_PROC_ROOT="$work/audio/proc" OMARCHY_SYS_ROOT="$work/audio/sys" \
+  OMARCHY_DEV_ROOT="$work/audio/dev" timeout 0.25 "$work/wait-for-macaudio" || wait_rc=$?
+(( wait_rc == 124 )) || fail 'wait-for-macaudio waits while macaudio card is absent' "rc=$wait_rc"
+# Without a control device yet (card sysfs exists, /dev/snd/controlC1 missing), it still waits.
+mkdir -p "$work/audio/sys/bus/platform/devices/sound/sound/card1"
+echo AppleJ416 >"$work/audio/sys/bus/platform/devices/sound/sound/card1/id"
+wait_rc=0
+PATH="$work/bin:$PATH" OMARCHY_PROC_ROOT="$work/audio/proc" OMARCHY_SYS_ROOT="$work/audio/sys" \
+  OMARCHY_DEV_ROOT="$work/audio/dev" timeout 0.25 "$work/wait-for-macaudio" || wait_rc=$?
+(( wait_rc == 124 )) || fail 'wait-for-macaudio waits until /dev/snd/controlC1 appears' "rc=$wait_rc"
+# Once both card1 and /dev/snd/controlC1 exist, wait returns immediately.
+: >"$work/audio/dev/snd/controlC1"
+PATH="$work/bin:$PATH" OMARCHY_PROC_ROOT="$work/audio/proc" OMARCHY_SYS_ROOT="$work/audio/sys" \
+  OMARCHY_DEV_ROOT="$work/audio/dev" timeout 2 "$work/wait-for-macaudio" ||
+  fail 'wait-for-macaudio returns cleanly once macaudio card and control device exist'
+# On a machine with no platform sound node, it exits 0 immediately without waiting.
+rm -rf "$work/audio/proc/device-tree/sound" "$work/audio/sys/bus/platform/devices/sound"
+PATH="$work/bin:$PATH" OMARCHY_PROC_ROOT="$work/audio/proc" OMARCHY_SYS_ROOT="$work/audio/sys" \
+  OMARCHY_DEV_ROOT="$work/audio/dev" timeout 2 "$work/wait-for-macaudio" ||
+  fail 'wait-for-macaudio skips immediately without a platform sound node'
+pass 'speakersafetyd drop-in waits cleanly for snd-soc-macaudio'

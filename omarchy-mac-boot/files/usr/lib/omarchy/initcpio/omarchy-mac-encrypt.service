@@ -1,5 +1,5 @@
 [Unit]
-Description=Encrypt the Omarchy Mac root in place
+Description=Check Omarchy Mac root encryption
 DefaultDependencies=no
 # DefaultDependencies=no pulls nothing in: udevd and its trigger are wanted
 # here so the by-uuid/by-partuuid links exist before the root is resolved.
@@ -8,6 +8,7 @@ Wants=systemd-udevd.service systemd-udev-trigger.service omarchy-vendorfw-initrd
 After=systemd-udevd.service systemd-udev-trigger.service systemd-udev-settle.service omarchy-vendorfw-initrd.service
 # The splash is up before the unit shows its progress there.
 After=plymouth-start.service
+Wants=cryptsetup-pre.target
 Before=cryptsetup-pre.target sysroot.mount initrd-root-device.target
 Conflicts=shutdown.target emergency.target
 Before=shutdown.target

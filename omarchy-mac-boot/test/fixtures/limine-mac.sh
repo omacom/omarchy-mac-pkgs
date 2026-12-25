@@ -43,10 +43,23 @@ SH
   # -x extracts initrd-tree, the image's files, into the current directory.
   cat >"$mac_stubs/lsinitcpio" <<'SH'
 #!/bin/bash
-[[ -f ${@: -1} ]] || exit 1
+image=${!#}
+[[ -f $image ]] || exit 1
+kind=boot
+if grep -q '^initrd of ' "$image"; then
+  kind=uki
+fi
+list=$MAC_STATE/$kind-initramfs
+[[ -f $list ]] || list=$MAC_STATE/initramfs
 case $1 in
-  -l) cat "$MAC_STATE/initramfs" ;;
-  -a) printf '==> Image: initramfs\n' ;;
+  -l) cat "$list" ;;
+  -a)
+    if [[ -f $list.analyze ]]; then
+      cat "$list.analyze"
+    else
+      printf '==> Image: initramfs\n'
+    fi
+    ;;
   -x) [[ ! -d $MAC_STATE/initrd-tree ]] || cp -a "$MAC_STATE/initrd-tree/." . ;;
   *) exit 1 ;;
 esac
@@ -148,6 +161,8 @@ limine_mac() {
   ln -s usr/lib "$mac_root/lib"
 
   printf 'linux-aurora kernel %s\n' "$mac_kver" >"$modules/vmlinuz"
+  printf 'linux-aurora\n' >"$modules/pkgbase"
+  : >"$modules/modules.dep"
   cp "$modules/vmlinuz" "$mac_root/boot/vmlinuz-linux-aurora"
   printf 'initramfs\n' >"$mac_root/boot/initramfs-linux-aurora.img"
   printf 'usr/lib/modules/%s/kernel/drivers/gpu/drm/apple/appledrm.ko.zst\nusr/bin/init\n' "$mac_kver" >"$mac_state/initramfs"

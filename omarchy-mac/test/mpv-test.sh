@@ -16,11 +16,13 @@ cmp -s "$work/fresh/etc/mpv/mpv.conf" "$work/fresh/usr/share/omarchy-mac/mpv/mpv
   fail 'mpv decodes on AVD with copy-back, never zero-copy' "$(setting "$work/fresh" hwdec)"
 [[ $(setting "$work/fresh" hwdec-codecs) == "h264,hevc,vp9" ]] ||
   fail 'mpv asks AVD only for the codecs it decodes' "$(setting "$work/fresh" hwdec-codecs)"
-[[ $(setting "$work/fresh" vo) == "gpu" && $(setting "$work/fresh" gpu-api) == "opengl" ]] ||
-  fail 'mpv draws copied frames with the OpenGL renderer'
+[[ $(setting "$work/fresh" vo) == "gpu-next" && $(setting "$work/fresh" gpu-api) == "opengl" ]] ||
+  fail 'mpv draws copied frames with gpu-next over OpenGL'
+[[ $(setting "$work/fresh" target-colorspace-hint) == "yes" && $(setting "$work/fresh" target-colorspace-hint-mode) == "source" ]] ||
+  fail 'mpv sends source colorspace hints for Wayland HDR'
 [[ $(setting "$work/fresh" gpu-sw) == "yes" ]] ||
   fail 'mpv draws in software on a Mac whose GPU has no driver yet' "$(setting "$work/fresh" gpu-sw)"
-pass 'a fresh install decodes H.264, HEVC and VP9 on AVD in mpv, with copy-back and OpenGL, and draws in software without a GPU driver'
+pass 'a fresh install decodes H.264, HEVC and VP9 on AVD in mpv, with copy-back, gpu-next over OpenGL, Wayland colorspace hints and software fallback'
 
 # An upgraded Mac already has /etc/mpv from mpv-mpris.
 "$ROOT"/install "$work/upgrade"
@@ -122,3 +124,44 @@ rm -r "$work/other/etc/mpv"
 setup "$work/other"
 [[ ! -e $work/other/etc/mpv ]] || fail 'setup creates no mpv.conf where none exists'
 pass 'an edited or linked mpv default, another machine and a missing one are left to tmpfiles and the administrator'
+
+# omarchy-mac 0.2.3-1 (60d03b7) and 0.2.3-2..0.2.12 copied defaults with vo=gpu;
+# setup and mpv-default-sync replace them while untouched and leave edits alone.
+for release in 0.2.3-1 0.2.12; do
+  fixture="$ROOT/test/mpv-$release.conf"
+  released "$work/v$release"
+  install -m644 "$fixture" "$work/v$release/etc/mpv/mpv.conf"
+  setup "$work/v$release"
+  cmp -s "$work/v$release/etc/mpv/mpv.conf" "$work/v$release/usr/share/omarchy-mac/mpv/mpv.conf" ||
+    fail "setup replaces an untouched $release mpv default"
+  [[ $(setting "$work/v$release" vo) == "gpu-next" && $(setting "$work/v$release" target-colorspace-hint) == "yes" ]] ||
+    fail "the replaced $release default enables gpu-next and target-colorspace-hint"
+  released "$work/v${release}e"
+  install -m644 "$fixture" "$work/v${release}e/etc/mpv/mpv.conf"
+  printf 'vo=gpu\n' >>"$work/v${release}e/etc/mpv/mpv.conf"
+  cp "$work/v${release}e/etc/mpv/mpv.conf" "$work/expected"
+  setup "$work/v${release}e"
+  cmp -s "$work/v${release}e/etc/mpv/mpv.conf" "$work/expected" || fail "an edited $release default stays"
+done
+pass 'untouched 0.2.3-1 and 0.2.12 mpv defaults take gpu-next over OpenGL at setup; edited ones stay'
+
+# Pacman hook and direct mpv-default-sync helper: staged properly, gated on
+# Apple Silicon, and chroot/unbooted-root safe.
+hook="$work/fresh/usr/share/libalpm/hooks/92-omarchy-mac-mpv-default.hook"
+helper="$work/fresh/usr/lib/omarchy-mac/mpv-default-sync"
+[[ -f $hook && ! -L $hook ]] || fail 'stages the mpv default sync pacman hook'
+[[ -x $helper && $(stat -c %a "$helper") == "755" ]] || fail 'stages the mpv default sync helper executable'
+grep -Fxq 'Target = omarchy-mac' "$hook" || fail 'hook triggers on omarchy-mac'
+grep -Fxq 'When = PostTransaction' "$hook" || fail 'hook runs PostTransaction'
+grep -Fq 'systemd-detect-virt --quiet --chroot' "$hook" || fail 'hook skips chroots'
+grep -Fq '! systemd-notify --booted' "$hook" || fail 'hook skips unbooted roots'
+grep -Fq '/usr/lib/omarchy-mac/mpv-default-sync' "$hook" || fail 'hook invokes mpv-default-sync'
+released "$work/hook-sync"
+install -m644 "$ROOT/test/mpv-0.2.12.conf" "$work/hook-sync/etc/mpv/mpv.conf"
+PLATFORM=x86 "$work/hook-sync/usr/lib/omarchy-mac/mpv-default-sync" "$work/hook-sync"
+cmp -s "$work/hook-sync/etc/mpv/mpv.conf" "$ROOT/test/mpv-0.2.12.conf" ||
+  fail 'mpv-default-sync does nothing off Apple Silicon'
+"$work/hook-sync/usr/lib/omarchy-mac/mpv-default-sync" "$work/hook-sync" >/dev/null
+cmp -s "$work/hook-sync/etc/mpv/mpv.conf" "$work/hook-sync/usr/share/omarchy-mac/mpv/mpv.conf" ||
+  fail 'mpv-default-sync replaces an untouched 0.2.12 mpv default on Apple Silicon'
+pass 'pacman hook and mpv-default-sync update untouched defaults on Apple Silicon only'

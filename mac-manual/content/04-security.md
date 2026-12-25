@@ -10,13 +10,13 @@ Encryption on a Mac is chosen in the installer and carried out on the Mac's firs
 
 Choose encryption in the installer. The image is written unencrypted, with a temporary install key for the first boot. On that boot, from the initramfs and before the root is mounted, the root file system is converted to LUKS in place: it is shrunk, re-encrypted and its boot entries and initramfs are rebuilt to unlock it. The conversion keeps a recovery journal on the boot partition, so an interrupted conversion can be picked up again.
 
-A Mac that was not asked to encrypt is never touched. The conversion needs a marker the installer writes and refuses to run without it.
+The first boot encrypts unless the installer recorded that you said no. The installer leaves that choice on the EFI system partition, and if it is missing the first boot encrypts. A no is kept on the boot partition, so it holds through a factory reset. Only the first boot of a freshly written image converts, so a Mac that is already installed is never touched.
 
 ## First boot: your password
 
 Owner provisioning then asks for your name and password, as on x86. On an encrypted Mac it also makes your password the disk password and removes the temporary install key, so no key from the image can unlock your disk. As on x86, that one password unlocks the disk and logs in your account and root; there is no separate recovery key.
 
-The next boot unlocks the disk with your password. At the prompt the built-in keyboard and trackpad work, because their drivers are loaded early in the initramfs. A Bluetooth keyboard does not, just as on x86: use the built-in keyboard or a wired one.
+The next boot unlocks the disk with your password. At the prompt the built-in keyboard and trackpad work, because their drivers are loaded early in the initramfs. A Bluetooth keyboard does not, just as on x86: use the built-in keyboard or a wired one. By default, a wrong password simply prompts again without a three-attempt lockout; if disk unlock exits with an error (for example under an owner-configured retry limit), the splash stops its progress bar and shows an error message on the splash and console instead of hanging silently.
 
 ## Changing passwords
 
@@ -27,6 +27,31 @@ Change passwords under _Update > Password_ in the Omarchy menu, as on x86. On a 
 As on x86, no other key opens the disk: without the password its data cannot be read. Reinstall with the installer app to use the Mac again.
 
 A Mac set up before Omarchy dropped the recovery passphrase keeps it as a second password for the disk. It still unlocks the disk at the prompt, and a password change leaves it as it is, but it no longer offers to set a new password.
+
+## Turning on Touch ID
+
+Touch ID on Linux is experimental and can be unstable. It shares the Secure Enclave with macOS, so back up any data on your macOS partition before you turn it on. Fingerprint setup under _Setup > Security > Fingerprint_ asks first, and saying no leaves Touch ID off. The choice applies to every user on the Mac and needs an administrator.
+
+Turning it on loads the Secure Enclave driver and creates a key store for Linux, or uses the one an earlier setup created. In normal use the enclave advances its anti-replay state, which only moves forward. Linux and macOS share that state: it is one file in the Mac's iBoot System Container, and both systems update it.
+
+If a bug ever writes that shared state wrongly, the enclave stops accepting it and macOS can lose data:
+
+- With FileVault on, macOS can't unlock its disk and won't start, and the startup picker may not open. Getting the Mac back takes a DFU restore, which erases it.
+- With FileVault off, macOS resets its keychain and Touch ID fingerprints and shows a warning.
+
+On a MacBook Neo, a 14- or 16-inch MacBook Pro with M4 Pro, a 16-inch MacBook Pro with M4 Max, or a 13-inch MacBook Air with M4, setup also reads the sensor's key (and on the M4s its calibration) from the factory records the installer left on the boot partition, into firmware files only root can read. Turning Touch ID off deletes those files, and turning it on again rebuilds them.
+
+After five fingerprints that don't match, Touch ID locks, and it stays locked after a restart, as on macOS. Your password at the login screen, a console login, a `sudo` prompt or an administrator dialog unlocks it again. The lock screen's password doesn't yet, so use one of those once if Touch ID keeps refusing your finger.
+
+Turning Touch ID off later removes your fingerprints and stops the Touch ID driver loading at boot. The key store stays.
+
+## Read-only Secure Enclave startup
+
+You can separately [start the Secure Enclave for sleep or the microphone]({{page:hardware}}#read-only-secure-enclave-startup) on a few MacBooks. This experimental option checks at startup that writes to the shared anti-replay records (xART), the trusted key service and the FileVault interface are disabled. It gives no permission to set up Touch ID. Back up macOS before testing.
+
+Avoid combining this option with other Secure Enclave tools. If another tool has already loaded the driver, Omarchy refuses read-only startup because it cannot verify which protections that tool requested. Disable any other loader and restart the Mac. A tool that completes the driver setup later can enable writes after the startup checks have passed.
+
+Where Touch ID is available, turning it on takes precedence. If the driver has already started read-only, setup saves your choice and asks you to restart. Set up your fingerprint again after the restart. If you turn Touch ID off later, any read-only option you kept takes effect again at the next boot.
 
 ## Resetting the Mac for a new owner
 
