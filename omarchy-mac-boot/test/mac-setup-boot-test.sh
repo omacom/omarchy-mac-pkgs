@@ -169,6 +169,15 @@ grep -Eq '^    cmdline: .*arm64\.nosme' "$esp/limine.conf" || fail 'the retry le
 [[ ! -e $mac/state/grub-console.pending ]] || fail 'the repaired entry clears the journal'
 pass 'kernel-cmdline repairs a stale Limine entry even when the defaults are current'
 
+# With the hook masked, both Limine files can agree on the old command line.
+sed -i 's/ arm64\.nosme//; s/ user4k=on//' "$etc/limine" "$esp/limine.conf"
+mac_run kernel-cmdline >/dev/null || fail 'kernel-cmdline repairs stale Limine defaults'
+for file in "$etc/limine" "$esp/limine.conf"; do
+  grep -Fq 'user4k=on arm64.nosme' "$file" || fail "kernel-cmdline left $file behind GRUB" "$(cat "$file")"
+done
+[[ $(readlink "$hook") == /dev/null ]] || fail 'repair replaced the masked hook'
+pass 'kernel-cmdline catches a stale entry even when it matches stale Limine defaults'
+
 # The same Mac through the whole setup-boot: the Limine activation runs again,
 # rewriting the defaults and relinking the hook over the owner's mask.
 mac_run >/dev/null || fail 'the whole setup-boot activates Limine again on the same Mac'

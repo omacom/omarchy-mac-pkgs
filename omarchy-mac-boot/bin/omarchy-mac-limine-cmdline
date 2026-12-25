@@ -1,6 +1,7 @@
 #!/bin/bash
 
 # omarchy:summary=Derive Limine's kernel command line from GRUB's defaults on an Apple Silicon Mac
+# omarchy:args=[--print]
 # omarchy:requires-sudo=true
 # omarchy:hidden=true
 
@@ -204,6 +205,11 @@ ensure_luks_tries
 cmdline="root=UUID=$root_uuid rw"
 (( ${#rootflags[@]} == 0 )) || cmdline+=" rootflags=$(IFS=,; printf '%s' "${rootflags[*]}")"
 [[ -z ${words[*]-} ]] || cmdline+=" ${words[*]}"
+
+if [[ ${1:-} == "--print" ]]; then
+  printf '%s\n' "$cmdline" || exit 1
+  exit 0
+fi
 
 # A command line that cannot be written must stop the rebuild (100 and
 # above), or the UKI would be built with the previous one.

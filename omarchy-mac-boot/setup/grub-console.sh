@@ -362,17 +362,20 @@ omarchy-hw-apple-silicon || return 0
   fi
   grub_console_set GRUB_CMDLINE_LINUX "$wanted_cmdline" || exit 1
 
-  # limine-entry-tool can carry on after a UKI fails to build, leaving the kernel's
-  # menu entry as it was. Fails unless that entry boots every word of the
-  # command line omarchy-mac-limine-cmdline derived into the Limine defaults.
+  # With a masked hook the Limine defaults and the entry can both be stale.
+  # A skipped UKI build can also leave only the entry behind.
   grub_console_limine_entry_built() {
-    local limine_default=${OMARCHY_LIMINE_DEFAULT:-/etc/default/limine} esp derived entry word
+    local limine_default=${OMARCHY_LIMINE_DEFAULT:-/etc/default/limine} esp derived expected entry word
     local -a derived_words=() missing=()
     derived=$(sed -n -E 's/^[[:space:]]*KERNEL_CMDLINE\[default\][[:space:]]*\+?="(.*)"[[:space:]]*$/\1/p' "$limine_default" 2>/dev/null | tail -n 1)
     esp=$(sed -n -E 's/^[[:space:]]*ESP_PATH=("([^"]*)"|'\''([^'\'']*)'\''|([^[:space:]#"'\'']*)).*/\2\3\4/p' "$limine_default" 2>/dev/null | tail -n 1)
-    # An undetected kernel already failed this mode; -z $kernel is a backstop.
-    if [[ -z $derived || $esp != /* || -z $kernel ]]; then
+    expected=$(sudo omarchy-mac-limine-cmdline --print) || expected=""
+    if [[ -z $expected || -z $derived || $esp != /* || -z $kernel ]]; then
       echo "setup-boot kernel-cmdline: cannot read the kernel, the derived command line or ESP_PATH from $limine_default to check the rebuilt Limine entry; the change stays pending for the next setup-boot" >&2
+      return 1
+    fi
+    if [[ $derived != "$expected" ]]; then
+      echo "setup-boot kernel-cmdline: $limine_default is out of sync with $grub_default. The change stays pending." >&2
       return 1
     fi
     entry=$(sudo awk -v entry="//$kernel" '
