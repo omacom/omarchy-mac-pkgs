@@ -20,7 +20,7 @@ native_ready() {
     driver=$(readlink -f "$path/device/driver") || continue
     if [[ ${path##*/} == card* && ${driver##*/} == "apple-drm" ]]; then
       native_display=true
-    elif [[ ${path##*/} == renderD* && ${driver##*/} == "asahi-g15" && -e $dev/dri/${path##*/} ]]; then
+    elif [[ ${path##*/} == renderD* && ( ${driver##*/} == "asahi-g15" || ${driver##*/} == "aurora-g15" ) && -e $dev/dri/${path##*/} ]]; then
       native_gpu=true
     fi
   done
@@ -95,6 +95,19 @@ else
       [[ -e $dev/dri/by-path/platform-soc:display-subsystem-card ]] && break
       sleep 0.05
     done
+  elif [[ -e $proc/device-tree/display-subsystem ]] &&
+    grep -zqxE 'apple,(t6050|t8142)' "$proc/device-tree/compatible" 2>/dev/null; then
+    # M5 (T6050/T8142): wait only when display-subsystem is enabled (or omits status).
+    status=okay
+    if [[ -e $proc/device-tree/display-subsystem/status ]]; then
+      status=$(tr -d '\0' 2>/dev/null <"$proc/device-tree/display-subsystem/status") || status=unreadable
+    fi
+    if [[ $status == "okay" || $status == "ok" ]]; then
+      for _ in {1..200}; do
+        [[ -e $dev/dri/by-path/platform-display-subsystem-card ]] && break
+        sleep 0.05
+      done
+    fi
   fi
 fi
 exit 0

@@ -1,0 +1,9 @@
+#!/bin/bash
+# Default GTK4 to OpenGL on Apple Silicon until upstream GTK handles failed
+# Vulkan swapchain recreation cleanly (omacom/omarchy#17932).
+if omarchy-hw-apple-silicon >/dev/null 2>&1; then
+  if [[ ! -v GSK_RENDERER ]]; then
+    printf 'GSK_RENDERER=gl\n'
+  fi
+fi
+exit 0

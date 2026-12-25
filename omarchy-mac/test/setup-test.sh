@@ -147,8 +147,22 @@ rm "$wants"
 [[ ! -s $CALLS ]] || fail 'repeat setup does not reenable disabled Wi-Fi recovery'
 pass 'explicit disables survive repeated setup'
 
-[[ -f $stage/usr/share/wireplumber/wireplumber.conf.d/asahi-audio-no-suspend.conf ]] || fail 'the vendor speaker policy ships'
-pass 'the vendor speaker no-suspend policy ships'
+no_suspend=$stage/usr/share/wireplumber/wireplumber.conf.d/asahi-audio-no-suspend.conf
+[[ -f $no_suspend ]] || fail 'the vendor speaker policy ships'
+# The J716 microphone card is AppleJ716Mic from aurora12, AppleJ716HPAI before
+# that and AppleJ716AOP during bring-up. Anchored or not, the "~" pattern
+# keeps the jack and speakers open and leaves the microphone card alone.
+python3 - "$no_suspend" <<'PY' || fail 'the speaker policy keeps every MacBook jack and speaker open, and no microphone card'
+import re
+import sys
+paths = re.findall(r'api\.alsa\.path = "~([^"]*)"', open(sys.argv[1]).read())
+assert len(paths) == 1, paths
+for path in ('hw:AppleJ314,0', 'hw:AppleJ314,1', 'hw:AppleJ416,1', 'hw:AppleJ716,0', 'hw:AppleJ716,1'):
+    assert re.search(paths[0], path) and re.fullmatch(paths[0], path), path
+for path in ('hw:AppleJ416HPAI,0', 'hw:AppleJ700AOP,1', 'hw:AppleJ716AOP,0', 'hw:AppleJ716HPAI,0', 'hw:AppleJ716Mic,0', 'hw:AppleJ716,2', 'hw:Generic,0'):
+    assert not re.search(paths[0], path) and not re.fullmatch(paths[0], path), path
+PY
+pass 'the vendor speaker no-suspend policy ships, for the jack and speakers only'
 
 # sudo -i clears XDG_RUNTIME_DIR while the owner's session bus still exists at
 # /run/user/UID. systemctl --user cannot reach it then, so setup must not try.
@@ -193,6 +207,9 @@ case "$*" in
   "is-enabled --quiet speakersafetyd.service") exit "${SAFETY_ENABLED:-0}" ;;
   "is-active --quiet speakersafetyd.service") exit "${SAFETY_ACTIVE:-0}" ;;
   "start speakersafetyd.service") exit "${SAFETY_START:-0}" ;;
+  "is-enabled --quiet omarchy-mac-powerprofiles-floor.service") exit "${FLOOR_ENABLED:-0}" ;;
+  "is-active --quiet omarchy-mac-powerprofiles-floor.service") exit "${FLOOR_ACTIVE:-0}" ;;
+  "start --no-block omarchy-mac-powerprofiles-floor.service") exit "${FLOOR_START:-0}" ;;
 esac
 STUB
 printf '#!/bin/bash\n' >"$work/live-bin/NetworkManager"
@@ -212,6 +229,20 @@ SAFETY_ENABLED=1 SAFETY_ACTIVE=3 live
 SAFETY_ACTIVE=3 SAFETY_START=1 live || fail 'a failed start does not fail setup'
 grep -Fq 'speakers stay muted' "$work/live-errors" || fail 'a failed start is reported'
 pass 'live setup recovers speakersafetyd from a start-limit'
+
+# Live setup starts an enabled floor that is not running yet, as on an image's
+# first boot, without waiting for it. A running one is left alone, and so is a
+# disabled or masked one: is-enabled fails for both.
+floor=omarchy-mac-powerprofiles-floor.service
+FLOOR_ACTIVE=3 live
+grep -Fxq "start --no-block $floor" "$CALLS" || fail 'an enabled floor that is not running is started' "$(cat "$CALLS")"
+live
+! grep -Eq "^start .*$floor" "$CALLS" || fail 'a running floor is left alone'
+FLOOR_ENABLED=1 FLOOR_ACTIVE=3 live
+! grep -Eq "^start .*$floor" "$CALLS" || fail 'a disabled or masked floor is not started'
+FLOOR_ACTIVE=3 FLOOR_START=1 live || fail 'a failed floor start does not fail setup'
+grep -Fq 'CPU frequency floor did not start' "$work/live-errors" || fail 'a failed floor start is reported'
+pass 'live setup starts an enabled floor without waiting for it'
 
 # Failing notch-modprobe-sync or touchid-options --sync warns without aborting
 # setup before Wi-Fi and speaker configuration, and setup cleans orphaned

@@ -1,18 +1,38 @@
 #!/bin/bash
 # Says, without loading the Secure Enclave driver, whether Touch ID can be set
 # up here: "none" (no sensor), "available", or "unsupported:<reason>". With
-# "sensor" it prints the sensor's device-tree node instead.
+# "sensor" it prints the sensor node; with "kernel-ready" it checks whether the
+# booted device tree and running kernel support an already-agreed board.
 
 tree=${OMARCHY_MAC_TOUCHID_TREE:-/proc/device-tree}
 firmware=${OMARCHY_MAC_TOUCHID_FIRMWARE:-/usr/lib/firmware}
 extractors=${OMARCHY_MAC_TOUCHID_EXTRACTORS:-/usr/lib/linux-aurora}
 python=${OMARCHY_MAC_TOUCHID_PYTHON:-python3}
 esp=${OMARCHY_MAC_TOUCHID_ESP:-/boot/efi}
-omarchy-hw-apple-silicon || exit 0
+modules_dir=${OMARCHY_MAC_TOUCHID_MODULES_DIR:-/usr/lib/modules}
 
 compatible() {
   [[ -r $tree/compatible ]] && tr '\0' '\n' <"$tree/compatible" | grep -Fxq "$1"
 }
+
+sensor_compatible() {
+  [[ -r $sensor/compatible ]] && tr '\0' '\n' <"$sensor/compatible" | grep -Fxq "$1"
+}
+
+running_dtb_has() {
+  local release dtb
+  release=$(uname -r 2>/dev/null) || return 1
+  [[ -n $release ]] || return 1
+  dtb=$modules_dir/$release/dtbs/$1
+  [[ -r $dtb ]] || return 1
+  LC_ALL=C tr '\0' '\n' <"$dtb" | LC_ALL=C grep -aEq "$2$"
+}
+
+if [[ ${1:-} == "kernel-ready" ]]; then
+  omarchy-hw-apple-silicon || exit 1
+else
+  omarchy-hw-apple-silicon || exit 0
+fi
 
 installed() {
   local directory
@@ -39,7 +59,26 @@ for node in "$tree"/soc/*/fingerprint@* "$tree"/*/fingerprint@*; do
     break
   fi
 done
-if [[ ${1:-} == "sensor" ]]; then
+# The 14-inch M4 MacBook Pro uses an R3 sensor (no nonce session or root key);
+# gate on apple,mesa-r3-fingerprint in both the booted device tree and the
+# running kernel's t8132-j604.dtb so older kernels stay unsupported and sealed
+# T8132 boards stay separate.
+r3_t8132_board() {
+  compatible apple,t8132 && compatible apple,j604 &&
+    sensor_compatible apple,mesa-r3-fingerprint &&
+    running_dtb_has t8132-j604.dtb apple,mesa-r3-fingerprint
+}
+
+if [[ ${1:-} == "kernel-ready" ]]; then
+  if compatible apple,t8132 && compatible apple,j604; then
+    if [[ -n $sensor ]] && r3_t8132_board; then
+      exit 0
+    else
+      exit 1
+    fi
+  fi
+  exit 0
+elif [[ ${1:-} == "sensor" ]]; then
   printf '%s\n' "$sensor"
   exit 0
 elif [[ -z $sensor ]]; then
@@ -47,11 +86,13 @@ elif [[ -z $sensor ]]; then
   exit 0
 fi
 
-# The 16-inch M4 Pro and M4 Max: on each, Touch ID has enrolled, matched, and
-# matched again after a restart. Their sensor loads a calibration and a root key that are both
-# rebuilt from sealed factory records.
+# The 14- and 16-inch M4 Pro, the 16-inch M4 Max and the 13-inch M4 MacBook Air (J713): on each,
+# Touch ID has enrolled, matched, and matched again after a restart. Their sensor loads a
+# calibration and a root key that are both rebuilt from sealed factory records.
 sealed_board() {
-  { compatible apple,t6040 && compatible apple,j616s; } || { compatible apple,t6041 && compatible apple,j616c; }
+  { compatible apple,t6040 && { compatible apple,j616s || compatible apple,j614s; }; } ||
+    { compatible apple,t6041 && compatible apple,j616c; } ||
+    { compatible apple,t8132 && compatible apple,j713; }
 }
 
 # The boards the aurora driver has a profile for. M1-family Macs cold-boot
@@ -61,6 +102,7 @@ if compatible apple,t8103 || compatible apple,t6000 || compatible apple,t6001; t
   exit 0
 elif ! compatible apple,t8112 && ! compatible apple,t6020 && ! compatible apple,t6021 && ! compatible apple,t8140 &&
   ! { compatible apple,t8122 && { compatible apple,j613 || compatible apple,j615; }; } &&
+  ! r3_t8132_board &&
   ! sealed_board; then
   echo unsupported:board
   exit 0
@@ -87,9 +129,8 @@ can_reseal() {
   [[ -r $esp/asahi/all_firmware.tar.gz ]] && command -v "$python" >/dev/null
 }
 # The Neo's calibration must be the sealed form its installer writes, and the
-# 16-inch M4 Pro's and M4 Max's is rebuilt from their factory records like
-# their root key; the other boards' can be carved from the iBoot System
-# Container at enable time.
+# sealed boards' is rebuilt from their factory records like their root key; the
+# other boards' can be carved from the iBoot System Container at enable time.
 if sealed_board; then
   if ! installed "$calibration" && ! can_reseal; then
     echo unsupported:no-calibration
@@ -99,8 +140,7 @@ elif ! installed "$calibration" && { compatible apple,t8140 || ! can_extract ext
   echo unsupported:no-calibration
   exit 0
 fi
-# The Neo's and the 16-inch M4 Pro's and M4 Max's sensor root key is rebuilt
-# the same way.
+# The Neo's and the sealed boards' sensor root key is rebuilt the same way.
 if { compatible apple,t8140 || sealed_board; } && ! installed "$root_key" && ! can_reseal; then
   echo unsupported:no-root-key
   exit 0
