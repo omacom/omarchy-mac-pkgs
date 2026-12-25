@@ -4,7 +4,7 @@ description: Which Macs are supported, what works, the known limitations and how
 section: Reference
 ---
 
-Hardware support is the Asahi Linux project's work, plus what the Aurora kernel adds. Every release is qualified on real Macs before it reaches `rc` or `stable`, and nothing below claims more than has been exercised.
+Hardware support is the Asahi Linux project's work, plus what the Aurora kernel adds. Nothing below claims more than has been exercised; installs with a recorded receipt are listed under [Qualified installs](#qualified-installs).
 
 ## Supported Macs
 
@@ -17,36 +17,56 @@ tr '\0' '\n' < /proc/device-tree/compatible
 
 In macOS, `sysctl hw.model` shows the model identifier, such as `MacBookPro18,3`.
 
-The first release is qualified on the MacBook Pro 14" M1 Pro (`apple,j314s`) and the MacBook Pro 16" M2 Max (`apple,j416c`). The signed catalog on each channel lists every identifier it admits, and the installer refuses any other Mac before touching the disk. M1 and M2 Macs only: M3 and M4 Macs are not supported.
+The signed catalogs on edge, rc and stable each admit the same 35 boards, and the installer refuses any other Mac before touching the disk:
+
+| Chip | Boards |
+| --- | --- |
+| M1 | `apple,j274`, `apple,j293`, `apple,j313`, `apple,j456`, `apple,j457`, `apple,j314s`, `apple,j314c`, `apple,j316s`, `apple,j316c`, `apple,j375c`, `apple,j375d` |
+| M2 | `apple,j413`, `apple,j415`, `apple,j473`, `apple,j493`, `apple,j414s`, `apple,j414c`, `apple,j416s`, `apple,j416c`, `apple,j474s`, `apple,j475c`, `apple,j475d`, `apple,j180d` |
+| M3 | `apple,j433`, `apple,j434`, `apple,j504`, `apple,j613`, `apple,j615`, `apple,j514s`, `apple,j514c`, `apple,j514m`, `apple,j516s`, `apple,j516c`, `apple,j516m` |
+| MacBook Neo | `apple,j700` |
+
+The M3 boards and the MacBook Neo are admitted like every other board; `scripts/supported-models.json` in omarchy-mac-installer still lists them as untested, pending per-board receipts ([omarchy-mac-installer#90](https://github.com/omacom/omarchy-mac-installer/pull/90)). The M3 Ultra Mac Studio (`apple,j575d`) and every M4 or later Mac are not admitted.
+
+## Qualified installs
+
+Only installs with a recorded receipt are listed.
+
+| Date | Mac | What was installed | Covered |
+| --- | --- | --- | --- |
+| 2026-11-20 | MacBook Pro 16" M2 Max, `apple,j416c` | stable image `omarchy-mac-4.5.0-r2-2026.11.05-08c81abcef4f`, engine `v0.9.2-omarchy.20261106.0f73bea79639` | Full install through Recovery to first boot ([receipt](https://github.com/omacom/omarchy-mac-installer/issues/213#issuecomment-7027033146)) |
+
+M3 Macs and the MacBook Neo have been tested, but they are listed here only once a receipt is recorded; the M3 MacBook Air record is [omarchy-mac-installer#90](https://github.com/omacom/omarchy-mac-installer/pull/90). On some MacBook Neos the install stops at "Writing boot files" because the light sensor calibration is misread ([omarchy-mac-installer#214](https://github.com/omacom/omarchy-mac-installer/issues/214)).
 
 ## Reference machines
 
 | Machine | Role |
 | --- | --- |
-| MacBook Pro 14" 2021, M1 Pro, `apple,j314s` | Full regression on every release; VM acceptance host |
+| MacBook Pro 14" 2021, M1 Pro, `apple,j314s` | Regression testing; VM acceptance host |
 | MacBook Pro 16" 2023, M2 Max, `apple,j416c` | Multi-display work: five displays through HDMI and USB4. End-to-end installs for installer changes; VM acceptance host |
 
 Boot-critical changes need a cold boot on a test Mac, never only a warm reboot, before a release proceeds. The checklist covers platform identity, desktop and graphics, networking, audio, power and suspend, updates and snapshots.
 
 ## What works
 
-This is what the first release is qualified against on both reference Macs. <span class="status ok">works</span> is expected to work on every admitted Mac; <span class="status wip">in progress</span> and <span class="status wip">known issue</span> are tracked.
+This is the status on the reference Macs. <span class="status ok">works</span> is expected to work on every admitted Mac; <span class="status wip">in progress</span> and <span class="status wip">known issue</span> are tracked.
 
 | Area | Status | Notes |
 | --- | --- | --- |
-| Apple GPU | <span class="status ok">works</span> | Mesa `vulkan-asahi`, hardware acceleration. A desktop on `llvmpipe` means something is wrong. |
-| Internal display, brightness | <span class="status ok">works</span> | The panel includes the strip beside the notch |
-| Keyboard, backlight, trackpad | <span class="status ok">works</span> | Drivers loaded early, so they work at the passphrase prompt. The backlight follows the ambient light sensor. See [Keyboard and trackpad]({{page:keyboard}}). |
-| Wi-Fi, Bluetooth | <span class="status ok">works</span> | NetworkManager with the iwd backend. Wi-Fi on BCM4378 and BCM4387 chips recovers after resume. Wi-Fi 6E Macs join on 2.4 and 5 GHz: a 6 GHz join passes no traffic with the current firmware. On the MacBook Neo's MT7932, NetworkManager rather than iwd reconnects, so a connect the firmware rejects is retried. |
-| Speakers, microphone, headphones | <span class="status ok">works</span> | Asahi's DSP chain with `speakersafetyd` protecting the speakers. The microphone array is mapped, and a headset microphone takes priority when plugged in. If the microphone is still missing 30 s after the session starts, or when an update changes its DSP chain, one restart of the audio session is attempted to bring it back without a reboot. |
+| Apple GPU | <span class="status ok">works</span> | Mesa `vulkan-asahi`, hardware acceleration. A desktop on `llvmpipe` means something is wrong; run `omarchy-mac-gpu-check` to see why it fell back to CPU rendering and get a copyable report snippet. When a session starts on `llvmpipe` or `softpipe`, Omarchy also shows one desktop notice per boot pointing to `omarchy-mac-gpu-check`. GTK4 apps default to OpenGL (`GSK_RENDERER=gl`) via `/usr/lib/systemd/user-environment-generators/60-omarchy-mac-gsk-renderer` to avoid a GTK4 Vulkan swapchain crash under memory pressure; to choose another renderer, name it (such as `GSK_RENDERER=vulkan`, GTK's own first choice on Wayland, which still falls back if Vulkan fails) in `~/.config/environment.d/` or `~/.config/uwsm/env`, or mask `/etc/systemd/user-environment-generators/60-omarchy-mac-gsk-renderer` to `/dev/null` system-wide to turn the default off entirely (effective on the next login). |
+| Internal display, brightness | <span class="status ok">works</span> | The panel includes the strip beside the notch (via `appledrm`'s `show_notch` parameter on older kernels, or `/sys/class/drm/card*-eDP-*/notch` where the driver exposes runtime notch control on Linux 7.3+ kernels) |
+| Keyboard, backlight, trackpad | <span class="status ok">works</span> | Drivers loaded early, so they work at the passphrase prompt. The backlight follows the ambient light sensor. On the 13-inch M1 MacBook Pro (`MacBookPro17,1`, validated in [omacom/omarchy-mac-pkgs#95](https://github.com/omacom/omarchy-mac-pkgs/issues/95)) and expected on the 13-inch M2 MacBook Pro (`Mac14,7`), `tiny-dfr` (when installed) drives the Touch Bar with media keys first and adaptive brightness. See [Keyboard and trackpad]({{page:keyboard}}). |
+| Wi-Fi, Bluetooth | <span class="status ok">works</span> | NetworkManager with the iwd backend. Wi-Fi on BCM4378, BCM4387 and BCM4388 chips recovers after resume. Wi-Fi 6E Macs join on 2.4 and 5 GHz: a 6 GHz join passes no traffic with the current firmware. On the MacBook Neo's MT7932, NetworkManager rather than iwd reconnects, so a connect the firmware rejects is retried. |
+| Speakers, microphone, headphones | <span class="status ok">works</span> | Asahi's DSP chain with `speakersafetyd` protecting the speakers. On a Mac that neither `speakersafetyd` nor `speakerguardd` has a usable profile for yet, such as the M1 iMacs (`apple,j456`, `apple,j457`) and the M3 iMacs (`apple,j433`, `apple,j434`), `speakersafetyd` is skipped at boot instead of failing, and the speakers stay off. The MacBook Neo's speakers are protected by `speakerguardd` instead. On kernels that expose `macaudio`'s `Speaker Protection Interface` switch, `omarchy-mac` selects `Speaker Volume Unlock` before legacy `speakersafetyd` or `speakerguardd` 0.1 starts (when the legacy daemon is selected) so the daemon can lock the speaker volumes. Plugging into the 3.5 mm headphone jack automatically selects the headphone output at runtime, leaving startup state and manual output changes while plugged in alone; after an upgrade it takes effect on the next login or WirePlumber restart (`systemctl --user restart wireplumber`), and you can opt out with a drop-in under `/etc/wireplumber/wireplumber.conf.d/` or `~/.config/wireplumber/wireplumber.conf.d/` (shadowing `asahi-jack-autoswitch.conf` or setting `custom.asahi-jack-autoswitch = disabled` in `wireplumber.profiles.main`). WirePlumber hosts the microphone array's stereo loopback inside the session manager and hides the underlying mono DSP node from apps so only one built-in microphone appears in PulseAudio and PipeWire device lists (exposing the mono DSP again only if the silent-mapping fallback needs it); saved volume and mute persist across restarts without forcing the default back onto a muted stereo source, and a headset microphone takes priority when plugged in. If the microphone is still missing 30 s after the session starts, or when an update changes its DSP chain or activates the WirePlumber loopback, one restart of the audio session is attempted to bring it back without a reboot. A closed lid switches the built-in microphones off, so that restart, and the notice that the microphone is unavailable, wait until the lid is open again. |
 | Suspend and resume | <span class="status ok">works</span> | Open the lid or press the power button to wake the Mac. A key press or trackpad click does not wake it: the kernel drivers for the built-in keyboard and trackpad do not register as a wakeup source on M1 or M2 MacBooks. Closed in a bag, it stays asleep. |
-| Battery, lid, power profiles | <span class="status ok">works</span> | |
+| Deep sleep on M1 Pro MacBooks | <span class="status wip">known issue</span> | Entering deep sleep can restart the Mac, so these Macs use suspend-to-idle. See [M1 Pro MacBooks: suspend-to-idle](#m1-pro-macbooks-suspend-to-idle). |
+| Battery, lid, power profiles | <span class="status ok">works</span> | On an Omarchy runtime that supports it, the power profile also sets a CPU frequency floor for your programs (none in power-saver, the efficiency cores' capacity in balanced, and maximum in performance), so short bursts of work ramp up quickly instead of waiting for `schedutil` to catch up. It is turned on by setup; on a Mac installed before it, run `sudo omarchy-mac-setup-system` once. `sudo systemctl disable --now omarchy-mac-powerprofiles-floor` turns it off for good. |
 | External displays | <span class="status ok">works</span> | HDMI on models that have it, USB4 and DisplayPort alt-mode through the Aurora kernel. Five displays on the M2 Max. A third and fourth display rely on an aquamarine fix carried until Hyprland releases it. |
 | Variable refresh rate, camera (ISP), always-on processor | <span class="status ok">works</span> | Aurora kernel |
-| Hardware video decode | <span class="status wip">in progress</span> | VA-API decoding of H.264, HEVC Main and Main10, and VP9 8 and 10-bit, tested on a 13" M1 MacBook Pro; 8-bit H.264, HEVC and VP9 also on a 16" M2 Max with the Aurora kernel. mpv uses it by default for H.264, HEVC and VP9, at about a quarter of the CPU of software decoding at 1080p; `hwdec=no` in `~/.config/mpv/mpv.conf` turns it off. To change the system default, edit `/etc/mpv/mpv.conf` rather than deleting it, since a deleted copy comes back at the next boot. An unedited copy of the earlier default, which lacks `gpu-sw=yes`, is the one exception: setup replaces it with the current default, which lets mpv play on Macs whose GPU has no driver yet. An upgrade alone does not run setup, so on a Mac that already had the earlier default, run `sudo omarchy-mac-setup-system`, or rerun hardware setup, to apply it. Browser acceleration is still open. No hardware encoding. |
+| Hardware video decode | <span class="status wip">in progress</span> | VA-API decoding of H.264, HEVC Main and Main10, and VP9 8 and 10-bit, tested on a 13" M1 MacBook Pro; 8-bit H.264, HEVC and VP9 also on a 16" M2 Max with the Aurora kernel. mpv uses it by default for H.264, HEVC and VP9, at about a quarter of the CPU of software decoding at 1080p, drawing with `vo=gpu-next` over OpenGL (`gpu-api=opengl`) with Wayland colorspace hints enabled; `hwdec=no` in `~/.config/mpv/mpv.conf` turns hardware decode off and `vo=gpu` restores the legacy OpenGL renderer. To change the system default and keep your choice across upgrades, edit `/etc/mpv/mpv.conf` rather than deleting it, since a deleted copy comes back at the next boot. An unedited copy of an earlier released default is the one exception: `omarchy-mac`'s pacman hook (on install or upgrade on a booted system) and `omarchy-mac-setup-system` replace it automatically with the current default while leaving edited copies and symlinks alone. Browser acceleration is still open. No hardware encoding. |
 | Screen recording | <span class="status ok">works</span> | Encoded on the CPU through `wf-recorder`, because the Apple GPU has no supported hardware video encoder |
 | Widevine DRM in browsers | <span class="status ok">works</span> | When the package is available from the Asahi repositories |
-| Steam | <span class="status ok">works</span> | Optional, through FEX (`omarchy-steam-fex`) |
+| Steam | <span class="status ok">works</span> | Optional, native 4K-page Steam (`user4k=on`) with Aurora FEX and x86 Aurora Mesa on channels carrying `omarchy-steam-fex` 1.0.0-5 or newer. Aurora Macs now boot with `user4k=on` by default. An existing install picks it up with `sudo omarchy-lifecycle-dispatch setup-boot` and a reboot, not from a package upgrade alone. To opt out, put `user4k=off` in `/etc/default/grub`, run `sudo omarchy-mac-boot-update` and reboot. Steam then runs only through the legacy `muvm` path, which needs `muvm`, `FEXBash` and the legacy launcher installed; they aren't by default. Legacy `muvm` GPU passthrough is deprecated on Aurora 7.3+ kernels and is not pulled in by default. Macs upgraded from `[asahi-alarm]` that still hold Asahi's `steam 20241231-4` shim should switch to Omarchy's native client with `sudo pacman -S omarchy/steam`. |
 | Fullscreen window on a very wide display | <span class="status wip">known issue</span> | Hyprland paints only a band of a fullscreen window on a 5120×1440 output next to a scaled internal display. Upstream Hyprland issue. |
 | Fourth external display after HDMI unplug | <span class="status wip">known issue</span> | A stale DisplayPort link on the M2 Max after unplugging HDMI; replug or reboot |
 | Text console between Plymouth and the greeter | <span class="status wip">known issue</span> | Cosmetic, a few seconds |
@@ -59,9 +79,54 @@ Everything below the desktop is the Asahi Linux project's work, and the authorit
 - [M2 feature support](https://asahilinux.org/docs/platform/feature-support/m2/)
 - [Overview across chips](https://asahilinux.org/docs/platform/feature-support/overview/)
 
-### M3 MacBook Air (edge testers)
+### Read-only Secure Enclave startup
 
-M3 Macs are not part of the first release. On an M3 MacBook Air, 13-inch or 15-inch, m1n1 hands the built-in display and the GPU to Linux on every boot, as on M1 and M2 Macs, once `pacman -Q m1n1-aurora` reports 1.6.1.aurora21-1 or newer. Nothing in `/etc/m1n1.conf` is needed for that: m1n1 applies these defaults itself.
+On some MacBooks the kernel can select `deep` but fall back to suspend-to-idle because the Secure Enclave did not prepare for sleep. On the M1 MacBook Air the built-in microphone can also record silence until the enclave starts. If Touch ID is off, you can try [starting the enclave read-only]({{page:security}}#read-only-secure-enclave-startup). This is experimental. Back up macOS and save your work before testing.
+
+| Mac | Deep sleep | Microphone |
+| --- | --- | --- |
+| 2020 M1 MacBook Air (`apple,j313`) | 13.5 OS firmware, linux-aurora 7.3.0.aurora15 or newer | No firmware version check |
+| MacBook Neo (`apple,j700`) | With deep sleep available | — |
+| 14-inch 8-core M1 Pro (`apple,j314s`) | 13.5 OS firmware, also requires the [M1 Pro sleep opt-in](#m1-pro-macbooks-suspend-to-idle) | — |
+
+Check the board with `tr '\0' '\n' < /proc/device-tree/compatible` and the OS firmware with `tr -d '\0' < /proc/device-tree/chosen/asahi,os-fw-version`. On the M1 Air, the sleep option requires linux-aurora 7.3.0.aurora15 or newer; earlier kernels lack the Air’s 13.5 display wake path and can leave the panel off after waking. Check the running release with `uname -r` (for example, `7.3.0-15-1-ARCH`). Sleep also needs `s2idle [deep]` in `/sys/power/mem_sleep` at boot and a boot loader that supplies `/chosen/aurora,s2r-mailbox`. It leaves an explicit choice of suspend-to-idle alone.
+
+Run the first command, then only the `touch` commands for the options you want. Restart for the change to take effect.
+
+```bash
+sudo install -d /etc/omarchy-mac
+sudo touch /etc/omarchy-mac/sep-deep-sleep
+sudo touch /etc/omarchy-mac/m1-microphone
+```
+
+Both options share one driver. On the Air, a microphone-only load keeps the Mac in suspend-to-idle (`s2idle`). If you choose both options on a 13.5 Air and the kernel fails the version check, Omarchy selects `s2idle` even if a conflicting loader prevents microphone startup. Choosing sleep can also bring the microphone to life. The service restores `deep` only after it verifies that the enclave key store is open and xART writes are disabled. A custom `MemorySleepMode=` in systemd can override that choice when you suspend.
+
+Check the startup result with `journalctl -b -u omarchy-mac-sep-readonly`. To check a lid cycle, run `journalctl -b -k -g 'PM: suspend entry|SEP has no prepared|back from sleep, boot object'` after waking. Look for an increased resume count. Seeing `[deep]` in the mode file alone does not confirm a deep sleep.
+
+If verification fails after the driver loads, or another tool reloads the driver, restarting the service can leave the Mac in `s2idle` with a warning. Check the log, disable any competing loader and restart the Mac before trying again.
+
+To undo an option, remove its file with `sudo rm /etc/omarchy-mac/sep-deep-sleep` or `sudo rm /etc/omarchy-mac/m1-microphone` and restart. Remove both to stop read-only startup if you chose both.
+
+### M1 Pro MacBooks: suspend-to-idle
+
+On the 14-inch and 16-inch M1 Pro MacBook Pro (`apple,j314s` and `apple,j316s`), entering deep sleep can restart the Mac and lose unsaved work. Omarchy puts these Macs to sleep with suspend-to-idle (`s2idle`) instead. It sets this at every boot, and when `omarchy-mac` is installed or updated. The Mac sleeps and wakes the same way, but uses more battery while asleep. This M1 Pro policy leaves other Macs alone.
+
+Check the mode in use with `cat /sys/power/mem_sleep`. The brackets mark the current one. Writing `deep` there by hand lasts only until the next restart or `omarchy-mac` update, both of which choose suspend-to-idle again unless you opt in as below.
+
+To keep the kernel's deep sleep anyway, create the opt-in file and restart. This file alone gives no permission to load the Secure Enclave driver. On the 8-core 14-inch model with 13.5 OS firmware you can also [opt in to read-only startup](#read-only-secure-enclave-startup). Successful tests used the built-in display only. Disconnect external displays before testing. The 10-core model can restart even with the driver running.
+
+```bash
+sudo install -d /etc/omarchy-mac
+sudo touch /etc/omarchy-mac/m1-pro-deep-sleep
+```
+
+`mem_sleep_default=deep` on the kernel command line opts in the same way. The opt-in takes effect only if the Secure Enclave driver is bound when Omarchy checks at boot or after an update (`ls /sys/bus/platform/drivers/apple_sep/` lists a `.sep` device), since without it current kernels restart an M1 Pro on every deep sleep. Without the driver, Omarchy keeps suspend-to-idle and says so in `journalctl -b -u omarchy-mac-m1-pro-sleep`. The boot check runs after both driver startup services, so a driver you load by hand later in the boot does not count. A 10-core M1 Pro (`nproc` prints 10) booting the macOS 13.5 stub has restarted on deep sleep even with the driver bound. On other stubs, a 10-core M1 Pro has passed only with no display on. `tr -d '\0' < /proc/device-tree/chosen/asahi,os-fw-version` prints the stub's version. After an opt-in, that journal also shows a warning for each of these cases that applies. To go back to suspend-to-idle, remove the file, and `mem_sleep_default=deep` from the kernel command line if you added it, then restart.
+
+A `MemorySleepMode=` you set in `/etc/systemd/sleep.conf.d` still applies when the Mac goes to sleep, without these warnings.
+
+### M3 MacBook Air
+
+On an M3 MacBook Air, 13-inch or 15-inch, m1n1 hands the built-in display and the GPU to Linux on every boot, as on M1 and M2 Macs, once `pacman -Q m1n1-aurora` reports 1.6.1.aurora21-1 or newer. Nothing in `/etc/m1n1.conf` is needed for that: m1n1 applies these defaults itself.
 
 ```
 chosen.asahi,t8122-dcp=1
@@ -78,13 +143,41 @@ USB-C and DisplayPort external displays stay off on an M3 Air for now, since the
 
 Anything marked work in progress there, Thunderbolt device support among them, is work in progress here too. The Aurora kernel adds the display, camera and USB4 work described above.
 
+### M4 Macs (edge testers)
+
+The installer does not admit M4 Macs. On an M4 MacBook (`apple,t8132`), the Aurora kernel hands the built-in display to Linux only with two kernel options, and the GPU starts only once that display is there:
+
+```
+apple_dart.j713_dcp=1 apple_dart.j713_display=1
+```
+
+This applies to the M4 laptops: the MacBook Pro 14" and the MacBook Air 13" and 15". On the M4 Mac mini and iMac, Aurora's device tree leaves the built-in display path disabled, so the options change nothing there.
+
+When the running kernel has these options, Omarchy adds both to `GRUB_CMDLINE_LINUX` in `/etc/default/grub` at install, which feeds Limine and GRUB alike. A kernel without them gets nothing. To keep the display with the boot loader, set `apple_dart.j713_dcp=0` in `/etc/default/grub` and run `sudo omarchy-mac-boot-update`; Omarchy then adds neither option and never changes the one you set.
+
+On the 14-inch M4 MacBook Pro (`apple,j604`), Touch ID is offered through the experimental consent flow once both the booted device tree and the running kernel's `t8132-j604.dtb` mark its R3 sensor (`apple,mesa-r3-fingerprint`), carving `apple/mesacal-j604.bin` from the iBoot System Container without a sealed sensor root key.
+
+### M5 Macs (edge testers)
+
+On an M5 Mac (`apple,t8142` or `apple,t6050`) whose boot loader handed the internal display controller over, `omarchy-mac` ships a systemd user-environment generator (`/usr/lib/systemd/user-environment-generators/60-omarchy-mac-m5-display`) that sets `AQ_DRM_DEVICES=/dev/dri/by-path/platform-display-subsystem-card`, `AQ_NO_MODIFIERS=1`, and `MESA_LOADER_DRIVER_OVERRIDE=zink` for graphical user sessions so Hyprland scans out on the `apple-drm` display card and renders OpenGL over Vulkan through Zink. Without a display handoff (such as `simpledrm`), or on M1–M4 Macs, the generator emits nothing.
+
+Any of those variables already set in `~/.config/environment.d/` (including set to an empty value) takes precedence over the generator. To disable the generator across upgrades, link `/etc/systemd/user-environment-generators/60-omarchy-mac-m5-display` to `/dev/null`. Changes take effect on the next login; running sessions keep their current environment. To undo a custom override or mask, remove it and log back in.
+
 ### Experimental J514C login
 
-The 14-inch M3 Max J514C bring-up remains outside the supported release. On a J514C/T6031 install whose boot loader handed the native display and GPU over, the login manager waits for them before opening the login screen, for up to 30 seconds plus at most 10 seconds for device events to settle. If either device stays unavailable, login still proceeds for diagnosis. This wait runs automatically and needs no enable parameter; it changes no graphics driver setting.
+The 14-inch M3 Max J514C is admitted but untested. On a J514C/T6031 install whose boot loader handed the native display and GPU over, the login manager waits for them before opening the login screen, for up to 30 seconds plus at most 10 seconds for device events to settle. If either device stays unavailable, login still proceeds for diagnosis. This wait runs automatically and needs no enable parameter; it changes no graphics driver setting.
+
+### M5 Pro MacBook Pro 16-inch (bring-up)
+
+The 16-inch MacBook Pro with the M5 Pro (`apple,j716s`, `Mac17,8`, SoC T6050) is not admitted: the installer refuses it. This is one owner's bring-up on a kernel and root outside Omarchy, and neither `omarchy-mac` nor `omarchy-mac-boot` has been installed or run on it, so none of what follows is verified with these packages.
+
+The speaker no-suspend rule keeps the jack and speakers on `AppleJ716` open and leaves the separate microphone card alone. The microphone card is `AppleJ716Mic` from aurora12, `AppleJ716HPAI` on earlier kernels and `AppleJ716AOP` on the bring-up driver. The microphone mapper counts it as the array when asahi-audio's rules name it.
+
+The 16-inch notch entry is its panel's size (3456×2234) and applies while the kernel names the panel's connector eDP, which depends on the device tree. The passphrase-prompt backlight rule matches its `kbd_backlight` LED, which is bound to `leds_pwm` there as the rule requires (the rule itself has not run there). Wi-Fi resume recovery stays off on its N1, and Touch ID reads `unsupported:board`: it works on the bring-up stack's own Secure Enclave driver, not through these packages.
 
 ## Reporting a problem
 
-Open an issue on [omacom/omarchy-mac-pkgs](https://github.com/omacom/omarchy-mac-pkgs/issues), or on [omacom/omarchy-mac-installer](https://github.com/omacom/omarchy-mac-installer/issues) for the macOS installer app. Include the output of:
+Open an issue on [omacom/omarchy-mac-pkgs](https://github.com/omacom/omarchy-mac-pkgs/issues), or on [omacom/omarchy-mac-installer](https://github.com/omacom/omarchy-mac-installer/issues) for the macOS installer app. For a desktop stuck on software rendering (`llvmpipe` or `softpipe`), include the output of `omarchy-mac-gpu-check` (or `sudo omarchy-mac-gpu-check` if kernel logs require root). Also include the output of:
 
 ```bash
 uname -a

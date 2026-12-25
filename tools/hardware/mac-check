@@ -85,11 +85,15 @@ fi
 
 repos=$(pacman-conf --repo-list 2>/dev/null)
 missing=()
-for repo in core extra alarm asahi-alarm; do
+for repo in core extra alarm; do
   grep -qx -- "$repo" <<<"$repos" || missing+=("[$repo]")
 done
 if (( ${#missing[@]} )); then
   report FAIL repos "missing from pacman.conf: $(joined "${missing[@]}")"
+elif grep -qx -- asahi-alarm <<<"$repos" && [[ -e $root/var/lib/omarchy/mac-drop-asahi-alarm/done ]]; then
+  report WARN repos "[asahi-alarm] is back in pacman.conf after its cleanup; omarchy-mac-drop-asahi-alarm removes it again at the next boot or pacman transaction"
+elif grep -qx -- asahi-alarm <<<"$repos"; then
+  report WARN repos "[asahi-alarm] cleanup pending: journalctl -u omarchy-mac-drop-asahi-alarm says why"
 else
   report PASS repos "$(tr '\n' ' ' <<<"$repos" | sed 's/ $//')"
 fi
@@ -105,16 +109,28 @@ fi
 
 # Boot chain
 
-if ! command -v omarchy-apple-silicon-boot-check >/dev/null; then
-  report FAIL boot-check "omarchy-apple-silicon-boot-check is not installed"
-elif grep -Eq '^(switch|edge_pending|reboot_pending)=.' "$lane_file" 2>/dev/null; then
-  report SKIP boot-check "a kernel switch journal is open and the boot check would record it; run it by hand"
-elif (( ! have_sudo )); then
-  report SKIP boot-check "needs passwordless sudo"
-elif output=$(env "${caller_locale[@]}" sudo -n omarchy-apple-silicon-boot-check 2>&1); then
-  report PASS boot-check "$(tail -n1 <<<"$output" | sed 's/^Apple Silicon boot check: //')"
+if command -v omarchy-apple-silicon-boot-check >/dev/null; then
+  if grep -Eq '^(switch|edge_pending|reboot_pending)=.' "$lane_file" 2>/dev/null; then
+    report SKIP boot-check "a kernel switch journal is open and the boot check would record it; run it by hand"
+  elif (( ! have_sudo )); then
+    report SKIP boot-check "needs passwordless sudo"
+  elif output=$(env "${caller_locale[@]}" sudo -n omarchy-apple-silicon-boot-check 2>&1); then
+    report PASS boot-check "$(tail -n1 <<<"$output" | sed 's/^Apple Silicon boot check: //')"
+  else
+    report FAIL boot-check "$(tail -n1 <<<"$output" | sed 's/^Apple Silicon boot check: //')"
+  fi
+elif [[ -x $root/usr/lib/omarchy/aurora-boot/update-verify ]]; then
+  if (( ! have_sudo )); then
+    report SKIP boot-check "needs passwordless sudo"
+  elif output=$(env "${caller_locale[@]}" sudo -n "$root/usr/lib/omarchy/aurora-boot/update-verify" 2>&1); then
+    last=$(tail -n1 <<<"$output")
+    report PASS boot-check "${last:-aurora-boot update-verify passed}"
+  else
+    last=$(tail -n1 <<<"$output")
+    report FAIL boot-check "${last:-aurora-boot update-verify failed}"
+  fi
 else
-  report FAIL boot-check "$(tail -n1 <<<"$output" | sed 's/^Apple Silicon boot check: //')"
+  report FAIL boot-check "omarchy-apple-silicon-boot-check is not installed"
 fi
 
 esp=""
@@ -124,8 +140,14 @@ for dir in /boot/efi /efi /boot; do
     break
   fi
 done
-if command -v omarchy-mac-limine-active >/dev/null && omarchy-mac-limine-active >/dev/null 2>&1; then
+if command -v omarchy-mac-limine-active >/dev/null; then
+  omarchy-mac-limine-active >/dev/null 2>&1 && loader=limine || loader=grub
+elif [[ -e $root/var/lib/omarchy/limine.enabled && -f $root/etc/default/limine ]]; then
   loader=limine
+else
+  loader=grub
+fi
+if [[ $loader == limine ]]; then
   report INFO boot-loader "Limine, ESP ${esp:-not mounted}"
   boot_files=()
   if [[ -z $esp ]]; then
@@ -138,11 +160,29 @@ if command -v omarchy-mac-limine-active >/dev/null && omarchy-mac-limine-active 
     boot_files+=("$esp/limine.conf")
   fi
 else
-  loader=grub
   report INFO boot-loader "GRUB, ESP ${esp:-not mounted}"
   boot_files=("$root/boot/vmlinuz-$kernel" "$root/boot/grub/grub.cfg")
 fi
-[[ -n $esp ]] && boot_files+=("$esp/m1n1/boot.bin")
+# aura's Mach-O Stage 1 (M4 and later) boots m1n1/boot-ctxr.bin, with or without
+# a boot.bin beside it, so hash each one present. Files are picked by presence,
+# not by Mac, so a lone boot-ctxr.bin still leaves the missing boot.bin in the
+# report.
+if [[ -n $esp ]]; then
+  stage2=()
+  for name in boot.bin boot-ctxr.bin; do
+    if (( have_sudo )) && sudo -n test -f "$esp/m1n1/$name"; then
+      stage2+=("$esp/m1n1/$name")
+    fi
+  done
+  if (( ${#stage2[@]} )); then
+    boot_files+=("${stage2[@]}")
+    if [[ ${stage2[*]} != *"/m1n1/boot.bin"* ]]; then
+      report INFO boot-file "no m1n1/boot.bin; only m1n1/boot-ctxr.bin is present"
+    fi
+  else
+    boot_files+=("$esp/m1n1/boot.bin")
+  fi
+fi
 if (( have_sudo )); then
   for file in "${boot_files[@]}"; do
     if hash=$(sudo -n sha256sum "$file" 2>/dev/null); then
@@ -189,9 +229,29 @@ else
   report FAIL vendor-firmware "omarchy-vendor-firmware.service is $firmware_state"
 fi
 
-speaker_state=$(systemctl is-active speakersafetyd.service 2>/dev/null)
+# Speaker protection: speakersafetyd, speakerguardd-v2 (in-graph protection,
+# confirmed supervising), or speakerguardd (feed-forward protection on Neo).
+speaker_state=$(systemctl is-active speakersafetyd.service 2>/dev/null || true)
+guard_v2_state=$(systemctl is-active speakerguardd-v2.service 2>/dev/null || true)
+guard_state=$(systemctl is-active speakerguardd.service 2>/dev/null || true)
 if [[ $speaker_state == "active" ]]; then
   report PASS speakersafetyd "speakersafetyd is active"
+elif [[ $guard_v2_state == "active" ]]; then
+  guard_v2_status=$(unit_property speakerguardd-v2.service StatusText)
+  if [[ $guard_v2_status == "supervising" ]]; then
+    report PASS speakersafetyd "speakerguardd-v2 is active (in-graph speaker protection)"
+  else
+    report FAIL speakersafetyd "speakerguardd-v2 is active but status is ${guard_v2_status:-unknown} (expected supervising)"
+  fi
+elif [[ $guard_state == "active" ]]; then
+  report PASS speakersafetyd "speakerguardd is active (feed-forward speaker protection)"
+elif [[ $guard_v2_state == "failed" ]]; then
+  report FAIL speakersafetyd "speakerguardd-v2 is failed"
+elif [[ $guard_state == "failed" ]]; then
+  report FAIL speakersafetyd "speakerguardd is failed"
+elif [[ $speaker_state == "inactive" && $(unit_property speakersafetyd.service LoadState) == "loaded" &&
+  $(unit_property speakersafetyd.service Result) == "exec-condition" ]]; then
+  report SKIP speakersafetyd "speakersafetyd was skipped: it has no usable profile for this Mac"
 else
   report FAIL speakersafetyd "speakersafetyd is ${speaker_state:-unknown}"
 fi

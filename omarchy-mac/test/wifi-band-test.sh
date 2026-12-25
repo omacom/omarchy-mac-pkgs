@@ -47,6 +47,10 @@ band_enabled "$config" BandModifier2_4GHz && band_enabled "$config" BandModifier
   fail "iwd still joins 2.4 GHz and 5 GHz"
 pass "iwd joins 2.4 GHz and 5 GHz but never 6 GHz on a fresh install"
 
+quirk=$(awk -F= '/^\[/ { section = $0 } section == "[DriverQuirks]" && $1 == "DefaultInterface" { print $2 }' "$config")
+[[ ,$quirk, == *,apple_centauri\*,* ]] || fail "iwd keeps the kernel's interface on the Apple N1" "$quirk"
+pass "iwd keeps the kernel's interface on the Apple N1 instead of recreating it"
+
 mkdir -p "$root/etc/iwd"
 printf '[General]\nAddressRandomization=network\n' >"$root/etc/iwd/main.conf"
 config=$(iwd_config)
