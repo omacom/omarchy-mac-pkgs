@@ -210,6 +210,9 @@ case "$*" in
   "is-enabled --quiet omarchy-mac-powerprofiles-floor.service") exit "${FLOOR_ENABLED:-0}" ;;
   "is-active --quiet omarchy-mac-powerprofiles-floor.service") exit "${FLOOR_ACTIVE:-0}" ;;
   "start --no-block omarchy-mac-powerprofiles-floor.service") exit "${FLOOR_START:-0}" ;;
+  "is-enabled --quiet fstrim.timer") exit "${FSTRIM_ENABLED:-0}" ;;
+  "is-active --quiet fstrim.timer") exit "${FSTRIM_ACTIVE:-0}" ;;
+  "start --no-block fstrim.timer") exit "${FSTRIM_START:-0}" ;;
 esac
 STUB
 printf '#!/bin/bash\n' >"$work/live-bin/NetworkManager"
@@ -243,6 +246,19 @@ FLOOR_ENABLED=1 FLOOR_ACTIVE=3 live
 FLOOR_ACTIVE=3 FLOOR_START=1 live || fail 'a failed floor start does not fail setup'
 grep -Fq 'CPU frequency floor did not start' "$work/live-errors" || fail 'a failed floor start is reported'
 pass 'live setup starts an enabled floor without waiting for it'
+
+# Live setup starts an enabled fstrim.timer that is not running yet, without
+# waiting for it. A running, disabled, or masked timer is left alone.
+fstrim=fstrim.timer
+FSTRIM_ACTIVE=3 live
+grep -Fxq "start --no-block $fstrim" "$CALLS" || fail 'an enabled fstrim.timer that is not running is started' "$(cat "$CALLS")"
+live
+! grep -Eq "^start .*$fstrim" "$CALLS" || fail 'a running fstrim.timer is left alone'
+FSTRIM_ENABLED=1 FSTRIM_ACTIVE=3 live
+! grep -Eq "^start .*$fstrim" "$CALLS" || fail 'a disabled or masked fstrim.timer is not started'
+FSTRIM_ACTIVE=3 FSTRIM_START=1 live || fail 'a failed fstrim.timer start does not fail setup'
+grep -Fq "weekly TRIM ($fstrim) did not start" "$work/live-errors" || fail 'a failed fstrim.timer start is reported'
+pass 'live setup starts an enabled fstrim.timer without waiting for it'
 
 # Failing notch-modprobe-sync or touchid-options --sync warns without aborting
 # setup before Wi-Fi and speaker configuration, and setup cleans orphaned
