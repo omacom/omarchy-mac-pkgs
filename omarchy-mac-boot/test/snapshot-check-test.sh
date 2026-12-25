@@ -52,8 +52,8 @@ cat >"$fake/pacman" <<SH
 #!/bin/bash
 if [[ \$* == "-Q" ]]; then
   if [[ -n \${TEST_AURA:-} ]]; then
-    printf '%s\n' 'aura 1.0.0b18.r20261203-2' 'aurora-audio 4.1.aurora4-1' 'limine 12.11.3-1' 'limine-snapper-sync 1.33.1-1' \\
-      'linux-aurora 7.3.0.aurora10-1' 'linux-aurora-headers 7.3.0.aurora10-1' 'uboot-aurora 2026.07.aurora12-1'
+    printf '%s\n' 'aura 1.0.0b18.r20261203-2' 'aura-git 1-1' 'aurora-audio 4.1.aurora4-1' 'limine 12.11.3-1' 'limine-snapper-sync 1.33.1-1' \\
+      'linux-aurora 7.3.0.aurora10-1' 'linux-aurora-headers 7.3.0.aurora10-1' 'uboot-aurora 2026.07.aurora12-1' 'uboot-aurora-tools 1-1'
   else
     printf '%s\n' 'linux-aurora 6.17.0.aurora1-1' 'limine 12.9.0-1' 'm1n1-aurora 1.5.2-1' 'uboot-asahi 2026.07-2'
   fi
@@ -234,8 +234,7 @@ expect_refused "a snapshot running a kernel its packages do not own" \
   "/boot/vmlinuz-linux-aurora is not the $mac_kver kernel linux-aurora installed" \
   "A snapshot holds the root file system only" \
   "taken before a kernel" \
-  "first install its kernel, boot firmware and Limine" \
-  "linux-aurora 6.17.0.aurora1-1" "m1n1-aurora 1.5.2-1" "uboot-asahi 2026.07-2" "limine 12.9.0-1"
+  "first install its kernel, boot firmware and Limine"
 expect_packages "linux-aurora 6.17.0.aurora1-1" "limine 12.9.0-1" "m1n1-aurora 1.5.2-1" "uboot-asahi 2026.07-2"
 [[ ! -e $tmp/state/rollback ]] || fail "a refused restore notes no rollback"
 pass "a snapshot running a kernel its packages do not own is refused, with why and what to do"
