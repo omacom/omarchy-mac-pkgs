@@ -722,9 +722,18 @@ def session_priority(obj):
         return 0
 
 
+HEADSET_JACK = re.compile(r'^alsa_input\.platform-sound.*\.HiFi__Headset__source$')
+
+
 def port_usable(device):
     ports = device.get('ports') or []
     active = device.get('active_port')
+    if HEADSET_JACK.fullmatch(device.get('name') or ''):
+        # Built-in 3.5 mm headset jacks report jack state via ALSA UCM JackControl;
+        # require an explicit 'available' active port so 'availability unknown' or
+        # missing jack state cannot outrank real inputs at priority.session = 2100.
+        return bool(active) and any(port.get('name') == active and port.get('availability') == 'available'
+                                    for port in ports)
     return not any(port.get('name') == active and port.get('availability') == 'not available' for port in ports)
 
 

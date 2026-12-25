@@ -429,6 +429,33 @@ with tempfile.TemporaryDirectory() as temporary:
     def marker(saved):
         return m.claim(saved)
     assert m.real_inputs([obj(m.MAPPING), usb]) == ['usb-mic'], 'the mapping is never its own fallback'
+    # Built-in 3.5 mm headset jacks require an explicitly 'available' active port:
+    # 'availability unknown' (pactl JSON for PA_PORT_AVAILABLE_UNKNOWN), 'unknown',
+    # 'not available', and missing ports must not outrank real inputs at priority 2100,
+    # while USB mics without jack detection stay eligible with unknown availability.
+    usb_unknown = source('usb-mic', 5, available='availability unknown')
+    for jack_name in ('alsa_input.platform-sound.HiFi__Headset__source',
+                      'alsa_input.platform-sound-jack.HiFi__Headset__source'):
+        jack_unplugged = source(jack_name, 2100, available='not available')
+        jack_unknown_pactl = source(jack_name, 2100, available='availability unknown')
+        jack_unknown_raw = source(jack_name, 2100, available='unknown')
+        jack_portless = source(jack_name, 2100)
+        jack_plugged = source(jack_name, 2100, available='available')
+        for bad in (jack_unplugged, jack_unknown_pactl, jack_unknown_raw, jack_portless):
+            assert m.real_inputs([bad, usb_unknown]) == ['usb-mic'], (jack_name, bad)
+        assert m.real_inputs([jack_plugged, usb_unknown]) == [jack_name, 'usb-mic'], jack_name
+    for bad_avail in ('not available', 'availability unknown', 'unknown', None):
+        jack_bad = source('alsa_input.platform-sound.HiFi__Headset__source', 2100, available=bad_avail)
+        audio = lost([jack_bad, usb_unknown]); saved = state()
+        deferred(audio, saved)
+        assert audio.default == 'usb-mic' and marker(saved) == 'usb-mic', (bad_avail, audio.default)
+        audio = lost([jack_bad]); saved = state()
+        deferred(audio, saved)
+        assert audio.default == m.MAPPING and marker(saved) is None, (bad_avail, audio.default)
+    jack_ok = source('alsa_input.platform-sound.HiFi__Headset__source', 2100, available='available')
+    audio = lost([jack_ok, usb_unknown]); saved = state()
+    deferred(audio, saved)
+    assert audio.default == 'alsa_input.platform-sound.HiFi__Headset__source', audio.default
     later = time.monotonic() + m.OUTAGE_GRACE + 1
     for inputs, expected in (([unplugged], m.MAPPING), ([unplugged, usb], 'usb-mic'), ([plugged], 'headset')):
         audio = lost(inputs); saved = state()
@@ -2698,6 +2725,7 @@ local clients = {}
 local client_cbs = {}
 local ports = {}
 local links = {}
+local devices = {}
 local session_items = {}
 local metadata = {}
 local rescans = {}
@@ -2802,7 +2830,10 @@ local function iter_list(list)
       for _, item in ipairs(list) do
         local ok = true
         for _, c in ipairs(q) do
-          if type(c) == "table" and tostring(item.properties[c[1]]) ~= tostring(c[3]) then ok = false end
+          if type(c) == "table" then
+            local actual = c.type == "gobject" and item[c[1]] or (item.properties and item.properties[c[1]])
+            if tostring(actual) ~= tostring(c[3]) then ok = false end
+          end
         end
         if ok then return item end
       end
@@ -2813,9 +2844,11 @@ end
 package.preload["common-utils"] = function()
   return {
     get_default_metadata_object = function() return md_obj end,
+    parseParam = function(p) return p end,
     get_object_manager = function(kind)
       if kind == "port" then return iter_list(ports) end
       if kind == "link" then return iter_list(links) end
+      if kind == "device" then return iter_list(devices) end
       if kind == "session-item" then return iter_list(session_items) end
       return nil
     end,
@@ -3054,5 +3087,82 @@ fire("metadata/omarchy-asahi-mic-metadata", simple_ev(md_obj))
 assert(pulse.perms[801] == "all" and late_client2.perms[801] == "all", "re-adopted DSP A must restore permissions on expose")
 fire("node/omarchy-asahi-mic-node-removed", simple_ev({ id = 801 }))
 assert(metadata["0:omarchy.asahi-mic.dsp"] == nil)
+
+-- 9. Default-node filtering skips built-in 3.5 mm headset jacks unless an Input
+-- Route or EnumRoute explicitly confirms available == "yes", on both laptops
+-- (active DSP) and desktop Macs (no active DSP), without filtering USB mics.
+local function make_device(bound_id, routes, enum_routes)
+  local dev = { id = bound_id, ["bound-id"] = bound_id, properties = {} }
+  function dev:iterate_params(kind)
+    local items = kind == "Route" and (routes or {}) or (enum_routes or {})
+    local i = 0
+    return function() i = i + 1; return items[i] end
+  end
+  return dev
+end
+local function filter_names(nodes, use_event_source)
+  local ev = simple_ev(nil, { ["default-node.type"] = "audio.source" }, {
+    ["available-nodes"] = make_json(nodes),
+  })
+  if use_event_source then
+    function ev:get_source()
+      return {
+        call = function(_, op, kind)
+          if op == "get-object-manager" and kind == "device" then return iter_list(devices) end
+          return nil
+        end,
+      }
+    end
+  end
+  fire("default-nodes/omarchy-skip-hidden-dsp", ev)
+  local out = {}
+  for _, n in ipairs(ev:get_data("available-nodes"):parse()) do
+    table.insert(out, n["node.name"])
+  end
+  return out
+end
+local headset_main = { ["node.name"] = "alsa_input.platform-sound.HiFi__Headset__source", ["device.id"] = "40", ["card.profile.device"] = "1" }
+local headset_jack = { ["node.name"] = "alsa_input.platform-sound-jack.HiFi__Headset__source", ["device.id"] = "41", ["card.profile.device"] = "2" }
+local usb_node = { ["node.name"] = "alsa_input.usb-mic", ["device.id"] = "42", ["card.profile.device"] = "0" }
+-- Desktop Mac (no active DSP): TRS headphones (Output yes) + Input unknown must skip headset jack, keep USB.
+devices = {
+  make_device(40, { { direction = "Output", device = 1, available = "yes" }, { direction = "Input", device = 1, available = "unknown" } },
+                  { { direction = "Input", devices = { 1 }, available = "unknown" } }),
+  make_device(41, {}, { { direction = "Input", devices = { 2 }, available = "unknown" } }),
+}
+local kept_desktop = filter_names({ headset_main, headset_jack, usb_node }, true)
+assert(#kept_desktop == 1 and kept_desktop[1] == "alsa_input.usb-mic", "unconfirmed headset jacks must be filtered even without an active DSP")
+-- Confirmed TRRS headset (Route yes on main card, EnumRoute yes on jack-only card) stays eligible.
+devices = {
+  make_device(40, { { direction = "Input", device = 1, available = "yes" } }, {}),
+  make_device(41, {}, { { direction = "Input", devices = { 2 }, available = "yes" } }),
+}
+local kept_plugged = filter_names({ headset_main, headset_jack, usb_node }, true)
+assert(#kept_plugged == 3, "confirmed headset jacks with available=yes must remain default candidates")
+-- Also verify cutils.get_object_manager fallback when event:get_source is absent.
+assert(#filter_names({ headset_main, headset_jack, usb_node }, false) == 3, "cutils fallback must keep confirmed headset jacks")
+-- Missing device metadata or missing device proxy fails closed on headset jacks.
+devices = {}
+local kept_missing = filter_names({ headset_main, { ["node.name"] = "alsa_input.platform-sound.HiFi__Headset__source" }, usb_node })
+assert(#kept_missing == 1 and kept_missing[1] == "alsa_input.usb-mic", "headset jack without a confirmed device route must fail closed")
+-- Active Route reporting "no" overrides a stale EnumRoute "yes".
+devices = {
+  make_device(40, { { direction = "Input", device = 1, available = "no" } },
+                  { { direction = "Input", devices = { 1 }, available = "yes" } }),
+}
+local kept_no = filter_names({ headset_main, usb_node })
+assert(#kept_no == 1 and kept_no[1] == "alsa_input.usb-mic", "Route available=no must not be overridden by EnumRoute")
+-- Laptop with active DSP: skips both hidden DSP and unconfirmed headset jack, keeps stereo loopback.
+fire("node/omarchy-asahi-mic-node-added", simple_ev(dsp_a))
+devices = {
+  make_device(40, {}, { { direction = "Input", devices = { 1 }, available = "unknown" } }),
+}
+local kept_laptop = filter_names({
+  { ["object.id"] = "801", ["node.name"] = "effect_output.j416-mic" },
+  headset_main,
+  { ["node.name"] = "omarchy_asahi_mic" },
+})
+assert(#kept_laptop == 1 and kept_laptop[1] == "omarchy_asahi_mic", "laptop must skip hidden DSP and unconfirmed headset jack")
+fire("node/omarchy-asahi-mic-node-removed", simple_ev({ id = 801 }))
 print("ok - WirePlumber Lua policy passes permission ordering, sandbox bounds, stale proxy, AUX0 retry, and capture-loss recovery")
 LUA
