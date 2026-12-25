@@ -1,7 +1,6 @@
 #!/bin/bash
 # Tune Btrfs async discard limits on filesystems backed by Apple ANS2 NVMe.
-# Removes artificial 64 MiB chunking and inter-discard throttling, and sets
-# fast async discard delays when supported by the running kernel.
+# Removes artificial 64 MiB chunking and inter-discard throttling.
 set -euo pipefail
 shopt -s nullglob
 
@@ -67,18 +66,18 @@ btrfs_is_apple_nvme() {
   (( found ))
 }
 
-write_if_writable() {
-  local path=$1 val=$2
-  [[ -f $path && -w $path ]] || return 0
-  printf '%s\n' "$val" >"$path" 2>/dev/null || true
+write_sysfs() {
+  local path=$1 val=$2 err
+  [[ -e $path ]] || return 0
+  if ! err=$(printf '%s\n' "$val" 2>&1 >"$path"); then
+    printf 'btrfs-discard-tune: failed to write %s to %s%s\n' "$val" "$path" "${err:+: $err}" >&2
+  fi
 }
 
 for uuid_dir in "$sys/fs/btrfs/"*; do
   [[ -d $uuid_dir/discard && -d $uuid_dir/devices ]] || continue
   btrfs_is_apple_nvme "$uuid_dir" || continue
-  write_if_writable "$uuid_dir/discard/iops_limit" 0
-  write_if_writable "$uuid_dir/discard/kbps_limit" 0
-  write_if_writable "$uuid_dir/discard/max_discard_size" 0
-  write_if_writable "$uuid_dir/discard/discard_delay_ms" 1000
-  write_if_writable "$uuid_dir/discard/discard_unused_delay_ms" 100
+  write_sysfs "$uuid_dir/discard/iops_limit" 0
+  write_sysfs "$uuid_dir/discard/kbps_limit" 0
+  write_sysfs "$uuid_dir/discard/max_discard_size" 0
 done

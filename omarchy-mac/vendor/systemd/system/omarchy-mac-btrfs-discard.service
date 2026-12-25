@@ -7,6 +7,7 @@ ConditionPathExists=/sys/fs/btrfs
 Type=oneshot
 ExecCondition=/usr/bin/omarchy-hw-apple-silicon
 ExecStart=/usr/lib/omarchy-mac/btrfs-discard-tune
+TimeoutStartSec=30s
 RemainAfterExit=yes
 
 [Install]
