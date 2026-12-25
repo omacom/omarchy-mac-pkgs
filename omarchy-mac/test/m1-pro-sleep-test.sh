@@ -13,7 +13,7 @@ hook=$work/stage/usr/share/libalpm/hooks/90-omarchy-mac-m1-pro-sleep.hook
   fail 'the package installs the sleep helper and starts it at boot'
 for line in 'ConditionFirmware=device-tree-compatible(apple,t6000)' 'ExecCondition=/usr/bin/omarchy-hw-apple-silicon' \
   'ExecStart=/usr/lib/omarchy-mac/m1-pro-sleep' 'Before=sleep.target' 'Type=oneshot' 'TimeoutStartSec=30s' \
-  'After=local-fs.target omarchy-mac-touchid-load.service'; do
+  'After=local-fs.target omarchy-mac-touchid-load.service omarchy-mac-sep-readonly.service'; do
   grep -Fxq "$line" "$units/$unit" || fail "missing unit directive: $line"
 done
 ! grep -q '^ConditionPathExists' "$units/$unit" || fail 'Touch ID or a bound Secure Enclave never skips the unit'

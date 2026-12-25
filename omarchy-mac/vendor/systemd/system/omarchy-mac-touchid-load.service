@@ -14,6 +14,7 @@ Before=display-manager.service fprintd.service
 [Service]
 Type=oneshot
 ExecCondition=/usr/bin/omarchy-hw-apple-silicon
+ExecCondition=/usr/lib/omarchy-mac/touchid-eligibility kernel-ready
 ExecStartPre=/usr/bin/udevadm wait --timeout=20 /dev/disk/by-partlabel/iBootSystemContainer
 ExecStart=/usr/bin/modprobe apple-sep
 TimeoutStartSec=30s

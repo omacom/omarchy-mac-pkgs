@@ -4,7 +4,7 @@
 [Unit]
 Description=Choose the sleep mode on M1 Pro MacBooks
 ConditionFirmware=device-tree-compatible(apple,t6000)
-After=local-fs.target omarchy-mac-touchid-load.service
+After=local-fs.target omarchy-mac-touchid-load.service omarchy-mac-sep-readonly.service
 Before=sleep.target
 
 [Service]
