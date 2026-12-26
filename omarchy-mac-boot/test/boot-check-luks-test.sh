@@ -593,6 +593,34 @@ expect_fail "a Plymouth image without the XKB symbols" "missing the XKB symbols 
 
 system
 encrypt_root
+host_layout KEYMAP=uk XKBLAYOUT=gbmac
+initrd_carries KEYMAP=uk XKBLAYOUT=gbmac
+rm "$initrd_tree/usr/share/X11/xkb/symbols/gbmac"
+mkdir -p "$initrd_tree/etc/xkb/symbols"
+: >"$initrd_tree/etc/xkb/symbols/gbmac"
+TEST_INITRD_TREE=$initrd_tree run_check
+expect_pass "a Plymouth image carrying custom XKB symbols in /etc/xkb"
+
+rm "$initrd_tree/etc/xkb/symbols/gbmac"
+TEST_INITRD_TREE=$initrd_tree run_check
+expect_fail "a Plymouth image missing custom XKB symbols from both /usr/share/X11/xkb and /etc/xkb" "missing the XKB symbols for gbmac"
+
+system
+encrypt_root
+host_layout KEYMAP=uk XKBLAYOUT=gbmac,us
+initrd_carries KEYMAP=uk XKBLAYOUT=gbmac,us
+rm "$initrd_tree/usr/share/X11/xkb/symbols/gbmac"
+mkdir -p "$initrd_tree/etc/xkb/symbols"
+: >"$initrd_tree/etc/xkb/symbols/gbmac"
+TEST_INITRD_TREE=$initrd_tree run_check
+expect_pass "a multi-layout Plymouth image spanning /etc/xkb and /usr/share/X11/xkb"
+
+rm "$initrd_tree/usr/share/X11/xkb/symbols/us"
+TEST_INITRD_TREE=$initrd_tree run_check
+expect_fail "a multi-layout image where /etc/xkb does not hide a missing stock layout" "missing the XKB symbols for us"
+
+system
+encrypt_root
 host_layout "${danish[@]}"
 initrd_carries "${danish[@]}"
 rm "$initrd_tree/usr/share/X11/xkb/symbols/dk" "$initrd_tree/usr/bin/plymouthd"

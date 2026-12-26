@@ -54,14 +54,32 @@ cat >"$stub_bin/xkbcli" <<'SH'
 #!/bin/bash
 [[ $1 == compile-keymap && -z ${TEST_XKB_FAIL:-} ]] || exit 1
 shift
+includes=()
 while (( $# )); do
   case $1 in
-    --include) include=$2; shift ;;
-    --layout) layouts=$2; shift ;;
+    --include)
+      includes+=("$2")
+      shift
+      ;;
+    --layout)
+      layouts=$2
+      shift
+      ;;
   esac
   shift
 done
-for layout in ${layouts//,/ }; do [[ -f $include/symbols/$layout ]] || exit 1; done
+if [[ -n ${TEST_XKB_LOG:-} ]]; then
+  printf '%s\n' "${includes[@]}" >"$TEST_XKB_LOG"
+fi
+for layout in ${layouts//,/ }; do
+  found=0
+  for include in "${includes[@]}"; do
+    if [[ -f $include/symbols/$layout ]]; then
+      found=1
+    fi
+  done
+  (( found )) || exit 1
+done
 SH
 # mkinitcpio builds from /etc/vconsole.conf as sd-vconsole and the plymouth
 # hook do; keep-layout leaves the previous build's layout in the image.
@@ -87,7 +105,14 @@ install -Dm644 "$root/etc/vconsole.conf" "\$tree/etc/vconsole.conf"
 keymap=\$(. "$root/etc/vconsole.conf"; echo "\$KEYMAP")
 layout=\$(. "$root/etc/vconsole.conf"; echo "\$XKBLAYOUT")
 [[ -z \$keymap || -e $test_tmp/build-without-keymap ]] || : >"\$tree/usr/share/kbd/keymaps/i386/qwerty/\$keymap.map.gz"
-[[ -z \$layout ]] || : >"\$tree/usr/share/X11/xkb/symbols/\$layout"
+if [[ -n \$layout ]]; then
+  if [[ -e $test_tmp/custom-etc-xkb ]]; then
+    mkdir -p "\$tree/etc/xkb/symbols"
+    : >"\$tree/etc/xkb/symbols/\$layout"
+  else
+    : >"\$tree/usr/share/X11/xkb/symbols/\$layout"
+  fi
+fi
 SH
 cat >"$stub_bin/omarchy-mac-boot-update" <<SH
 #!/bin/bash
@@ -440,6 +465,38 @@ for failure in TEST_LOADKEYS_FAIL TEST_XKB_FAIL; do
 done
 error_says "the XKB layout XKBMODEL=pc105 XKBLAYOUT=dk XKBOPTIONS=terminate:ctrl_alt_bksp does not load"
 pass "a Danish image that lacks the keymap, or whose keymap or XKB layout does not load, keeps the unattended unlock"
+
+# A stock image without /etc/xkb passes only /usr/share/X11/xkb to xkbcli.
+fixture
+printf '%s\n' "$danish" >"$root/etc/vconsole.conf"
+xkb_log=$test_tmp/xkb-includes.log
+rm -f "$xkb_log"
+TEST_XKB_LOG=$xkb_log OMARCHY_MAC_BOOT_ROOT="$root" PATH="$stub_bin:$PATH" "$entry/provision-commit" 2>"$test_tmp/err" ||
+  fail "a stock Danish image without /etc/xkb commits" "$(cat "$test_tmp/err")"
+[[ $(cat "$xkb_log") == */tree/usr/share/X11/xkb && $(wc -l <"$xkb_log") == 1 ]] ||
+  fail "without /etc/xkb, xkbcli only includes /usr/share/X11/xkb" "$(cat "$xkb_log")"
+
+# A custom layout in /etc/xkb commits and searches /etc/xkb before /usr/share/X11/xkb.
+custom_xkb='KEYMAP=uk
+XKBLAYOUT=gbmac'
+fixture
+printf '%s\n' "$custom_xkb" >"$root/etc/vconsole.conf"
+touch "$test_tmp/custom-etc-xkb"
+rm -f "$xkb_log"
+TEST_XKB_LOG=$xkb_log OMARCHY_MAC_BOOT_ROOT="$root" PATH="$stub_bin:$PATH" "$entry/provision-commit" 2>"$test_tmp/err" ||
+  fail "a custom XKB layout in /etc/xkb commits" "$(cat "$test_tmp/err")"
+mapfile -t xkb_includes <"$xkb_log"
+[[ ${#xkb_includes[@]} == 2 && ${xkb_includes[0]} == */tree/etc/xkb && ${xkb_includes[1]} == "${xkb_includes[0]%/etc/xkb}/usr/share/X11/xkb" ]] ||
+  fail "with /etc/xkb present, xkbcli searches /etc/xkb before /usr/share/X11/xkb" "$(cat "$xkb_log")"
+fixture
+printf '%s\n' "$custom_xkb" >"$root/etc/vconsole.conf"
+if TEST_XKB_FAIL=1 OMARCHY_MAC_BOOT_ROOT="$root" PATH="$stub_bin:$PATH" "$entry/provision-commit" 2>"$test_tmp/err"; then
+  fail "a broken custom /etc/xkb layout fails commit"
+fi
+error_says "the XKB layout XKBLAYOUT=gbmac does not load"
+[[ -f $root/boot/omarchy/luks-key ]] || fail "a broken custom /etc/xkb layout keeps the key for retry"
+rm -f "$test_tmp/custom-etc-xkb" "$xkb_log"
+pass "custom /etc/xkb layouts commit with /etc/xkb searched first, and broken ones fail closed"
 
 limine_fixture
 printf '%s\n' "$danish" >"$root/etc/vconsole.conf"
