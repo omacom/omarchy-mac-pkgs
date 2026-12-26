@@ -1844,9 +1844,8 @@ ask() {
 }
 for name in t8132-j604 t8112-j415 t8132-j713 t8112-j413 t6000-j314s t6040-j614s t8142-j815 t8103-j313; do
   for loader in none another-tool touch-id kernel-light microphone microphone-light; do
-    # The microphone option is the M1 Air's. On M1 Pros status can't tell that
-    # the kernel chose s2idle, since lib/m1-pro-sleep selects it as well.
-    if [[ $loader == microphone* && $name != "t8103-j313" || $name/$loader == "t6000-j314s/kernel-light" ]]; then continue; fi
+    # The microphone option is the M1 Air's.
+    if [[ $loader == microphone* && $name != "t8103-j313" ]]; then continue; fi
     case $name in
       t8112-* | t6000-* | t8103-*) mac "$name" 13.5 7.3.0-23-1-ARCH ;;
       *) mac "$name" 26.6.2 7.3.0-23-1-ARCH ;;

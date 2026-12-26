@@ -94,7 +94,7 @@ for board in j314s j316s; do
   for cores in 8 10; do
     fixture "$board" t6000 "$cores"
     run "$board-$cores"
-    [[ $(<"$mode") == "s2idle" ]] || fail "$board with $cores cores defaults to s2idle" "$(<"$mode")"
+    [[ $(<"$mode") == "s2idle" && -e $root/run/omarchy-mac/sep-held-deep ]] || fail "$board with $cores cores defaults to s2idle and notes held deep" "$(<"$mode")"
     [[ ! -s $root/calls && ! -s $work/err ]] || fail "$board loads nothing and warns of nothing" "$(cat "$root/calls" "$work/err")"
   done
 done
@@ -152,7 +152,7 @@ for scenario in idle idle-only deep-only none; do
   esac
   original=$(cat "$mode" 2>/dev/null || true)
   run "$scenario"
-  [[ $(cat "$mode" 2>/dev/null || true) == "$original" && ! -s $work/err ]] || fail "$scenario must stay as it is" "$(cat "$mode" "$work/err")"
+  [[ $(cat "$mode" 2>/dev/null || true) == "$original" && ! -s $work/err && ! -e $root/run/omarchy-mac/sep-held-deep ]] || fail "$scenario must stay as it is without noting held deep" "$(cat "$mode" "$work/err")"
 done
 fixture
 echo '[s2idle]' >"$mode"

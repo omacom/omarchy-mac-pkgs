@@ -521,10 +521,10 @@ report_status() {
   elif { [[ $model_state != "default" ]] || has_opt_in; } && other_loader_running; then
     # Even on a default Mac, an old opt-in makes a conflicting loader select s2idle.
     report unavailable other-loader no "something else already started the Secure Enclave. If that was Touch ID, restart first"
-  # Failure recovery and the M1 Pro guard can leave s2idle selected even when
-  # the next boot will start in deep. The off switch notes that in $held.
+  # Failure recovery can leave s2idle selected even when the next boot will
+  # start in deep. The off switch and lib/m1-pro-sleep note that in $held.
   elif [[ -n $model_state && $modes != *"[deep]"* && ! -e $gave_up && ! -s $not_started ]] &&
-    ! compatible "$tree" t6000 && ! may_select_deep "$sleep_note"; then
+    ! may_select_deep "$sleep_note"; then
     report unavailable kernel no "$sleep_refusal"
   # Only once nothing above would make "on" refuse.
   elif [[ -e $off ]]; then
