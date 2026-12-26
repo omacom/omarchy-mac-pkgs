@@ -2,6 +2,7 @@
 # Applies the owner's no-deep-sleep before every sleep. Without it, selects
 # suspend-to-idle until the next boot once three deep sleeps in a row failed,
 # which with the lid closed would repeat every 30 s and keep the Mac awake.
+# After a deep sleep that ended in a restart, sleeps lightly from then on.
 set -euo pipefail
 
 root=${OMARCHY_MAC_SEP_ROOT:-}
@@ -9,6 +10,11 @@ mode=$root/sys/power/mem_sleep
 failures=$root/sys/power/suspend_stats/fail
 record=$root/run/omarchy-mac/sep-sleep-failures
 off=$root/etc/omarchy-mac/no-deep-sleep
+# Written before a deep sleep and removed after the wake: "BOOT KERNEL". One left
+# by an earlier start means the Mac restarted or lost power in that sleep.
+started=$root/var/lib/omarchy-mac/deep-sleep-started
+boot=$(cat "$root/proc/sys/kernel/random/boot_id" 2>/dev/null) || boot=""
+kernel=$(cat "$root/proc/sys/kernel/osrelease" 2>/dev/null) || kernel=""
 # Set during one light sleep that spares an SD card.
 spared=$root/run/omarchy-mac/sep-sleep-spares-sd-card
 
@@ -19,6 +25,34 @@ owner_chose_deep() {
   modes=$(systemd-analyze --root="${root:-/}" cat-config systemd/sleep.conf 2>/dev/null |
     sed -n 's/^[[:space:]]*MemorySleepMode[[:space:]]*=[[:space:]]*//p' | tail -n 1) || true
   [[ ${modes%%[[:space:]]*} == "deep" ]]
+}
+
+# A linux-aurora release without its rebuild number: a rebuild is the same kernel.
+# Aurora's own package counts its versions there (7.3.0-1-N), so that one stays.
+kernel_release() {
+  if [[ ! $1 =~ ^[0-9.]+-0*1- && $1 =~ ^([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)-[0-9]+(\.[0-9]+)*-ARCH$ ]]; then
+    echo "${BASH_REMATCH[1]}"
+  else
+    echo "$1"
+  fi
+}
+
+# As in lib/sep-readonly. Another kernel release may have the fix, so it gets a try.
+did_not_wake() {
+  local before before_kernel
+  [[ -r $started ]] && read -r before before_kernel <"$started" || return 1
+  [[ -n $boot && $before != "$boot" && $(kernel_release "$before_kernel") == "$(kernel_release "$kernel")" ]] && ! owner_chose_deep
+}
+
+# In place and on disk before the kernel sleeps: a sync of a new file promises
+# nothing about its name, so the directory is synced too.
+note_deep_sleep() {
+  local dir=${started%/*}
+  if [[ ! -d $dir ]]; then
+    install -d -m 0755 "$dir" && sync "${dir%/*}" || return 1
+  fi
+  # Readable without root whatever the umask, for the status and the notice.
+  echo "$boot $kernel" >"$started.new" && chmod 0644 "$started.new" && sync "$started.new" && mv -fT "$started.new" "$started" && sync "$dir"
 }
 
 # Whether anything holds a card in the built-in SD slot: a mount, swap, LUKS, LVM,
@@ -40,10 +74,16 @@ sd_card_in_use() {
 }
 
 omarchy-hw-apple-silicon && [[ -r $mode ]] || exit 0
+# Hibernation powers the Mac off, so nothing here applies to it, or to the second
+# half of suspend-then-hibernate. hybrid-sleep does suspend, in the mode chosen here.
+[[ ${SYSTEMD_SLEEP_ACTION:-${2:-}} != "hibernate" ]] || exit 0
 # systemd writes MemorySleepMode= before it runs its hooks, and waits for them
 # before it asks the kernel to sleep, so the mode set here is the one used.
 if [[ ${1:-} == "pre" && -e $off && $(<"$mode") == *"[deep]"* ]]; then
   echo "Deep sleep is turned off (${off#"$root"}). Using suspend-to-idle." >&2
+  printf 's2idle\n' >"$mode"
+elif [[ ${1:-} == "pre" && $(<"$mode") == *"[deep]"* ]] && did_not_wake; then
+  echo "This Mac did not wake from its last deep sleep. Using suspend-to-idle until you run omarchy-mac-deep-sleep on, or install another kernel release." >&2
   printf 's2idle\n' >"$mode"
 fi
 # The sleep that spared a card is over, or was cut short before its post: deep
@@ -60,6 +100,13 @@ if [[ ${1:-} == "pre" && $(<"$mode") == *deep* && $(<"$mode") != *"[s2idle]"* ]]
   printf 's2idle\n' >"$mode"
   install -d -m 0755 "${spared%/*}" && : >"$spared"
   exit 0
+fi
+# Gone from the disk again once the Mac is back.
+if [[ ${1:-} == "pre" && -n $boot && $(<"$mode") == *"[deep]"* ]]; then
+  note_deep_sleep ||
+    echo "Cannot note this deep sleep in ${started#"$root"}. If this Mac restarts instead of waking, deep sleep stays on." >&2
+elif [[ ${1:-} == "post" && -n $boot && $(cat "$started" 2>/dev/null) == "$boot "* ]]; then
+  rm -f "$started" && sync "${started%/*}" || true
 fi
 [[ -r $failures ]] || exit 0
 if [[ $(<"$mode") != *"[deep]"* ]]; then

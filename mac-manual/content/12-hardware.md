@@ -85,7 +85,7 @@ On some MacBooks the kernel can select `deep` but fall back to suspend-to-idle b
 
 **On four models deep sleep is on by default:** the 14-inch M4 MacBook Pro, the 14-inch M1 Max, the 14-inch M2 Pro and the 15-inch M2 MacBook Air, with the OS firmware and kernel in the table. It uses much less battery with the lid closed. On the other models in the table it is off until you turn it on.
 
-**What the risk is:** deep sleep on Linux is new. A Mac that fails to wake restarts, and unsaved work is lost. Deep sleep also starts the Secure Enclave, whose records Linux and macOS share. Omarchy checks at startup that writing to them is disabled, but if a bug ever damaged them, macOS could lose data. **Back up macOS**, and turn deep sleep off if you can't.
+**What the risk is:** deep sleep on Linux is new. A Mac that fails to wake restarts, and unsaved work is lost. After that it uses light sleep, as described below, so it doesn't happen at every lid close. Deep sleep also starts the Secure Enclave, whose records Linux and macOS share. Omarchy checks at startup that writing to them is disabled, but if a bug ever damaged them, macOS could lose data. **Back up macOS**, and turn deep sleep off if you can't.
 
 If you turned deep sleep on earlier by creating `/etc/omarchy-mac/sep-deep-sleep`, removing that file no longer turns it off on the four models above. Use `omarchy-mac-deep-sleep off`.
 
@@ -134,6 +134,8 @@ Both options share one driver. On the Air, a microphone-only load keeps the Mac 
 Check the startup result with `journalctl -b -u omarchy-mac-sep-readonly`. To check a lid cycle, run `journalctl -b -k -g 'PM: suspend entry|SEP has no prepared|no SEP has a sleep request|back from sleep, boot object'` after waking. Look for an increased resume count (or `cat /sys/devices/platform/*.sep/diag/sleeps` on M4 Pro and M4 Max). Seeing `[deep]` in the mode file alone does not confirm a deep sleep.
 
 If verification fails after the driver loads, or another tool reloads the driver, restarting the service can leave the Mac in `s2idle` with a warning. Check the log, disable any competing loader and restart the Mac before trying again. If the service failed before it loaded the driver, `sudo systemctl restart omarchy-mac-sep-readonly` is enough once the cause is fixed.
+
+**If the Mac restarted instead of waking**, or its battery ran empty in a deep sleep, it uses suspend-to-idle from then on. A notification says so at the next login, and `omarchy-mac-deep-sleep status` shows it later. Run `omarchy-mac-deep-sleep on` and restart to try again. A new kernel release also gets another try; a rebuild of the same one doesn't. `MemorySleepMode=deep` in systemd overrides this.
 
 **To turn deep sleep off**, whatever turned it on, run `omarchy-mac-deep-sleep off`. It takes effect at once. `omarchy-mac-deep-sleep on` turns it back on with the next restart, and `omarchy-mac-deep-sleep status` says whether it is on, off or not available on your Mac, and why.
 

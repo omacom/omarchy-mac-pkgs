@@ -117,6 +117,16 @@ j604 default; echo 'mem_sleep_default=s2idle' >"$root/proc/cmdline"; expect 'lig
 j604 default; echo 'mem_sleep_default="a\b"' >"$root/proc/cmdline"; expect 'an odd command line' off command-line no 'mem_sleep_default="a\b"'
 j604 default; printf 'mem_sleep_default=a\001b\n' >"$root/proc/cmdline"; expect 'a control character' off command-line no 'mem_sleep_default=a b'
 j604 default; mkdir -p "${stamp%/*}"; touch "${stamp%/*}/sep-sleep-gave-up"; expect 'deep sleep that gave up' off failed yes 'failed three times'
+started=$root/var/lib/omarchy-mac/deep-sleep-started
+# did_not_wake KERNEL: a deep sleep in an earlier boot had no end.
+did_not_wake() {
+  mkdir -p "${started%/*}" "$root/proc/sys/kernel/random"
+  echo now >"$root/proc/sys/kernel/random/boot_id"
+  echo "before $1" >"$started"
+}
+j604 default; did_not_wake 7.3.0-22-1-ARCH; expect 'a Mac that restarted in deep sleep' off did-not-wake no 'restarted or lost power in its last deep sleep. To use it again, run omarchy-mac-deep-sleep on'
+j604 opt-in; touchid; did_not_wake 7.3.0-22-1-ARCH; expect 'the same with Touch ID on' off did-not-wake no 'restarted or lost power'
+j604 default; did_not_wake 7.3.0-21-1-ARCH; expect 'a restart on another kernel' off not-running yes 'restart this Mac'
 j604 opt-in; touchid; expect 'Touch ID on' on touch-id no "Touch ID's driver"
 j604 opt-in 21; touchid; echo '[s2idle] deep' >"$mode"; expect 'Touch ID on a kernel with a known fault' unavailable kernel no 'linux#6746'
 mac j416c t6021 13.5 7.3.0-22-1-ARCH opt-in; touchid; expect 'Touch ID on a model outside the table' on touch-id no "Touch ID's driver"
@@ -142,6 +152,18 @@ for rows in opt-in default; do
   out=$("$tool" on) || fail 'turning deep sleep on again must succeed' "$out"
   [[ $out == *"Restart this Mac to start it." && ! -e $settings/no-deep-sleep ]] || fail "on must remove the off switch ($rows)" "$out"
   if [[ $rows == "default" ]]; then [[ ! -e $settings/sep-deep-sleep ]] || fail 'a default Mac needs no opt-in file'; fi
+done
+# A Mac that restarted in deep sleep gets another try when its owner asks.
+for rows in opt-in default touchid; do
+  for turned_off in no yes; do
+    j604 "${rows/touchid/opt-in}"
+    if [[ $rows == "touchid" ]]; then touchid; echo '[s2idle] deep' >"$mode"; fi
+    mkdir -p "$settings"
+    did_not_wake 7.3.0-22-1-ARCH
+    [[ $turned_off == "no" ]] || touch "$settings/no-deep-sleep"
+    out=$("$tool" on) || fail "on must succeed after a restart in deep sleep ($rows)" "$out"
+    [[ $out == "Deep sleep is turned on. Restart this Mac to start it." && ! -e $started && ! -e $settings/no-deep-sleep ]] || fail "on must forget the restart in deep sleep ($rows)" "$out"
+  done
 done
 # On must not claim what it can't do.
 for scenario in unavailable command-line systemd; do

@@ -21,6 +21,8 @@ default_on=$root/run/omarchy-mac/sep-deep-by-default
 not_started=$root/run/omarchy-mac/sep-not-started
 # Set by the omarchy-mac-sep-sleep hook once deep sleep has kept failing.
 gave_up=$root/run/omarchy-mac/sep-sleep-gave-up
+# That hook's note of a deep sleep under way, kept over a restart.
+started=$root/var/lib/omarchy-mac/deep-sleep-started
 lock_wait=${OMARCHY_MAC_SEP_LOCK_WAIT:-5}
 ready_timeout=${OMARCHY_MAC_SEP_READY_TIMEOUT:-20}
 lock_fd=""
@@ -408,6 +410,25 @@ systemd_mode() {
   echo "${modes%%[[:space:]]*}"
 }
 
+# A linux-aurora release without its rebuild number: a rebuild is the same kernel.
+# Aurora's own package counts its versions there (7.3.0-1-N), so that one stays.
+kernel_release() {
+  if [[ ! $1 =~ ^[0-9.]+-0*1- && $1 =~ ^([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)-[0-9]+(\.[0-9]+)*-ARCH$ ]]; then
+    echo "${BASH_REMATCH[1]}"
+  else
+    echo "$1"
+  fi
+}
+
+# Whether the last deep sleep ended in a restart or a loss of power, on this
+# kernel release. The hook asks the same before each sleep, whoever loaded the driver.
+did_not_wake() {
+  local boot kernel
+  [[ -r $started ]] && read -r boot kernel <"$started" || return 1
+  [[ $boot != "$(cat "$root/proc/sys/kernel/random/boot_id" 2>/dev/null)" &&
+    $(kernel_release "$kernel") == "$(kernel_release "$(cat "$root/proc/sys/kernel/osrelease" 2>/dev/null)")" && $(systemd_mode) != "deep" ]]
+}
+
 enclave_running() {
   local diag
   for diag in "$driver"/*.sep/diag; do
@@ -461,7 +482,9 @@ report_status() {
       wanted=0
     fi
   fi
-  if [[ -e $off ]]; then
+  if [[ -e $off && $off == "$started" ]]; then
+    report off did-not-wake no "$off_reason. To use it again, run omarchy-mac-deep-sleep on"
+  elif [[ -e $off ]]; then
     report off turned-off no "you turned it off"
   elif [[ -n $configured && $configured != "deep" ]]; then
     report off systemd no "MemorySleepMode=$configured in systemd's sleep.conf keeps it off"
@@ -853,6 +876,12 @@ check_locked_request() {
     exit 0
   fi
 }
+
+# From here on this counts as turned off, as if by the owner.
+if [[ ! -e $off ]] && did_not_wake; then
+  off=$started
+  off_reason="this Mac restarted or lost power in its last deep sleep"
+fi
 
 if [[ ${1:-} == "--needed" ]]; then
   omarchy-hw-apple-silicon || exit 1

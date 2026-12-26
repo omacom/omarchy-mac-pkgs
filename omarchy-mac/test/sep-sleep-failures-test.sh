@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 source "$(dirname "$0")/base-test.sh"
-unset PLATFORM
+unset PLATFORM SYSTEMD_SLEEP_ACTION
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 "$ROOT/install" "$work/stage"
@@ -18,7 +18,9 @@ root=$OMARCHY_MAC_SEP_ROOT
 mode=$root/sys/power/mem_sleep
 fixture() {
   rm -rf "$root"
-  mkdir -p "$root/sys/power/suspend_stats" "$root/etc/omarchy-mac"
+  mkdir -p "$root/sys/power/suspend_stats" "$root/etc/omarchy-mac" "$root/proc/sys/kernel/random"
+  echo first >"$root/proc/sys/kernel/random/boot_id"
+  echo 7.3.0-23-1-ARCH >"$root/proc/sys/kernel/osrelease"
   echo 's2idle [deep]' >"$mode"
   echo 3 >"$root/sys/power/suspend_stats/fail"
 }
@@ -138,6 +140,144 @@ for stats in yes no; do
     fail 'each light sleep must say why, and none counts as failed' "$(cat "$work/log")"
 done
 pass 'the off switch holds before every sleep, over MemorySleepMode=deep too'
+
+# A Mac that restarts in a deep sleep never runs the post hook. It must not do
+# that at every lid close, whoever loaded the enclave and whatever its model.
+started=$root/var/lib/omarchy-mac/deep-sleep-started
+# restart BOOT: /run is empty and the kernel's own mode is back.
+restart() {
+  rm -rf "$root/run"
+  echo "$1" >"$root/proc/sys/kernel/random/boot_id"
+  echo 's2idle [deep]' >"$mode"
+  echo 0 >"$root/sys/power/suspend_stats/fail"
+}
+for owner in nobody sep-readonly touchid other-loader; do
+  fixture
+  : >"$work/log"
+  case $owner in
+    sep-readonly) touch "$root/etc/omarchy-mac/sep-deep-sleep" ;;
+    touchid) touch "$root/etc/omarchy-mac/touchid-on" ;;
+    other-loader) mkdir -p "$root/sys/module/apple_sep" ;;
+  esac
+  for failures in 0 1; do
+    nap "$failures"
+    [[ ! -e $started ]] || fail "$owner: a Mac that came back leaves no note (failures: $failures)"
+  done
+  restart second
+  nap 0
+  [[ $(<"$mode") == 's2idle [deep]' ]] || fail "$owner: an ordinary restart keeps deep sleep"
+  "$hook" pre suspend
+  [[ $(<"$started") == "second 7.3.0-23-1-ARCH" ]] || fail "$owner: the note must be there before the kernel sleeps"
+  for boot in third fourth; do
+    restart "$boot"
+    for i in 1 2; do
+      nap 0 2>/dev/null
+      [[ $(<"$mode") == "s2idle" && -e $started ]] || fail "$owner: sleep $i after a deep sleep that ended in a restart must be light ($boot)"
+    done
+  done
+  restart fifth
+  "$hook" pre suspend 2>>"$work/log"
+  grep -q 'did not wake from its last deep sleep.*omarchy-mac-deep-sleep on' "$work/log" || fail "$owner: the journal must say why, and what to run"
+  # The command removes the note; another kernel gets a try, and one note of its own.
+  restart sixth
+  if [[ $owner == "nobody" ]]; then rm "$started"; else echo 7.3.0-24-1-ARCH >"$root/proc/sys/kernel/osrelease"; fi
+  "$hook" pre suspend
+  [[ $(<"$mode") == 's2idle [deep]' && $(<"$started") == "sixth 7.3.0-2"* ]] || fail "$owner: deep sleep must be tried again"
+  restart seventh
+  nap 0 2>/dev/null
+  [[ $(<"$mode") == "s2idle" ]] || fail "$owner: a second restart must count again"
+done
+# A rebuild is the same kernel, but not in Aurora's own numbering.
+for releases in '7.3.0-23-1-ARCH 7.3.0-23-2-ARCH light' '7.3.0-23-2-ARCH 7.3.0-23-1.1-ARCH light' '7.3.0-23-1-ARCH 7.3.0-24-1-ARCH deep' \
+  '7.3.0-23-1-ARCH 7.4.0-23-1-ARCH deep' '7.3.0-2-3-ARCH 7.3.0-23-3-ARCH deep' '7.3.0-1-92-ARCH 7.3.0-1-93-ARCH deep' \
+  '7.3.0-1-92-ARCH 7.3.0-1-92-ARCH light' '7.3.0-23-1-ARCH 7.3.0-23-1-own deep' 'own-1 own-2 deep'; do
+  read -r before now expected <<<"$releases"
+  fixture
+  echo "$before" >"$root/proc/sys/kernel/osrelease"
+  "$hook" pre suspend
+  restart second
+  echo "$now" >"$root/proc/sys/kernel/osrelease"
+  "$hook" pre suspend 2>/dev/null
+  if [[ $expected == "light" ]]; then expected=s2idle; else expected='s2idle [deep]'; fi
+  [[ $(<"$mode") == "$expected" ]] || fail "a restart in deep sleep on $before, now on $now, must mean $expected" "$(<"$mode")"
+done
+# Its name has to reach the disk as well, with the file already complete.
+printf '#!/bin/bash\nfor path; do echo "$path: $(ls "$path" | tr "\\n" " ")" >>"%s/synced"; done\nexec /usr/bin/sync "$@"\n' "$work" >"$work/bin/sync"
+chmod +x "$work/bin/sync"
+fixture
+: >"$work/synced"
+"$hook" pre suspend
+[[ $(<"$work/synced") == "$root/var/lib: omarchy-mac "*"$started.new: $started.new "*"${started%/*}: deep-sleep-started " ]] ||
+  fail 'a new note must be synced with its directory, before the kernel sleeps' "$(cat "$work/synced")"
+rm "$work/bin/sync"
+# An owner's stricter umask doesn't hide the note from the status or the notice.
+fixture
+(umask 0077 && "$hook" pre suspend)
+modes=$(stat -c %a "${started%/*}" "$started" | xargs)
+[[ $modes == "755 644" ]] || fail 'the note must be readable without root' "$modes"
+# A disk that fills up leaves no half-written note, and says so.
+fixture
+mkdir -p "${started%/*}"
+ln -s /dev/full "$started.new"
+"$hook" pre suspend 2>"$work/log" || fail 'a full disk must not stop a sleep'
+[[ ! -e $started ]] && grep -q 'Cannot note this deep sleep' "$work/log" || fail 'a full disk must leave no note, and say so' "$(cat "$work/log")"
+# What keeps no note, or isn't stopped by one.
+for scenario in light owner-deep damaged no-boot unwritable; do
+  fixture
+  : >"$work/log"
+  mkdir -p "${started%/*}"
+  expected='s2idle [deep]' note=yes
+  case $scenario in
+    light) echo '[s2idle] deep' >"$mode"; expected='[s2idle] deep' note=no ;;
+    owner-deep) sleep_conf 10-owner 'MemorySleepMode=deep'; echo 'zeroth 7.3.0-23-1-ARCH' >"$started" ;;
+    damaged) : >"$started" ;;
+    no-boot) rm "$root/proc/sys/kernel/random/boot_id"; note=no ;;
+    unwritable) rmdir "${started%/*}"; touch "${started%/*}"; note=no ;;
+  esac
+  "$hook" pre suspend 2>>"$work/log" || fail "the hook must not stop a sleep ($scenario)"
+  [[ $(<"$mode") == "$expected" ]] || fail "$scenario must end in $expected" "$(<"$mode")"
+  if [[ $note == "yes" ]]; then
+    [[ $(<"$started") == "first "* ]] || fail "$scenario must note this sleep"
+  else
+    [[ ! -e $started ]] || fail "$scenario must leave no note"
+  fi
+  "$hook" post suspend 2>>"$work/log" || fail "the hook must survive the wake ($scenario)"
+  [[ ! -e $started ]] || fail "$scenario must leave no note after the wake"
+  [[ $scenario != "unwritable" ]] || grep -q 'Cannot note this deep sleep' "$work/log" || fail 'say when a restart would go unnoticed'
+done
+# systemd names the sleep, and in suspend-then-hibernate also the half it is at.
+for sleep in 'hibernate hibernate' 'hibernate ' 'suspend-then-hibernate hibernate'; do
+  read -r kind action <<<"$sleep"
+  for use in deep off card; do
+    fixture
+    case $use in
+      off) touch "$root/etc/omarchy-mac/no-deep-sleep" ;;
+      card)
+        mkdir -p "$root/sys/block/mmcblk0/holders"
+        echo 179:0 >"$root/sys/block/mmcblk0/dev"
+        touch "$root/sys/block/mmcblk0/holders/dm-1"
+        ;;
+    esac
+    for when in pre post; do
+      SYSTEMD_SLEEP_ACTION=$action "$hook" "$when" "$kind" 2>"$work/log"
+      [[ $(<"$mode") == 's2idle [deep]' && ! -s $work/log && ! -e $started && ! -e $root/run ]] || fail "hibernation must change and note nothing ($sleep, $use, $when)" "$(cat "$work/log")"
+    done
+  done
+done
+for sleep in 'suspend suspend' 'suspend ' 'hybrid-sleep hybrid-sleep' 'suspend-then-hibernate suspend' 'suspend-then-hibernate suspend-after-failed-hibernate'; do
+  read -r kind action <<<"$sleep"
+  fixture
+  SYSTEMD_SLEEP_ACTION=$action "$hook" pre "$kind"
+  [[ -e $started ]] || fail "a sleep that suspends must be noted ($sleep)"
+  # The hibernating half leaves a note of an earlier restart alone.
+  restart second
+  SYSTEMD_SLEEP_ACTION=hibernate "$hook" pre suspend-then-hibernate
+  SYSTEMD_SLEEP_ACTION=hibernate "$hook" post suspend-then-hibernate
+  SYSTEMD_SLEEP_ACTION=$action "$hook" pre "$kind" 2>/dev/null
+  [[ $(<"$mode") == "s2idle" && $(<"$started") == "first "* ]] || fail "a restart in that sleep must count ($sleep)"
+done
+pass 'only a sleep that suspends is noted, never hibernation'
+pass 'after a deep sleep that ended in a restart, sleep stays light until the owner or a new kernel changes that'
 
 # A card in the built-in slot: deep sleep can cut its power with writes pending.
 card() {

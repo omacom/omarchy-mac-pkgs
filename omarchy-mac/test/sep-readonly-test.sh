@@ -1333,6 +1333,41 @@ for name in 't8132-j604 26.6.2' 't8112-j415 13.5' 't6001-j314c 13.5' 't6020-j414
     done
   done
 done
+# The hook's note of a deep sleep that ended in a restart counts the same, but
+# not one from this start or from another kernel.
+started=$root/var/lib/omarchy-mac/deep-sleep-started
+for name in 't8103-j313 13.5' 't8132-j604 26.6.2' 't6020-j414s 13.5' 't8140-j700 26.6.2'; do
+  read -r name firmware <<<"$name"
+  for on_by in file default touch-id; do
+    for note in earlier rebuilt this-start other-kernel damaged; do
+      if [[ $on_by == "touch-id" ]]; then touchid_mac "$name" "$firmware" 7.3.0-23-1-ARCH; else mac "$name" "$firmware" 7.3.0-23-1-ARCH; fi
+      [[ $on_by != "default" ]] || rm "$settings/"*
+      if [[ $on_by == "default" ]]; then helper=$default_helper; else helper=$opt_in_helper; fi
+      mkdir -p "$root/proc/sys/kernel/random" "${started%/*}"
+      echo now >"$root/proc/sys/kernel/random/boot_id"
+      case $note in
+        earlier) echo 'before 7.3.0-23-1-ARCH' >"$started" ;;
+        rebuilt) echo 'before 7.3.0-23-9-ARCH' >"$started" ;;
+        this-start) echo 'now 7.3.0-23-1-ARCH' >"$started" ;;
+        other-kernel) echo 'before 7.3.0-22-1-ARCH' >"$started" ;;
+        damaged) : >"$started" ;;
+      esac
+      if [[ $note == @(earlier|rebuilt) ]]; then
+        "$helper" --needed || fail "$name ($on_by) must start to sleep lightly after a restart in deep sleep"
+        expected=s2idle
+      elif [[ $on_by == "touch-id" ]]; then
+        expected='s2idle [deep]'
+      else
+        expected=deep
+      fi
+      "$helper" >"$work/log" 2>&1 || fail "$name ($on_by, $note) must exit cleanly" "$(cat "$work/log")"
+      [[ $(<"$mode") == "$expected" ]] || fail "$name ($on_by, $note) must end in $expected" "$(cat "$work/log")"
+      [[ $note != @(earlier|rebuilt) ]] || { [[ ! -s $root/calls && ! -e $stamp ]] && grep -q 'restarted or lost power in its last deep sleep' "$work/log"; } ||
+        fail "$name ($on_by) must start nothing and say why" "$(cat "$work/log")"
+    done
+  done
+done
+pass 'after a restart in deep sleep nothing starts for sleep, by file, default or Touch ID'
 # Turned off during a start, after one, and with the microphone still wanted.
 for scenario in during late after microphone; do
   for by in file default; do
