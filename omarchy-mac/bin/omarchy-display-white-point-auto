@@ -187,9 +187,15 @@ start_hyprsunset() {
 
 # hyprsunset tints slightly even at 6500 K, so native white is its identity matrix.
 set_temperature() {
-  hyprsunset_ctl temperature "$1" >/dev/null || return 1
-  if (( $1 >= NATIVE_KELVIN )); then
-    hyprsunset_ctl identity >/dev/null || true
+  if ! hyprsunset_ctl temperature "$1" >/dev/null; then
+    # Hyprsunset can apply the step before hyprctl times out waiting for its reply.
+    read_current && [[ $current == "$1" ]] || return 1
+  fi
+  if (( $1 >= NATIVE_KELVIN )) && ! hyprsunset_ctl identity >/dev/null; then
+    # Night light may have taken over while the first request was stalled.
+    if read_current && [[ $current == "$1" ]]; then
+      hyprsunset_ctl identity >/dev/null || true
+    fi
   fi
 }
 

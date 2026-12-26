@@ -64,6 +64,7 @@ case $2 in
   temperature)
     if [[ -n ${3:-} ]]; then
       [[ ${FAIL_AT:-} == "$3" ]] && exit 4
+      echo false >"$SCREEN.identity"
       echo "$3" >"$SCREEN"; echo "temperature $3" >>"$CALLS"
       if [[ ${PAUSE_AT:-} == "$3" ]]; then
         : >"$PAUSED"
@@ -76,8 +77,12 @@ case $2 in
     ;;
   identity)
     if [[ ${3:-} == get ]]; then
-      echo "${IDENTITY:-false}"
+      cat "$SCREEN.identity"
+    elif [[ -e $SCREEN.fail-identity ]]; then
+      mv "$SCREEN.fail-identity" "$SCREEN"
+      exit 4
     else
+      echo true >"$SCREEN.identity"
       echo identity >>"$CALLS"; echo ok
     fi
     ;;
@@ -130,7 +135,7 @@ pass "--available needs an ambient light sensor with a colour temperature channe
 export OMARCHY_IIO_DEVICES_DIR="$t/iio"
 
 screen() { cat "$SCREEN"; }
-reset() { echo "$1" >"$SCREEN"; : >"$CALLS"; }
+reset() { echo "$1" >"$SCREEN"; echo false >"$SCREEN.identity"; : >"$CALLS"; }
 
 reset 6000; room 300 2700
 "$auto" --once
@@ -166,6 +171,18 @@ grep -qx identity "$CALLS" || fail "daylight puts the identity matrix back" "$(t
 reset 6500; "$auto" --once
 [[ ! -s $CALLS ]] || fail "native white already shown is left" "$(tr '\n' ' ' <"$CALLS")"
 pass "daylight puts the identity matrix back and holds nothing"
+
+for value in 6500 4000; do
+  reset 6480; echo 6480 >"$state"
+  echo "$value" >"$SCREEN.fail-identity"
+  "$auto" --once
+  if (( value == 6500 )); then
+    [[ $(<"$SCREEN.identity") == "true" ]] || fail "retry a failed identity restore"
+  else
+    [[ $(<"$SCREEN.identity") == "false" && $(screen) == 4000 ]] || fail "a retry must not cancel night light"
+  fi
+done
+pass "a failed identity restore is retried only while native white is still requested"
 
 # A stale record from another session must not claim a matching night light.
 echo 4800 >"$state"
@@ -289,6 +306,14 @@ FAIL_AT=5900 "$auto" --once
 [[ $(screen) == 4800 && $(<"$state") == 4800 ]] || fail "the next run carries on from its own step" "$(screen) $(cat "$state" 2>/dev/null)"
 pass "each step of a fade is recorded as it is written"
 
+reset 4900; echo 4900 >"$state"
+pause_fade 4800
+"$auto" --once
+[[ -e $PAUSED ]] || fail "the last step reached the screen before timeout"
+release_fade
+[[ $(screen) == 4800 && $(<"$state") == 4800 ]] || fail "a timed-out write that reached the screen is still ours"
+pass "a step that reached the screen before timeout is recorded"
+
 # Night light, or native white, turned on while the fade is writing: the fade stops and claims nothing.
 for foreign in 4000 6500; do
   rm -f "$state"; reset 6500; room 300 2700
@@ -338,9 +363,13 @@ pass "a stop while night light holds the screen clears the record"
 
 # The daylight profile reports 6000 K even while the panel is at native white.
 reset 6000; room 300 5000
-IDENTITY=true "$auto" --once
+echo true >"$SCREEN.identity"
+"$auto" --once
 [[ $(grep -m1 '^temperature' "$CALLS") == "temperature 6480" && $(screen) == 6050 ]] ||
   fail "identity fades from native white even when the target is within 100 K of 6000"
+: >"$CALLS"
+"$auto" --once
+[[ ! -s $CALLS ]] || fail "the next check leaves the applied white point alone"
 pass "the reported temperature of the identity profile does not mask a warm target"
 
 # A white point of 6000 to 6499 K that the loop did not write is faded from where it is, not from 6500 K.
