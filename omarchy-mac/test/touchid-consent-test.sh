@@ -193,6 +193,9 @@ archive("j713.tar.gz", [("MSRk-00003356-AA", msrk), ("FSC2-00003356-AA", fsc2), 
                         (named, trust), ("trustobject-current", trust)])
 archive("j713-other-chip.tar.gz", [("MSRk-00003356-AA", msrk), ("FSC2-00003356-AA", fsc2), ("seal-00008140-001E", j713_seal),
                                    (named, trust), ("trustobject-current", trust)])
+# Keep the synthetic records identical so only the seal name distinguishes T6050 from T8132.
+archive("j714c.tar.gz", [("MSRk-00003356-AA", msrk), ("FSC2-00003356-AA", fsc2), ("seal-00006050-001E", j713_seal),
+                         (named, trust), ("trustobject-current", trust)])
 with open(os.path.join(out, "j713-isc.img"), "wb") as fd:
     fd.write(filler(1 << 20) + msrk + filler(4096) + fsc2 + j713_seal + trust + filler(1 << 20))
 for name, payload in (("j713-key.bin", im4p), ("j713-cal.bin", fsc2_im4p)):
@@ -1509,6 +1512,36 @@ PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >/dev/null 2>&1 &&
   [[ -z $(find "$fixture/firmware" -name '*j713*') && ! -e $fixture/etc/touchid-on ]] ||
   fail "turning it off deletes an M4 Air's sensor key and calibration"
 pass 'the 13-inch M4 MacBook Air rebuilds its calibration and sensor key from its own factory records'
+
+machine apple,j714c apple,t8132 apple,arm-platform
+[[ $(eligibility) == "unsupported:board" ]] || fail 'J714c needs its own SoC'
+machine apple,j999 apple,t6050 apple,arm-platform
+[[ $(eligibility) == "unsupported:board" ]] || fail 'T6050 alone does not qualify a board'
+machine apple,j714c apple,t6050 apple,arm-platform
+mv "$tree/soc/spi@39b108000" "$tree/soc/spi@505108000"
+printf 'apple/mesacal-j714c.bin\0apple/msrk-j714c.bin\0' >"$tree/soc/spi@505108000/fingerprint@0/firmware-name"
+[[ $(eligibility) == "unsupported:no-calibration" ]] || fail 'J714c needs sealed calibration' "$(eligibility)"
+mkdir -p "$fixture/esp/asahi"
+container=$work/factory/j713-isc.img
+cp "$work/factory/j713.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+! out=$(run touchid-enable 2>&1) && [[ $out == *"seal record"* && ! -e $fixture/etc/touchid-on ]] ||
+  fail 'J714c refuses a T8132 seal' "$out"
+cp "$work/factory/j714c.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+run touchid-status
+[[ $(<"$fixture/run/touchid") == "available" && ! -e $fixture/etc/touchid-on ]] || fail 'J714c offers setup before consent'
+echo ready >"$fixture/activation"
+out=$(run touchid-enable 2>&1) || fail 'J714c turns on' "$out"
+unset container
+for file in cal:mesacal-j714c.bin key:msrk-j714c.bin; do
+  installed=$fixture/firmware/updates/apple/${file#*:}
+  cmp -s "$installed" "$work/factory/j713-${file%%:*}.bin" && [[ $(stat -c %a "$installed") == 600 ]] ||
+    fail "J714c rebuilds ${file#*:} from its factory records, root-only" "$out"
+  touch "$installed.new"
+done
+PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >/dev/null 2>&1 &&
+  [[ -z $(find "$fixture/firmware" -name '*j714c*') && ! -e $fixture/etc/touchid-on ]] ||
+  fail 'turning it off deletes both rebuilt J714c files and their temporary copies'
+pass 'the 14-inch M5 Max rebuilds its calibration and sensor key only with a T6050 seal'
 
 if command -v systemd-analyze >/dev/null; then
   stub_systemd_boot_targets "$work/root"
