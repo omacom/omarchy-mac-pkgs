@@ -56,6 +56,7 @@ fi
 if [ -e "$fixture/owner-edit-at-load" ]; then
   printf 'options apple_sep xart_writes=0\n' >"$fixture/etc/modprobe.conf"
 fi
+cat "$fixture/sleep/sys/power/mem_sleep" >"$fixture/mode-at-load" 2>/dev/null
 [ -e "$fixture/modprobe-fails" ] && exit 1
 mkdir -p "$fixture/module"
 [ -e "$fixture/no-node" ] || touch "$fixture/sep-bio"
@@ -230,7 +231,7 @@ run() {
     OMARCHY_MAC_TOUCHID_EXTRACTORS=$fixture/extractors OMARCHY_MAC_TOUCHID_AGREED=$fixture/etc/touchid-on \
     OMARCHY_MAC_TOUCHID_OPTIONS=$fixture/etc/modprobe.conf OMARCHY_MAC_TOUCHID_MODULE=$fixture/module \
     OMARCHY_MAC_TOUCHID_MODULES_DIR=${OMARCHY_MAC_TOUCHID_MODULES_DIR:-$fixture/modules} OMARCHY_MAC_TOUCHID_PACMAN_DB=$fixture/pacman-local \
-    OMARCHY_MAC_TOUCHID_STATUS=$fixture/run/touchid OMARCHY_MAC_TOUCHID_HELPERS=$ROOT/lib \
+    OMARCHY_MAC_TOUCHID_STATUS=$fixture/run/touchid OMARCHY_MAC_TOUCHID_HELPERS=$ROOT/lib OMARCHY_MAC_SEP_ROOT=$fixture/sleep \
     OMARCHY_MAC_TOUCHID_NODE=$fixture/sep-bio OMARCHY_MAC_TOUCHID_KEYBAG=$fixture/keybag \
     OMARCHY_MAC_TOUCHID_ESP=$fixture/esp OMARCHY_MAC_TOUCHID_CONTAINER=${container:-$work/factory/isc.img} \
     OMARCHY_MAC_TOUCHID_PYTHON=${python:-python3} OMARCHY_MAC_PAMD=$fixture/pam.d \
@@ -1494,6 +1495,22 @@ for file in cal:mesacal-j713.bin key:msrk-j713.bin; do
     fail "the M4 Air's ${file#*:} is rebuilt from its factory records, root-only" "$out"
 done
 ! grep -Fxq calibration "$fixture/calls" || fail "the M4 Air's calibration is resealed, never carved"
+# The driver makes deep sleep work at once, so a kernel too old for it is put
+# in s2idle before the driver loads.
+for release in 21 22; do
+  j713
+  mkdir -p "$fixture/sleep/sys/power" "$fixture/sleep/proc/sys/kernel" "$fixture/sleep/usr/lib/modules/7.3.0-$release-1-ARCH"
+  mkdir -p "$fixture/sleep/proc/device-tree/chosen"
+  cp "$tree/compatible" "$fixture/sleep/proc/device-tree/compatible"
+  printf '26.6.2\0' >"$fixture/sleep/proc/device-tree/chosen/asahi,os-fw-version"
+  echo "7.3.0-$release-1-ARCH" >"$fixture/sleep/proc/sys/kernel/osrelease"
+  echo linux-aurora >"$fixture/sleep/usr/lib/modules/7.3.0-$release-1-ARCH/pkgbase"
+  echo 's2idle [deep]' >"$fixture/sleep/sys/power/mem_sleep"
+  out=$(run touchid-enable 2>&1) || fail "an M4 Air on -$release turns on" "$out"
+  if (( release == 21 )); then expected=s2idle; else expected='s2idle [deep]'; fi
+  [[ $(<"$fixture/mode-at-load") == "$expected" ]] || fail "an M4 Air on -$release must load the driver in $expected" "$out"
+done
+rm -r "$fixture/sleep"
 j713
 cp "$work/factory/j713-other-chip.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
 container=$work/factory/j713-isc.img

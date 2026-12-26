@@ -157,6 +157,8 @@ When the running kernel has these options, Omarchy adds both to `GRUB_CMDLINE_LI
 
 On the 14-inch M4 MacBook Pro (`apple,j604`), Touch ID is offered through the experimental consent flow once both the booted device tree and the running kernel's `t8132-j604.dtb` mark its R3 sensor (`apple,mesa-r3-fingerprint`), carving `apple/mesacal-j604.bin` from the iBoot System Container without a sealed sensor root key.
 
+With Touch ID on, the M4 MacBook Airs and the 14-inch M4 MacBook Pro sleep in suspend-to-idle until `uname -r` shows `linux-aurora` 7.3.0-22 or newer, even with `mem_sleep_default=deep` on the kernel command line, because on older kernels the keyboard and trackpad can stop working after a deep sleep.
+
 ### M5 Macs (edge testers)
 
 On an M5 Mac (`apple,t8142` or `apple,t6050`) whose boot loader handed the internal display controller over, `omarchy-mac` ships a systemd user-environment generator (`/usr/lib/systemd/user-environment-generators/60-omarchy-mac-m5-display`) that sets `AQ_DRM_DEVICES=/dev/dri/by-path/platform-display-subsystem-card`, `AQ_NO_MODIFIERS=1`, and `MESA_LOADER_DRIVER_OVERRIDE=zink` for graphical user sessions so Hyprland scans out on the `apple-drm` display card and renders OpenGL over Vulkan through Zink. Without a display handoff (such as `simpledrm`), or on M1–M4 Macs, the generator emits nothing.

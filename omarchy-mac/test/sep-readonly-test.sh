@@ -27,7 +27,7 @@ helper=$work/stage/usr/lib/omarchy-mac/sep-readonly
 for line in 'ConditionPathExists=|/etc/omarchy-mac/sep-deep-sleep' \
   'ConditionPathExists=|/etc/omarchy-mac/m1-microphone' \
   'ConditionPathExists=|/run/omarchy-mac/sep-readonly' \
-  'ConditionPathExists=!/etc/omarchy-mac/touchid-on' \
+  'ConditionPathExists=|/etc/omarchy-mac/touchid-on' \
   'ExecCondition=/usr/bin/omarchy-hw-apple-silicon' \
   'ExecCondition=/usr/lib/omarchy-mac/sep-readonly --needed' \
   'ExecStart=/usr/lib/omarchy-mac/sep-readonly' \
@@ -56,15 +56,13 @@ if command -v systemd-analyze >/dev/null; then
   mapfile -t conditions < <(sed -n -e "s|/etc/omarchy-mac/|$settings/|p" -e "s|/run/omarchy-mac/|$root/run/omarchy-mac/|p" "$units/$unit")
   enabled() { systemd-analyze condition "${conditions[@]}" >/dev/null 2>&1; }
   mkdir -p "$settings" "$root/run/omarchy-mac"
-  ! enabled || fail 'no opt-in or stamp skips the unit'
-  for trigger in "$settings/m1-microphone" "$settings/sep-deep-sleep" "$stamp"; do
+  ! enabled || fail 'no opt-in, Touch ID or stamp skips the unit'
+  for trigger in "$settings/m1-microphone" "$settings/sep-deep-sleep" "$settings/touchid-on" "$stamp"; do
     touch "$trigger"
     enabled || fail "$trigger alone starts the unit"
-    touch "$settings/touchid-on"
-    ! enabled || fail 'Touch ID takes precedence'
-    rm "$trigger" "$settings/touchid-on"
+    rm "$trigger"
   done
-  pass 'systemd accepts the unit and triggers on either opt-in or an existing stamp while Touch ID is off'
+  pass 'systemd accepts the unit and triggers on either opt-in, Touch ID or an existing stamp'
 fi
 
 mkdir "$work/bin"
@@ -597,6 +595,141 @@ for parameter in keystore_only xart_guard trusted_keys filevault_api; do
   done
 done
 pass 'the loader rechecks permission and requires all four parameter names and types'
+
+# Touch ID's driver makes deep sleep work, so an M4 laptop on a kernel without
+# aurora-silicon/linux#6746 gets s2idle with it on. Every other Mac and kernel
+# keeps its sleep mode, and the driver and all other files stay as they were.
+snapshot() {
+  find "$root" ! -path "$mode" -printf '%P %y %i %T@ %s\n' | sort
+}
+touchid_mac() {
+  fixture "$1" "$2"
+  printf '26.6.2\0' >"$tree/chosen/asahi,os-fw-version"
+  kernel "$3" "${4:-linux-aurora}"
+  touch "$settings/touchid-on"
+  mkdir -p "$module/parameters" "$diag"
+  echo 0 >"$module/parameters/keystore_only"
+  echo enabled >"$diag/xart"
+}
+cases=()
+for board in j604 j713 j715; do
+  cases+=("$board t8132 7.3.0-21-1-ARCH linux-aurora light" "$board t8132 7.3.0-14-2-ARCH linux-aurora light")
+  cases+=("$board t8132 7.3.0-22-1-ARCH linux-aurora keep" "$board t8132 7.3.0-23-1.1-ARCH linux-aurora keep" "$board t8132 7.4.0-2-1-ARCH linux-aurora keep")
+  # A kernel that can't be compared is not limited, Aurora's own among them.
+  cases+=("$board t8132 7.3.0-1-92-ARCH linux-aurora keep" "$board t8132 7.3.0-21-1-ARCH linux-other keep" "$board t8132 7.3.0-0lab47-1-ARCH linux-aurora keep")
+done
+for mac in 'j773g t8132' 'j623 t8132' 'j614s t6040' 'j616s t6040' 'j616c t6041' 'j414s t6020' 'j416s t6020' 'j414c t6021' \
+  'j413 t8112' 'j613 t8122' 'j700 t8140' 'j313 t8103' 'j815 t8142' 'j713 t81320'; do
+  cases+=("$mac 7.3.0-21-1-ARCH linux-aurora keep")
+done
+for case in "${cases[@]}"; do
+  read -r board chip release pkgbase outcome <<<"$case"
+  for opt_in in no yes; do
+    touchid_mac "$board" "$chip" "$release" "$pkgbase"
+    if [[ $opt_in == "yes" ]]; then
+      touch "$settings/sep-deep-sleep" "$settings/m1-microphone"
+      echo 'quiet mem_sleep_default=deep' >"$root/proc/cmdline"
+    fi
+    before=$(snapshot)
+    if [[ $outcome == "keep" ]]; then
+      if "$helper" --needed; then fail "$case with Touch ID must be skipped"; fi
+      "$helper" >"$work/log" 2>&1 || fail "$case with Touch ID must exit cleanly" "$(cat "$work/log")"
+      [[ $(<"$mode") == 's2idle [deep]' && ! -s $work/log ]] || fail "$case with Touch ID must keep deep sleep"
+    else
+      "$helper" --needed || fail "$case with Touch ID must run to select s2idle"
+      "$helper" >"$work/log" 2>&1 || fail "$case with Touch ID must exit cleanly" "$(cat "$work/log")"
+      [[ $(<"$mode") == "s2idle" ]] || fail "$case with Touch ID must sleep lightly"
+      grep -q 'before linux-aurora 7.3.0-22, .*linux#6746' "$work/log" || fail "$case with Touch ID must say why" "$(cat "$work/log")"
+      show_mode
+      if "$helper" --needed; then fail "$case with Touch ID must run only once"; fi
+    fi
+    [[ $(snapshot) == "$before" ]] || fail "$case: Touch ID's driver must be left alone (opt-in: $opt_in)"
+  done
+done
+# Without Touch ID the same Macs behave as before.
+for opt_in in no yes; do
+  fixture j713 t8132
+  kernel 7.3.0-21-1-ARCH
+  if [[ $opt_in == "yes" ]]; then touch "$settings/sep-deep-sleep"; fi
+  if "$helper" --needed; then fail "an M4 Air without Touch ID must be skipped (opt-in: $opt_in)"; fi
+  "$helper"
+  [[ ! -s $root/calls && $(<"$mode") == 's2idle [deep]' ]] || fail "an M4 Air without Touch ID must be left alone (opt-in: $opt_in)"
+done
+# Consent that arrives while another request waits for the lock counts too: an
+# unstamped driver makes this Mac ask for it.
+for lock in taken timeout; do
+  touchid_mac j713 t8132 7.3.0-21-1-ARCH
+  rm "$settings/touchid-on"
+  touch "$settings/sep-deep-sleep" "$root/consent-on-flock"
+  if [[ $lock == "timeout" ]]; then touch "$root/timeout-after-wait" "$root/wait-done"; fi
+  PATH="$work/flock-wrap:$PATH" "$helper" >"$work/log" 2>&1 || fail "consent during the lock wait must exit cleanly ($lock)" "$(cat "$work/log")"
+  [[ $(<"$mode") == "s2idle" && ! -s $root/calls ]] || fail "consent during the lock wait must select s2idle without a load ($lock)"
+done
+pass 'with Touch ID on, only an M4 laptop on a kernel before 7.3.0-22 loses deep sleep, and the driver is left alone'
+
+# An update that replaces the running kernel can take its pkgbase away.
+for builder in linux-aurora linux-other none; do
+  for release in 7.3.0-21-1-ARCH 7.3.0-22-1-ARCH; do
+    touchid_mac j713 t8132 "$release"
+    rm -r "$root/usr/lib/modules"
+    if [[ $builder != "none" ]]; then echo "Linux version $release ($builder@archlinux) (clang version 20.1.8)" >"$root/proc/version"; fi
+    "$helper" --touchid-sleep >"$work/log" 2>&1 || fail "a replaced $builder kernel must exit cleanly ($release)"
+    if [[ $builder == "linux-aurora" && $release == 7.3.0-21-* ]]; then expected=s2idle; else expected='s2idle [deep]'; fi
+    [[ $(<"$mode") == "$expected" ]] || fail "$release built by $builder must use $expected once its files are gone"
+  done
+done
+pass 'a running kernel whose files an update removed is known by its builder'
+
+# The pacman hook runs only that check, on a booted Mac with Touch ID on.
+hook=$work/stage/usr/share/libalpm/hooks/90-omarchy-mac-touchid-sleep.hook
+for line in 'Type = Path' 'Operation = Install' 'Operation = Upgrade' 'Target = usr/lib/omarchy-mac/sep-readonly' 'When = PostTransaction'; do
+  grep -Fxq "$line" "$hook" || fail "missing hook directive: $line"
+done
+hook_bin=$work/hook-bin
+mkdir -p "$hook_bin"
+for command in systemd-detect-virt systemd-notify; do
+  printf '#!/bin/bash\nexit "${%s:-1}"\n' "$(tr a-z- A-Z_ <<<"$command")" >"$hook_bin/$command"
+done
+printf '#!/bin/bash\necho "systemctl $*" >>"$OMARCHY_MAC_SEP_ROOT/calls"\n' >"$hook_bin/systemctl"
+cat >"$hook_bin/sep-readonly" <<STUB
+#!/bin/bash
+echo "\$*" >>"$root/hook-calls"
+"$helper" "\$@"
+exit \${HELPER_STATUS:-0}
+STUB
+chmod +x "$hook_bin/"*
+# The Exec line is /usr/bin/sh -c '<script>': run that script as pacman would,
+# with its two absolute paths pointed at the fixture.
+exec_line=$(sed -n 's/^Exec = //p' "$hook")
+hook_args=()
+eval "hook_args=(${exec_line#/usr/bin/sh -c })"
+hook_script=${hook_args[0]//\/etc\/omarchy-mac\//$settings/}
+hook_script=${hook_script//\/usr\/lib\/omarchy-mac\//$hook_bin/}
+[[ $hook_script == *"$settings/touchid-on"* && $hook_script == *"$hook_bin/sep-readonly"* ]] || fail 'the hook checks Touch ID and runs the helper' "$exec_line"
+hook_run() {
+  env PATH="$hook_bin:$PATH" "$@" sh -c "$hook_script" >"$work/log" 2>&1 || fail 'the hook never fails the transaction' "$*"
+}
+for where in chroot unbooted no-touchid opted-in booted new-kernel failing; do
+  touchid_mac j713 t8132 7.3.0-21-1-ARCH
+  virt=1 booted=0 status=0 expected='s2idle [deep]'
+  case $where in
+    chroot) virt=0 ;;
+    unbooted) booted=1 ;;
+    no-touchid) rm -r "$settings/touchid-on" "$module" "${diag%/*}"; touch "$settings/sep-deep-sleep" "$settings/m1-microphone" ;;
+    opted-in) touch "$settings/sep-deep-sleep" "$settings/m1-microphone"; expected=s2idle ;;
+    booted) expected=s2idle ;;
+    new-kernel) kernel 7.3.0-22-1-ARCH ;;
+    failing) status=1 expected=s2idle ;;
+  esac
+  hook_run SYSTEMD_DETECT_VIRT=$virt SYSTEMD_NOTIFY=$booted HELPER_STATUS=$status
+  [[ $(<"$mode") == "$expected" ]] || fail "the hook must leave $expected ($where)" "$(cat "$work/log")"
+  [[ ! -s $root/calls ]] || fail "the hook must not start a unit or load the driver ($where)" "$(cat "$root/calls")"
+  case $where in
+    chroot | unbooted | no-touchid) [[ ! -e $root/hook-calls ]] || fail "the hook must do nothing ($where)" ;;
+    *) [[ $(<"$root/hook-calls") == "--touchid-sleep" ]] || fail "the hook must run only the Touch ID check ($where)" ;;
+  esac
+done
+pass 'an install or upgrade applies the check without a reboot or a driver load, only with Touch ID on'
 
 pro() {
   fixture j314s t6000
