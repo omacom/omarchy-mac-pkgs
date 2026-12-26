@@ -1,0 +1,158 @@
+#!/bin/bash
+# Applies the owner's no-deep-sleep before every sleep. Without it, selects
+# suspend-to-idle until the next boot once three deep sleeps in a row failed,
+# which with the lid closed would repeat every 30 s and keep the Mac awake.
+# After a deep sleep that ended in a restart, sleeps lightly from then on.
+set -euo pipefail
+
+root=${OMARCHY_MAC_SEP_ROOT:-}
+mode=$root/sys/power/mem_sleep
+failures=$root/sys/power/suspend_stats/fail
+record=$root/run/omarchy-mac/sep-sleep-failures
+off=$root/etc/omarchy-mac/no-deep-sleep
+# Written before a deep sleep and removed after the wake: "BOOT KERNEL". One left
+# by an earlier start means the Mac restarted or lost power in that sleep.
+started=$root/var/lib/omarchy-mac/deep-sleep-started
+boot=$(cat "$root/proc/sys/kernel/random/boot_id" 2>/dev/null) || boot=""
+kernel=$(cat "$root/proc/sys/kernel/osrelease" 2>/dev/null) || kernel=""
+# As in lib/sep-readonly: this s2idle took the place of deep, so on can undo it.
+held=$root/run/omarchy-mac/sep-held-deep
+# Set during one light sleep that spares an SD card.
+spared=$root/run/omarchy-mac/sep-sleep-spares-sd-card
+
+# systemd writes the owner's MemorySleepMode= before every sleep, so a mode
+# chosen here would not last.
+owner_chose_deep() {
+  local modes
+  modes=$(systemd-analyze --root="${root:-/}" cat-config systemd/sleep.conf 2>/dev/null |
+    sed -n 's/^[[:space:]]*MemorySleepMode[[:space:]]*=[[:space:]]*//p' |
+    tail -n 1 | sed -E "s/^(['\"])([[:alnum:]]+)\1([[:space:]]|$)/\2\3/") || true
+  [[ ${modes%%[[:space:]]*} == "deep" ]]
+}
+
+# A linux-aurora release without its rebuild number: a rebuild is the same kernel.
+# Aurora's own package counts its versions there (7.3.0-1-N), so that one stays.
+kernel_release() {
+  if [[ ! $1 =~ ^[0-9.]+-0*1- && $1 =~ ^([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)-[0-9]+(\.[0-9]+)*-ARCH$ ]]; then
+    echo "${BASH_REMATCH[1]}"
+  else
+    echo "$1"
+  fi
+}
+
+# As in lib/sep-readonly. Another kernel release may have the fix, so it gets a try.
+did_not_wake() {
+  local before before_kernel
+  [[ -r $started ]] && read -r before before_kernel <"$started" || return 1
+  [[ -n $boot && $before != "$boot" && $(kernel_release "$before_kernel") == "$(kernel_release "$kernel")" ]] && ! owner_chose_deep
+}
+
+# In place and on disk before the kernel sleeps: a sync of a new file promises
+# nothing about its name, so the directory is synced too.
+note_deep_sleep() {
+  local dir=${started%/*}
+  if [[ ! -d $dir ]]; then
+    install -d -m 0755 "$dir" && sync "${dir%/*}" || return 1
+  fi
+  # Readable without root whatever the umask, for the status and the notice.
+  echo "$boot $kernel" >"$started.new" && chmod 0644 "$started.new" && sync "$started.new" && mv -fT "$started.new" "$started" && sync "$dir"
+}
+
+# Whether anything holds a card in the built-in SD slot: a mount, swap, LUKS, LVM,
+# RAID or a loop device. A mount shows its card by number or, for FUSE and Btrfs,
+# by name. Btrfs names one device of several, so its own list is read too.
+sd_card_in_use() {
+  local part name
+  for part in "$root"/sys/block/mmcblk*{,/mmcblk*}; do
+    [[ -r $part/dev ]] || continue
+    name=${part##*/}
+    if compgen -G "$part/holders/*" >/dev/null || compgen -G "$root/sys/fs/btrfs/*/devices/$name" >/dev/null ||
+      grep -q "^/dev/${name}[[:space:]]" "$root/proc/swaps" 2>/dev/null ||
+      grep -Fqsx "/dev/$name" "$root"/sys/block/loop*/loop/backing_file ||
+      grep -Eq "^[0-9]+ [0-9]+ $(<"$part/dev") | - [^ ]+ /dev/$name " "$root/proc/self/mountinfo" 2>/dev/null; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Whatever happens to the note, this sleep goes on.
+hold_s2idle() {
+  printf 's2idle\n' >"$mode"
+  { install -d -m 0755 "${held%/*}" && touch "$held"; } 2>/dev/null || true
+}
+
+omarchy-hw-apple-silicon && [[ -r $mode ]] || exit 0
+# Hibernation powers the Mac off, so nothing here applies to it, or to the second
+# half of suspend-then-hibernate. hybrid-sleep does suspend, in the mode chosen here.
+[[ ${SYSTEMD_SLEEP_ACTION:-${2:-}} != "hibernate" ]] || exit 0
+# systemd writes MemorySleepMode= before it runs its hooks, and waits for them
+# before it asks the kernel to sleep, so the mode set here is the one used.
+if [[ ${1:-} == "pre" && -e $off && $(<"$mode") == *"[deep]"* ]]; then
+  echo "Deep sleep is turned off (${off#"$root"}). Using suspend-to-idle." >&2
+  hold_s2idle
+elif [[ ${1:-} == "pre" && $(<"$mode") == *"[deep]"* ]] && did_not_wake; then
+  echo "This Mac did not wake from its last deep sleep. Using suspend-to-idle until the next kernel release. On supported Macs you can retry sooner with omarchy-mac-deep-sleep on." >&2
+  hold_s2idle
+fi
+# The sleep that spared a card is over, or was cut short before its post: deep
+# sleep is back, and that sleep counts neither as failed nor as good.
+if [[ -e $spared ]]; then
+  rm -f "$spared"
+  [[ -e $off ]] || printf 'deep\n' >"$mode"
+  [[ ${1:-} != "post" ]] || exit 0
+fi
+# Deep sleep can disconnect the card and lose what was still to be written. Newer
+# kernels check for a disk in use themselves, and then also choose suspend-to-idle.
+if [[ ${1:-} == "pre" && $(<"$mode") == *deep* && $(<"$mode") != *"[s2idle]"* ]] && sd_card_in_use; then
+  echo "An SD card is in use, and deep sleep can disconnect it. Using suspend-to-idle for this sleep." >&2
+  printf 's2idle\n' >"$mode"
+  install -d -m 0755 "${spared%/*}" && : >"$spared"
+  exit 0
+fi
+# Gone from the disk again once the Mac is back.
+if [[ ${1:-} == "pre" && -n $boot && $(<"$mode") == *"[deep]"* ]]; then
+  note_deep_sleep ||
+    echo "Cannot note this deep sleep in ${started#"$root"}. If this Mac restarts instead of waking, deep sleep stays on." >&2
+elif [[ ${1:-} == "post" && -n $boot && $(cat "$started" 2>/dev/null) == "$boot "* ]]; then
+  rm -f "$started" && sync "${started%/*}" || true
+fi
+[[ -r $failures ]] || exit 0
+if [[ $(<"$mode") != *"[deep]"* ]]; then
+  # Choosing deep sleep again starts a new count.
+  rm -f "$record"
+  exit 0
+fi
+
+# The record holds the kernel's failure count before this sleep, and how many
+# sleeps in a row failed. One can fail because a key press or charger woke it.
+# A record cut short, as by a full /run, starts the count again.
+now=$(<"$failures")
+before=$now streak=0
+if [[ -r $record && $(<"$record") =~ ^([0-9]+)\ ([0-9]+)$ ]]; then
+  before=${BASH_REMATCH[1]} streak=${BASH_REMATCH[2]}
+fi
+if [[ ${1:-} == "pre" ]]; then
+  install -d -m 0755 "${record%/*}"
+  echo "$now $streak" >"$record"
+elif [[ ${1:-} == "post" && -r $record ]]; then
+  if (( now > before )); then
+    streak=$((streak + 1))
+  else
+    streak=0
+  fi
+  if (( streak < 3 )); then
+    echo "$now $streak" >"$record"
+  elif owner_chose_deep; then
+    echo "$now $streak" >"$record"
+    if (( streak == 3 )); then
+      echo "Deep sleep failed three times in a row. Keeping it, as MemorySleepMode=deep in systemd's sleep.conf asks." >&2
+    fi
+  else
+    rm -f "$record"
+    echo "Deep sleep failed three times in a row. Using suspend-to-idle until the next restart." >&2
+    printf 's2idle\n' >"$mode"
+    # A repeat start of sep-readonly must not bring deep sleep back.
+    touch "${record%/*}/sep-sleep-gave-up"
+  fi
+fi

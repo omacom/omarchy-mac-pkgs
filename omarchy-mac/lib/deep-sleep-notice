@@ -1,0 +1,30 @@
+#!/bin/bash
+# Tells the owner at login, once for each time, that deep sleep was turned off
+# because the Mac restarted or lost power in it. Run by a user service.
+set -euo pipefail
+
+root=${OMARCHY_MAC_SEP_ROOT:-}
+helper=${OMARCHY_MAC_SEP_HELPER:-/usr/lib/omarchy-mac/sep-readonly}
+started=$root/var/lib/omarchy-mac/deep-sleep-started
+told=${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/mac-deep-sleep-told
+
+omarchy-hw-apple-silicon || exit 0
+[[ -r $started ]] && note=$(<"$started") && [[ -n $note ]] || exit 0
+[[ ! -r $told || $(<"$told") != "$note" ]] || exit 0
+# Not if its owner turned it off as well, or this kernel gives it a new try.
+IFS=$'\t' read -r state code _ < <("$helper" --status) || true
+[[ ${code:-} == "did-not-wake" ]] || exit 0
+
+if ! omarchy-notification-wait 15; then
+  echo "The notification server did not become ready. The notice about deep sleep waits for the next login." >&2
+  exit 0
+fi
+if [[ $state == "unavailable" ]]; then
+  retry="A new kernel release allows another try."
+else
+  retry="To try deep sleep again, run omarchy-mac-deep-sleep on."
+fi
+omarchy-notification-send --app-name "Deep sleep" -g $'\U000f0904' -u normal -t 30000 "Deep sleep is off" \
+  "This Mac restarted or ran out of power while asleep, so it uses light sleep now. $retry"
+install -d "${told%/*}"
+echo "$note" >"$told"

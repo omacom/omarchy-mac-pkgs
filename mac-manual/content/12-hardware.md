@@ -81,31 +81,68 @@ Everything below the desktop is the Asahi Linux project's work, and the authorit
 
 ### Read-only Secure Enclave startup
 
-On some MacBooks the kernel can select `deep` but fall back to suspend-to-idle because the Secure Enclave did not prepare for sleep. On the M1 MacBook Air the built-in microphone can also record silence until the enclave starts. If Touch ID is off, you can try [starting the enclave read-only]({{page:security}}#read-only-secure-enclave-startup). This is experimental. Back up macOS and save your work before testing.
+On some MacBooks the kernel can select `deep` but fall back to suspend-to-idle because the Secure Enclave did not prepare for sleep. On the M1 MacBook Air the built-in microphone can also record silence until the enclave starts. With Touch ID off, Omarchy can [start the enclave read-only]({{page:security}}#read-only-secure-enclave-startup) for both.
 
-| Mac | Deep sleep | Microphone |
-| --- | --- | --- |
-| 2020 M1 MacBook Air (`apple,j313`) | 13.5 OS firmware, linux-aurora 7.3.0.aurora15 or newer | No firmware version check |
-| MacBook Neo (`apple,j700`) | With deep sleep available | — |
-| 14-inch 8-core M1 Pro (`apple,j314s`) | 13.5 OS firmware, also requires the [M1 Pro sleep opt-in](#m1-pro-macbooks-suspend-to-idle) | — |
+**On five models deep sleep is on by default:** the 14-inch M4 MacBook Pro, the 14-inch M1 Max, the 14-inch and 16-inch M2 Pro and the 15-inch M2 MacBook Air, with the OS firmware and kernel in the table. It uses much less battery with the lid closed. On the other models in the table it is off until you turn it on.
 
-Check the board with `tr '\0' '\n' < /proc/device-tree/compatible` and the OS firmware with `tr -d '\0' < /proc/device-tree/chosen/asahi,os-fw-version`. On the M1 Air, the sleep option requires linux-aurora 7.3.0.aurora15 or newer; earlier kernels lack the Air’s 13.5 display wake path and can leave the panel off after waking. Check the running release with `uname -r` (for example, `7.3.0-15-1-ARCH`). Sleep also needs `s2idle [deep]` in `/sys/power/mem_sleep` at boot and a boot loader that supplies `/chosen/aurora,s2r-mailbox`. It leaves an explicit choice of suspend-to-idle alone.
+**What the risk is:** deep sleep on Linux is new. A Mac that fails to wake restarts, and unsaved work is lost. After that it uses light sleep, as described below, so it doesn't happen at every lid close. Deep sleep also starts the Secure Enclave, whose records Linux and macOS share. Omarchy checks at startup that writing to them is disabled, but if a bug ever damaged them, macOS could lose data. **Back up macOS**, and turn deep sleep off if you can't.
 
-Run the first command, then only the `touch` commands for the options you want. Restart for the change to take effect.
+If you turned deep sleep on earlier by creating `/etc/omarchy-mac/sep-deep-sleep`, removing that file no longer turns it off on the five models above. Use `omarchy-mac-deep-sleep off`.
+
+| Mac | OS firmware | Kernel, `uname -r` | Deep sleep |
+| --- | --- | --- | --- |
+| 2020 M1 MacBook Air and 13-inch M1 MacBook Pro (`apple,j313`, `apple,j293`) | 13.5 | 7.3.0-22 or newer | Off until you turn it on |
+| 14-inch 8-core M1 Pro (`apple,j314s`) | 13.5 | 7.3.0-22 or newer | Off until you turn it on |
+| 15-inch M2 MacBook Air (`apple,j415`) | 13.5 | 7.3.0-23 or newer | **On by default** |
+| 13-inch M2 MacBook Air (`apple,j413`) | 13.5 | 7.3.0-23 or newer | Off until you turn it on |
+| 14-inch M1 Max (`apple,j314c`) | 13.5 | 7.3.0-23 or newer | **On by default** |
+| 14-inch and 16-inch M2 Pro (`apple,j414s`, `apple,j416s`) | 13.5 | 7.3.0-23 or newer | **On by default** |
+| 14-inch M2 Max (`apple,j414c`) | 13.5 | 7.3.0-23 or newer | Off until you turn it on |
+| 13-inch and 15-inch M3 MacBook Air (`apple,j613`, `apple,j615`) | 27.2 | 7.3.0-22 or newer | Off until you turn it on |
+| 16-inch M3 Pro and 16-core M3 Max (`apple,j516s`, `apple,j516c`) | 27.2 | 7.3.0-22 or newer | Off until you turn it on |
+| 14-inch M4 MacBook Pro (`apple,j604`) | 26.6.2 | 7.3.0-22 or newer | **On by default** |
+| 13-inch and 15-inch M4 MacBook Air (`apple,j713`, `apple,j715`) | 26.6.2 | 7.3.0-22 or newer | Off until you turn it on |
+| 14-inch M4 Max (`apple,j614c`) | 26.6.2 | 7.3.0-22 or newer | Off until you turn it on |
+| 16-inch M4 Max (`apple,j616c`) | 26.6.2 or 27.2 | 7.3.0-22 or newer | Off until you turn it on |
+| MacBook Neo (`apple,j700`) | Any | Any | Off until you turn it on |
+
+A Mac that would sleep deeply by default keeps its own sleep mode if its OS firmware or kernel isn't the one in the table, or if you use another Secure Enclave loader or your own `apple_sep` settings. On any other Mac, OS firmware or kernel, asking for deep sleep loads nothing and selects suspend-to-idle, and the service's journal says why:
+
+- **Not yet:** the 14-inch and 16-inch M4 Pro, whose keyboard and trackpad can stop working after a deep sleep until the Mac restarts ([aurora-silicon/linux#7901](https://github.com/aurora-silicon/linux/pull/7901)), which no Omarchy kernel fixes yet; the 13-inch M2 MacBook Pro, and the M2 MacBook Airs on other OS firmware, which have not been tested enough; and the 16-inch M1 Max, 16-inch M2 Max, 14-inch M3, 14-inch M3 Pro, 14-inch M3 Max and 14-core M3 Max models, whose kernel support is unfinished.
+- **Never:** 10-core M1 Pro models, which have restarted entering deep sleep, and desktop Macs.
+
+**External displays:** with a USB-C display attached, an M2 MacBook Air on kernel 7.3.0-23 or newer sleeps lightly instead, because deep sleep there has ended in a restart instead of a wake ([aurora-silicon/linux#7130](https://github.com/aurora-silicon/linux/issues/7130)). A display that is switched off but still plugged in can look unplugged, and then the Mac sleeps deeply. On an older kernel, unplug the display first. On the M1 Pro, M1 Max, M2 Pro and M2 Max deep sleep has been tested only with the built-in display, so unplug others before the Mac sleeps.
+
+With an SD card mounted in the built-in slot, the Mac sleeps lightly instead, because deep sleep has disconnected a mounted card on an M4 Max and lost writes that were still pending. Omarchy mounts a card in the slot by itself when you log in, so a card left there means light sleep every time. Eject the card to sleep deeply again. The same goes for a USB disk in use.
+
+With Touch ID on, its driver makes deep sleep available without this option, and the table does not apply. The 13-inch M2 MacBook Air is the exception: it stays in suspend-to-idle until you turn on deep sleep in the same way, on the OS firmware and kernel in the table. So do the 15-inch M2 MacBook Air and 14-inch M1 Max, except that deep sleep is on by default there. The 13-inch M2 MacBook Pro stays in suspend-to-idle for now. M2 MacBook Airs on 27.x OS firmware already sleep deeply by default with Touch ID on, and keep doing so. These models use suspend-to-idle until `uname -r` shows 7.3.0-22 or newer, even if you set `mem_sleep_default=deep`, because older kernels have a known fault in their deep sleep: the 13-inch and 15-inch M4 MacBook Air and 14-inch M4 MacBook Pro can lose the keyboard and trackpad, and the M2 MacBook Airs, 13-inch M2 MacBook Pro, 14-inch and 16-inch M2 Pro and 14-inch M2 Max can restart if the charger changes while they fall asleep. The 14-inch and 16-inch M4 Pro use suspend-to-idle on every Omarchy kernel for now, because none has the fix for their keyboard and trackpad yet; there `mem_sleep_default=deep` on the kernel command line still selects deep sleep, with that risk. Touch ID itself is not affected, and other Macs with Touch ID keep their sleep mode. On a kernel Omarchy can't identify as its own `linux-aurora`, the version checks for known faults leave Touch ID owners' sleep mode alone. The model restrictions still apply to the M2 Airs outside 27.x, the 13-inch M2 MacBook Pro and the 14-inch M1 Max. They use light sleep even if you created the opt-in file, unless you explicitly selected `mem_sleep_default=deep`. Without Touch ID, deep sleep stays unavailable on Macs that require a minimum kernel. To choose suspend-to-idle yourself, add `mem_sleep_default=s2idle` to the kernel command line.
+
+The microphone option is for the M1 MacBook Air only, with any OS firmware and kernel.
+
+Check the board with `tr '\0' '\n' < /proc/device-tree/compatible` and the OS firmware with `tr -d '\0' < /proc/device-tree/chosen/asahi,os-fw-version`. Older kernels can restart an M1 MacBook if the charger changes while it falls asleep, or leave an M4 MacBook's keyboard and trackpad dead after waking. Sleep also needs a kernel that offers `deep` in `/sys/power/mem_sleep` and a boot loader that supplies `/chosen/aurora,s2r-mailbox`. It leaves `mem_sleep_default=s2idle` on the kernel command line alone.
+
+Where deep sleep is off until you turn it on, run `omarchy-mac-deep-sleep on` and restart. For the microphone, create its file and restart:
 
 ```bash
 sudo install -d /etc/omarchy-mac
-sudo touch /etc/omarchy-mac/sep-deep-sleep
 sudo touch /etc/omarchy-mac/m1-microphone
 ```
 
-Both options share one driver. On the Air, a microphone-only load keeps the Mac in suspend-to-idle (`s2idle`). If you choose both options on a 13.5 Air and the kernel fails the version check, Omarchy selects `s2idle` even if a conflicting loader prevents microphone startup. Choosing sleep can also bring the microphone to life. The service restores `deep` only after it verifies that the enclave key store is open and xART writes are disabled. A custom `MemorySleepMode=` in systemd can override that choice when you suspend.
+Both options share one driver. On the Air, a microphone-only load keeps the Mac in suspend-to-idle (`s2idle`). If you choose both options on an Air whose firmware or kernel is not in the table, Omarchy selects `s2idle` even if a conflicting loader prevents microphone startup. Choosing sleep can also bring the microphone to life. The service restores `deep` only after it verifies that the enclave key store is open and xART writes are disabled. If anything prevents that, the Mac uses `s2idle` until you fix the cause and restart. Any Mac that uses deep sleep, with or without these options or Touch ID, also changes to `s2idle` until the next restart after three failed sleeps in a row, unless you set `MemorySleepMode=deep` in systemd. To try deep sleep again sooner, run `echo deep | sudo tee /sys/power/mem_sleep`. A custom `MemorySleepMode=` in systemd can override that choice when you suspend.
 
-Check the startup result with `journalctl -b -u omarchy-mac-sep-readonly`. To check a lid cycle, run `journalctl -b -k -g 'PM: suspend entry|SEP has no prepared|back from sleep, boot object'` after waking. Look for an increased resume count. Seeing `[deep]` in the mode file alone does not confirm a deep sleep.
+Check the startup result with `journalctl -b -u omarchy-mac-sep-readonly`. To check a lid cycle, run `journalctl -b -k -g 'PM: suspend entry|SEP has no prepared|no SEP has a sleep request|back from sleep, boot object'` after waking. Look for an increased resume count (or `cat /sys/devices/platform/*.sep/diag/sleeps` on M4 Pro and M4 Max). Seeing `[deep]` in the mode file alone does not confirm a deep sleep.
 
-If verification fails after the driver loads, or another tool reloads the driver, restarting the service can leave the Mac in `s2idle` with a warning. Check the log, disable any competing loader and restart the Mac before trying again.
+If verification fails after the driver loads, or another tool reloads the driver, restarting the service can leave the Mac in `s2idle` with a warning. Check the log, disable any competing loader and restart the Mac before trying again. If the service failed before it loaded the driver, `sudo systemctl restart omarchy-mac-sep-readonly` is enough once the cause is fixed.
 
-To undo an option, remove its file with `sudo rm /etc/omarchy-mac/sep-deep-sleep` or `sudo rm /etc/omarchy-mac/m1-microphone` and restart. Remove both to stop read-only startup if you chose both.
+**If the Mac restarted instead of waking**, or its battery ran empty in a deep sleep, it uses suspend-to-idle from then on. A notification says so at the next login, and `omarchy-mac-deep-sleep status` shows it later. On supported Macs, run `omarchy-mac-deep-sleep on` and restart to try again. If another tool started the Secure Enclave on an unsupported Mac, `on` leaves the protection in place. A new kernel release allows another try on any Mac. A rebuild of the same release doesn't. `MemorySleepMode=deep` in systemd overrides this.
+
+**To turn deep sleep off**, whatever turned it on, run `omarchy-mac-deep-sleep off`. It takes effect at once. On supported Macs, `omarchy-mac-deep-sleep on` requests deep sleep for the next restart. A kernel can list `deep` but keep `s2idle` selected. If Omarchy can't select `deep`, the command says why. Check `omarchy-mac-deep-sleep status` after restarting.
+
+If another tool started the Secure Enclave, `on` refuses and leaves the off switch in place. A Mac that sleeps deeply by default can still undo the switch if neither `/etc/omarchy-mac/sep-deep-sleep` nor `/etc/omarchy-mac/m1-microphone` asks Omarchy to start the driver too. To hand control back to the other tool, remove `/etc/omarchy-mac/no-deep-sleep` and any such opt-in files, then restart.
+
+The off switch is the file `/etc/omarchy-mac/no-deep-sleep`. It wins over the options here, Touch ID, `mem_sleep_default=deep` and `MemorySleepMode=deep`. If you create the file by hand instead, it applies from the next sleep that systemd starts, which includes closing the lid. Tools that put the Mac to sleep in another way, such as `rtcwake`, use the mode already selected, and the SD card check doesn't cover them.
+
+To undo the microphone option, remove its file with `sudo rm /etc/omarchy-mac/m1-microphone` and restart.
 
 ### M1 Pro MacBooks: suspend-to-idle
 
@@ -113,7 +150,7 @@ On the 14-inch and 16-inch M1 Pro MacBook Pro (`apple,j314s` and `apple,j316s`),
 
 Check the mode in use with `cat /sys/power/mem_sleep`. The brackets mark the current one. Writing `deep` there by hand lasts only until the next restart or `omarchy-mac` update, both of which choose suspend-to-idle again unless you opt in as below.
 
-To keep the kernel's deep sleep anyway, create the opt-in file and restart. This file alone gives no permission to load the Secure Enclave driver. On the 8-core 14-inch model with 13.5 OS firmware you can also [opt in to read-only startup](#read-only-secure-enclave-startup). Successful tests used the built-in display only. Disconnect external displays before testing. The 10-core model can restart even with the driver running.
+To keep the kernel's deep sleep anyway, create the opt-in file and restart. This file alone gives no permission to load the Secure Enclave driver. The 8-core 14-inch model with 13.5 OS firmware needs only the file for [read-only startup](#read-only-secure-enclave-startup), not this one. Successful tests used the built-in display only. Disconnect external displays before the Mac sleeps. The 10-core model can restart even with the driver running.
 
 ```bash
 sudo install -d /etc/omarchy-mac

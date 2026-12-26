@@ -6,22 +6,44 @@ set -euo pipefail
 root=${OMARCHY_MAC_SEP_ROOT:-}
 tree=$root/proc/device-tree
 settings=$root/etc/omarchy-mac
+# The owner's off switch, which wins over every other choice and default.
+off=$settings/no-deep-sleep
 mode=$root/sys/power/mem_sleep
 module=$root/sys/module/apple_sep
 driver=$root/sys/bus/platform/drivers/apple_sep
 lock=$root/run/omarchy-mac/touchid.lock
 stamp=$root/run/omarchy-mac/sep-readonly
+# Set while this helper keeps s2idle selected over a deep sleep it found.
+held=$root/run/omarchy-mac/sep-held-deep
+# Set once deep sleep is on because it is this Mac's default. For m1-pro-sleep.
+default_on=$root/run/omarchy-mac/sep-deep-by-default
+# Why the last start for deep sleep did not get there, for --status.
+not_started=$root/run/omarchy-mac/sep-not-started
+# Set by the omarchy-mac-sep-sleep hook once deep sleep has kept failing.
+gave_up=$root/run/omarchy-mac/sep-sleep-gave-up
+# That hook's note of a deep sleep under way, kept over a restart.
+started=$root/var/lib/omarchy-mac/deep-sleep-started
 lock_wait=${OMARCHY_MAC_SEP_LOCK_WAIT:-5}
 ready_timeout=${OMARCHY_MAC_SEP_READY_TIMEOUT:-20}
 lock_fd=""
 pinned_s2idle=0
 sleep_decision=none
+sleep_refusal=""
+sleep_note=""
+model_state=""
+off_reason="it is turned off (${off#"$root"})"
 stamp_device=""
 stamp_identity=""
 
+failure=""
 fail() {
+  failure=$1
   echo "Cannot confirm a read-only Secure Enclave: $1" >&2
   exit 1
+}
+
+note_not_started() {
+  { install -d -m 0755 "${not_started%/*}" && echo "$1" >"$not_started"; } 2>/dev/null || true
 }
 
 compatible() {
@@ -32,21 +54,33 @@ mem_sleep_is_deep() {
   [[ -r $mode && $(<"$mode") == *"[deep]"* ]]
 }
 
-enclave_enabled() {
-  local node
-  for node in "$tree"/soc/sep@*; do
-    if compatible "$node" sep && [[ ! -e $node/status || $(tr -d '\0' <"$node/status") == "okay" ]]; then
-      return 0
-    fi
+available() {
+  [[ ! -e $1/status ]] || [[ $(tr -d '\0' <"$1/status") == @(okay|ok) ]]
+}
+
+# As the driver checks (dt.rs): most device trees leave the enclave disabled for
+# it to enable, so the mailbox tells whether the Mac has a usable one. Both sit
+# under /soc, /soc@ADDRESS (some Macs) or the root (M4 Pro and Max).
+enclave_usable() {
+  local node mailbox
+  for node in "$tree"/{,soc/,soc@*/}sep@*; do
+    compatible "$node" sep && [[ -r $node/mboxes ]] || continue
+    for mailbox in "${node%/*}"/{mbox,mailbox}@*; do
+      if [[ -s $mailbox/phandle ]] && cmp -s -n 4 "$node/mboxes" "$mailbox/phandle"; then
+        available "$mailbox"
+        return
+      fi
+    done
   done
   return 1
 }
 
-# Match lib/m1-pro-sleep's CPU range parser and fail closed on invalid, empty
-# or overlapping ranges.
+# Fail closed on invalid, empty or overlapping ranges. nr_cpus= hides cores from
+# the kernel's list, so the device tree's count wins if it is higher: the boot
+# loader leaves only the cores the Mac has there.
 cpu_core_count() {
   local present=$root/sys/devices/system/cpu/present
-  local list="" range ranges i
+  local list="" range ranges i node nodes
   local -A cpus=()
   [[ -r $present ]] || { echo 0; return 0; }
   list=$(<"$present")
@@ -67,62 +101,461 @@ cpu_core_count() {
       return 0
     fi
   done
-  echo "${#cpus[@]}"
+  nodes=0
+  for node in "$tree"/cpus/cpu@*; do
+    [[ ! -d $node ]] || nodes=$((nodes + 1))
+  done
+  echo $((nodes > ${#cpus[@]} ? nodes : ${#cpus[@]}))
 }
 
-m1_pro_sleep_opted_in() {
-  [[ -e $settings/m1-pro-deep-sleep ]] ||
-    { [[ -r $root/proc/cmdline ]] && grep -Eq '(^|[[:space:]])mem_sleep_default=deep([[:space:]]|$)' "$root/proc/cmdline"; }
-}
-
-# The M1 Pro sleep choice alone never authorizes a driver load.
 sleep_opted_in() {
-  [[ -f $settings/sep-deep-sleep ]] || return 1
-  ! compatible "$tree" t6000 || m1_pro_sleep_opted_in
+  [[ -f $settings/sep-deep-sleep && ! -e $off ]]
 }
 
-# Pre-aurora15 kernels lack T8103's 13.5 display wake path, even when
-# mem_sleep_default=deep is forced on the command line.
-t8103_13_5_kernel_supported() {
+# Which Macs start the enclave for deep sleep, by default or once their owner
+# opts in. The first row to match decides; "-" matches any. A Mac that passes its
+# tests changes one word here, and the manual's list. The README has the details.
+sleep_models() {
+  cat <<'TABLE'
+# boards chip cores firmware kernel state reason
+j313 t8103 - 13.5 7.3.0-22 opt-in
+j293 t8103 - 13.5 7.3.0-22 opt-in
+j314s t6000 8 13.5 7.3.0-22 opt-in
+j700 t8140 - - - opt-in
+j613 t8122 - 27.2 7.3.0-22 opt-in
+j615 t8122 - 27.2 7.3.0-22 opt-in
+j516s t6030 - 27.2 7.3.0-22 opt-in
+j516c t6031 - 27.2 7.3.0-22 opt-in
+j604 t8132 - 26.6.2 7.3.0-22 default
+j713 t8132 - 26.6.2 7.3.0-22 opt-in
+j715 t8132 - 26.6.2 7.3.0-22 opt-in
+# Until a linux-aurora release has aurora-silicon/linux#7901. Then name it here
+# as the kernel, with the new state, and in touchid_sleep_faults.
+j614s t6040 - 26.6.2 - not-yet the keyboard and trackpad can stop working after a deep sleep (aurora-silicon/linux#7901)
+j616s t6040 - 26.6.2 - not-yet the keyboard and trackpad can stop working after a deep sleep (aurora-silicon/linux#7901)
+j614c t6041 - 26.6.2 7.3.0-22 opt-in
+j616c t6041 - 26.6.2 7.3.0-22 opt-in
+j616c t6041 - 27.2 7.3.0-22 opt-in
+j413 t8112 - 13.5 7.3.0-23 opt-in may-select
+j415 t8112 - 13.5 7.3.0-23 default may-select
+j314c t6001 - 13.5 7.3.0-23 default may-select
+j413,j415 t8112 - - - not-yet with this startup firmware the read-only enclave has not been tested for deep sleep
+j493 t8112 - - - not-yet the kernel still marks deep sleep on this model as untested
+j414s t6020 - 13.5 7.3.0-23 default
+j416s t6020 - 13.5 7.3.0-23 default
+j414c t6021 - 13.5 7.3.0-23 opt-in
+j316c,j416c,j504,j514s,j514c,j514m,j516m - - - - not-yet the kernel's deep sleep is unfinished on this model
+j314s t6000 10 - - never 10-core M1 Pro Macs have restarted entering deep sleep
+j316s t6000 - - - never 10-core M1 Pro Macs have restarted entering deep sleep
+j274,j375c,j375d,j433,j434,j456,j457,j473,j474s,j475c,j475d,j180d - - - - never desktop Macs use suspend-to-idle
+j575c,j575d,j623,j624,j773g,j773s - - - - never desktop Macs use suspend-to-idle
+TABLE
+}
+
+# MAJOR.MINOR.PATCH-RELEASE as one number, whatever rebuild (pkgrel) follows.
+release_number() {
+  [[ $1 =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)-([0-9]+)(-|$) ]] || return 1
+  echo $((((10#${BASH_REMATCH[1]} * 1000 + 10#${BASH_REMATCH[2]}) * 1000 + 10#${BASH_REMATCH[3]}) * 100000 + 10#${BASH_REMATCH[4]}))
+}
+
+# The running release's number if it is Omarchy's linux-aurora. Aurora's own
+# package has the same name but counts builds of release 1 (7.3.0-1-92), so
+# its number says nothing about fixes and is never compared.
+aurora_release() {
   local release pkgbase
   [[ -r $root/proc/sys/kernel/osrelease ]] && read -r release <"$root/proc/sys/kernel/osrelease" || return 1
-  [[ $release =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-[0-9]+(\.[0-9]+)*-ARCH$ ]] || return 1
+  [[ $release =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-[0-9]+(\.[0-9]+)*-ARCH$ && ! $release =~ ^[0-9.]+-0*1- ]] || return 1
   pkgbase=$root/usr/lib/modules/$release/pkgbase
-  [[ -r $pkgbase ]] && grep -Fxq linux-aurora "$pkgbase" &&
-    printf '%s\n' 7.3.0-15-1-ARCH "$release" | sort -VC
+  # An update can remove the running kernel's files, but the kernel itself
+  # still names its package as the user that built it.
+  if [[ -e $pkgbase ]]; then
+    grep -Fxq linux-aurora "$pkgbase" 2>/dev/null || return 1
+  else
+    grep -Fq '(linux-aurora@' "$root/proc/version" 2>/dev/null || return 1
+  fi
+  release_number "$release"
+}
+
+# Whether the running kernel is linux-aurora $1 (such as 7.3.0-22) or newer.
+# One that can't be compared is neither that nor older.
+kernel_at_least() {
+  local running
+  running=$(aurora_release) && (( running >= $(release_number "$1") ))
+}
+
+kernel_older_than() {
+  local running
+  running=$(aurora_release) && (( running < $(release_number "$1") ))
+}
+
+one_of_boards() {
+  local board boards
+  IFS=, read -ra boards <<<"$1"
+  for board in "${boards[@]}"; do
+    if compatible "$tree" "$board"; then
+      return 0
+    fi
+  done
+  return 1
 }
 
 microphone_requested() {
   [[ -f $settings/m1-microphone ]] && compatible "$tree" j313 && compatible "$tree" t8103
 }
 
-# Board sleep policy lives here so each Mac carries its own firmware, core
-# count and kernel rules. Sets sleep_decision to allow, refuse-kernel or none.
-evaluate_sleep_request() {
-  local deep_available=$1
-  sleep_decision=none
-  sleep_opted_in || return 0
-  (( deep_available )) && [[ -r $tree/chosen/aurora,s2r-mailbox ]] || return 0
+# The owner's mem_sleep_default=, if any. The kernel uses the last one.
+chosen_mode() {
+  local chosen
+  chosen=$(grep -oE '(^|[[:space:]])mem_sleep_default=[^[:space:]]*' "$root/proc/cmdline" 2>/dev/null | tail -n 1) || true
+  echo "${chosen#*=}"
+}
 
-  if compatible "$tree" j700 && compatible "$tree" t8140; then
-    sleep_decision=allow
+# Whether to select deep sleep although s2idle is selected; sleep_refusal says
+# why not. The kernel can leave a deep sleep that works for its owner to choose
+# (a may-select row, or apple_sleep.deep=1), but it also avoids one it knows it
+# would refuse. An s2idle left by a start of this helper that failed is no such
+# choice. $1 is the row's note.
+may_select_deep() {
+  local modes="" chosen
+  [[ ! -r $mode ]] || modes=$(<"$mode")
+  chosen=$(chosen_mode)
+  if [[ " $modes " != *" deep "* ]]; then
+    sleep_refusal="this kernel does not offer deep sleep here"
+  elif [[ -n $chosen && $chosen != "deep" ]]; then
+    sleep_refusal="the kernel command line asks for $chosen"
+  elif [[ -e $gave_up ]]; then
+    sleep_refusal="it kept failing, so it stays off until the next restart"
+  elif [[ $1 != "may-select" && ! -e $held && $(cat "$root/sys/module/apple_sleep/parameters/deep" 2>/dev/null) != "Y" ]]; then
+    sleep_refusal="suspend-to-idle is already selected, by the kernel or since startup"
+  else
     return 0
   fi
+  return 1
+}
 
-  grep -Fzxq '13.5' "$tree/chosen/asahi,os-fw-version" 2>/dev/null || return 0
+# Whether this Mac's row allows deep sleep now, and turns it on by default.
+sleep_is_default() {
+  [[ $model_state == "default" && $sleep_decision == "allow" && ! -e $off ]]
+}
 
-  if compatible "$tree" j313 && compatible "$tree" t8103; then
-    if t8103_13_5_kernel_supported; then
+# Sets sleep_decision to none (no choice to make), allow or refuse, and
+# sleep_refusal to why.
+evaluate_sleep_request() {
+  if [[ -e $off ]]; then
+    sleep_decision=refuse sleep_refusal=$off_reason
+    return 0
+  fi
+  evaluate_model "$1"
+  # Without the owner's file, only a default Mac whose row allows it counts.
+  if ! sleep_opted_in && ! sleep_is_default; then
+    sleep_decision=none
+  fi
+}
+
+# The same for this Mac's row, whether or not its owner opted in.
+evaluate_model() {
+  local deep_selected=$1 boards chip cores firmware kernel state reason
+  sleep_decision=refuse model_state=""
+  if [[ ! -r $tree/chosen/aurora,s2r-mailbox ]]; then
+    sleep_refusal="the boot loader supplies no deep sleep mailbox"
+    return 0
+  fi
+  sleep_refusal="deep sleep is untested on this model with its startup firmware"
+  while read -r boards chip cores firmware kernel state reason; do
+    [[ $boards != "#" ]] && one_of_boards "$boards" || continue
+    [[ $chip == "-" ]] || compatible "$tree" "$chip" || continue
+    [[ $cores == "-" || $cores == "$(cpu_core_count)" ]] || continue
+    [[ $firmware == "-" ]] || grep -Fzxq "$firmware" "$tree/chosen/asahi,os-fw-version" 2>/dev/null || continue
+    model_state=$state
+    if [[ $state != @(opt-in|default) ]]; then
+      sleep_refusal=$reason
+    elif [[ $kernel != "-" ]] && ! kernel_at_least "$kernel"; then
+      sleep_refusal="it needs linux-aurora $kernel or newer"
+    elif (( deep_selected )) || may_select_deep "$reason"; then
       sleep_decision=allow
-    else
-      sleep_decision=refuse-kernel
+      sleep_note=$reason
     fi
     return 0
-  fi
+  done < <(sleep_models)
+}
 
-  # 10-core J314s units have reset even with the driver bound.
-  if compatible "$tree" j314s && compatible "$tree" t6000 && (( $(cpu_core_count) == 8 )); then
-    sleep_decision=allow
+refuse_sleep() {
+  echo "No deep sleep on this Mac: $sleep_refusal. Keeping suspend-to-idle." >&2
+  # The off switch can go again, and then this s2idle isn't the kernel's choice.
+  if [[ -e $off ]] && mem_sleep_is_deep; then note_held; fi
+  hold_s2idle
+}
+
+# Faults that Touch ID owners' deep sleep has in kernels before the one named,
+# or in every linux-aurora so far ("-"). Only a known fault belongs here: an
+# untested Mac keeps its sleep mode.
+touchid_sleep_faults() {
+  cat <<'TABLE'
+# boards chip kernel fault
+j604,j713,j715 t8132 7.3.0-22 the keyboard and trackpad can stop working after a deep sleep (aurora-silicon/linux#6746)
+j414s,j416s t6020 7.3.0-22 a charger change while falling asleep can restart it (aurora-silicon/linux#5619)
+j414c t6021 7.3.0-22 a charger change while falling asleep can restart it (aurora-silicon/linux#5619)
+j413,j415,j493 t8112 7.3.0-22 a charger change while falling asleep can restart it (aurora-silicon/linux#5619)
+j614s,j616s t6040 - the keyboard and trackpad can stop working after a deep sleep (aurora-silicon/linux#7901)
+TABLE
+}
+
+# Touch ID owns the driver, so nothing here loads, checks or stops it: only the
+# sleep mode changes, and only on a kernel known to have one of those faults.
+touchid_sleep_faulty() {
+  mem_sleep_is_deep && touchid_sleep_has_fault
+}
+
+touchid_sleep_has_fault() {
+  local boards chip kernel fault
+  while read -r boards chip kernel fault; do
+    [[ $boards != "#" ]] && one_of_boards "$boards" && compatible "$tree" "$chip" || continue
+    if [[ $kernel == "-" ]]; then
+      # No update has the fix, so an owner who asks for deep by name keeps it.
+      aurora_release >/dev/null && [[ $(chosen_mode) != "deep" ]] || continue
+      sleep_refusal="$fault, and no linux-aurora release has the fix yet"
+    else
+      kernel_older_than "$kernel" || continue
+      sleep_refusal="before linux-aurora $kernel, $fault"
+    fi
+    return 0
+  done < <(touchid_sleep_faults)
+  return 1
+}
+
+# linux-aurora 7.3.0-23 offers deep sleep here without selecting it. If another
+# build does select it, their Touch ID owners still never chose it, and may only
+# choose it where the Mac's row allows it. The M2 Airs on 27.x startup firmware
+# default to deep already, so nothing changes there.
+touchid_sleep_follows_row() {
+  if compatible "$tree" t8112 && one_of_boards j413,j415; then
+    ! tr '\0' '\n' 2>/dev/null <"$tree/chosen/asahi,os-fw-version" | grep -q '^27\.'
+  else
+    { compatible "$tree" t8112 && compatible "$tree" j493; } ||
+      { compatible "$tree" t6001 && compatible "$tree" j314c; }
+  fi
+}
+
+touchid_sleep_unchosen() {
+  mem_sleep_is_deep && touchid_sleep_follows_row && [[ $(chosen_mode) != "deep" ]] || return 1
+  evaluate_model 1
+  if [[ $sleep_decision == "allow" ]]; then
+    ! sleep_opted_in && ! sleep_is_default || return 1
+    sleep_refusal="it is off until you choose it. To turn it on, run omarchy-mac-deep-sleep on and restart"
+  fi
+}
+
+# Whether a Mac with Touch ID on should use a deep sleep that the kernel only
+# offers. Its driver is already running; the failure hook's choice stays,
+# and so does an s2idle left by a read-only start before Touch ID was turned on.
+touchid_may_select_deep() {
+  ! mem_sleep_is_deep && driver_bound && [[ ! -e $held ]] || return 1
+  evaluate_sleep_request 1
+  [[ $sleep_decision == "allow" ]] && may_select_deep "$sleep_note"
+}
+
+# Touch ID's driver binds before the enclave is up, and stays bound if it never
+# comes up. Only reads the driver's own report, as a read-only start does.
+touchid_enclave_ready() {
+  local attempt deadline=$((SECONDS + ready_timeout)) diag
+  for ((attempt = 0; attempt < 200 && SECONDS < deadline; attempt++)); do
+    for diag in "$driver"/*.sep/diag; do
+      if [[ -r $diag/attach && $(<"$diag/attach") == "failed" ]]; then
+        return 1
+      elif [[ -r $diag/keystore && $(<"$diag/keystore") == "open" && -r $diag/sleep && $(<"$diag/sleep") == "awake" ]]; then
+        return 0
+      fi
+    done
+    sleep 0.1
+  done
+  return 1
+}
+
+# Selects deep sleep unless the owner turned it off, also while this ran: "off"
+# writes its file first and the mode second, so one of the two sees the other.
+select_deep() {
+  if [[ ! -e $off ]]; then
+    printf 'deep\n' >"$mode" || fail "cannot select deep sleep"
+  fi
+  if [[ -e $off ]]; then
+    printf 's2idle\n' >"$mode" || fail "cannot select suspend-to-idle"
+    echo "No deep sleep on this Mac: $off_reason. Keeping suspend-to-idle." >&2
+    return 1
+  fi
+}
+
+touchid_sleep_off() {
+  mem_sleep_is_deep && [[ -e $off ]] || return 1
+  sleep_refusal=$off_reason
+}
+
+touchid_sleep_needs_start() {
+  touchid_sleep_off || touchid_sleep_faulty || touchid_sleep_unchosen || touchid_may_select_deep ||
+    { mem_sleep_is_deep && sleep_opted_in && [[ -n $(display_advice) ]]; }
+}
+
+# Nothing here loads, checks or stops the driver, which belongs to Touch ID.
+# Only a start of the unit ($1) selects deep, never an update or Touch ID setup.
+choose_touchid_sleep() {
+  if touchid_sleep_off || touchid_sleep_faulty || touchid_sleep_unchosen; then
+    refuse_sleep
+  elif [[ ${1:-} == "start" ]] && touchid_may_select_deep; then
+    if ! touchid_enclave_ready; then
+      note_not_started "Touch ID's Secure Enclave driver did not become ready"
+      fail "Touch ID's Secure Enclave driver did not become ready, so deep sleep stays off"
+    fi
+    if select_deep; then
+      echo "Deep sleep is on, $(sleep_reason)."
+      display_advice
+    fi
+  elif [[ ${1:-} == "start" ]] && mem_sleep_is_deep && sleep_opted_in; then
+    display_advice
+  fi
+}
+
+# The first mode in the last MemorySleepMode= setting, if any.
+systemd_mode() {
+  local modes
+  modes=$(systemd-analyze --root="${root:-/}" cat-config systemd/sleep.conf 2>/dev/null |
+    sed -n 's/^[[:space:]]*MemorySleepMode[[:space:]]*=[[:space:]]*//p' |
+    tail -n 1 | sed -E "s/^(['\"])([[:alnum:]]+)\1([[:space:]]|$)/\2\3/") || true
+  echo "${modes%%[[:space:]]*}"
+}
+
+# A linux-aurora release without its rebuild number: a rebuild is the same kernel.
+# Aurora's own package counts its versions there (7.3.0-1-N), so that one stays.
+kernel_release() {
+  if [[ ! $1 =~ ^[0-9.]+-0*1- && $1 =~ ^([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)-[0-9]+(\.[0-9]+)*-ARCH$ ]]; then
+    echo "${BASH_REMATCH[1]}"
+  else
+    echo "$1"
+  fi
+}
+
+# Whether the last deep sleep ended in a restart or a loss of power, on this
+# kernel release. The hook asks the same before each sleep, whoever loaded the driver.
+did_not_wake() {
+  local boot kernel
+  [[ -r $started ]] && read -r boot kernel <"$started" || return 1
+  [[ $boot != "$(cat "$root/proc/sys/kernel/random/boot_id" 2>/dev/null)" &&
+    $(kernel_release "$kernel") == "$(kernel_release "$(cat "$root/proc/sys/kernel/osrelease" 2>/dev/null)")" && $(systemd_mode) != "deep" ]]
+}
+
+enclave_running() {
+  local diag
+  for diag in "$driver"/*.sep/diag; do
+    if grep -qsx open "$diag/keystore" && grep -qsx awake "$diag/sleep" && ! grep -qsx failed "$diag/attach"; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Whether another tool's loader runs the enclave, not Touch ID or this helper.
+other_loader_running() {
+  [[ ! -e $settings/touchid-on && ! -e $stamp ]] && enclave_running
+}
+
+# For omarchy-mac-deep-sleep: state, code, whether a restart changes it, and why,
+# separated by tabs. Reads only, and needs no root.
+report() {
+  local reason
+  # The sleep hook protects even Macs another loader put to sleep.
+  if [[ $1 == "unavailable" && $off == "$started" ]]; then
+    set -- unavailable did-not-wake no "$off_reason. Omarchy cannot turn deep sleep on because $4"
+  fi
+  reason=$(tr '\001-\037' ' ' <<<"$4")
+  printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$(sed 's/[. ]*$//' <<<"$reason")"
+  exit 0
+}
+report_status() {
+  local modes="" wanted=1 chosen configured
+  [[ ! -r $mode ]] || modes=$(<"$mode")
+  chosen=$(chosen_mode)
+  configured=$(systemd_mode)
+  # After a failed wake, or with the off switch made by hand, deep can stay
+  # selected until the first sleep, where the hook holds it back. So it isn't on,
+  # and "on" has to pass the checks below.
+  if [[ $modes == *"[deep]"* && ! -e $off && ( -z $configured || $configured == "deep" ) ]] && enclave_running &&
+    [[ ! -e $settings/no-deep-sleep ]] && ! did_not_wake; then
+    if [[ -e $settings/touchid-on ]]; then
+      report on touch-id no "Touch ID's driver runs the Secure Enclave"
+    elif [[ ! -e $stamp ]]; then
+      report on other-loader no "another tool started the Secure Enclave"
+    elif sleep_opted_in; then
+      report on chosen no "you turned it on"
+    fi
+    evaluate_model 1
+    if sleep_is_default; then
+      report on default no "it is the default on this Mac"
+    else
+      report on until-restart yes "nothing turns it on for the next start, so it ends when you restart"
+    fi
+  fi
+  if [[ " ${modes//[\[\]]/} " != *" deep "* ]]; then
+    report unavailable kernel no "this kernel does not offer it here"
+  elif [[ -e $settings/touchid-on ]] && touchid_sleep_has_fault; then
+    report unavailable kernel no "$sleep_refusal"
+  elif [[ ! -e $settings/touchid-on ]] || touchid_sleep_follows_row || compatible "$tree" t6000; then
+    evaluate_model 1
+    if [[ $sleep_decision != "allow" ]]; then
+      report unavailable model no "$sleep_refusal"
+    elif [[ -e $settings/touchid-on ]] && compatible "$tree" t6000; then
+      # lib/m1-pro-sleep trusts only an enclave that this helper started.
+      report unavailable model no "an M1 Pro stays in light sleep while Touch ID is on"
+    elif [[ $model_state != "default" && ! -f $settings/sep-deep-sleep ]]; then
+      wanted=0
+    fi
+  fi
+  if [[ -e $off && $off != "$started" ]]; then
+    report off turned-off no "you turned it off"
+  elif [[ -n $configured && $configured != "deep" ]]; then
+    report off systemd no "MemorySleepMode=$configured in systemd's sleep.conf keeps it off"
+  elif [[ -n $chosen && $chosen != "deep" ]]; then
+    report off command-line no "mem_sleep_default=$chosen on the kernel command line keeps it off"
+  elif { [[ $model_state != "default" ]] || has_opt_in; } && other_loader_running; then
+    # Even on a default Mac, an old opt-in makes a conflicting loader select s2idle.
+    report unavailable other-loader no "something else already started the Secure Enclave. If that was Touch ID, restart first"
+  # Failure recovery and the M1 Pro guard can leave s2idle selected even when
+  # the next boot will start in deep. The off switch notes that in $held.
+  elif [[ -n $model_state && $modes != *"[deep]"* && ! -e $gave_up && ! -s $not_started ]] &&
+    ! compatible "$tree" t6000 && ! may_select_deep "$sleep_note"; then
+    report unavailable kernel no "$sleep_refusal"
+  # Only once nothing above would make "on" refuse.
+  elif [[ -e $off ]]; then
+    report off did-not-wake no "$off_reason. To use it again, run omarchy-mac-deep-sleep on"
+  elif (( ! wanted )); then
+    report off not-chosen no "it is available, but not turned on"
+  elif [[ -e $gave_up ]]; then
+    report off failed yes "it failed three times in a row, so it stays off until you restart"
+  elif [[ -s $not_started ]]; then
+    report off not-started yes "it could not start, because $(head -n 1 "$not_started")"
+  else
+    report off not-running yes "restart this Mac to start it"
+  fi
+}
+
+leave_to_touch_id() {
+  [[ -e $settings/touchid-on ]] || return 0
+  choose_touchid_sleep "${1:-}"
+  exit 0
+}
+
+sleep_reason() {
+  if sleep_opted_in; then
+    echo "as ${settings#"$root"}/sep-deep-sleep asks"
+  else
+    echo "the default on this Mac"
+  fi
+}
+
+# For an owner whose Mac sleeps deeply, in the unit's journal. From 7.3.0-23 the
+# kernel itself sleeps lightly on an M2 laptop while a display is attached.
+display_advice() {
+  if compatible "$tree" t8112; then
+    kernel_at_least 7.3.0-23 || echo "Unplug USB-C displays before this Mac sleeps: with one connected, an M2 Air has restarted instead of waking (aurora-silicon/linux#7130)."
+  elif compatible "$tree" t6000 || compatible "$tree" t6001 || one_of_boards j414s,j416s,j414c,j416c; then
+    echo "Unplug external displays before this Mac sleeps: its deep sleep has been tested only with the built-in one."
   fi
 }
 
@@ -135,28 +568,66 @@ hold_s2idle() {
   printf 's2idle\n' >"$mode" || fail "cannot select suspend-to-idle"
 }
 
+note_held() {
+  install -d -m 0755 "${held%/*}" && : >"$held" || true
+}
+
+# As hold_s2idle, for a start that may still bring deep sleep back, or a later
+# one if this one fails. A refused deep sleep is not coming back.
+hold_for_deep() {
+  if [[ $sleep_decision != "refuse" ]] && mem_sleep_is_deep; then note_held; fi
+  hold_s2idle
+}
+
+# Another loader, or the owner's own apple-sep settings. An owner who asked for
+# this loader is told that it can't run; a Mac on its default stays as it was.
+conflict() {
+  if has_opt_in; then
+    fail "$1"
+  fi
+  note_not_started "$1"
+  if (( pinned_s2idle )) && [[ -e $held ]]; then
+    rm -f "$held"
+    select_deep || exit 0
+  fi
+  echo "Leaving this Mac's sleep as it is: $1"
+  exit 0
+}
+
+# From 262.3 systemd tries no other state after a deep sleep the kernel refuses,
+# so a Mac that asked for one and can't have it would stay awake, lid closed.
+sleep_lightly_on_failure() {
+  local status=$?
+  # A repeat start that fails loses nothing while the enclave still runs.
+  if (( status != 0 )) && [[ $sleep_decision != "none" ]] &&
+    ! { [[ $sleep_decision == "allow" ]] && stamp_still_healthy; }; then
+    ( hold_for_deep ) || true
+    if [[ $sleep_decision == "allow" ]]; then note_not_started "${failure:-the start was stopped}"; fi
+  fi
+  exit "$status"
+}
+
 acquire_lock() {
   local timeout_deep
-  [[ ! -e $settings/touchid-on ]] || exit 0
+  leave_to_touch_id
   install -d -m 0755 "${lock%/*}"
   exec {lock_fd}>>"$lock"
   if ! flock -w "$lock_wait" "$lock_fd"; then
     # Touch ID setup may have recorded consent while holding touchid.lock.
-    [[ ! -e $settings/touchid-on ]] || exit 0
+    leave_to_touch_id
     timeout_deep=$pinned_s2idle
     mem_sleep_is_deep && timeout_deep=1
     evaluate_sleep_request "$timeout_deep"
-    if [[ $sleep_decision == "refuse-kernel" ]]; then
-      echo "Secure Enclave sleep needs linux-aurora 7.3.0.aurora15 or newer. Keeping suspend-to-idle." >&2
-      hold_s2idle
+    if [[ $sleep_decision == "refuse" ]]; then
+      refuse_sleep
     elif compatible "$tree" t6000 && ! driver_bound; then
-      hold_s2idle
+      hold_for_deep
     elif has_opt_in && driver_loaded && [[ ! -e $stamp && ! -L $stamp ]]; then
       hold_s2idle
     fi
     fail "Touch ID setup is in progress"
   fi
-  [[ ! -e $settings/touchid-on ]] || exit 0
+  leave_to_touch_id
 }
 
 release_lock() {
@@ -192,7 +663,7 @@ check_policy() {
   # Aurora's separate loader can write complete_attach after our readback.
   for file in "$root"/{usr/local,usr}/{sbin,bin}/aurora-sep-load \
     "$root"/{usr/local/lib,usr/lib}/aurora-sep/aurora-sep-load; do
-    [[ ! -e $file ]] || fail "another loader is installed at $file"
+    [[ ! -e $file ]] || conflict "another loader is installed at $file"
   done
   # Follow systemd's system unit search path precedence; a /dev/null symlink
   # or 0-byte regular file masks lower-priority files.
@@ -215,7 +686,7 @@ check_policy() {
       [[ -z ${seen_units[$name]+x} ]] || continue
       seen_units[$name]=1
       [[ -s $file ]] || continue
-      fail "another loader is installed at $file"
+      conflict "another loader is installed at $file"
     done
   done
   for dir in "$root/etc/modules-load.d" "$root/run/modules-load.d" \
@@ -229,7 +700,7 @@ check_policy() {
       rc=0
       grep -Eq '^[[:space:]]*-?apple[_-]sep([[:space:]]|$)' "$file" 2>/dev/null || rc=$?
       if (( rc == 0 )); then
-        fail "another loader requests apple-sep in $file"
+        conflict "another loader requests apple-sep in $file"
       elif (( rc != 1 )); then
         fail "cannot read $file"
       fi
@@ -243,7 +714,7 @@ check_policy() {
         # Before kmod 34.4, modprobe.blacklist= names kept their dashes.
         # shellcheck disable=SC2053
         if [[ "apple_sep" == $first || ( $directive == "alias" && $second == "apple_sep" ) ]]; then
-          fail "apple-sep has custom module settings"
+          conflict "apple-sep has custom module settings"
         fi
         ;;
     esac
@@ -251,7 +722,7 @@ check_policy() {
   rc=0
   grep -Eq '(^|[[:space:]])apple[_-]sep\.' "$root/proc/cmdline" 2>/dev/null || rc=$?
   if (( rc == 0 )); then
-    fail "apple-sep has custom module settings"
+    conflict "apple-sep has custom module settings"
   elif (( rc != 1 )); then
     fail "cannot read $root/proc/cmdline"
   fi
@@ -304,7 +775,7 @@ read_stamp() {
 }
 
 stamp_needs_s2idle() {
-  [[ $sleep_decision == "refuse-kernel" ]] ||
+  [[ $sleep_decision == "refuse" ]] ||
     { [[ $sleep_decision != "allow" ]] && mem_sleep_is_deep && microphone_requested; }
 }
 
@@ -336,7 +807,7 @@ verify_existing_stamp() {
   if ! driver_loaded; then
     # Never leave an M1 Pro in unbound deep sleep after clearing a stale stamp.
     if compatible "$tree" t6000 && mem_sleep_is_deep; then
-      hold_s2idle
+      hold_for_deep
       pinned_s2idle=1
     fi
     rm -f -- "$stamp" || fail "cannot remove stale read-only Secure Enclave state file"
@@ -368,10 +839,11 @@ verify_existing_stamp() {
   mem_sleep_is_deep && live_deep=1
   evaluate_sleep_request "$live_deep"
   if stamp_needs_s2idle; then
-    if [[ $sleep_decision == "refuse-kernel" ]]; then
-      echo "Secure Enclave sleep needs linux-aurora 7.3.0.aurora15 or newer. Keeping suspend-to-idle." >&2
+    if [[ $sleep_decision == "refuse" ]]; then
+      refuse_sleep
+    else
+      hold_s2idle
     fi
-    hold_s2idle
     exit 0
   fi
   if (( live_deep )); then
@@ -391,27 +863,35 @@ verify_existing_stamp() {
 check_locked_request() {
   local deep_available
   verify_existing_stamp
-  has_opt_in || exit 0
+  has_opt_in || sleep_is_default || exit 0
   if driver_loaded; then
-    hold_s2idle
-    fail "a preloaded apple-sep driver is unsupported because its requested guard level is unknown. Disable any other loader and reboot."
+    ! has_opt_in || hold_s2idle
+    conflict "a preloaded apple-sep driver is unsupported because its requested guard level is unknown. Disable any other loader and reboot."
   fi
 
   deep_available=$pinned_s2idle
   mem_sleep_is_deep && deep_available=1
   evaluate_sleep_request "$deep_available"
-  if [[ $sleep_decision == "refuse-kernel" ]]; then
-    echo "Secure Enclave sleep needs linux-aurora 7.3.0.aurora15 or newer. Keeping suspend-to-idle." >&2
-    hold_s2idle
+  if [[ $sleep_decision == "refuse" ]]; then
+    refuse_sleep
   fi
   if [[ $sleep_decision != "allow" ]] && ! microphone_requested; then
     exit 0
   fi
 }
 
+# From here on this counts as turned off, as if by the owner.
+if [[ ! -e $off ]] && did_not_wake; then
+  off=$started
+  off_reason="this Mac restarted or lost power in its last deep sleep"
+fi
+
 if [[ ${1:-} == "--needed" ]]; then
   omarchy-hw-apple-silicon || exit 1
-  [[ ! -e $settings/touchid-on ]] || exit 1
+  if [[ -e $settings/touchid-on ]]; then
+    touchid_sleep_needs_start || exit 1
+    exit 0
+  fi
   initial_deep=0
   mem_sleep_is_deep && initial_deep=1
   evaluate_sleep_request "$initial_deep"
@@ -429,13 +909,35 @@ if [[ ${1:-} == "--needed" ]]; then
 fi
 
 omarchy-hw-apple-silicon || exit 0
-[[ ! -e $settings/touchid-on ]] || exit 0
+# "on" asks what would hold without the off switch.
+if [[ ${1:-} == "--status" ]]; then
+  [[ ${2:-} != "without-off" ]] || off=""
+  report_status
+fi
+# lib/touchid-enable asks for this alone, just before it loads the driver, and
+# 90-omarchy-mac-touchid-sleep.hook after an update.
+if [[ ${1:-} == "--touchid-sleep" ]]; then
+  choose_touchid_sleep
+  exit 0
+fi
 [[ $lock_wait =~ ^[1-9][0-9]*$ ]] || fail "invalid lock timeout: $lock_wait"
 [[ $ready_timeout =~ ^[1-9][0-9]*$ ]] || fail "invalid readiness timeout: $ready_timeout"
+leave_to_touch_id start
 
+trap sleep_lightly_on_failure EXIT
+# Without these a stop, the unit's timeout, or Ctrl-C in a start by hand ends
+# bash without the EXIT trap.
+trap 'exit 143' TERM
+trap 'exit 130' INT
 initial_deep=0
 mem_sleep_is_deep && initial_deep=1
 evaluate_sleep_request "$initial_deep"
+
+# Nothing else to start, whatever another loader does.
+if [[ -e $off && ! -e $stamp && ! -L $stamp ]] && ! microphone_requested; then
+  refuse_sleep
+  exit 0
+fi
 
 # Always revalidate an existing stamp first so a later writable attach cannot
 # hide behind an s2idle switch or an ineligible sleep request.
@@ -445,13 +947,14 @@ fi
 
 acquire_lock
 check_locked_request
-if compatible "$tree" t6000; then
-  hold_s2idle
+# Nothing that ends this helper early may leave deep selected without the enclave.
+if [[ $sleep_decision == "allow" ]] || compatible "$tree" t6000; then
+  hold_for_deep
   pinned_s2idle=1
 fi
 release_lock
 
-enclave_enabled || fail "no enabled Secure Enclave device"
+enclave_usable || fail "no usable Secure Enclave device"
 check_policy
 check_parameters
 
@@ -465,8 +968,8 @@ if (( wait_rc != 0 )); then
 fi
 check_policy
 # A binding alone can turn a microphone request into real deep sleep.
-# Keep s2idle through the probe, including on failure or a timeout.
-hold_s2idle
+# Remember a deep mode we put on hold for the microphone so the owner can opt in later.
+hold_for_deep
 env -i PATH="$PATH" modprobe -C /dev/null --first-time --ignore-install apple-sep keystore_only=1 trusted_keys=0 filevault_api=0 xart_guard=2 ||
   fail "the driver did not load"
 loaded_module=$(module_identity) || fail "cannot identify the loaded driver"
@@ -489,8 +992,13 @@ for ((attempt = 0; attempt < 200 && SECONDS < deadline; attempt++)); do
     check_readback "$diag"
     device_dir=${diag%/diag}
     write_stamp "${device_dir##*/}" "$loaded_module"
-    if [[ $sleep_decision == "allow" ]] && sleep_opted_in; then
-      printf 'deep\n' >"$mode" || fail "cannot restore deep sleep"
+    if [[ $sleep_decision == "allow" ]] && { sleep_opted_in || sleep_is_default; }; then
+      if ! sleep_opted_in; then : >"$default_on"; fi
+      rm -f "$held" "$not_started"
+      if select_deep; then
+        echo "Deep sleep is on, $(sleep_reason)."
+        display_advice
+      fi
     fi
     echo "Secure Enclave ready with xART writes disabled."
     exit 0

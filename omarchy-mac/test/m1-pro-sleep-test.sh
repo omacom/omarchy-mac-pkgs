@@ -112,6 +112,21 @@ for scenario in bound loaded touchid; do
 done
 pass 'a bound or loaded Secure Enclave driver, or Touch ID, keeps the s2idle default'
 
+# lib/sep-readonly's opt-in is enough once it has started the enclave.
+for scenario in started not-started unbound no-opt-in default default-not-started turned-off default-turned-off; do
+  fixture j314s t6000 8
+  mkdir -p "$root/run/omarchy-mac"
+  [[ $scenario == @(no-opt-in|default*) ]] || touch "$root/etc/omarchy-mac/sep-deep-sleep"
+  [[ $scenario != default* ]] || touch "$root/run/omarchy-mac/sep-deep-by-default"
+  [[ $scenario != *turned-off ]] || touch "$root/etc/omarchy-mac/no-deep-sleep" "$opt_in"
+  [[ $scenario == *not-started ]] || echo '396400000.sep 1:1' >"$root/run/omarchy-mac/sep-readonly"
+  [[ $scenario == "unbound" ]] || mkdir "$driver/396400000.sep"
+  run "$scenario"
+  if [[ $scenario == @(started|default) ]]; then expected='s2idle [deep]'; else expected=s2idle; fi
+  [[ $(<"$mode") == "$expected" ]] || fail "sep-deep-sleep with the enclave $scenario must end in $expected" "$(<"$mode")"
+done
+pass 'the read-only startup opt-in or default alone keeps deep sleep, once its enclave is verified'
+
 for scenario in platform m1-max m1 m2-pro no-tree; do
   fixture
   case $scenario in
@@ -198,6 +213,11 @@ for list in '0-7' '' 'garbage'; do
 done
 
 opt_in_bound j314s t6000 8 13.5
+mkdir -p "$tree"/cpus/cpu@{0,1,100,101,102,103,200,201,202,203}
+check_opt_in '10-core started with nr_cpus=8' 'stub'
+
+opt_in_bound j314s t6000 8 13.5
+mkdir -p "$tree"/cpus/cpu@{0,1,100,101,102,103,200,201}
 check_opt_in '8-core on 13.5' ''
 
 fixture j316s t6000 10 13.5

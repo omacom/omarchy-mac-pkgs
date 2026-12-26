@@ -1,0 +1,14 @@
+# Choose the sleep mode of a Mac with Touch ID on when an install or update
+# brings the check, so the next lid close doesn't wait for a reboot.
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Target = usr/lib/omarchy-mac/sep-readonly
+
+[Action]
+Description = Checking the sleep mode for Touch ID...
+When = PostTransaction
+# Skipped in a chroot or an unbooted root, like 90-omarchy-mac-touchid.hook. It
+# doesn't start omarchy-mac-sep-readonly.service, which can load the driver.
+Exec = /usr/bin/sh -c 'systemd-detect-virt --quiet --chroot || ! systemd-notify --booted || [ ! -e /etc/omarchy-mac/touchid-on ] || /usr/lib/omarchy-mac/sep-readonly --touchid-sleep; true'
