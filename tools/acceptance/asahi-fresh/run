@@ -271,19 +271,38 @@ fi
   echo "Run $run_id already has a run or evidence directory; choose another OMARCHY_VM_RUN_ID" >&2
   exit 1
 }
-# A retained (--keep) VM from an earlier run keeps its name after the lease is
-# released. docker run would refuse the name anyway; this says why up front.
-if docker container inspect "$container" >/dev/null 2>&1; then
+
+# Loop devices, KVM and the bind mount belong to this host. Pin the client
+# and its build plugin here, without changing the caller's Docker settings.
+docker_socket=unix:///run/docker.sock
+host_docker() {
+  env -u DOCKER_HOST -u DOCKER_CONTEXT -u DOCKER_TLS -u DOCKER_TLS_VERIFY -u DOCKER_CERT_PATH \
+    -u BUILDX_BUILDER -u BUILDKIT_HOST docker --host "$docker_socket" "$@"
+}
+
+if ! security_options=$(host_docker info --format '{{range .SecurityOptions}}{{println .}}{{end}}'); then
+  echo "VM acceptance needs access to the local rootful Docker daemon at $docker_socket as $(id -un). Do not run the harness with sudo." >&2
+  exit 1
+fi
+if [[ $security_options != "name="* || $security_options == *"rootless"* || $security_options == *"userns"* ]]; then
+  echo "Cannot verify rootful Docker without user namespace remapping at $docker_socket; the VM needs host loop devices and KVM." >&2
+  exit 1
+fi
+
+# An empty listing means the name is free; a failed lookup must stop the run.
+container_names=$(host_docker ps --all --format '{{.Names}}')
+if grep -Fxq "$container" <<<"$container_names"; then
   echo "Container $container already exists; choose another OMARCHY_VM_RUN_ID" >&2
   exit 1
 fi
 
 # Another state directory's retained VM (a --keep run) still owns these ports.
-busy_ports=$(docker ps --format '{{.Names}} {{.Ports}}' | grep -E "127\.0\.0\.1:($ssh_port|$vnc_port)->" || true)
+forwarded_ports=$(host_docker ps --format '{{.Names}} {{.Ports}}')
+busy_ports=$(grep -E "127\.0\.0\.1:($ssh_port|$vnc_port)->" <<<"$forwarded_ports" || true)
 if [[ -n $busy_ports ]]; then
   echo "Port $ssh_port or $vnc_port is already forwarded by a running container:" >&2
   printf '  %s\n' "$busy_ports" >&2
-  echo "Remove it (docker rm -f <name>) or set OMARCHY_VM_SSH_PORT and OMARCHY_VM_VNC_PORT." >&2
+  echo "Remove it (docker --host $docker_socket rm -f <name>) or set OMARCHY_VM_SSH_PORT and OMARCHY_VM_VNC_PORT." >&2
   exit 1
 fi
 
@@ -356,7 +375,7 @@ cid_file=$scratch/container-id
 container_id=""
 
 vm_monitor() {
-  printf '%s\n' "$1" | docker exec -i "$container_id" socat - "UNIX-CONNECT:$guest_run/monitor.sock" >/dev/null
+  printf '%s\n' "$1" | host_docker exec -i "$container_id" socat - "UNIX-CONNECT:$guest_run/monitor.sock" >/dev/null
 }
 
 # The sources are hashed first, the copy is checked against those hashes, and
@@ -429,14 +448,14 @@ export_evidence() {
 container_gone() {
   local listed
 
-  listed=$(docker ps --all --quiet --no-trunc --filter "id=$container_id") || return 1
+  listed=$(host_docker ps --all --quiet --no-trunc --filter "id=$container_id") || return 1
   [[ -z $listed ]]
 }
 
 remove_run_dir() {
   # Files qemu created before the ownership hand-back belong to root.
   rm -rf "$run_dir" 2>/dev/null ||
-    docker run --rm -v "$state/runs:/runs" "$image" rm -rf "/runs/$run_id" >/dev/null 2>&1 || true
+    host_docker run --rm -v "$state/runs:/runs" "$image" rm -rf "/runs/$run_id" >/dev/null 2>&1 || true
   if [[ -e $run_dir ]]; then
     echo "Could not remove $run_dir; remove it by hand" >&2
   else
@@ -457,9 +476,9 @@ finish() {
     container_id=$(<"$cid_file")
   fi
   if [[ -n $container_id ]]; then
-    docker exec "$container_id" chown -R "$(id -u):$(id -g)" "$guest_run" >/dev/null 2>&1
+    host_docker exec "$container_id" chown -R "$(id -u):$(id -g)" "$guest_run" >/dev/null 2>&1
     if (( keep == 0 )); then
-      docker rm -f "$container_id" >/dev/null 2>&1
+      host_docker rm -f "$container_id" >/dev/null 2>&1
       container_gone || gone=0
     else
       # The retained guest keeps writing its serial log; pause it for the copy.
@@ -501,8 +520,8 @@ trap finish EXIT
 trap 'trap "" INT TERM; exit 130' INT
 trap 'trap "" INT TERM; exit 143' TERM
 
-docker build -t "$image" "$harness"
-docker run -d \
+host_docker build -t "$image" "$harness"
+host_docker run -d \
   --cidfile "$cid_file" \
   --name "$container" \
   --label org.omarchy.vm-harness=asahi-fresh \
@@ -515,11 +534,11 @@ docker run -d \
   "$image" sleep infinity >/dev/null
 container_id=$(<"$cid_file")
 
-docker exec -e ARCHARM_MIRROR_URL="$alarm_mirror" \
+host_docker exec -e ARCHARM_MIRROR_URL="$alarm_mirror" \
   "$container_id" /usr/local/lib/omarchy-asahi-vm/build-base
-docker exec -e OMARCHY_VM_MEMORY_MB="$vm_memory_mb" -e OMARCHY_VM_CPUS="$vm_cpus" -e OMARCHY_VM_RUN_DIR="$guest_run" \
+host_docker exec -e OMARCHY_VM_MEMORY_MB="$vm_memory_mb" -e OMARCHY_VM_CPUS="$vm_cpus" -e OMARCHY_VM_RUN_DIR="$guest_run" \
   "$container_id" /usr/local/lib/omarchy-asahi-vm/start-vm
-docker exec "$container_id" chown -R "$(id -u):$(id -g)" "$guest_run"
+host_docker exec "$container_id" chown -R "$(id -u):$(id -g)" "$guest_run"
 
 ssh_args=(
   -i "$state/ssh/id_ed25519"
