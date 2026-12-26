@@ -37,7 +37,7 @@ fi
 pass 'stages the Apple ISP udev rule and verified /etc/localtime watcher units'
 
 zoneinfo="$work/usr/share/zoneinfo"
-mkdir -p "$zoneinfo/America" "$zoneinfo/Europe" "$zoneinfo/Asia" "$zoneinfo/Pacific" "$zoneinfo/US" "$zoneinfo/Etc"
+mkdir -p "$zoneinfo/Africa" "$zoneinfo/America" "$zoneinfo/Europe" "$zoneinfo/Asia" "$zoneinfo/Pacific" "$zoneinfo/US" "$zoneinfo/Etc"
 cat >"$zoneinfo/zone.tab" <<'ZONES'
 #code	coordinates	TZ	comments
 US	+415100-0873900	America/Chicago	Central (most areas)
@@ -45,6 +45,9 @@ US	+404251-0740023	America/New_York	Eastern (most areas)
 AI	+1812-06304	America/Anguilla
 MS	+1643-06213	America/Montserrat
 SX	+180305-0630250	America/Lower_Princes
+MF	+1804-06305	America/Marigot
+BL	+1753-06251	America/St_Barthelemy
+LR	+0618-01047	Africa/Monrovia
 PR	+182806-0660622	America/Puerto_Rico
 GP	+1614-06132	America/Guadeloupe
 DE	+5230+01322	Europe/Berlin	most of Germany
@@ -53,6 +56,7 @@ KP	+3901+12545	Asia/Pyongyang
 PF	-1732-14934	Pacific/Tahiti
 ZONES
 for z in America/Chicago America/New_York America/Anguilla America/Montserrat \
+  America/Marigot America/St_Barthelemy Africa/Monrovia \
   America/Lower_Princes America/Puerto_Rico Europe/Berlin Asia/Tokyo \
   Asia/Pyongyang Pacific/Tahiti Etc/UTC; do
   : >"$zoneinfo/$z"
@@ -107,6 +111,9 @@ check_zone America/Chicago /dev/null "/dev/null $write60"
 check_zone America/Anguilla /dev/null "/dev/null $write60"
 check_zone America/Montserrat /dev/null "/dev/null $write60"
 check_zone America/Lower_Princes /dev/null "/dev/null $write60"
+check_zone America/Marigot /dev/null "/dev/null $write60"
+check_zone America/St_Barthelemy /dev/null "/dev/null $write60"
+check_zone Africa/Monrovia /dev/null "/dev/null $write50"
 check_zone US/Central /dev/null "/dev/null $write60"
 check_zone US/Eastern /dev/null "/dev/null $write60"
 check_zone America/Puerto_Rico /dev/null "/dev/null $write60"

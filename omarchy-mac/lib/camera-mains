@@ -29,9 +29,9 @@ import errno, fcntl, os, struct, sys
 # keep the 50 Hz default; unknown or country-less zones (UTC) leave it alone.
 HZ60 = frozenset((
     "US", "CA", "MX", "GT", "BZ", "SV", "HN", "NI", "CR", "PA", "CU", "DO",
-    "HT", "PR", "BS", "TT", "AG", "AI", "KN", "MS", "SX", "AW", "BM", "KY",
+    "HT", "PR", "BS", "TT", "AG", "AI", "KN", "MS", "SX", "MF", "BL", "AW", "BM", "KY",
     "TC", "VG", "VI", "AS", "GU", "MP", "UM", "CO", "VE", "EC", "PE", "BR",
-    "SR", "GY", "SA", "KR", "TW", "PH", "LR", "FM", "MH", "PW",
+    "SR", "GY", "SA", "KR", "TW", "PH", "FM", "MH", "PW",
 ))
 
 device, localtime, zonetab = sys.argv[1], sys.argv[2], sys.argv[3]
