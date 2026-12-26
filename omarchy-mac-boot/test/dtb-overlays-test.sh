@@ -213,14 +213,199 @@ out=$root/run/omarchy-dtb-overlays
 [[ $DTBS == "$dtbs/t6001-j316c.dtb $dtbs/t8103-j274.dtb $out/t8103-j293.dtb" ]] ||
   fail "update-m1n1 takes the newest kernel's device trees with the overlaid one in its place: $DTBS"
 has_ane "$out/t8103-j293.dtb" apple,t8103-ane || fail "update-m1n1's copy carries the overlay"
+
+# A newest *-ARCH directory without dtbs/ (headers-only) or with an empty dtbs/
+# is skipped in favour of the newest *-ARCH that actually has dtbs/*.dtb.
+mkdir -p "$root/lib/modules/7.2.0-1-ARCH" "$root/lib/modules/7.1.99-1-ARCH/dtbs"
+unset DTBS
+rm -rf "$out"
+dtb_overlays_update_m1n1
+[[ $DTBS == "$dtbs/t6001-j316c.dtb $dtbs/t8103-j274.dtb $out/t8103-j293.dtb" ]] ||
+  fail "update-m1n1 skips *-ARCH directories without dtbs/*.dtb: $DTBS"
+has_ane "$out/t8103-j293.dtb" apple,t8103-ane || fail "fallback kernel's copy carries the overlay"
+rm -rf "$root/lib/modules/7.2.0-1-ARCH" "$root/lib/modules/7.1.99-1-ARCH"
+
+# A preset DTBS with explicit paths gets overlaid in place, whether prefixed
+# with OMARCHY_DTB_OVERLAYS_ROOT or written as root-relative paths.
+DTBS="$dtbs/t8103-j293.dtb $dtbs/t6001-j316c.dtb"
+rm -rf "$out"
+dtb_overlays_update_m1n1
+[[ $DTBS == "$out/t8103-j293.dtb $dtbs/t6001-j316c.dtb" ]] ||
+  fail "preset explicit DTBS gets overlaid in order: $DTBS"
+has_ane "$out/t8103-j293.dtb" apple,t8103-ane || fail "preset explicit DTBS carries the overlay"
+
+DTBS="/lib/modules/$kver/dtbs/t8103-j293.dtb /lib/modules/$kver/dtbs/t6001-j316c.dtb"
+rm -rf "$out"
+dtb_overlays_update_m1n1
+[[ $DTBS == "$out/t8103-j293.dtb $dtbs/t6001-j316c.dtb" ]] ||
+  fail "root-relative preset DTBS gets overlaid inside root: $DTBS"
+
+# Preset DTBS globs expand under LC_ALL=C and preserve unmatched literals so
+# update-m1n1 and the boot check fail identically on typos or missing trees.
+DTBS="/lib/modules/$kver/dtbs/t9*.dtb /lib/modules/$kver/dtbs/*.dtb"
+rm -rf "$out"
+set -f
+dtb_overlays_update_m1n1 2>"$tmp/err"
+[[ $- == *f* ]] || fail "dtb_overlays_update_m1n1 preserves caller noglob flag"
+set +f
+[[ $DTBS == "/lib/modules/$kver/dtbs/t9*.dtb $dtbs/t6001-j316c.dtb $dtbs/t8103-j274.dtb $out/t8103-j293.dtb" ]] ||
+  fail "preset DTBS glob expands in C order and preserves unmatched literals: $DTBS"
+[[ ! -s $tmp/err ]] || fail "unmatched literal emits no stderr noise: $(cat "$tmp/err")"
+has_ane "$out/t8103-j293.dtb" apple,t8103-ane || fail "preset glob DTBS carries the overlay"
+
+# Mixed missing explicit path + valid path also preserves the missing path.
+DTBS="$dtbs/t8103-j293.dtb $dtbs/missing.dtb"
+rm -rf "$out"
+dtb_overlays_update_m1n1 2>"$tmp/err"
+[[ $DTBS == "$out/t8103-j293.dtb $dtbs/missing.dtb" ]] ||
+  fail "preset DTBS preserves missing explicit path beside valid one: $DTBS"
+[[ ! -s $tmp/err ]] || fail "missing explicit path emits no stderr noise: $(cat "$tmp/err")"
+
+# Trailing slashes on OMARCHY_DTB_OVERLAYS_ROOT do not break matching or double-prefix.
+DTBS="$dtbs/t8103-j293.dtb"
+rm -rf "$out"
+OMARCHY_DTB_OVERLAYS_ROOT="$root///" dtb_overlays_update_m1n1
+[[ $DTBS == "$out/t8103-j293.dtb" ]] ||
+  fail "trailing slashes on OMARCHY_DTB_OVERLAYS_ROOT work with root-prefixed DTBS: $DTBS"
+DTBS="/lib/modules/$kver/dtbs/t8103-j293.dtb"
+rm -rf "$out"
+OMARCHY_DTB_OVERLAYS_ROOT="$root///" dtb_overlays_update_m1n1
+[[ $DTBS == "$out/t8103-j293.dtb" ]] ||
+  fail "trailing slashes on OMARCHY_DTB_OVERLAYS_ROOT work with root-relative DTBS: $DTBS"
+
+# Duplicate basenames in different directories write distinct overlaid copies.
+mkdir -p "$tmp/alt-dtbs"
+dtc -q -I dts -O dtb -o "$tmp/alt-dtbs/t8103-j293.dtb" - <<'DTS'
+/dts-v1/;
+/ {
+  compatible = "apple,j293-alt", "apple,t8103";
+  #address-cells = <2>;
+  #size-cells = <2>;
+  soc { compatible = "simple-bus"; #address-cells = <2>; #size-cells = <2>; ranges; };
+};
+DTS
+DTBS="$dtbs/t8103-j293.dtb $tmp/alt-dtbs/t8103-j293.dtb"
+rm -rf "$out"
+dtb_overlays_update_m1n1
+[[ $DTBS == "$out/t8103-j293.dtb $out/2-t8103-j293.dtb" ]] ||
+  fail "duplicate basenames write distinct overlaid paths: $DTBS"
+[[ $(fdtget "$out/t8103-j293.dtb" / compatible) == "apple,j293 apple,t8103" ]] ||
+  fail "first duplicate basename keeps its own device tree"
+[[ $(fdtget "$out/2-t8103-j293.dtb" / compatible) == "apple,j293-alt apple,t8103" ]] ||
+  fail "second duplicate basename keeps its own device tree"
+has_ane "$out/t8103-j293.dtb" apple,t8103-ane && has_ane "$out/2-t8103-j293.dtb" apple,t8103-ane ||
+  fail "both duplicate-basename copies carry the overlay"
+
+# Calling dtb_overlays_update_m1n1 a second time preserves already-generated
+# copies in /run/omarchy-dtb-overlays without deleting them or double-applying
+# overlays, while still overlaying newly appended entries.
+DTBS="$dtbs/t8103-j293.dtb"
+rm -rf "$out"
+dtb_overlays_update_m1n1 2>"$tmp/err"
+[[ $DTBS == "$out/t8103-j293.dtb" ]] || fail "first call overlays single preset DTB: $DTBS"
+first_sha=$(sha256sum <"$out/t8103-j293.dtb")
+dtb_overlays_update_m1n1 2>"$tmp/err"
+[[ $DTBS == "$out/t8103-j293.dtb" ]] || fail "second call preserves overlaid DTBS: $DTBS"
+[[ -f $out/t8103-j293.dtb ]] || fail "second call does not delete its input"
+[[ $(sha256sum <"$out/t8103-j293.dtb") == "$first_sha" ]] ||
+  fail "second call keeps the already-overlaid DTB byte-for-byte intact"
+[[ ! -s $tmp/err ]] || fail "second call emits no stderr noise: $(cat "$tmp/err")"
+DTBS="$DTBS $tmp/alt-dtbs/t8103-j293.dtb"
+dtb_overlays_update_m1n1 2>"$tmp/err"
+[[ $DTBS == "$out/t8103-j293.dtb $out/2-t8103-j293.dtb" ]] ||
+  fail "second call after append preserves first copy and overlays appended entry: $DTBS"
+[[ $(sha256sum <"$out/t8103-j293.dtb") == "$first_sha" ]] ||
+  fail "second call after append keeps first overlaid copy intact"
+has_ane "$out/2-t8103-j293.dtb" apple,t8103-ane ||
+  fail "second call after append overlays the newly appended entry"
+[[ ! -s $tmp/err ]] || fail "second call after append emits no stderr noise: $(cat "$tmp/err")"
+
+# Relative preset DTBS resolves against cwd rather than gluing onto $root.
+rm -rf "$out"
+rel_dtbs=$(
+  cd "$tmp"
+  DTBS="alt-dtbs/t8103-j293.dtb"
+  dtb_overlays_update_m1n1
+  printf '%s' "$DTBS"
+)
+[[ $rel_dtbs == "$out/t8103-j293.dtb" ]] ||
+  fail "relative preset DTBS gets overlaid without mangling root prefix: $rel_dtbs"
+
+# Whitespace-only preset DTBS stays untouched (does not fall back to default).
+DTBS="   "
+rm -rf "$out"
+dtb_overlays_update_m1n1
+[[ $DTBS == "   " ]] || fail "whitespace-only preset DTBS stays untouched: '$DTBS'"
+
+# Mixed regular *.dtb and stray *.dtb directory in the chosen kernel keeps the
+# directory entry in DTBS so update-m1n1 and boot-check fail identically.
+mkdir -p "$dtbs/extra.dtb"
+unset DTBS
+rm -rf "$out"
+dtb_overlays_update_m1n1 2>"$tmp/err"
+[[ $DTBS == "$dtbs/extra.dtb $dtbs/t6001-j316c.dtb $dtbs/t8103-j274.dtb $out/t8103-j293.dtb" ]] ||
+  fail "mixed regular files and *.dtb directory keeps the directory entry: $DTBS"
+[[ ! -s $tmp/err ]] || fail "mixed *.dtb directory emits no stderr noise: $(cat "$tmp/err")"
+rmdir "$dtbs/extra.dtb"
+
+# Preset DTBS where no overlay applies (or only an unmatched path) is kept as-is.
 DTBS=/custom.dtb
 dtb_overlays_update_m1n1
-[[ $DTBS == /custom.dtb ]] || fail "a DTBS the administrator set is kept"
+[[ $DTBS == "/custom.dtb" ]] || fail "a preset DTBS with no matching file is kept: $DTBS"
+DTBS="$dtbs/t6001-j316c.dtb"
+dtb_overlays_update_m1n1
+[[ $DTBS == "$dtbs/t6001-j316c.dtb" ]] || fail "a preset DTBS with no applying overlay is kept: $DTBS"
+
+# OMARCHY_DTB_OVERLAYS=0 disables overlays for both unset and preset DTBS.
 unset DTBS
 OMARCHY_DTB_OVERLAYS=0 dtb_overlays_update_m1n1
-[[ -z ${DTBS:-} ]] || fail "OMARCHY_DTB_OVERLAYS=0 leaves DTBS alone"
+[[ -z ${DTBS:-} ]] || fail "OMARCHY_DTB_OVERLAYS=0 leaves unset DTBS alone"
+DTBS="$dtbs/t8103-j293.dtb"
+OMARCHY_DTB_OVERLAYS=0 dtb_overlays_update_m1n1
+[[ $DTBS == "$dtbs/t8103-j293.dtb" ]] || fail "OMARCHY_DTB_OVERLAYS=0 leaves preset DTBS alone: $DTBS"
+
+# Non-standard update-m1n1 default blocks unset DTBS, but preset DTBS still
+# gets overlaid when update-m1n1 uses asahi-scripts' DTBS assembly.
 sed -i 's|sort -rV|sort -r|' "$root/usr/bin/update-m1n1"
+unset DTBS
 dtb_overlays_update_m1n1 2>"$tmp/err"
 [[ -z ${DTBS:-} ]] || fail "an update-m1n1 with another DTBS default gets no overlays"
 grep -Fq "does not reproduce" "$tmp/err" || fail "an unknown update-m1n1 is reported"
-pass "update-m1n1 gets the overlaid device trees only where it reproduces the default"
+DTBS="$dtbs/t8103-j293.dtb"
+rm -rf "$out"
+dtb_overlays_update_m1n1 2>"$tmp/err"
+[[ $DTBS == "$out/t8103-j293.dtb" ]] || fail "preset DTBS still gets overlaid when update-m1n1 default differs: $DTBS"
+has_ane "$out/t8103-j293.dtb" apple,t8103-ane || fail "preset DTBS copy carries the overlay with non-standard update-m1n1"
+
+# Aurora's update-m1n1 (AURORA_BOOTCHAIN) validates custom DTBS byte-for-byte
+# against installed kernel trees, so both unset and preset DTBS stay untouched.
+cat >"$root/usr/bin/update-m1n1" <<'SH'
+#!/bin/bash
+: "${AURORA_BOOTCHAIN:=/usr/libexec/aurora/bootchain_arch.py}"
+python3 "$AURORA_BOOTCHAIN" --check || exit 1
+SH
+unset DTBS
+rm -rf "$out"
+dtb_overlays_update_m1n1 2>"$tmp/err"
+[[ -z ${DTBS:-} && ! -e $out && ! -s $tmp/err ]] ||
+  fail "Aurora update-m1n1 leaves unset DTBS untouched and quiet: DTBS='${DTBS:-}' err='$(cat "$tmp/err")'"
+DTBS="$dtbs/t8103-j293.dtb"
+dtb_overlays_update_m1n1 2>"$tmp/err"
+[[ $DTBS == "$dtbs/t8103-j293.dtb" && ! -e $out && ! -s $tmp/err ]] ||
+  fail "Aurora update-m1n1 leaves preset DTBS untouched and quiet: DTBS='$DTBS' err='$(cat "$tmp/err")'"
+
+# An unknown non-Aurora update-m1n1 without asahi-scripts' DTBS assembly leaves
+# preset DTBS untouched and reports why.
+printf '#!/bin/sh\necho custom\n' >"$root/usr/bin/update-m1n1"
+DTBS="$dtbs/t8103-j293.dtb"
+dtb_overlays_update_m1n1 2>"$tmp/err"
+[[ $DTBS == "$dtbs/t8103-j293.dtb" ]] || fail "unknown update-m1n1 leaves preset DTBS untouched: $DTBS"
+grep -Fq "does not build m1n1/boot.bin from DTBS" "$tmp/err" ||
+  fail "unknown update-m1n1 reports why preset DTBS got no overlays: $(cat "$tmp/err")"
+
+# Removing all overlays leaves preset DTBS untouched.
+rm -rf "${overlays:?}"/*
+DTBS="$dtbs/t8103-j293.dtb"
+dtb_overlays_update_m1n1
+[[ $DTBS == "$dtbs/t8103-j293.dtb" ]] || fail "with no overlays, preset DTBS stays untouched: $DTBS"
+pass "update-m1n1 overlays unset and preset DTBS, skips dtbs/-less dirs, and honours OMARCHY_DTB_OVERLAYS=0"
