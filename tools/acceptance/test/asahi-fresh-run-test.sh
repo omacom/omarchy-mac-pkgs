@@ -43,25 +43,45 @@ export TEST_BOOT_FILE="$test_tmp/boot-id" TEST_CONTAINERS="$test_tmp/containers"
 host_lock="$test_tmp/host.lock"
 : >"$TEST_CONTAINERS"
 
+# Neither the user's rootless daemon nor a remote context or builder can
+# operate on the acceptance host's loop devices and bind mounts.
+export DOCKER_HOST="unix:///run/user/$EUID/docker.sock" DOCKER_CONTEXT=remote
+export DOCKER_TLS_VERIFY=1 DOCKER_CERT_PATH="$test_tmp/remote-certs"
+export BUILDX_BUILDER=remote BUILDKIT_HOST=tcp://builder.invalid:1234
+export TEST_WRONG_ENGINE="$test_tmp/wrong-engine"
+
 # docker: the container sees the state directory as /work. A created container
 # gets the ID cid-<name>, written to --cidfile and listed in TEST_CONTAINERS
 # until it is removed. start-vm lays out the run directory the way the real one
 # does; the monitor takes a screendump.
 cat >"$stub_bin/docker" <<'SH'
 #!/bin/bash
+if [[ $1 != "--host" || $2 != "unix:///run/docker.sock" || -n $DOCKER_HOST$DOCKER_CONTEXT$DOCKER_TLS_VERIFY$DOCKER_CERT_PATH$BUILDX_BUILDER$BUILDKIT_HOST ]]; then
+  printf '%s\n' "$*" >>"$TEST_WRONG_ENGINE"
+  exit 125
+fi
+shift 2
 printf '%s\n' "$*" >>"$TEST_DOCKER_LOG"
 host_path() { printf '%s\n' "${1/#\/work/$TEST_STATE}"; }
 case $1 in
+  info)
+    [[ ${TEST_DOCKER_INFO_FAILS:-0} == 0 ]] || exit 1
+    printf '%s\n' "${TEST_DOCKER_SECURITY-name=seccomp,profile=builtin}"
+    ;;
   ps)
+    if [[ $2 == --all && $3 == --format ]]; then
+      printf '%s\n' "${TEST_DOCKER_EXISTING:-}"
+      exit 0
+    fi
     if [[ $2 == --all ]]; then
       [[ ${TEST_DOCKER_PS_FAILS:-0} == 0 ]] || exit 1
       wanted=${!#}
       grep -Fx -- "${wanted#id=}" "$TEST_CONTAINERS" || true
       exit 0
     fi
+    [[ ${TEST_DOCKER_PORTS_FAIL:-0} == 0 ]] || exit 1
     printf '%s' "${TEST_DOCKER_PS:-}"
     ;;
-  container) [[ ${3:-} == "${TEST_DOCKER_EXISTING:-}" ]] || exit 1 ;;
   rm)
     if [[ -n ${TEST_BLOCK_RM:-} ]]; then
       touch "$TEST_BLOCK_DIR/rm-blocked"
@@ -75,7 +95,7 @@ case $1 in
   run)
     if [[ " $* " == *" --rm "* ]]; then
       target=${!#}
-      rm -rf "$TEST_STATE/runs/${target#/runs/}"
+      TEST_CONTAINER_RM=1 rm -rf "$TEST_STATE/runs/${target#/runs/}"
       exit 0
     fi
     # Losing a name race creates nothing; failing to start leaves the container.
@@ -191,6 +211,24 @@ evidence_verifies() {
   (cd "$1" && sha256sum --check --strict --quiet SHA256SUMS)
 }
 
+# --- Docker preflight --------------------------------------------------------
+
+mkdir -p "$state/cache"
+echo original >"$state/cache/archarm-base.qcow2"
+TEST_DOCKER_INFO_FAILS=1 OMARCHY_VM_RUN_ID=unavailable run_harness --rebuild-base
+(( status != 0 )) && [[ $output == *"unix:///run/docker.sock"* ]] ||
+  fail "a missing or inaccessible local engine stops the run and names the required socket" "$output"
+for options in '' $'name=seccomp,profile=builtin\nname=rootless' 'name=userns'; do
+  TEST_DOCKER_SECURITY="$options" OMARCHY_VM_RUN_ID=unsupported run_harness --rebuild-base
+  (( status != 0 )) && [[ $output == *"host loop devices"* ]] ||
+    fail "an unverified or namespaced engine cannot build the VM disk" "$output"
+done
+TEST_DOCKER_PORTS_FAIL=1 OMARCHY_VM_RUN_ID=ports-failed run_harness --rebuild-base
+(( status != 0 )) || fail "a failed container listing is not evidence of free ports"
+[[ $(<"$state/cache/archarm-base.qcow2") == "original" && ! -e $state/ssh && ! -e $state/runs ]] ||
+  fail "failed engine preflight leaves the cached base untouched and creates no key or VM"
+pass "only a reachable local rootful Docker engine can prepare the VM"
+
 # --- A passing run -----------------------------------------------------------
 
 # A run directory from before per-run directories must survive a new run.
@@ -224,6 +262,8 @@ pass "a passing run exports verified evidence, then deletes its run directory"
 
 grep -Eq '^run -d --cidfile [^ ]+ --name omarchy-asahi-fresh-vm-pass-1 --label org.omarchy.vm-harness=asahi-fresh --label org.omarchy.vm-run-id=pass-1 ' "$TEST_DOCKER_LOG" ||
   fail "each run gets its own container" "$(<"$TEST_DOCKER_LOG")"
+grep -Fxq "exec cid-omarchy-asahi-fresh-vm-pass-1 chown -R $(id -u):$(id -g) /work/runs/pass-1" "$TEST_DOCKER_LOG" ||
+  fail "the container returns the run directory to the acceptance user" "$(<"$TEST_DOCKER_LOG")"
 grep -Fxq 'rm -f cid-omarchy-asahi-fresh-vm-pass-1' "$TEST_DOCKER_LOG" || fail "a run removes its own container by its ID"
 [[ $(grep -c '^rm ' "$TEST_DOCKER_LOG") == 1 ]] || fail "a run removes no other container" "$(<"$TEST_DOCKER_LOG")"
 [[ ! -s $TEST_CONTAINERS ]] || fail "a finished run leaves no container behind" "$(<"$TEST_CONTAINERS")"
@@ -594,7 +634,18 @@ grep -Fq -- '-e OMARCHY_VM_CPUS=4 ' "$TEST_DOCKER_LOG" || fail "OMARCHY_VM_CPUS 
 lease_is_free || fail "a failed run releases the lease"
 pass "a failed run keeps its evidence and, by default, its disk"
 
+# Simulate files still owned by the container, without changing ownership.
+real_rm=$(command -v rm)
+cat >"$stub_bin/rm" <<SH
+#!/bin/bash
+if [[ \$* == "-rf $state/runs/fail-2" && -z \$TEST_CONTAINER_RM ]]; then
+  exit 1
+fi
+exec "$real_rm" "\$@"
+SH
+chmod +x "$stub_bin/rm"
 TEST_FAIL_STAGE=install OMARCHY_VM_RUN_ID=fail-2 run_harness --evidence-dir "$evidence_root" --discard-failed-run
+rm "$stub_bin/rm"
 (( status != 0 )) || fail "a failing install fails the run"
 grep -Fxq 'status=failed' "$evidence_root/fail-2/run.txt" || fail "a discarded failed run still keeps its evidence"
 [[ ! -e $state/runs/fail-2 ]] || fail "--discard-failed-run deletes the failed run's directory"
@@ -679,6 +730,8 @@ OMARCHY_VM_RUN_ID=kept run_harness --keep --evidence-dir "$evidence_root"
 evidence_verifies "$evidence_root/kept" || fail "a kept run's evidence verifies"
 [[ $output == *'VM retained in Docker container omarchy-asahi-fresh-vm-kept'* ]] || fail "a kept run names its container" "$output"
 pass "--keep exports verified evidence and keeps the VM and its disk"
+[[ ! -s $TEST_WRONG_ENGINE ]] || fail "every Docker operation uses the local system daemon, including cleanup" "$(<"$TEST_WRONG_ENGINE")"
+pass "build, launch, monitor, ownership and cleanup ignore user and remote Docker endpoints"
 
 # --- The launcher ------------------------------------------------------------
 
