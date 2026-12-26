@@ -130,8 +130,10 @@ j516c t6031 - 27.2 7.3.0-22 opt-in
 j604 t8132 - 26.6.2 7.3.0-22 default
 j713 t8132 - 26.6.2 7.3.0-22 opt-in
 j715 t8132 - 26.6.2 7.3.0-22 opt-in
-j614s t6040 - 26.6.2 7.3.0-22 opt-in
-j616s t6040 - 26.6.2 7.3.0-22 opt-in
+# Until a linux-aurora release has aurora-silicon/linux#7901. Then name it here
+# as the kernel, with the new state, and in touchid_sleep_faults.
+j614s t6040 - 26.6.2 - not-yet the keyboard and trackpad can stop working after a deep sleep (aurora-silicon/linux#7901)
+j616s t6040 - 26.6.2 - not-yet the keyboard and trackpad can stop working after a deep sleep (aurora-silicon/linux#7901)
 j614c t6041 - 26.6.2 7.3.0-22 opt-in
 j616c t6041 - 26.6.2 7.3.0-22 opt-in
 j616c t6041 - 27.2 7.3.0-22 opt-in
@@ -283,8 +285,9 @@ refuse_sleep() {
   hold_s2idle
 }
 
-# Faults that Touch ID owners' deep sleep has in kernels before the one named.
-# Only a known fault belongs here: an untested Mac keeps its sleep mode.
+# Faults that Touch ID owners' deep sleep has in kernels before the one named,
+# or in every linux-aurora so far ("-"). Only a known fault belongs here: an
+# untested Mac keeps its sleep mode.
 touchid_sleep_faults() {
   cat <<'TABLE'
 # boards chip kernel fault
@@ -292,6 +295,7 @@ j604,j713,j715 t8132 7.3.0-22 the keyboard and trackpad can stop working after a
 j414s,j416s t6020 7.3.0-22 a charger change while falling asleep can restart it (aurora-silicon/linux#5619)
 j414c t6021 7.3.0-22 a charger change while falling asleep can restart it (aurora-silicon/linux#5619)
 j413,j415,j493 t8112 7.3.0-22 a charger change while falling asleep can restart it (aurora-silicon/linux#5619)
+j614s,j616s t6040 - the keyboard and trackpad can stop working after a deep sleep (aurora-silicon/linux#7901)
 TABLE
 }
 
@@ -305,8 +309,14 @@ touchid_sleep_has_fault() {
   local boards chip kernel fault
   while read -r boards chip kernel fault; do
     [[ $boards != "#" ]] && one_of_boards "$boards" && compatible "$tree" "$chip" || continue
-    kernel_older_than "$kernel" || continue
-    sleep_refusal="before linux-aurora $kernel, $fault"
+    if [[ $kernel == "-" ]]; then
+      # No update has the fix, so an owner who asks for deep by name keeps it.
+      aurora_release >/dev/null && [[ $(chosen_mode) != "deep" ]] || continue
+      sleep_refusal="$fault, and no linux-aurora release has the fix yet"
+    else
+      kernel_older_than "$kernel" || continue
+      sleep_refusal="before linux-aurora $kernel, $fault"
+    fi
     return 0
   done < <(touchid_sleep_faults)
   return 1

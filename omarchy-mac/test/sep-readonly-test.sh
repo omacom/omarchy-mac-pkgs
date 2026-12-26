@@ -1015,8 +1015,7 @@ declare -A oldest=(
   [t8103-j313/13.5]=7.3.0-22 [t8103-j293/13.5]=7.3.0-22 [t6000-j314s/13.5]=7.3.0-22
   [t8122-j613/27.2]=7.3.0-22 [t8122-j615/27.2]=7.3.0-22 [t6030-j516s/27.2]=7.3.0-22 [t6031-j516c/27.2]=7.3.0-22
   [t8132-j604/26.6.2]=7.3.0-22 [t8132-j713/26.6.2]=7.3.0-22 [t8132-j715/26.6.2]=7.3.0-22
-  [t6040-j614s/26.6.2]=7.3.0-22 [t6040-j616s/26.6.2]=7.3.0-22 [t6041-j614c/26.6.2]=7.3.0-22
-  [t6041-j616c/26.6.2]=7.3.0-22 [t6041-j616c/27.2]=7.3.0-22
+  [t6041-j614c/26.6.2]=7.3.0-22 [t6041-j616c/26.6.2]=7.3.0-22 [t6041-j616c/27.2]=7.3.0-22
   [t8112-j413/13.5]=7.3.0-23 [t8112-j415/13.5]=7.3.0-23 [t6001-j314c/13.5]=7.3.0-23
   [t6020-j414s/13.5]=7.3.0-23 [t6020-j416s/13.5]=7.3.0-23 [t6021-j414c/13.5]=7.3.0-23
   [t8140-j700/13.5]=7.3.0-11 [t8140-j700/14.8.3]=7.3.0-11 [t8140-j700/26.6.2]=7.3.0-11 [t8140-j700/27.2]=7.3.0-11
@@ -1060,7 +1059,8 @@ for unsafe in 't6000-j314s 13.5 10 restarted' 't6000-j314s 27.2 10 restarted' 't
   't6020-j414s 27.2 12 untested' 't6020-j416s 27.2 12 untested' 't6021-j416c 13.5 12 unfinished' 't6021-j414c 27.2 12 untested' \
   't8112-j413 27.2 8 read-only' 't8112-j415 27.2 8 read-only' 't8112-j493 13.5 8 untested' 't8112-j493 27.2 8 untested' \
   't6001-j316c 13.5 10 unfinished' 't6001-j314c 27.2 10 untested' \
-  't8122-j613 14.8.3 8 untested' 't8132-j773g 26.6.2 10 desktop'; do
+  't8122-j613 14.8.3 8 untested' 't8132-j773g 26.6.2 10 desktop' \
+  't6040-j614s 26.6.2 14 keyboard.*linux#7901' 't6040-j616s 26.6.2 14 keyboard.*linux#7901'; do
   read -r name firmware cpus reason <<<"$unsafe"
   mac "$name" "$firmware" 7.9.0-99-1-ARCH "$cpus"
   if loads "$unsafe"; then fail "$unsafe must stay in s2idle"; fi
@@ -1448,7 +1448,7 @@ for name in t8132-j604 t8132-j713 t8132-j715 t6020-j414s t6020-j416s t6021-j414c
   # A kernel that can't be compared is not limited, Aurora's own among them.
   cases+=("$name 27.2 7.3.0-1-92-ARCH" "$name 27.2 7.3.0-1-1-ARCH" "$name 27.2 7.3.0-0lab47a4-1-ARCH" "$name 27.2 7.3.0-21-1-ARCH linux-other")
 done
-for name in t6040-j614s t6040-j616s t6041-j614c t6041-j616c t8122-j613 t8122-j615 t6021-j416c t6030-j514s \
+for name in t6041-j614c t6041-j616c t8122-j613 t8122-j615 t6021-j416c t6030-j514s \
   t8140-j700 t8132-j773g t6020-j474s t8142-j815; do
   for firmware in 14.8.3 26.6.2 27.2 27.3; do cases+=("$name $firmware 7.3.0-21-1-ARCH"); done
 done
@@ -1486,6 +1486,58 @@ for case in "${cases[@]}"; do
       fail "$case: Touch ID's driver must be left alone (opt-in: $opt_in)"
   done
 done
+# On an M4 Pro no linux-aurora has the fix yet, so there is none to update to:
+# s2idle on each, unless the owner asks for deep by name. The off switch still
+# wins over that, and a kernel that can't be compared is left alone.
+for name in t6040-j614s t6040-j616s; do
+  for release in 7.3.0-15-1-ARCH 7.3.0-21-1-ARCH 7.3.0-22-1-ARCH 7.3.0-23-1-ARCH 7.9.0-99-1-ARCH 7.3.0-1-99-ARCH linux-other; do
+    for choice in none file deep last-deep s2idle off off-deep; do
+      for how in '' --touchid-sleep; do
+        for firmware in 26.6.2 27.2; do
+          case="$name on $release with firmware $firmware, Touch ID on ($choice, ${how:-start})"
+          touchid_mac "$name" "$firmware" "${release/linux-other/7.3.0-22-1-ARCH}"
+          [[ $release != "linux-other" ]] || kernel 7.3.0-22-1-ARCH linux-other
+          case $choice in
+            file) touch "$settings/sep-deep-sleep" ;;
+            deep | off-deep) echo 'quiet mem_sleep_default=deep' >"$root/proc/cmdline" ;;
+            last-deep) echo 'mem_sleep_default=s2idle mem_sleep_default=deep' >"$root/proc/cmdline" ;;
+            s2idle) echo 'quiet mem_sleep_default=s2idle' >"$root/proc/cmdline"; echo '[s2idle] deep' >"$mode" ;;
+          esac
+          [[ $choice != off* ]] || touch "$off"
+          expected=s2idle says='keyboard and trackpad can stop working.*linux#7901'
+          case $choice/$release in
+            off*) says='turned off (/etc/omarchy-mac/no-deep-sleep)' ;;
+            s2idle/*) expected='[s2idle] deep' says="" ;;
+            *deep/* | */7.3.0-1-* | */linux-other) expected='s2idle [deep]' says="" ;;
+          esac
+          before=$(snapshot)
+          needed=no
+          ! "$helper" --needed || needed=yes
+          [[ $needed == "$([[ -n $says ]] && echo yes || echo no)" ]] || fail "$case must start the unit only to change the sleep mode"
+          "$helper" $how >"$work/log" 2>&1 || fail "$case must exit cleanly" "$(cat "$work/log")"
+          [[ $(<"$mode") == "$expected" ]] || fail "$case must end in $expected" "$(<"$mode") $(cat "$work/log")"
+          if [[ -n $says ]]; then grep -q "$says" "$work/log"; else [[ ! -s $work/log ]]; fi || fail "$case must say why, and only then" "$(cat "$work/log")"
+          [[ $(snapshot) == "$before" && ! -s $root/calls ]] || fail "$case: Touch ID's driver must be left alone"
+        done
+      done
+    done
+  done
+  # Touch ID on or off, --status names the same fault, whatever the owner chose.
+  for touchid in on off; do
+    for choice in none file; do
+      if [[ $touchid == "on" ]]; then touchid_mac "$name" 26.6.2 7.3.0-22-1-ARCH; else mac "$name" 26.6.2 7.3.0-22-1-ARCH; fi
+      rm -f "$settings/sep-deep-sleep" "$settings/m1-pro-deep-sleep"
+      [[ $choice == "none" ]] || touch "$settings/sep-deep-sleep"
+      "$helper" >"$work/log" 2>&1 || fail "$name must exit cleanly (Touch ID $touchid, $choice)" "$(cat "$work/log")"
+      [[ ! -s $root/calls ]] || fail "$name must not load the driver (Touch ID $touchid, $choice)"
+      show_mode
+      [[ $("$helper" --status) == $'unavailable\t'@(kernel|model)$'\tno\t'*'keyboard and trackpad'*'linux#7901'* ]] ||
+        fail "$name must say that deep sleep is not available yet (Touch ID $touchid, $choice)" "$("$helper" --status)"
+    done
+  done
+done
+pass 'an M4 Pro sleeps lightly with Touch ID on until a kernel has the fix, unless its owner asks for deep by name'
+
 # From 7.3.0-23 the kernel can select deep sleep by itself on these Macs. With
 # Touch ID on, its owner gets it only by choosing it, with one file.
 for name in t8112-j413 t8112-j415 t8112-j493 t6001-j314c; do
@@ -1671,11 +1723,11 @@ pass 'an install or upgrade applies the check without a reboot or a driver load,
 
 # An allowed Mac whose enclave cannot start must not try deep sleep, fail and
 # try again: the kernel offers it whether or not the driver is there.
-for name in t8103-j313 t8140-j700 t8122-j613 t8132-j713 t6040-j616s t6041-j616c; do
+for name in t8103-j313 t8140-j700 t8122-j613 t8132-j713 t6041-j614c t6041-j616c; do
   for broken in mailbox-node partition parameter config load unbound keystore; do
     case $name in
       t8103-*) mac "$name" 13.5 7.3.0-22-1-ARCH ;;
-      t8132-* | t6040-*) mac "$name" 26.6.2 7.3.0-22-1-ARCH ;;
+      t8132-* | t6041-j614c) mac "$name" 26.6.2 7.3.0-22-1-ARCH ;;
       *) mac "$name" 27.2 7.3.0-22-1-ARCH ;;
     esac
     case $broken in
