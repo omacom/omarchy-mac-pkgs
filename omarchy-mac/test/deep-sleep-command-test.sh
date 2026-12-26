@@ -152,6 +152,10 @@ mac j516s t6030 27.2 7.3.0-22-1-ARCH opt-in
 expect 'deep offered but not selectable' unavailable kernel no 'suspend-to-idle is already selected'
 if out=$("$tool" on 2>&1); then fail 'on must refuse a mode the loader cannot select' "$out"; fi
 [[ ! -e $settings/sep-deep-sleep && ! -s $work/sudo ]] || fail 'a refused mode must not leave an opt-in'
+mac j414s t6020 13.5 7.3.0-23-1-ARCH default
+expect 'the same where deep sleep is the default' unavailable kernel no 'suspend-to-idle is already selected'
+if out=$("$tool" on 2>&1); then fail 'on must not promise what the kernel refuses a default Mac' "$out"; fi
+mac j516s t6030 27.2 7.3.0-22-1-ARCH opt-in
 echo 's2idle [deep]' >"$mode"
 expect 'deep selected on the same Mac' off not-chosen no 'available, but not turned on'
 "$tool" off >/dev/null

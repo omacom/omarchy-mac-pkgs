@@ -1756,3 +1756,84 @@ for name in t8103-j313 t8140-j700 t8122-j613 t8132-j713 t6041-j614c t6041-j616c;
   done
 done
 pass 'an enclave that cannot start leaves an opted-in Mac in s2idle'
+
+# What omarchy-mac-deep-sleep says is what the next start does, whatever was asked
+# before and whoever starts the enclave: this package, another tool or Touch ID.
+helper=$shipped_helper
+export OMARCHY_MAC_SEP_HELPER=$helper
+printf '#!/bin/bash\nexec "$@"\n' >"$work/bin/sudo"
+chmod +x "$work/bin/sudo"
+restart() {
+  rm -rf "$root/run/omarchy-mac" "$module" "${diag%/*}"
+  echo "$kernel_mode" >"$mode"
+  if [[ $loader == @(another-tool|touch-id) ]]; then
+    mkdir -p "$module/parameters" "$diag"
+    echo 0 >"$module/parameters/keystore_only"
+    cp "$root/diag/"* "$diag/"
+  fi
+  if "$helper" --needed; then "$helper" >"$work/log" 2>&1 || true; fi
+  show_mode
+  OMARCHY_MAC_SLEEP_ROOT=$root "$ROOT/lib/m1-pro-sleep" >"$work/log" 2>&1
+  show_mode
+}
+# promise deep|light WHAT [opted-in]: try a restart on a copy and compare, as things
+# are or as if the owner had got past a refusal by hand.
+promise() {
+  local ends=light
+  rm -rf "$work/aside"
+  cp -a "$root" "$work/aside"
+  if [[ -n ${3:-} ]]; then rm -f "$settings/no-deep-sleep"; touch "$settings/sep-deep-sleep"; fi
+  restart
+  if [[ $(<"$mode") == *"[deep]"* ]] && grep -qsx open "$diag/keystore"; then ends=deep; fi
+  rm -rf "$root"
+  mv "$work/aside" "$root"
+  [[ $1 == "$ends" ]] || fail "$name, driver from $loader, $asked${3:+ ($3)}: the next start ends in $ends, not $1" "$2"
+}
+ask() {
+  local out rc=0 before state restart_needed
+  asked="$asked $1"
+  before=$(ls "$settings")
+  if [[ $1 != "status" ]]; then
+    out=$("$ROOT/bin/omarchy-mac-deep-sleep" "$1" 2>&1) || rc=$?
+    show_mode
+    if [[ $1 == "on" ]] && (( rc == 0 )); then promise deep "$out"; fi
+    if (( rc != 0 )); then
+      [[ $(ls "$settings") == "$before" ]] || fail "$name, driver from $loader, $asked: a refusal must change nothing" "$out"
+      promise light "$out" opted-in
+    fi
+  fi
+  out=$("$helper" --status)
+  IFS=$'\t' read -r state _ restart_needed _ <<<"$out"
+  if [[ $state == "on" || $restart_needed == "yes" ]]; then promise deep "$out"; else promise light "$out"; fi
+}
+for name in t8132-j604 t8112-j415 t8132-j713 t8112-j413 t6000-j314s t6040-j614s t8142-j815 t8103-j313; do
+  for loader in none another-tool touch-id kernel-light microphone microphone-light; do
+    # The microphone option is the M1 Air's. On M1 Pros status can't tell that
+    # the kernel chose s2idle, since lib/m1-pro-sleep selects it as well.
+    if [[ $loader == microphone* && $name != "t8103-j313" || $name/$loader == "t6000-j314s/kernel-light" ]]; then continue; fi
+    case $name in
+      t8112-* | t6000-* | t8103-*) mac "$name" 13.5 7.3.0-23-1-ARCH ;;
+      *) mac "$name" 26.6.2 7.3.0-23-1-ARCH ;;
+    esac
+    rm "$settings/"*
+    [[ $loader != "touch-id" ]] || touch "$settings/touchid-on"
+    # These kernels leave the choice to the loader.
+    kernel_mode='s2idle [deep]' asked=""
+    if [[ $name/$loader == @(t8112-*/none|*light) ]]; then kernel_mode='[s2idle] deep'; fi
+    if [[ $loader == microphone* ]]; then touch "$settings/m1-microphone"; fi
+    restart
+    for step in status on off on on restart status on off restart status on on restart by-hand on on; do
+      case $step in
+        restart) restart; asked="$asked restart" ;;
+        by-hand)
+          touch "$settings/no-deep-sleep"
+          "$ROOT/vendor/systemd/system-sleep/omarchy-mac-sep-sleep" pre suspend 2>/dev/null
+          show_mode
+          asked="$asked off-by-hand sleep"
+          ;;
+        *) ask "$step" ;;
+      esac
+    done
+  done
+done
+pass 'what omarchy-mac-deep-sleep on and status promise is what the next start does'
