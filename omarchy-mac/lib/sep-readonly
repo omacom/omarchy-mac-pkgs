@@ -229,7 +229,11 @@ may_select_deep() {
   elif [[ -e $gave_up ]]; then
     sleep_refusal="it kept failing, so it stays off until the next restart"
   elif [[ $1 != "may-select" && ! -e $held && $(cat "$root/sys/module/apple_sleep/parameters/deep" 2>/dev/null) != "Y" ]]; then
-    sleep_refusal="suspend-to-idle is already selected, by the kernel or since startup"
+    if compatible "$tree" t6000; then
+      sleep_refusal="suspend-to-idle is already selected, by the kernel or since startup; if you just updated omarchy-mac, restart first"
+    else
+      sleep_refusal="suspend-to-idle is already selected, by the kernel or since startup"
+    fi
   else
     return 0
   fi

@@ -248,8 +248,10 @@ expect 'deep offered but not selectable' unavailable kernel no 'suspend-to-idle 
 if out=$("$tool" on 2>&1); then fail 'on must refuse a mode the loader cannot select' "$out"; fi
 [[ ! -e $settings/sep-deep-sleep && ! -s $work/sudo ]] || fail 'a refused mode must not leave an opt-in'
 mac j314s t6000 13.5 7.3.0-22-1-ARCH opt-in
-expect 'an 8-core M1 Pro whose kernel selected s2idle' unavailable kernel no 'suspend-to-idle is already selected'
+expect 'an 8-core M1 Pro whose kernel selected s2idle' unavailable kernel no 'suspend-to-idle is already selected, by the kernel or since startup; if you just updated omarchy-mac, restart first'
 if out=$("$tool" on 2>&1); then fail 'on must refuse an 8-core M1 Pro whose kernel selected s2idle' "$out"; fi
+[[ $out == *"if you just updated omarchy-mac, restart first"* ]] ||
+  fail 'on refusal on an 8-core M1 Pro without sep-held-deep must mention restarting after an update' "$out"
 [[ ! -e $settings/sep-deep-sleep && ! -s $work/sudo ]] || fail 'a refused M1 Pro mode must not leave an opt-in'
 echo 's2idle [deep]' >"$mode"
 OMARCHY_MAC_SLEEP_ROOT=$root "${shipped%/*}/m1-pro-sleep" >/dev/null 2>&1
