@@ -113,7 +113,7 @@ The Apple Studio Display's USB microphone (`05ac:1114`, interface 3, S24_3LE mon
 
 `/usr/lib/udev/rules.d/99-omarchy-mac-studio-display-audio.rules` sets `power/control = on` for the whole USB device, which can increase idle power use. For a display already connected at install or upgrade, `/usr/share/libalpm/hooks/90-omarchy-mac-studio-display-audio.hook` sends the change event that applies the rule. `omarchy-mac/test/studio-display-mic-test.sh` checks the node match, rule and hook.
 
-Once every supported Mac ships a kernel with [aurora-silicon/linux#5538](https://github.com/aurora-silicon/linux/pull/5538), test a reference Mac without these three files. Record from the display, wait for the capture node to suspend, then record again. Retire the workaround once the second recording contains audio without reconnecting the display.
+Once every Mac update channel ships a kernel with [aurora-silicon/linux#5538](https://github.com/aurora-silicon/linux/pull/5538), remove the WirePlumber drop-in, udev rule and pacman hook from a reference Mac and reboot it. Record from the display, stop and confirm that the capture node has suspended before recording again. Retire the workaround only if both recordings contain audio without reconnecting the display.
 
 ## Software-rendering GPU diagnostic
 
