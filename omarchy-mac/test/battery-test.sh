@@ -32,13 +32,20 @@ limit=$(systemd-analyze --root="$stage" cat-config "systemd/system/$unit" |
 [[ $limit == "0" ]] || fail 'a burst of SMC events never hits the start limit' "(StartLimitIntervalSec=${limit:-unset})"
 pass "lifts the start limit on asahi-scripts' charge-threshold unit"
 
+printf '[Service]\nExecStart=sh -c true\n' >"$stage/usr/lib/systemd/system/probe.service"
+cp "$stage/usr/lib/systemd/system/probe.service" "$stage/usr/lib/systemd/system/upower.service"
+hidden=$(systemd-analyze --root="$stage" cat-config systemd/system/upower.service |
+  awk -F= '/^\[/ { section = $0 } section == "[Service]" && $1 == "InaccessiblePaths" { value = $2 } END { print value }')
+[[ $hidden == "-/sys/devices/virtual/dmi/id/product_name" ]] ||
+  fail 'UPower hides the DMI name only when present' "(InaccessiblePaths=${hidden:-unset})"
+pass 'stages the optional DMI path in the UPower service'
+
 # verify warns about a setting systemd ignores but still exits 0, so any output
 # fails, unless a trivial unit fails too, as in emulated containers.
-printf '[Service]\nExecStart=sh -c true\n' >"$stage/usr/lib/systemd/system/probe.service"
-if verify=$(systemd-analyze --root="$stage" verify --man=no "/usr/lib/systemd/system/$unit" 2>&1) && [[ -z $verify ]]; then
-  pass 'systemd accepts the drop-in without warnings'
+if verify=$(systemd-analyze --root="$stage" verify --man=no "/usr/lib/systemd/system/$unit" /usr/lib/systemd/system/upower.service 2>&1) && [[ -z $verify ]]; then
+  pass 'systemd accepts both battery drop-ins without warnings'
 elif probe=$(systemd-analyze --root="$stage" verify --man=no /usr/lib/systemd/system/probe.service 2>&1) && [[ -z $probe ]]; then
-  fail 'systemd accepts the drop-in without warnings' "$verify"
+  fail 'systemd accepts both battery drop-ins without warnings' "$verify"
 else
   pass 'systemd-analyze cannot verify units here; drop-in verification not run'
 fi
