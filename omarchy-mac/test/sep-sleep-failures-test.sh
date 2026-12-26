@@ -95,7 +95,7 @@ sleep_conf() {
   mkdir -p "$root/etc/systemd/sleep.conf.d"
   printf '[Sleep]\n%s\n' "$2" >"$root/etc/systemd/sleep.conf.d/$1.conf"
 }
-for setting in deep 'deep s2idle' '"deep"' "'deep' s2idle"; do
+for setting in deep 'deep s2idle' 'shallow deep' '"deep"' "'deep' s2idle"; do
   fixture
   : >"$work/log"
   sleep_conf 10-owner "MemorySleepMode=$setting"
@@ -107,18 +107,27 @@ for setting in deep 'deep s2idle' '"deep"' "'deep' s2idle"; do
   [[ $(grep -c 'Keeping it, as MemorySleepMode=deep' "$work/log") == 1 ]] || fail "$setting: say once that the setting was kept"
   ! grep -q 'Using suspend-to-idle' "$work/log" || fail "$setting: must not claim a change that would not last"
 done
-for setting in comment s2idle overridden; do
+for setting in comment s2idle overridden other-section reset-to-s2idle; do
   fixture
   case $setting in
     comment) sleep_conf 10-owner '#MemorySleepMode=deep' ;;
     s2idle) sleep_conf 10-owner 'MemorySleepMode=s2idle' ;;
     overridden) sleep_conf 10-owner 'MemorySleepMode=deep'; sleep_conf 20-owner 'MemorySleepMode=' ;;
+    other-section) mkdir -p "$root/etc/systemd/sleep.conf.d"; printf '[Other]\nMemorySleepMode=deep\n' >"$root/etc/systemd/sleep.conf.d/10-owner.conf" ;;
+    reset-to-s2idle) sleep_conf 10-owner 'MemorySleepMode=deep'; sleep_conf 20-owner $'MemorySleepMode=\nMemorySleepMode=s2idle' ;;
   esac
   nap 1
   nap 1
   nap 1
-  [[ $(<"$mode") == "s2idle" ]] || fail "$setting: only MemorySleepMode=deep keeps deep sleep"
+  [[ $(<"$mode") == "s2idle" ]] || fail "$setting: only MemorySleepMode=deep in [Sleep] keeps deep sleep"
 done
+# A misplaced [Other] section must not suppress did_not_wake either.
+fixture
+mkdir -p "$root/etc/systemd/sleep.conf.d" "$root/var/lib/omarchy-mac"
+printf '[Other]\nMemorySleepMode=deep\n' >"$root/etc/systemd/sleep.conf.d/10-owner.conf"
+echo 'earlier 7.3.0-23-1-ARCH' >"$root/var/lib/omarchy-mac/deep-sleep-started"
+"$hook" pre suspend 2>/dev/null
+[[ $(<"$mode") == "s2idle" ]] || fail '[Other] MemorySleepMode=deep must not suppress did_not_wake' "$(<"$mode")"
 pass "an owner's MemorySleepMode=deep is kept, and the log says so once"
 
 # The owner's off switch holds before every sleep, even over MemorySleepMode=deep,

@@ -14,6 +14,7 @@ mode=$root/sys/power/mem_sleep
 driver=$root/sys/bus/platform/drivers/apple_sep
 stamp=$root/run/omarchy-mac/sep-readonly
 shipped=$work/stage/usr/lib/omarchy-mac/sep-readonly
+export OMARCHY_MAC_SLEEP_CONFIG=$work/stage/usr/lib/omarchy-mac/sleep-config
 # The same table with every row that may sleep deeply as opt-in, or as default.
 for state in opt-in default; do
   sed '/^sleep_models/,/^}/s/^\(j[^ ]* t[^ ]* [^ ]* [^ ]* [^ ]*\) \(opt-in\|default\)/\1 '$state'/' "$shipped" >"$work/$state"
@@ -138,6 +139,19 @@ j604 default; mkdir -p "$root/etc/systemd/sleep.conf.d"; running
 printf '[Sleep]\nMemorySleepMode=s2idle\n' >"$root/etc/systemd/sleep.conf.d/own.conf"; expect 'light sleep in sleep.conf' off systemd no 'MemorySleepMode=s2idle'
 printf '[Sleep]\nMemorySleepMode="deep" s2idle\n' >"$root/etc/systemd/sleep.conf.d/own.conf"
 expect 'quoted deep sleep in sleep.conf' on default no 'the default on this Mac'
+printf '[Sleep]\nMemorySleepMode=shallow deep\n' >"$root/etc/systemd/sleep.conf.d/own.conf"
+expect 'fallback deep sleep in sleep.conf' on default no 'the default on this Mac'
+printf '[Sleep]\nMemorySleepMode=shallow s2idle\n' >"$root/etc/systemd/sleep.conf.d/own.conf"
+expect 'fallback light sleep in sleep.conf' off systemd no 'MemorySleepMode=s2idle'
+printf '[Other]\nMemorySleepMode=s2idle\n' >"$root/etc/systemd/sleep.conf.d/own.conf"
+expect 'MemorySleepMode outside [Sleep] is ignored' on default no 'the default on this Mac'
+printf '[Sleep]\nMemorySleepMode=s2idle\nMemorySleepMode=\n' >"$root/etc/systemd/sleep.conf.d/own.conf"
+expect 'reset MemorySleepMode in sleep.conf' on default no 'the default on this Mac'
+printf '[Other]\nMemorySleepMode=deep\n' >"$root/etc/systemd/sleep.conf.d/own.conf"
+mkdir -p "$root/var/lib/omarchy-mac" "$root/proc/sys/kernel/random"
+echo now >"$root/proc/sys/kernel/random/boot_id"
+echo 'before 7.3.0-22-1-ARCH' >"$root/var/lib/omarchy-mac/deep-sleep-started"
+expect 'MemorySleepMode=deep outside [Sleep] does not suppress did-not-wake' off did-not-wake no 'restarted or lost power'
 j604 default; echo 'mem_sleep_default=s2idle' >"$root/proc/cmdline"; expect 'light sleep on the command line' off command-line no 'mem_sleep_default=s2idle'
 j604 default; echo 'mem_sleep_default="a\b"' >"$root/proc/cmdline"; expect 'an odd command line' off command-line no 'mem_sleep_default="a\b"'
 j604 default; printf 'mem_sleep_default=a\001b\n' >"$root/proc/cmdline"; expect 'a control character' off command-line no 'mem_sleep_default=a b'

@@ -20,31 +20,16 @@ held=$root/run/omarchy-mac/sep-held-deep
 # Set during one light sleep that spares an SD card.
 spared=$root/run/omarchy-mac/sep-sleep-spares-sd-card
 
+sleep_config=${OMARCHY_MAC_SLEEP_CONFIG:-${BASH_SOURCE[0]%/*}/../../omarchy-mac/sleep-config}
+[[ -r $sleep_config ]] || sleep_config=${BASH_SOURCE[0]%/*}/../../../lib/sleep-config
+[[ -r $sleep_config ]] || sleep_config=/usr/lib/omarchy-mac/sleep-config
+# shellcheck source=../../../lib/sleep-config
+source "$sleep_config"
+
 # systemd writes the owner's MemorySleepMode= before every sleep, so a mode
 # chosen here would not last.
 owner_chose_deep() {
-  local modes
-  modes=$(systemd-analyze --root="${root:-/}" cat-config systemd/sleep.conf 2>/dev/null |
-    sed -n 's/^[[:space:]]*MemorySleepMode[[:space:]]*=[[:space:]]*//p' |
-    tail -n 1 | sed -E "s/^(['\"])([[:alnum:]]+)\1([[:space:]]|$)/\2\3/") || true
-  [[ ${modes%%[[:space:]]*} == "deep" ]]
-}
-
-# A linux-aurora release without its rebuild number: a rebuild is the same kernel.
-# Aurora's own package counts its versions there (7.3.0-1-N), so that one stays.
-kernel_release() {
-  if [[ ! $1 =~ ^[0-9.]+-0*1- && $1 =~ ^([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)-[0-9]+(\.[0-9]+)*-ARCH$ ]]; then
-    echo "${BASH_REMATCH[1]}"
-  else
-    echo "$1"
-  fi
-}
-
-# As in lib/sep-readonly. Another kernel release may have the fix, so it gets a try.
-did_not_wake() {
-  local before before_kernel
-  [[ -r $started ]] && read -r before before_kernel <"$started" || return 1
-  [[ -n $boot && $before != "$boot" && $(kernel_release "$before_kernel") == "$(kernel_release "$kernel")" ]] && ! owner_chose_deep
+  [[ $(systemd_mode) == "deep" ]]
 }
 
 # In place and on disk before the kernel sleeps: a sync of a new file promises

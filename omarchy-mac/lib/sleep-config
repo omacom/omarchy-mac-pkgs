@@ -1,0 +1,78 @@
+#!/bin/bash
+# Shared systemd sleep.conf and failed-wake helpers for lib/sep-readonly and
+# vendor/systemd/system-sleep/omarchy-mac-sep-sleep.
+
+# The first MemorySleepMode= token in [Sleep] offered by /sys/power/mem_sleep,
+# or the first configured token if none is offered or mem_sleep is unreadable.
+systemd_mode() {
+  local line section="" value token offered=""
+  local -a modes=() words=()
+  while IFS= read -r line; do
+    if [[ $line == "# /"* ]]; then
+      section=""
+      continue
+    fi
+    line=${line#"${line%%[![:space:]]*}"}
+    [[ -n $line && $line != [#\;]* ]] || continue
+    if [[ $line =~ ^\[([^]]+)\][[:space:]]*$ ]]; then
+      section=${BASH_REMATCH[1]}
+      continue
+    fi
+    [[ $section == "Sleep" ]] || continue
+    if [[ $line =~ ^MemorySleepMode[[:space:]]*=[[:space:]]*(.*)$ ]]; then
+      value=${BASH_REMATCH[1]}
+      value=${value%"${value##*[![:space:]]}"}
+      if [[ -z $value ]]; then
+        modes=()
+        continue
+      fi
+      read -ra words <<<"$value"
+      for token in "${words[@]}"; do
+        if [[ $token =~ ^\"([^\"]*)\"$ || $token =~ ^\'([^\']*)\'$ ]]; then
+          token=${BASH_REMATCH[1]}
+        fi
+        if [[ -n $token ]]; then
+          modes+=("$token")
+        fi
+      done
+    fi
+  done < <(systemd-analyze --root="${root:-/}" cat-config systemd/sleep.conf 2>/dev/null || true)
+  (( ${#modes[@]} > 0 )) || return 0
+  if [[ -f ${mode:-} && -r $mode ]]; then
+    offered=$(<"$mode")
+    offered=" ${offered//[\[\]]/} "
+    for token in "${modes[@]}"; do
+      if [[ $offered == *" $token "* ]]; then
+        echo "$token"
+        return 0
+      fi
+    done
+  fi
+  echo "${modes[0]}"
+}
+
+# A linux-aurora release without its rebuild number: a rebuild is the same kernel.
+# Aurora's own package counts its versions there (7.3.0-1-N), so that one stays.
+kernel_release() {
+  if [[ ! $1 =~ ^[0-9.]+-0*1- && $1 =~ ^([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)-[0-9]+(\.[0-9]+)*-ARCH$ ]]; then
+    echo "${BASH_REMATCH[1]}"
+  else
+    echo "$1"
+  fi
+}
+
+# Whether the last deep sleep ended in a restart or a loss of power, on this
+# kernel release.
+did_not_wake() {
+  local before before_kernel current_boot current_kernel
+  [[ -r ${started:-} ]] && read -r before before_kernel <"$started" || return 1
+  current_boot=$(cat "${root:-}/proc/sys/kernel/random/boot_id" 2>/dev/null) || current_boot=""
+  current_kernel=$(cat "${root:-}/proc/sys/kernel/osrelease" 2>/dev/null) || current_kernel=""
+  [[ -n $current_boot && $before != "$current_boot" &&
+    $(kernel_release "$before_kernel") == "$(kernel_release "$current_kernel")" &&
+    $(systemd_mode) != "deep" ]]
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  omarchy-hw-apple-silicon || exit 0
+fi

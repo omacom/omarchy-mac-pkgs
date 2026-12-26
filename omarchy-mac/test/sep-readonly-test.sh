@@ -27,6 +27,7 @@ helper=$work/stage/usr/lib/omarchy-mac/sep-readonly
 # Which rows are "default" is decided Mac by Mac, so test the rest on copies of
 # the helper in which every such row is "opt-in", or every one "default".
 shipped_helper=$helper
+export OMARCHY_MAC_SLEEP_CONFIG=$work/stage/usr/lib/omarchy-mac/sleep-config
 for state in opt-in default; do
   mkdir "$work/$state"
   sed '/^sleep_models/,/^}/s/^\(j[^ ]* t[^ ]* [^ ]* [^ ]* [^ ]*\) \(opt-in\|default\)/\1 '$state'/' "$shipped_helper" >"$work/$state/sep-readonly"

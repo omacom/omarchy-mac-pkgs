@@ -415,33 +415,10 @@ choose_touchid_sleep() {
   fi
 }
 
-# The first mode in the last MemorySleepMode= setting, if any.
-systemd_mode() {
-  local modes
-  modes=$(systemd-analyze --root="${root:-/}" cat-config systemd/sleep.conf 2>/dev/null |
-    sed -n 's/^[[:space:]]*MemorySleepMode[[:space:]]*=[[:space:]]*//p' |
-    tail -n 1 | sed -E "s/^(['\"])([[:alnum:]]+)\1([[:space:]]|$)/\2\3/") || true
-  echo "${modes%%[[:space:]]*}"
-}
-
-# A linux-aurora release without its rebuild number: a rebuild is the same kernel.
-# Aurora's own package counts its versions there (7.3.0-1-N), so that one stays.
-kernel_release() {
-  if [[ ! $1 =~ ^[0-9.]+-0*1- && $1 =~ ^([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)-[0-9]+(\.[0-9]+)*-ARCH$ ]]; then
-    echo "${BASH_REMATCH[1]}"
-  else
-    echo "$1"
-  fi
-}
-
-# Whether the last deep sleep ended in a restart or a loss of power, on this
-# kernel release. The hook asks the same before each sleep, whoever loaded the driver.
-did_not_wake() {
-  local boot kernel
-  [[ -r $started ]] && read -r boot kernel <"$started" || return 1
-  [[ $boot != "$(cat "$root/proc/sys/kernel/random/boot_id" 2>/dev/null)" &&
-    $(kernel_release "$kernel") == "$(kernel_release "$(cat "$root/proc/sys/kernel/osrelease" 2>/dev/null)")" && $(systemd_mode) != "deep" ]]
-}
+sleep_config=${OMARCHY_MAC_SLEEP_CONFIG:-${BASH_SOURCE[0]%/*}/sleep-config}
+[[ -r $sleep_config ]] || sleep_config=/usr/lib/omarchy-mac/sleep-config
+# shellcheck source=sleep-config
+source "$sleep_config"
 
 enclave_running() {
   local diag
