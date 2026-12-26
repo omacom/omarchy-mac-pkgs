@@ -1936,3 +1936,24 @@ for broken in missing unreadable syntax incomplete; do
   [[ $broken != "unreadable" ]] || chmod 644 "$broken_cfg"
 done
 pass 'missing, unreadable or half-upgraded sleep-config still honors off and holds s2idle in sep-readonly'
+
+# After a failed read-only check leaves sep-readonly-probing behind, turning on
+# Touch ID and starting sep-readonly by hand in the same boot must not select deep.
+mac t8132-j713 26.6.2 7.3.0-23-1-ARCH
+echo '[s2idle] deep' >"$mode"
+mkdir -p "$root/sys/module/apple_sleep/parameters"
+echo Y >"$root/sys/module/apple_sleep/parameters/deep"
+sed -i 's/xart_writes=0/xart_writes=1/' "$root/diag/policy"
+if "$opt_in_helper" >"$work/log" 2>&1; then
+  fail 'J713 read-only start with xart_writes=1 must fail' "$(cat "$work/log")"
+fi
+[[ -e $root/run/omarchy-mac/sep-readonly-probing && $(<"$mode") == '[s2idle] deep' ]] ||
+  fail 'failed read-only check must leave sep-readonly-probing and s2idle' "$(<"$mode")"
+touch "$settings/touchid-on"
+if "$opt_in_helper" --needed; then
+  fail 'Touch ID must not request deep sleep after a failed read-only check in the same boot'
+fi
+"$opt_in_helper" >"$work/log" 2>&1 || fail 'Touch ID start after a failed read-only check must exit cleanly' "$(cat "$work/log")"
+[[ $(<"$mode") == '[s2idle] deep' ]] ||
+  fail 'Touch ID must not select deep after a failed read-only check in the same boot' "$(<"$mode") $(cat "$work/log")"
+pass 'Touch ID does not select deep after a failed read-only check in the same boot'
