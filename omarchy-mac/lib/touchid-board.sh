@@ -54,11 +54,11 @@ m1_family() {
   compatible apple,t8103 || compatible apple,t6000 || compatible apple,t6001
 }
 
-# The 16-inch M4 Pro and M4 Max and the 13-inch M4 MacBook Air (J713): on each,
-# Touch ID has enrolled, matched, and matched again after a restart. Their sensor
-# loads a calibration and a root key that are both rebuilt from sealed factory records.
+# The 14- and 16-inch M4 Pro, the 16-inch M4 Max and the 13-inch M4 MacBook Air (J713): on each,
+# Touch ID has enrolled, matched, and matched again after a restart. Their sensor loads a
+# calibration and a root key that are both rebuilt from sealed factory records.
 sealed_board() {
-  { compatible apple,t6040 && compatible apple,j616s; } ||
+  { compatible apple,t6040 && { compatible apple,j616s || compatible apple,j614s; }; } ||
     { compatible apple,t6041 && compatible apple,j616c; } ||
     { compatible apple,t8132 && compatible apple,j713; }
 }

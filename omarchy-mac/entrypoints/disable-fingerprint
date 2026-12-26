@@ -22,7 +22,8 @@ fi
 rebuilt=(/usr/lib/firmware/updates/apple/msrk-j700.bin /usr/lib/firmware/updates/apple/msrk-j616s.bin
   /usr/lib/firmware/updates/apple/mesacal-j616s.bin /usr/lib/firmware/updates/apple/msrk-j616c.bin
   /usr/lib/firmware/updates/apple/mesacal-j616c.bin /usr/lib/firmware/updates/apple/msrk-j713.bin
-  /usr/lib/firmware/updates/apple/mesacal-j713.bin)
+  /usr/lib/firmware/updates/apple/mesacal-j713.bin /usr/lib/firmware/updates/apple/msrk-j614s.bin
+  /usr/lib/firmware/updates/apple/mesacal-j614s.bin)
 present=()
 for file in /etc/omarchy-mac/touchid-on "${rebuilt[@]}" "${rebuilt[@]/%/.new}"; do
   [[ -e $file ]] && present+=("$file")
