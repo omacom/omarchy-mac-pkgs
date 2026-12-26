@@ -32,7 +32,6 @@ sleep_refusal=""
 sleep_note=""
 model_state=""
 off_reason="it is turned off (${off#"$root"})"
-normalized=""
 stamp_device=""
 stamp_identity=""
 
@@ -642,29 +641,8 @@ unstamped_start_needed() {
   [[ $sleep_decision != "none" ]] || microphone_requested || { has_opt_in && driver_loaded; }
 }
 
-# Match kmod's alias_normalize(): map - to _ outside [...] character ranges.
-normalize_mod_pattern() {
-  local raw=$1 out="" ch i in_bracket=0
-  if [[ $raw != *-* ]]; then
-    normalized=$raw
-    return 0
-  fi
-  for ((i = 0; i < ${#raw}; i++)); do
-    ch=${raw:i:1}
-    if [[ $ch == "[" ]] && (( ! in_bracket )); then
-      in_bracket=1
-    elif [[ $ch == "]" ]] && (( in_bracket )); then
-      in_bracket=0
-    elif [[ $ch == "-" ]] && (( ! in_bracket )); then
-      ch="_"
-    fi
-    out+=$ch
-  done
-  normalized=$out
-}
-
 check_policy() {
-  local dir file name config directive first second pattern target rc
+  local dir file name config directive first second rc
   local -A seen_units=() seen_modules=()
   # Aurora's separate loader can write complete_attach after our readback.
   for file in "$root"/{usr/local,usr}/{sbin,bin}/aurora-sep-load \
@@ -715,23 +693,11 @@ check_policy() {
   config=$(env -i PATH="$PATH" modprobe -c) || fail "cannot read the module configuration"
   while read -r directive first second _; do
     case $directive in
-      options | install | blacklist | mask)
-        [[ -n $first ]] || continue
-        normalize_mod_pattern "$first"
-        pattern=$normalized
+      options | install | blacklist | mask | alias)
+        # modprobe -c prints names and patterns with _ for -, except in [...].
+        # Before kmod 34.4, modprobe.blacklist= names kept their dashes.
         # shellcheck disable=SC2053
-        if [[ apple_sep == $pattern ]]; then
-          conflict "apple-sep has custom module settings"
-        fi
-        ;;
-      alias)
-        [[ -n $first ]] || continue
-        normalize_mod_pattern "$first"
-        pattern=$normalized
-        normalize_mod_pattern "$second"
-        target=$normalized
-        # shellcheck disable=SC2053
-        if [[ apple_sep == $pattern || $target == "apple_sep" ]]; then
+        if [[ "apple_sep" == $first || ( $directive == "alias" && $second == "apple_sep" ) ]]; then
           conflict "apple-sep has custom module settings"
         fi
         ;;

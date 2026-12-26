@@ -50,43 +50,42 @@ fi
 wait "$waiter" || fail 'the wait never fails the greeter'
 pass 'greeter waits for the display controller and starts when its card appears'
 
-# M5 (T6050 Pro/Max and T8142 base M5) exposes /proc/device-tree/display-subsystem
-# at the root and platform-display-subsystem-card under /dev/dri/by-path/.
+# T6031 and M5 put the display node at the root and omit soc: from the card link.
 rm -rf "$node" "$card"
-m5_node="$work/proc/device-tree/display-subsystem"
-m5_card="$work/dev/dri/by-path/platform-display-subsystem-card"
+root_node="$work/proc/device-tree/display-subsystem"
+root_card="$work/dev/dri/by-path/platform-display-subsystem-card"
 compat="$work/proc/device-tree/compatible"
-mkdir -p "$m5_node"
+mkdir -p "$root_node"
 
 printf 'apple,j714s\0apple,t6050\0apple,arm-platform\0' >"$compat"
-printf 'disabled\0' >"$m5_node/status"
+printf 'disabled\0' >"$root_node/status"
 timeout 2 "$wait" || fail 'disabled root-level display-subsystem on T6050 starts the greeter at once'
 
 printf 'apple,j815\0apple,t8142\0apple,arm-platform\0' >"$compat"
-printf 'disabled\0' >"$m5_node/status"
+printf 'disabled\0' >"$root_node/status"
 timeout 2 "$wait" || fail 'disabled root-level display-subsystem on T8142 starts the greeter at once'
 
-printf 'okay\0' >"$m5_node/status"
-chmod 000 "$m5_node/status"
-timeout 2 "$wait" || { chmod 644 "$m5_node/status"; fail 'unreadable display-subsystem status starts the greeter at once'; }
-chmod 644 "$m5_node/status"
+printf 'okay\0' >"$root_node/status"
+chmod 000 "$root_node/status"
+timeout 2 "$wait" || { chmod 644 "$root_node/status"; fail 'unreadable display-subsystem status starts the greeter at once'; }
+chmod 644 "$root_node/status"
 
 printf 'apple,j616c\0apple,t6041\0apple,arm-platform\0' >"$compat"
-printf 'okay\0' >"$m5_node/status"
+printf 'okay\0' >"$root_node/status"
 timeout 2 "$wait" || fail 'root-level display-subsystem on another SoC starts the greeter at once'
-pass 'root-level display-subsystem wait skips disabled/unreadable M5 nodes and non-M5 Macs'
+pass 'root-level display-subsystem wait skips disabled/unreadable M5 nodes and T6041'
 
-wait_for_m5_card() {
+wait_for_root_card() {
   local label=$1
-  touch "$m5_card"
+  touch "$root_card"
   timeout 2 "$wait" || fail "a ready root-level display controller ($label) starts the greeter at once"
 
-  rm "$m5_card"
+  rm "$root_card"
   "$wait" &
   waiter=$!
   sleep 0.5
   kill -0 "$waiter" 2>/dev/null || fail "greeter waits for root-level display-subsystem card ($label)"
-  touch "$m5_card"
+  touch "$root_card"
   for _ in {1..40}; do
     kill -0 "$waiter" 2>/dev/null || break
     sleep 0.05
@@ -96,17 +95,27 @@ wait_for_m5_card() {
     fail "greeter starts as soon as root-level display-subsystem card appears ($label)"
   fi
   wait "$waiter" || fail "root-level display-subsystem wait never fails the greeter ($label)"
-  rm -f "$m5_card"
+  rm -f "$root_card"
 }
 
 printf 'apple,j714s\0apple,t6050\0apple,arm-platform\0' >"$compat"
-printf 'okay\0' >"$m5_node/status"
-wait_for_m5_card 'T6050 J714s'
+printf 'okay\0' >"$root_node/status"
+wait_for_root_card 'T6050 J714s'
 
 printf 'apple,j815\0apple,t8142\0apple,arm-platform\0' >"$compat"
-rm -f "$m5_node/status"
-wait_for_m5_card 'T8142 J815 Air'
+rm -f "$root_node/status"
+wait_for_root_card 'T8142 J815 Air'
 pass 'greeter waits for root-level display-subsystem card (T6050 and T8142) and starts when it appears'
+
+printf 'apple,j516c\0apple,t6031\0apple,arm-platform\0' >"$compat"
+printf 'apple_t6031_display.enable=0\n' >"$work/proc/cmdline"
+timeout 2 "$wait" || fail 'the T6031 display opt-out skips the wait'
+: >"$work/proc/cmdline"
+printf 'disabled\0' >"$root_node/status"
+timeout 2 "$wait" || fail 'a disabled T6031 display starts the greeter at once'
+printf 'okay\0' >"$root_node/status"
+wait_for_root_card 'T6031 J516C'
+pass 'J516C waits for the root-level display card only when enabled'
 
 stage="$work/root"
 user_setup="$stage/usr/bin/omarchy-mac-setup-user"
