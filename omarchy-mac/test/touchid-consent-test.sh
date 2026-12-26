@@ -2559,8 +2559,9 @@ if [[ \$1 == "-c" ]]; then
   if [[ -f "$sep_root/etc/modprobe.d/omarchy-mac-touchid.conf" ]]; then
     awk '{
       if (sub(/\\\\\$/, "")) { buf = buf \$0; next }
-      line = buf \$0; buf = ""
-      if (line !~ /^[[:space:]]*(#|\$)/) print line
+      \$0 = buf \$0; buf = ""
+      if (\$1 == "alias") gsub(/-/, "_", \$3)
+      if (\$0 !~ /^[[:space:]]*(#|\$)/) print
     } END { if (buf != "" && buf !~ /^[[:space:]]*(#|\$)/) print buf }' "$sep_root/etc/modprobe.d/omarchy-mac-touchid.conf"
   fi
   exit 0
