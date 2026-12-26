@@ -108,6 +108,25 @@ for cores in 8 10; do
   if out=$("$tool" on 2>&1); then fail "on must refuse a $cores-core M1 Pro with Touch ID on" "$out"; fi
   [[ $out == *"$why"* && ! -e $settings/sep-deep-sleep ]] || fail "on must say why a $cores-core M1 Pro stays light" "$out"
 done
+# But not where the owner had chosen deep sleep there: on undoes off, and the next
+# start agrees. A 10-core one stays refused.
+for choice in file cmdline; do
+  for cores in 8 10; do
+    mac j314s t6000 13.5 7.3.0-22-1-ARCH opt-in; touchid; echo "0-$((cores - 1))" >"$root/sys/devices/system/cpu/present"
+    if [[ $choice == "file" ]]; then touch "$settings/m1-pro-deep-sleep"; else echo mem_sleep_default=deep >"$root/proc/cmdline"; fi
+    "$tool" off >/dev/null; echo '[s2idle] deep' >"$mode"
+    if (( cores == 10 )); then
+      if out=$("$tool" on 2>&1); then fail "on must refuse a 10-core M1 Pro with its own choice ($choice)" "$out"; fi
+      [[ -e $settings/no-deep-sleep ]] || fail "a refusal must keep the off switch ($choice)"
+      continue
+    fi
+    out=$("$tool" on 2>&1) || fail "on must undo off on an M1 Pro with its own choice ($choice)" "$out"
+    [[ $out == *"Restart this Mac"* && ! -e $settings/no-deep-sleep && ! -e $settings/sep-deep-sleep ]] || fail "on must only remove the off switch ($choice)" "$out"
+    echo 's2idle [deep]' >"$mode"
+    OMARCHY_MAC_SLEEP_ROOT=$root "${shipped%/*}/m1-pro-sleep" >/dev/null 2>&1
+    [[ $(<"$mode") == *"[deep]"* ]] || fail "the next start must keep the deep sleep that on promised ($choice)"
+  done
+done
 mac j314s t6000 13.5 7.3.0-22-1-ARCH default; echo 0-9 >"$root/sys/devices/system/cpu/present"
 if out=$("$tool" on 2>&1); then fail 'on must refuse a 10-core M1 Pro' "$out"; fi
 j604 default 21; expect 'an older kernel' unavailable model no 'needs linux-aurora 7.3.0-22 or newer'

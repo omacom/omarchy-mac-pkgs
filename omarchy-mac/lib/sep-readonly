@@ -501,8 +501,10 @@ report_status() {
     if [[ $sleep_decision != "allow" ]]; then
       report unavailable model no "$sleep_refusal"
     elif [[ -e $settings/touchid-on ]] && compatible "$tree" t6000; then
-      # lib/m1-pro-sleep trusts only an enclave that this helper started.
-      report unavailable model no "an M1 Pro stays in light sleep while Touch ID is on"
+      # Beside Touch ID's driver, lib/m1-pro-sleep needs the owner's own choice.
+      if [[ ! -e $settings/m1-pro-deep-sleep && $chosen != "deep" ]]; then
+        report unavailable model no "an M1 Pro stays in light sleep while Touch ID is on"
+      fi
     elif [[ $model_state != "default" && ! -f $settings/sep-deep-sleep ]]; then
       wanted=0
     fi
