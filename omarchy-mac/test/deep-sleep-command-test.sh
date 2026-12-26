@@ -322,6 +322,12 @@ for board in 'j713 t8132 26.6.2' 'j413 t8112 13.5' 'j314s t6000 13.5'; do
 done
 mac j415 t8112 13.5 7.3.0-23-1-ARCH default; running foreign; "$tool" off >/dev/null; echo '[s2idle] deep' >"$mode"
 "$tool" on >/dev/null && [[ -z $(ls -A "$settings") ]] || fail 'on must undo off beside another loader where deep sleep is the default' "$(ls -A "$settings")"
+touch "$settings/sep-deep-sleep"
+: >"$work/sudo"
+expect 'a default Mac with an old opt-in beside another loader' unavailable other-loader no 'something else already started'
+"$tool" off >/dev/null
+if out=$("$tool" on 2>&1); then fail 'on must refuse when the old opt-in would make our loader fail' "$out"; fi
+[[ -e $settings/no-deep-sleep && -e $settings/sep-deep-sleep ]] || fail 'a refusal must keep both settings'
 # One password at most, and a canceled one changes nothing.
 j604 opt-in
 running

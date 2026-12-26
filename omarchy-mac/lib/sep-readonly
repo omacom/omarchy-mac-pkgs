@@ -513,8 +513,8 @@ report_status() {
     report off systemd no "MemorySleepMode=$configured in systemd's sleep.conf keeps it off"
   elif [[ -n $chosen && $chosen != "deep" ]]; then
     report off command-line no "mem_sleep_default=$chosen on the kernel command line keeps it off"
-  elif [[ $model_state != "default" ]] && other_loader_running; then
-    # An opt-in would start our loader too, which then fails and selects s2idle.
+  elif { [[ $model_state != "default" ]] || has_opt_in; } && other_loader_running; then
+    # Even on a default Mac, an old opt-in makes a conflicting loader select s2idle.
     report unavailable other-loader no "something else already started the Secure Enclave. If that was Touch ID, restart first"
   # Failure recovery and the M1 Pro guard can leave s2idle selected even when
   # the next boot will start in deep. The off switch notes that in $held.
