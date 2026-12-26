@@ -4,7 +4,7 @@ description: Command as Super, the top row, screenshots without a Print Screen k
 section: Using it
 ---
 
-On an Apple keyboard, Command is Omarchy's `Super` key, so every binding in [Hotkeys](https://omarchy.org/manual/hotkeys/) works with Command wherever it says Super.
+On an Apple keyboard, Command is Omarchy's `Super` key, so every binding in [Hotkeys](https://omarchy.org/manual/hotkeys/) works with Command wherever it says Super. Option is Omarchy's `Alt`; once the keybindings menu reads modifier names from the platform, it labels Option `OPT`.
 
 The top row behaves as it does in macOS: press a key on its own for its media function, or hold `Fn` to send F1 to F12.
 
