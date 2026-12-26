@@ -435,7 +435,7 @@ for with_consent in yes no refuse-kernel t6000-unbound healthy; do
 done
 pass 'concurrent helpers serialize cleanly on J313 and T6000 and handle lock-timeout consent precedence'
 
-for scenario in microphone other-firmware firmware mailbox old-kernel revoked idle; do
+for scenario in microphone other-firmware firmware mailbox old-kernel revoked idle offered; do
   fixture
   touch "$settings/m1-microphone"
   case $scenario in firmware | mailbox | old-kernel | revoked) touch "$settings/sep-deep-sleep" ;; esac
@@ -445,10 +445,16 @@ for scenario in microphone other-firmware firmware mailbox old-kernel revoked id
     old-kernel) kernel 7.3.0-21-2-ARCH ;;
     revoked) touch "$root/revoke" ;;
     idle) echo '[s2idle]' >"$mode" ;;
+    offered) echo '[s2idle] deep' >"$mode" ;;
   esac
   echo held >"$root/diag/sleep"
   one_load "$scenario"
-  [[ $(<"$mode") == "s2idle" || $(<"$mode") == "[s2idle]" ]] || fail "$scenario must leave the Air in s2idle"
+  show_mode
+  [[ $(<"$mode") == "[s2idle]" || $(<"$mode") == "[s2idle] deep" ]] || fail "$scenario must leave the Air in s2idle"
+  case $scenario in
+    microphone) [[ $("$helper" --status without-off) == $'off\tnot-chosen\t'* ]] || fail 'a microphone-only start must still allow opting in' ;;
+    offered) [[ $("$helper" --status without-off) == $'unavailable\tkernel\t'* ]] || fail 'a microphone load must not make a kernel-selected s2idle reversible' ;;
+  esac
 done
 fixture
 touch "$settings/m1-microphone"

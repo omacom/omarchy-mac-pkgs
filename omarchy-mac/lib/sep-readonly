@@ -982,8 +982,8 @@ if (( wait_rc != 0 )); then
 fi
 check_policy
 # A binding alone can turn a microphone request into real deep sleep.
-# Keep s2idle through the probe, including on failure or a timeout.
-hold_s2idle
+# Remember a deep mode we put on hold for the microphone so the owner can opt in later.
+hold_for_deep
 env -i PATH="$PATH" modprobe -C /dev/null --first-time --ignore-install apple-sep keystore_only=1 trusted_keys=0 filevault_api=0 xart_guard=2 ||
   fail "the driver did not load"
 loaded_module=$(module_identity) || fail "cannot identify the loaded driver"
