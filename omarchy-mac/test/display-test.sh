@@ -50,7 +50,7 @@ fi
 wait "$waiter" || fail 'the wait never fails the greeter'
 pass 'greeter waits for the display controller and starts when its card appears'
 
-# T6031 and M5 put the display node at the root and omit soc: from the card link.
+# T6031, T8140 (MacBook Neo), and M5 put the display node at the root and omit soc: from the card link.
 rm -rf "$node" "$card"
 root_node="$work/proc/device-tree/display-subsystem"
 root_card="$work/dev/dri/by-path/platform-display-subsystem-card"
@@ -116,6 +116,18 @@ timeout 2 "$wait" || fail 'a disabled T6031 display starts the greeter at once'
 printf 'okay\0' >"$root_node/status"
 wait_for_root_card 'T6031 J516C'
 pass 'J516C waits for the root-level display card only when enabled'
+
+printf 'apple,j700\0apple,t8140\0apple,arm-platform\0' >"$compat"
+printf 'disabled\0' >"$root_node/status"
+timeout 2 "$wait" || fail 'disabled root-level display-subsystem on T8140 starts the greeter at once'
+printf 'okay\0' >"$root_node/status"
+chmod 000 "$root_node/status"
+timeout 2 "$wait" || { chmod 644 "$root_node/status"; fail 'unreadable display-subsystem status on T8140 starts the greeter at once'; }
+chmod 644 "$root_node/status"
+wait_for_root_card 'T8140 J700 Neo (okay status)'
+rm -f "$root_node/status"
+wait_for_root_card 'T8140 J700 Neo (omitted status)'
+pass 'MacBook Neo (T8140) waits for the root-level display card only when enabled'
 
 stage="$work/root"
 user_setup="$stage/usr/bin/omarchy-mac-setup-user"
