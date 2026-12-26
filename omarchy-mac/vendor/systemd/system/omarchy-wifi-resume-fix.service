@@ -1,5 +1,8 @@
 [Unit]
 Description=Reload brcmfmac if Wi-Fi does not return after resume
+# logind's sleep jobs can't be replaced, so with the default conflict systemd drops a
+# shutdown asked for while this runs. Without it, the end of the shutdown stops this.
+DefaultDependencies=no
 After=suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target
 After=NetworkManager.service
 
