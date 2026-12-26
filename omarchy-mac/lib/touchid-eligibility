@@ -88,13 +88,14 @@ r3_t8132_board() {
     running_dtb_has t8132-j604.dtb apple,mesa-r3-fingerprint
 }
 
-# The 14- and 16-inch M4 Pro, the 16-inch M4 Max and the 13-inch M4 MacBook Air (J713): on each,
-# Touch ID has enrolled, matched, and matched again after a restart. Their sensor loads a
-# calibration and a root key that are both rebuilt from sealed factory records.
+# M4 Pro (J614s, J616s), M4 Max (J616c), M4 Air (J713), 15-inch M5 Air (J815): each enrolled, matched
+# and matched again after a restart. Calibration and root key come from sealed factory records, or
+# from the kernel on 7.3.0-12 and newer. The 13-inch M5 Air (J813) waits until it is tried.
 sealed_board() {
   { compatible apple,t6040 && { compatible apple,j616s || compatible apple,j614s; }; } ||
     { compatible apple,t6041 && compatible apple,j616c; } ||
-    { compatible apple,t8132 && compatible apple,j713; }
+    { compatible apple,t8132 && compatible apple,j713; } ||
+    { compatible apple,t8142 && compatible apple,j815; }
 }
 
 # The node's firmware-name lists the calibration, then, where the board names
