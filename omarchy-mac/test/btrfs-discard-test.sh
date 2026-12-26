@@ -54,7 +54,7 @@ RandomizedDelaySec=6000
 [Install]
 WantedBy=timers.target
 UNIT
-  printf '[Service]\nExecStart=sh -c true\n' >"$stage/usr/lib/systemd/system/probe.service"
+  printf '[Service]\nExecStart=/usr/bin/omarchy-hw-apple-silicon\n' >"$stage/usr/lib/systemd/system/probe.service"
   if verify=$(systemd-analyze --root="$stage" verify --man=no \
         /usr/lib/systemd/system/omarchy-mac-btrfs-discard.service \
         /usr/lib/systemd/system/fstrim.timer 2>&1) && [[ -z $verify ]]; then
