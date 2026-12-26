@@ -231,6 +231,9 @@ grep -Fxq 'ExecCondition=/usr/lib/omarchy-mac/touchid-kernel-ready reader' "$dro
   grep -Fxq 'Wants=omarchy-mac-touchid-wait.service' "$dropin" &&
   grep -Fxq 'After=omarchy-mac-touchid-load.service omarchy-mac-touchid-wait.service omarchy-mac-touchid-activate.service' "$dropin" ||
   fail 'fprintd starts after the wait and the activation'
+grep -Fxq 'BindReadOnlyPaths=-/usr/lib/modules/%v/dtbs/t8132-j604.dtb:/run/omarchy-mac/modules/%v/dtbs/t8132-j604.dtb' "$dropin" &&
+  grep -Fxq 'Environment=OMARCHY_MAC_TOUCHID_MODULES_DIR=/run/omarchy-mac/modules' "$dropin" ||
+  fail 'the sandboxed reader can check the running kernel’s J604 device tree'
 grep -Fxq 'Wants=omarchy-mac-touchid-activate.service' "$dropin" ||
   fail 'fprintd pulls the activation into its own start, so the order holds whichever is queued first'
 ! grep -qE '^(DeviceAllow|DevicePolicy|ExecStartPre)=' "$dropin" ||
