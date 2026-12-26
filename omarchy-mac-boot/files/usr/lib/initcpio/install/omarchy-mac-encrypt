@@ -47,6 +47,14 @@ build() {
     add_symlink /usr/lib/systemd/system/initrd-root-fs.target.wants/omarchy-mac-snapshot-overlay.service \
         ../omarchy-mac-snapshot-overlay.service
 
+    # The brightness Omarchy saves to the ESP, restored as the panel's backlight
+    # appears instead of after unlock; the rule and unit live only in the initrd.
+    add_file /usr/lib/omarchy/initcpio/omarchy-mac-backlight
+    add_file /usr/lib/omarchy/initcpio/omarchy-mac-backlight@.service \
+        /usr/lib/systemd/system/omarchy-mac-backlight@.service 644
+    add_file /usr/lib/omarchy/initcpio/omarchy-mac-backlight.rules \
+        /usr/lib/udev/rules.d/90-omarchy-mac-backlight.rules 644
+
     local rule
     for rule in 10-dm.rules 13-dm-disk.rules 95-dm-notify.rules; do
         [[ -f /usr/lib/udev/rules.d/$rule ]] && add_file "/usr/lib/udev/rules.d/$rule"
@@ -68,6 +76,8 @@ Systemd initrd unit that encrypts a plain btrfs root in place on first boot
 when /boot/efi/omarchy/install.conf is absent or encrypt=1. Journal lives on
 the ext4 Boot partition (/boot/omarchy/encrypt.state); throwaway key at
 /boot/omarchy/luks-key. Shows its progress on the Omarchy Plymouth theme's
-bar. No mkinitcpio runtime hook.
+bar. Also restores the display brightness Omarchy saved to the ESP
+(loader/credentials/omarchy-backlight.cred) as the backlight appears, before
+the passphrase prompt. No mkinitcpio runtime hook.
 HELPEOF
 }
