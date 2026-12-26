@@ -138,7 +138,7 @@ If verification fails after the driver loads, or another tool reloads the driver
 
 **To turn deep sleep off**, whatever turned it on, run `omarchy-mac-deep-sleep off`. It takes effect at once. On supported Macs, `omarchy-mac-deep-sleep on` requests deep sleep for the next restart. A kernel can list `deep` but keep `s2idle` selected. If Omarchy can't select `deep`, the command says why. Check `omarchy-mac-deep-sleep status` after restarting.
 
-If another tool started the Secure Enclave on an unsupported Mac, `on` refuses to start it and leaves the off switch in place. To hand control back to that tool, remove `/etc/omarchy-mac/no-deep-sleep` and restart.
+If another tool started the Secure Enclave, `on` refuses and leaves the off switch in place, except on Macs that sleep deeply by default. To hand control back to that tool, remove `/etc/omarchy-mac/no-deep-sleep` and restart.
 
 The off switch is the file `/etc/omarchy-mac/no-deep-sleep`. It wins over the options here, Touch ID, `mem_sleep_default=deep` and `MemorySleepMode=deep`. If you create the file by hand instead, it applies from the next sleep that systemd starts, which includes closing the lid. Tools that put the Mac to sleep in another way, such as `rtcwake`, use the mode already selected, and the SD card check doesn't cover them.
 

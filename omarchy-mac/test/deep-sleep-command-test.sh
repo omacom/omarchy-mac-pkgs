@@ -223,6 +223,24 @@ for scenario in unavailable command-line systemd; do
   [[ $out == "Deep sleep is "@(not available|off)* ]] || fail "on must say why ($scenario)" "$out"
   [[ $(ls -A "$settings") == "no-deep-sleep" && ! -s $work/sudo ]] || fail "on must change nothing if it can't turn deep sleep on ($scenario)" "$(ls -A "$settings")"
 done
+# Beside another tool's loader an opt-in would make ours fail and select s2idle.
+for board in 'j713 t8132 26.6.2' 'j413 t8112 13.5' 'j314s t6000 13.5'; do
+  for turned_off in no yes; do
+    # shellcheck disable=SC2086
+    mac $board 7.3.0-23-1-ARCH opt-in
+    running foreign
+    mkdir -p "$settings"
+    [[ $turned_off == "no" ]] || "$tool" off >/dev/null
+    echo '[s2idle] deep' >"$mode"
+    before=$(ls -A "$settings")
+    for again in once twice; do
+      if out=$("$tool" on 2>&1); then fail "on must refuse beside another loader ($board, off: $turned_off, $again)" "$out"; fi
+      [[ $out == *"something else already started the Secure Enclave. If that was Touch ID, restart first."* && $(ls -A "$settings") == "$before" ]] || fail "on must not opt in beside another loader ($board, off: $turned_off, $again)" "$out $(ls -A "$settings")"
+    done
+  done
+done
+mac j415 t8112 13.5 7.3.0-23-1-ARCH default; running foreign; "$tool" off >/dev/null; echo '[s2idle] deep' >"$mode"
+"$tool" on >/dev/null && [[ -z $(ls -A "$settings") ]] || fail 'on must undo off beside another loader where deep sleep is the default' "$(ls -A "$settings")"
 # One password at most, and a canceled one changes nothing.
 j604 opt-in
 running
