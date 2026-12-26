@@ -245,6 +245,60 @@ local function isHiddenDefaultCandidate (props)
   return false
 end
 
+local function isHeadsetJackName (name)
+  return type (name) == "string"
+      and name:match ("^alsa_input%.platform%-sound.*%.HiFi__Headset__source$") ~= nil
+end
+
+local function hasConfirmedInputRoute (device, cpd)
+  local saw_route = false
+  for p in device:iterate_params ("Route") do
+    local route = cutils.parseParam (p, "Route")
+    if route and route.direction == "Input" and route.device == cpd then
+      saw_route = true
+      if route.available == "yes" then
+        return true
+      end
+    end
+  end
+  if saw_route then
+    return false
+  end
+  for p in device:iterate_params ("EnumRoute") do
+    local route = cutils.parseParam (p, "EnumRoute")
+    if route and route.direction == "Input" and type (route.devices) == "table" then
+      for _, dev in ipairs (route.devices) do
+        if dev == cpd and route.available == "yes" then
+          return true
+        end
+      end
+    end
+  end
+  return false
+end
+
+-- Built-in 3.5 mm headset mics use ALSA UCM JackControl, but WirePlumber's
+-- haveAvailableRoutes treats "unknown" as available. Require an explicit "yes"
+-- input route so priority.session = 2100 cannot pick an unconfirmed jack.
+local function isUnconfirmedHeadsetJack (props)
+  if not isHeadsetJackName (props ["node.name"]) then
+    return false
+  end
+  local device_id = tonumber (props ["device.id"])
+  local cpd = tonumber (props ["card.profile.device"])
+  local devices_om = cutils.get_object_manager ("device")
+  if not device_id or not cpd or not devices_om then
+    return true
+  end
+  local device = devices_om:lookup {
+    Constraint { "bound-id", "=", device_id, type = "gobject" },
+  }
+  if not device then
+    return true
+  end
+  return not hasConfirmedInputRoute (device, cpd)
+end
+
 local function syncClientEntryPermissions (client, entry, resolved_access, reconcile_select)
   if isTrustedClient (client) then
     if entry.hidden [client.id] or entry.touched [client.id] then
@@ -907,7 +961,8 @@ SimpleEventHook {
   end
 }:register ()
 
--- Never offer a hidden DSP microphone as default audio source.
+-- Never offer a hidden DSP microphone or an unconfirmed 3.5 mm headset jack
+-- as default audio source.
 SimpleEventHook {
   name = "default-nodes/omarchy-skip-hidden-dsp",
   before = { "default-nodes/find-selected-default-node",
@@ -919,8 +974,7 @@ SimpleEventHook {
     },
   },
   execute = function (event)
-    if event:get_properties () ["default-node.type"] ~= "audio.source"
-        or next (active_dsps) == nil then
+    if event:get_properties () ["default-node.type"] ~= "audio.source" then
       return
     end
     local available = event:get_data ("available-nodes")
@@ -928,10 +982,11 @@ SimpleEventHook {
     if not available then
       return
     end
+    local has_dsps = next (active_dsps) ~= nil
     local kept = {}
     local skipped = false
     for _, props in ipairs (available) do
-      if isHiddenDefaultCandidate (props) then
+      if (has_dsps and isHiddenDefaultCandidate (props)) or isUnconfirmedHeadsetJack (props) then
         skipped = true
       else
         table.insert (kept, Json.Object (props))
