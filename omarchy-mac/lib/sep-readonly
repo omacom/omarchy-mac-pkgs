@@ -45,7 +45,7 @@ fail() {
 }
 
 note_not_started() {
-  { install -d -m 0755 "${not_started%/*}" && echo "$1" >"$not_started"; } 2>/dev/null || true
+  { install -d -m 0755 "${not_started%/*}" && echo "$1" >"$not_started" && chmod 0644 "$not_started"; } 2>/dev/null || true
 }
 
 compatible() {
@@ -467,8 +467,10 @@ report_status() {
     evaluate_model 1
     if sleep_is_default; then
       report on default no "it is the default on this Mac"
-    else
+    elif [[ $sleep_decision == "allow" ]]; then
       report on until-restart yes "nothing turns it on for the next start, so it ends when you restart"
+    else
+      report unavailable model no "$sleep_refusal"
     fi
   fi
   if [[ " ${modes//[\[\]]/} " != *" deep "* ]]; then
@@ -514,7 +516,7 @@ report_status() {
     report off not-chosen no "it is available, but not turned on"
   elif [[ -e $gave_up ]]; then
     report off failed yes "it failed three times in a row, so it stays off until you restart"
-  elif [[ -s $not_started ]]; then
+  elif [[ -r $not_started && -s $not_started ]]; then
     report off not-started yes "it could not start, because $(head -n 1 "$not_started")"
   else
     report off not-running yes "restart this Mac to start it"
@@ -1012,9 +1014,9 @@ for ((attempt = 0; attempt < 200 && SECONDS < deadline; attempt++)); do
     write_stamp "${device_dir##*/}" "$loaded_module"
     rm -f "$probing"
     if [[ $sleep_decision == "allow" ]] && { sleep_opted_in || sleep_is_default; }; then
-      if ! sleep_opted_in; then : >"$default_on"; fi
-      rm -f "$held" "$not_started"
       if select_deep; then
+        if ! sleep_opted_in; then : >"$default_on"; fi
+        rm -f "$held" "$not_started"
         echo "Deep sleep is on, $(sleep_reason)."
         display_advice
       fi

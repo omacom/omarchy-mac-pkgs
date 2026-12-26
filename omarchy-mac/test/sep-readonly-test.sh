@@ -1795,6 +1795,8 @@ for name in t8103-j313 t8140-j700 t8122-j613 t8132-j713 t6041-j614c t6041-j616c;
     else
       [[ $("$helper" --status) == $'off\tnot-started\tyes\tit could not start, because '* ]] ||
         fail "$name with a broken $broken must keep the reason for --status" "$("$helper" --status)"
+      [[ $(stat -c '%a' "$root/run/omarchy-mac/sep-not-started") == "644" ]] ||
+        fail "$name with a broken $broken must leave sep-not-started world-readable"
     fi
   done
 done
@@ -1809,7 +1811,7 @@ chmod +x "$work/bin/sudo"
 restart() {
   rm -rf "$root/run/omarchy-mac" "$module" "${diag%/*}"
   echo "$kernel_mode" >"$mode"
-  if [[ $loader == @(another-tool|touch-id) ]]; then
+  if [[ $loader == @(another-tool|touch-id*) ]]; then
     mkdir -p "$module/parameters" "$diag"
     echo 0 >"$module/parameters/keystore_only"
     cp "$root/diag/"* "$diag/"
@@ -1850,7 +1852,7 @@ ask() {
   if [[ $state == "on" || $restart_needed == "yes" ]]; then promise deep "$out"; else promise light "$out"; fi
 }
 for name in t8132-j604 t8112-j415 t8132-j713 t8112-j413 t6000-j314s t6040-j614s t8142-j815 t8103-j313; do
-  for loader in none another-tool touch-id kernel-light microphone microphone-light; do
+  for loader in none another-tool touch-id touch-id-light kernel-light microphone microphone-light; do
     # The microphone option is the M1 Air's.
     if [[ $loader == microphone* && $name != "t8103-j313" ]]; then continue; fi
     case $name in
@@ -1858,7 +1860,7 @@ for name in t8132-j604 t8112-j415 t8132-j713 t8112-j413 t6000-j314s t6040-j614s 
       *) mac "$name" 26.6.2 7.3.0-23-1-ARCH ;;
     esac
     rm "$settings/"*
-    [[ $loader != "touch-id" ]] || touch "$settings/touchid-on"
+    [[ $loader != touch-id* ]] || touch "$settings/touchid-on"
     # These kernels leave the choice to the loader.
     kernel_mode='s2idle [deep]' asked=""
     if [[ $name/$loader == @(t8112-*/none|*light) ]]; then kernel_mode='[s2idle] deep'; fi

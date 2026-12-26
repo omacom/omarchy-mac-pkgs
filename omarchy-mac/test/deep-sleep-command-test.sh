@@ -106,6 +106,9 @@ expect 'a reason that ends its own sentence' off not-started yes 'loader and reb
 [[ $("$tool" status) != *.. ]] || fail 'one full stop is enough'
 # Started for an opt-in or the microphone that no longer asks for deep sleep.
 mac j313 t8103 13.5 7.3.0-22-1-ARCH opt-in; running; expect 'an opt-in withdrawn since the start' on until-restart yes 'ends when you restart'
+mac j313 t8103 13.5 7.3.0-21-1-ARCH opt-in; running; expect 'a mic-only stamp on a refused kernel with manual deep' unavailable model no 'needs linux-aurora 7.3.0-22 or newer'
+if out=$("$tool" on 2>&1); then fail 'on must not write sep-deep-sleep for a refused kernel' "$out"; fi
+[[ ! -e $settings/sep-deep-sleep ]] || fail 'a refused until-restart must not create sep-deep-sleep'
 j604 default; running; expect 'an opt-in withdrawn on a default Mac' on default no 'the default on this Mac'
 # lib/m1-pro-sleep keeps an M1 Pro with Touch ID on in light sleep.
 for cores in 8 10; do
@@ -455,6 +458,12 @@ if (( EUID != 0 )); then
   chmod 000 "$root/etc/modules-load.d/secret.conf"
   expect 'unreadable modules-load.d entry does not break rootless status' off not-chosen no 'available, but not turned on'
   chmod 644 "$root/etc/modules-load.d/secret.conf"
+  j604 default
+  mkdir -p "${stamp%/*}"
+  echo 'secret' >"${stamp%/*}/sep-not-started"
+  chmod 000 "${stamp%/*}/sep-not-started"
+  expect 'unreadable sep-not-started does not break rootless status' off not-running yes 'restart this Mac to start it'
+  chmod 644 "${stamp%/*}/sep-not-started"
 fi
 # One password at most, and a canceled one changes nothing.
 j604 opt-in
