@@ -611,6 +611,13 @@ for board in "apple,j313 apple,t8103" "apple,j314c apple,t6001" "apple,j316c app
     run touchid-retry-aside --recover && [[ -e $fixture/guard-list ]] || fail "committed state $state keeps its guard list"
   done
 done
+machine apple,j313 apple,t8103
+recovery_records
+mkdir -p "$fixture/etc"
+touch "$fixture/etc/touchid-on"
+rm "$tree/chosen/apfs-preboot-uuid"
+! run touchid-load --boot 2>/dev/null && [[ -s $fixture/guard-list ]] && ! grep -q insmod "$fixture/calls" ||
+  fail 'a missing boot identity prevents both recovery and writable insertion'
 machine apple,j316c apple,t6001
 recovery_records
 mkdir -p "$fixture/module"
@@ -1198,6 +1205,8 @@ for consent in yes no; do
   : >"$fixture/calls"
   run touchid-status && ! grep -Fq 'stop fprintd' "$fixture/calls" || fail 'status can still run before fprintd is installed'
   echo disabled >"$diag/xart"
+  ! run touchid-kernel-ready reader || fail 'disabled xART alone cannot prove provisioning is off'
+  echo 'xart_writes=0 provision_keybag=0' >"$diag/policy"
   run touchid-kernel-ready reader || fail 'positive read-only storage lets fprintd serve other readers'
   rm -rf "$fixture/module" "$fixture/sep-bio"
   run touchid-kernel-ready reader || fail 'a USB reader remains available when SEP is absent'
@@ -1295,6 +1304,7 @@ touch "$fixture/sep-bio"
 echo enabled >"$fixture/driver/test.sep/diag/xart"
 ! ask unsupported:m1-family '' || fail 'manual consent does not authorize a writable J314s reader'
 echo disabled >"$fixture/driver/test.sep/diag/xart"
+echo 'xart_writes=0 provision_keybag=0' >"$fixture/driver/test.sep/diag/policy"
 ask unsupported:m1-family '' && run touchid-options --remove &&
   [[ $(<"$fixture/etc/modprobe.conf") == "$manual" ]] ||
   fail 'read-only SEP allows USB and package opt-out preserves unmanaged pins'
@@ -1309,6 +1319,7 @@ touch "$fixture/sep-bio"
 echo enabled >"$fixture/driver/test.sep/diag/xart"
 ! ask unsupported:m1-family '' && ! run touchid-kernel-ready reader || fail 'the unsupported M1 cannot delegate enrollment to a writable driver'
 echo disabled >"$fixture/driver/test.sep/diag/xart"
+echo 'xart_writes=0 provision_keybag=0' >"$fixture/driver/test.sep/diag/policy"
 ask unsupported:m1-family '' && run touchid-kernel-ready reader || fail 'the read-only M1 can delegate safe enumeration'
 rm "$tree/compatible"
 ! run touchid-kernel-ready reader || fail 'an unidentified board with a SEP node cannot authorize reader enumeration'
@@ -1322,7 +1333,7 @@ for board in "apple,j504 apple,t8122" "apple,j274 apple,t8103"; do
   touch "$fixture/sep-bio"
   diag=$fixture/driver/test.sep/diag
   echo disabled >"$diag/xart"
-  run touchid-kernel-ready reader || fail "$model with read-only SEP can use USB"
+  ! run touchid-kernel-ready reader || fail "$model must prove provisioning is off before enumeration"
   echo 'xart_writes=0 provision_keybag=1' >"$diag/policy"
   ! run touchid-kernel-ready reader || fail "$model cannot treat a provisioning driver as read-only"
   echo 'xart_writes=0 provision_keybag=0' >"$diag/policy"

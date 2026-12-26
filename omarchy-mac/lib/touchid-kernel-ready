@@ -74,14 +74,12 @@ if [[ -d $module ]]; then
       # On 7.3+ (keystore_only C param), require mode 1 and no /dev/sep-bio.
       if [[ -e $module/parameters/keystore_only ]]; then
         [[ ! -e $node && -r $module/parameters/keystore_only && $(<"$module/parameters/keystore_only") == "1" ]] || exit 2
+        [[ -e $diag/policy ]] || exit 0
       fi
-      # Confirm write controls via diag/policy when present; 7.3 prints provision_keybag=1.
-      if [[ -e $diag/policy ]]; then
-        policy=$(cat "$diag/policy") || exit 2
-        [[ " $policy " == *" xart_writes=0 "* ]] || exit 2
-        if [[ ! -e $module/parameters/keystore_only ]]; then
-          [[ " $policy " == *" provision_keybag=0 "* ]] || exit 2
-        fi
+      policy=$(cat "$diag/policy" 2>/dev/null) || exit 2
+      [[ " $policy " == *" xart_writes=0 "* ]] || exit 2
+      if [[ ! -e $module/parameters/keystore_only ]]; then
+        [[ " $policy " == *" provision_keybag=0 "* ]] || exit 2
       fi
       exit 0
     elif [[ -r $diag/xart && $(<"$diag/xart") == "enabled" ]]; then

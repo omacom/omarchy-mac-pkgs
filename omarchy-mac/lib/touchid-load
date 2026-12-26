@@ -197,6 +197,11 @@ if (( ! writable )); then
   insmod "$image" "${settings[@]}"
   exit $?
 fi
+# shellcheck disable=SC2154
+if [[ ! -r $tree/chosen/apfs-preboot-uuid || ! -s $tree/chosen/apfs-preboot-uuid ]]; then
+  echo "Skipping Touch ID. The booted device tree lacks this installation's identity." >&2
+  exit 1
+fi
 "$helpers/touchid-retry-aside" --recover || {
   echo "Touch ID kept the existing keybag and guard list. Their state does not prove a safe retry." >&2
   exit 1
