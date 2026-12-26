@@ -80,19 +80,24 @@ arm_factory_first_boot() {
 # Firmware, m1n1 and its device trees are on the ESP, outside the snapshot, and
 # match the kernel in /boot. The factory root must carry that same kernel, or
 # its boot files would pair it with another kernel's device trees.
-factory_kernel_coherent() {
-  local next=$1 kernel pkgbase
+require_reset_kernel() {
+  local next=$1 kernel pkgbase status
   local -a images=()
-  kernel=$(omarchy-mac-kernel) || return 1
+  kernel=$(omarchy-mac-kernel) || refuse "Could not identify the installed Mac kernel."
   for pkgbase in "$next"/usr/lib/modules/*/pkgbase; do
     [[ -f $pkgbase && $(<"$pkgbase") == "$kernel" ]] || continue
     images+=("${pkgbase%/pkgbase}/vmlinuz")
   done
-  if (( ${#images[@]} == 1 )) && cmp -s "${images[0]}" "$LIVE_BOOT/vmlinuz-$kernel"; then
+  (( ${#images[@]} == 1 )) || refuse "Could not identify a single $kernel image in the factory snapshot."
+  if cmp -s "${images[0]}" "$LIVE_BOOT/vmlinuz-$kernel"; then
     return 0
+  else
+    status=$?
   fi
-  log_step "the factory kernel differs from /boot/vmlinuz-$kernel"
-  return 1
+  if (( status == 1 )); then
+    refuse "The factory kernel differs from /boot/vmlinuz-$kernel. Back up your files and reinstall from macOS: https://github.com/omacom/omarchy-mac-installer#update-remove-and-recover"
+  fi
+  refuse "Could not read the kernel images. Check the factory snapshot and /boot/vmlinuz-$kernel."
 }
 
 # The ESP this Mac boots from, relative to /boot (efi, or empty for /boot).
@@ -127,9 +132,63 @@ grub_add_rd_luks_key() {
   return 1
 }
 
+# Drop x-systemd.growfs from / in the cloned factory root's fstab on encrypted
+# Macs: the LUKS2 root is already full size, and systemd-growfs fails with EPERM
+# calling crypt_resize() without the LUKS2 keyring key on every boot.
+fstab_drop_growfs() {
+  local file=$1 tmp
+  [[ -e $file || -L $file ]] || return 0
+  [[ -f $file && ! -L $file ]] || {
+    log_step "$file is not a regular file"
+    return 1
+  }
+  awk '$1 !~ /^#/ && $2 == "/" && ("," $4 ",") ~ /,x-systemd\.growfs,/ { found = 1; exit } END { exit !found }' "$file" || return 0
+  tmp=$(mktemp "$file.XXXXXX") || return 1
+  if awk '
+    function replace_field4(line, new_val,    pos, rest, fld, s, l) {
+      pos = 1
+      rest = line
+      for (fld = 1; fld <= 4; fld++) {
+        if (!match(rest, /[^ \t]+/)) return line
+        s = pos + RSTART - 1
+        l = RLENGTH
+        if (fld == 4) return substr(line, 1, s - 1) new_val substr(line, s + l)
+        pos = s + l
+        rest = substr(line, pos)
+      }
+      return line
+    }
+    $1 !~ /^#/ && $2 == "/" {
+      n = split($4, opts, ",")
+      out = ""
+      removed = 0
+      for (i = 1; i <= n; i++) {
+        if (opts[i] == "x-systemd.growfs") {
+          removed = 1
+          continue
+        }
+        if (opts[i] != "") out = (out == "" ? opts[i] : out "," opts[i])
+      }
+      if (removed) {
+        if (out == "") out = "defaults"
+        print replace_field4($0, out)
+        next
+      }
+    }
+    { print }
+  ' "$file" >"$tmp" && [[ -s $tmp ]] &&
+    ! awk '$1 !~ /^#/ && $2 == "/" && ("," $4 ",") ~ /,x-systemd\.growfs,/ { found = 1; exit } END { exit !found }' "$tmp" &&
+    chmod --reference="$file" "$tmp" && sync "$tmp" && mv -f "$tmp" "$file"; then
+    sync "$(dirname "$file")" || return 1
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
 # The factory root was snapshotted before the first boot encrypted the disk:
-# it gets the live crypttab and GRUB defaults, with rd.luks.key= naming the
-# Boot partition key reset-commit writes.
+# it gets the live crypttab, GRUB defaults with rd.luks.key=, and an fstab
+# without x-systemd.growfs.
 stage_reset_unlock() {
   local next=$1 uuid=$2 grub=$1/etc/default/grub
   if [[ -f $CRYPTTAB ]]; then
@@ -141,6 +200,7 @@ stage_reset_unlock() {
     log_step "no /etc/default/grub to stage the LUKS command line"
     return 1
   fi
+  fstab_drop_growfs "$next/etc/fstab" || return 1
   grub_add_rd_luks_key "$grub" "$uuid"
 }
 
@@ -337,7 +397,9 @@ restore_live_boot_files() {
   else
     failed=1
   fi
-  sync
+  # The saved copies are the only ones: keep them until Boot and the ESP report
+  # the restore written. A bare sync reports no write-back error; syncfs does.
+  sync -f "$LIVE_BOOT" "$LIVE_BOOT/${esp%/}" || failed=1
   (( failed == 0 )) || return 1
   log_step "Restored the previous boot files"
   rm -rf -- "$backup"
@@ -424,8 +486,7 @@ reset_prepare() {
     uuid=$(cryptsetup luksUUID "$device") && [[ $uuid =~ ^[0-9a-fA-F-]+$ ]] ||
       refuse "Could not read the LUKS UUID of $device."
   fi
-  factory_kernel_coherent "$next" ||
-    refuse "The factory system's kernel differs from the one this Mac boots. Resetting needs a coordinated boot-package restore."
+  require_reset_kernel "$next"
   esp=$(reset_esp) ||
     refuse "The EFI partition this Mac boots from is not where its boot files are written."
 
@@ -460,8 +521,7 @@ reset_verify() {
   esp=$(esp_prefix "$(reset_state_get esp)")
   uuid=$(reset_state_get luks_uuid)
 
-  factory_kernel_coherent "$next" ||
-    refuse "The factory system's kernel differs from the one this Mac boots."
+  require_reset_kernel "$next"
   kernel=$(omarchy-mac-kernel) || refuse "Cannot tell which Apple kernel this Mac boots."
   [[ -s $LIVE_BOOT/initramfs-$kernel.img ]] || refuse "There is no rebuilt initramfs for $kernel."
   if [[ -n $uuid ]]; then

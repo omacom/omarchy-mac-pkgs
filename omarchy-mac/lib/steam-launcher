@@ -1,9 +1,7 @@
 #!/bin/bash
-# Steam on Apple Silicon runs x86 under FEX in a muvm VM, which
-# omarchy-steam-fex's launcher sets up. omarchy-mac-setup-system installs it,
-# from the configured signed repositories, wherever Steam is installed without
-# it. An image's first boot (OMARCHY_MAC_SETUP_OFFLINE=1) may be offline and
-# downloads nothing; Steam is never part of an image anyway.
+# Steam on Apple Silicon runs natively in 4K user pages with Aurora FEX via
+# omarchy-steam-fex (legacy muvm fallback only if 4K is unavailable or forced).
+# Offline first boot skips it; Steam is never part of an image anyway.
 set -euo pipefail
 omarchy-hw-apple-silicon || exit 0
 [[ ${OMARCHY_MAC_SETUP_OFFLINE:-} != "1" ]] || exit 0

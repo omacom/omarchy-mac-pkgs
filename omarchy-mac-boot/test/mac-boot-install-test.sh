@@ -58,12 +58,15 @@ systemctl --root="$stage" preset speakersafetyd.service NetworkManager.service >
   fail "the boot presets leave speakersafetyd to omarchy-mac"
 pass "the boot presets leave speakersafetyd to omarchy-mac"
 
-# Every shipped mkinitcpio drop-in rebuilds the initramfs when it changes.
+# Every shipped mkinitcpio drop-in and initcpio payload rebuilds the initramfs.
 hook=$ROOT/files/usr/share/libalpm/hooks/91-omarchy-mac-boot-initramfs.hook
 for dropin in "$ROOT"/files/etc/mkinitcpio.conf.d/*.conf; do
   grep -Fxq "Target = etc/mkinitcpio.conf.d/${dropin##*/}" "$hook" || fail "the ALPM hook matches ${dropin##*/}"
 done
-pass "the ALPM hook rebuilds the initramfs for every shipped drop-in"
+for target in 'etc/initcpio/install/*' 'usr/lib/initcpio/install/*' 'usr/lib/omarchy/initcpio/*'; do
+  grep -Fxq "Target = $target" "$hook" || fail "the ALPM hook matches $target"
+done
+pass "the ALPM hook rebuilds the initramfs for every shipped drop-in and initcpio file"
 
 # The device tree overlay directory is this package's, empty, for other
 # packages to drop overlays into. Its hook fires on an overlay, never on the

@@ -15,7 +15,7 @@ printf 'dummy-key' >"$BOOT_KEY"
 cryptsetup() { echo dummy-uuid; }
 omarchy_mac_encrypt_fail() { echo "$*" >&2; exit 71; }
 omarchy_mac_encrypt_write_state() { echo "phase=$1" >>"$calls"; }
-for fn in open resize_luks mount_opened set_grub_cmdline esp_writable bind_chroot umount_root esp_readonly; do
+for fn in open resize_luks mount_opened resize_btrfs set_grub_cmdline esp_writable bind_chroot umount_root esp_readonly; do
   eval "omarchy_mac_encrypt_$fn() { :; }"
 done
 omarchy_mac_encrypt_remove_recovery_backup() { :; }

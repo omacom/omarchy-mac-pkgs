@@ -1,0 +1,18 @@
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Target = usr/lib/modules/*/vmlinuz
+
+[Trigger]
+Type = Package
+Operation = Install
+Operation = Upgrade
+Target = omarchy-mac-boot
+
+[Action]
+Description = Updating GRUB configuration for Apple Silicon...
+When = PostTransaction
+Exec = /usr/share/libalpm/scripts/omarchy-mac-boot-grub
+NeedsTargets

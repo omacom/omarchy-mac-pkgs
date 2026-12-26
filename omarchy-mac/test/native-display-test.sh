@@ -103,6 +103,11 @@ touch "$work/dev/dri/renderD128"
 SETTLE_STATUS=1 timeout 2 "$helper" >"$work/output" || fail 'settle failure never fails the greeter'
 grep -q 'native_display=true native_gpu=true' "$work/output" || fail 'native readiness is logged'
 [[ -s $SETTLE_LOG ]] || fail 'ready devices pass through bounded udev settle'
+: >"$SETTLE_LOG"
+driver renderD128 aurora-g15
+timeout 2 "$helper" >"$work/output" || fail 'aurora-g15 render driver satisfies native GPU readiness'
+grep -q 'native_display=true native_gpu=true' "$work/output" || fail 'aurora-g15 readiness is logged'
+[[ -s $SETTLE_LOG ]] || fail 'aurora-g15 ready devices pass through bounded udev settle'
 pass 'native driver and device checks; bounded settle is nonfatal'
 
 rm "$work/dev/dri/renderD128"

@@ -1,0 +1,4 @@
+# Omarchy Apple Silicon Touch Bar default, copied once to
+# /etc/tiny-dfr/config.toml by systemd-tmpfiles. Edit that copy to customize.
+MediaLayerDefault = true
+AdaptiveBrightness = true

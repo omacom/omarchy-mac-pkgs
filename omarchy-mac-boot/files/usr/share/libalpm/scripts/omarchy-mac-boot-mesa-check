@@ -1,0 +1,48 @@
+#!/bin/bash
+# 94-omarchy-mac-boot-mesa-check.hook: warn manual pacman -Syu users if
+# linux-aurora 7.3+ is paired with stock mesa or vulkan-asahi.
+
+set -uo pipefail
+
+# omarchy-update handles the swap immediately after -Syu, so avoid printing a
+# premature manual-swap warning during omarchy update.
+[[ ${OMARCHY_UPDATE_PACMAN:-0} != "1" ]] || exit 0
+
+pacman_args=()
+if (( EUID != 0 )) && [[ -n ${OMARCHY_MAC_BOOT_ROOT:-} ]]; then
+  root=${OMARCHY_MAC_BOOT_ROOT%/}
+  pacman_args=(--root "$root" --dbpath "$root/var/lib/pacman/")
+fi
+
+ver_line=$(pacman "${pacman_args[@]}" -Q linux-aurora 2>/dev/null) || exit 0
+pkgver=${ver_line#* }
+pkgver_base=${pkgver%%[-.]aurora*}
+ver_ge_73=0
+if command -v vercmp >/dev/null 2>&1; then
+  (( $(vercmp "$pkgver_base" 7.3) >= 0 )) && ver_ge_73=1
+elif [[ $(printf '%s\n' "7.3" "$pkgver_base" | sort -V | head -n 1) == "7.3" ]]; then
+  ver_ge_73=1
+fi
+(( ver_ge_73 )) || exit 0
+
+installed=$(pacman "${pacman_args[@]}" -Qq 2>/dev/null) || exit 0
+is_installed() {
+  grep -Fxq -- "$1" <<<"$installed"
+}
+
+stock_gpu=()
+if is_installed mesa && ! is_installed mesa-aurora; then
+  stock_gpu+=(mesa)
+fi
+if is_installed vulkan-asahi && ! is_installed vulkan-aurora; then
+  stock_gpu+=(vulkan-asahi)
+fi
+if is_installed vulkan-asahi-aurora && ! is_installed vulkan-aurora; then
+  stock_gpu+=(vulkan-asahi-aurora)
+fi
+
+if (( ${#stock_gpu[@]} > 0 )); then
+  echo "WARNING: linux-aurora $pkgver needs mesa-aurora and vulkan-aurora, but stock ${stock_gpu[*]} is installed." >&2
+  echo "Swap before rebooting or Hyprland will abort: sudo pacman -S --needed --ask=4 omarchy/mesa-aurora omarchy/vulkan-aurora" >&2
+fi
+exit 0

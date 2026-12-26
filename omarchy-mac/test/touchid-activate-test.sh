@@ -22,6 +22,8 @@ grep -Fxq 'ConditionPathExists=/var/lib/aurora-sep-keybag.bin' "$unit" ||
 grep -Fxq 'ConditionPathExists=/etc/omarchy-mac/touchid-on' "$unit" ||
   fail "the unit opens /dev/sep-bio only once the owner has agreed, whatever loaded the driver"
 grep -Fxq 'Before=fprintd.service' "$unit" || fail 'fprintd starts after the unit, not alongside it'
+grep -Fxq 'After=omarchy-mac-touchid-wait.service' "$unit" ||
+  fail 'the unit runs after the wait, so a fprintd start that pulls it in finds the node'
 ! grep -q '^StandardInput=' "$unit" || fail 'the platform check does not open /dev/sep-bio as well'
 ! grep -q '^\[Install\]' "$unit" || fail 'the unit needs no enabling: the rule pulls it in'
 pass 'the Touch ID rule, unit and script are staged, and the rule alone starts the unit'
@@ -127,6 +129,33 @@ activate && [[ $(<"$status") == "ready" && $(wc -l <"$fixture/sleeps") == 3 ]] |
 printf '#!/bin/sh\necho >>"%s"\nexit 0\n' "$fixture/sleeps" >"$fixture/bin/sleep"
 pass 'the wait follows the attach as it settles'
 
+# fprintd pulls the activation into each of its starts: once this node has a
+# result those starts go straight on; a new node, an update or
+# enable-fingerprint runs it again.
+needed() {
+  PATH="$fixture/bin:$PATH" OMARCHY_MAC_TOUCHID_NODE=$fixture/sep-bio OMARCHY_MAC_TOUCHID_STATUS=$status \
+    "$ROOT/lib/touchid-activate" --needed
+}
+grep -Fxq 'ExecCondition=/usr/lib/omarchy-mac/touchid-activate --needed' "$unit" ||
+  fail 'the unit asks whether this node still needs the activation'
+rm -rf "${status%/*}"
+needed || fail 'a boot without a result runs the activation'
+attributes ready attached restored usable
+activate
+! needed || fail 'a later fprintd start skips the activation once the node is ready'
+attributes ready attached restored blocked
+! activate
+! needed || fail 'a later fprintd start skips it after a final failure too, instead of waiting again'
+mv "$fixture/sep-bio" "$fixture/sep-bio.old"
+touch "$fixture/sep-bio"
+needed || fail 'a node the driver made again runs the activation again'
+rm -f "$fixture/sep-bio.old"
+grep -q 'rm -f /run/omarchy-mac/touchid-activated; systemctl --quiet start omarchy-mac-touchid-activate.service;' \
+  "$ROOT/share/libalpm/hooks/90-omarchy-mac-touchid.hook" || fail 'an update runs the activation again'
+grep -q 'rm -f "${status_file%/\*}/touchid-activated"' "$ROOT/lib/touchid-enable" ||
+  fail 'enable-fingerprint runs the activation again'
+pass 'fprintd starts skip the activation once this node has a result; a new node, an update or enable-fingerprint runs it again'
+
 # An update runs the unit again: a later bring-up that fell short does not undo
 # this boot's "ready", but a final failure does.
 attributes ready attached restored usable
@@ -150,12 +179,17 @@ hook=$work/root/usr/share/libalpm/hooks/90-omarchy-mac-touchid.hook
 grep -Fxq 'Target = usr/lib/udev/rules.d/94-omarchy-mac-touchid.rules' "$hook" &&
   grep -Fxq 'Operation = Install' "$hook" && grep -Fxq 'Operation = Upgrade' "$hook" &&
   grep -Fxq 'When = PostTransaction' "$hook" && grep -Fxq 'Description = Checking Touch ID...' "$hook" &&
-  grep -Fxq "Exec = /usr/bin/sh -c 'systemd-detect-virt --quiet --chroot || ! systemd-notify --booted || { systemctl --quiet start omarchy-mac-touchid-status.service; systemctl --quiet start omarchy-mac-touchid-activate.service; true; }'" "$hook" ||
+  grep -Fxq "Exec = /usr/bin/sh -c 'systemd-detect-virt --quiet --chroot || ! systemd-notify --booted || { systemctl --quiet start omarchy-mac-touchid-status.service; rm -f /run/omarchy-mac/touchid-activated; systemctl --quiet start omarchy-mac-touchid-activate.service; true; }'" "$hook" ||
   fail 'the hook records the status, then activates, after the transaction that installs or updates the rule, and never fails it'
 # Run as pacman runs it, booted: the status first, the activation even when the
 # status fails, and the transaction never fails.
 hook_command=$(sed -n "s|^Exec = /usr/bin/sh -c '\(.*\)'$|\1|p" "$hook")
-mkdir -p "$fixture/hookbin"
+# Its rm works on the fixture: run as root, it would delete this machine's own record.
+hook_command=${hook_command//\/run\/omarchy-mac\//$fixture/hookrun/}
+[[ $hook_command == *"rm -f $fixture/hookrun/touchid-activated;"* && $hook_command != *" /run/"* ]] ||
+  fail 'the hook runs against the fixture, never the real /run' "$hook_command"
+mkdir -p "$fixture/hookbin" "$fixture/hookrun"
+touch "$fixture/hookrun/touchid-activated"
 printf '#!/bin/sh\nexit 1\n' >"$fixture/hookbin/systemd-detect-virt"
 printf '#!/bin/sh\nexit 0\n' >"$fixture/hookbin/systemd-notify"
 printf '#!/bin/sh\necho "$@" >>"%s"\nexit 1\n' "$fixture/hookcalls" >"$fixture/hookbin/systemctl"
@@ -164,6 +198,7 @@ chmod +x "$fixture/hookbin/"*
 PATH="$fixture/hookbin:$PATH" sh -c "$hook_command" &&
   [[ $(<"$fixture/hookcalls") == $'--quiet start omarchy-mac-touchid-status.service\n--quiet start omarchy-mac-touchid-activate.service' ]] ||
   fail 'the hook starts the status, then the activation, and never fails' "$(<"$fixture/hookcalls")"
+[[ ! -e $fixture/hookrun/touchid-activated ]] || fail "the hook clears the last activation's record, so the unit runs again"
 target=$(sed -n 's/^Target = //p' "$hook")
 [[ -f $work/root/$target ]] || fail "the hook's target is the staged rule" "$target"
 pass 'an install or update activates Touch ID in the same session'
@@ -181,13 +216,37 @@ wait_unit=$work/root/usr/lib/systemd/system/omarchy-mac-touchid-wait.service
 grep -Fxq 'Wants=omarchy-mac-touchid-wait.service' "$dropin" &&
   grep -Fxq 'After=omarchy-mac-touchid-load.service omarchy-mac-touchid-wait.service omarchy-mac-touchid-activate.service' "$dropin" ||
   fail 'fprintd starts after the wait and the activation'
+grep -Fxq 'Wants=omarchy-mac-touchid-activate.service' "$dropin" ||
+  fail 'fprintd pulls the activation into its own start, so the order holds whichever is queued first'
 ! grep -qE '^(DeviceAllow|DevicePolicy|ExecStartPre)=' "$dropin" ||
   fail "the drop-in leaves fprintd's devices to libfprint-git, which owns the allowance"
-grep -Fxq 'After=omarchy-mac-touchid-load.service' "$wait_unit" ||
+grep -Fxq 'After=omarchy-mac-touchid-load.service omarchy-mac-sep-readonly.service' "$wait_unit" ||
   fail "the wait follows the boot-time load, so it never looks before the driver has a device"
 grep -Fxq 'Type=oneshot' "$wait_unit" && grep -Fxq 'TimeoutStartSec=20s' "$wait_unit" &&
   ! grep -q '^RemainAfterExit=' "$wait_unit" && ! grep -q '^\[Install\]' "$wait_unit" ||
   fail 'the wait runs again before each fprintd start, bounded, and needs no enabling'
+condition=$(sed -n "s|^ExecCondition=/usr/bin/sh -c '\(.*\)'$|\1|p" "$wait_unit")
+[[ -n $condition ]] || fail 'the wait checks for a read-only driver'
+condition=${condition//\/sys\/module\/apple_sep\/parameters\/keystore_only/$fixture/keystore_only}
+condition=${condition//\/etc\/omarchy-mac\/touchid-on/$fixture/touchid-on}
+condition=${condition//\/sys\/bus\/platform\/drivers\/apple_sep/$fixture/wait_sep}
+rm -f "$fixture/touchid-on"
+rm -rf "$fixture/wait_sep"
+sh -c "$condition" || fail 'the wait still runs on a kernel without the parameter'
+for mode in 1 2; do
+  echo "$mode" >"$fixture/keystore_only"
+  if sh -c "$condition"; then fail "a keystore-only driver ($mode) never delays a USB reader"; fi
+done
+mkdir -p "$fixture/wait_sep/396400000.sep/diag"
+echo disabled >"$fixture/wait_sep/396400000.sep/diag/xart"
+touch "$fixture/touchid-on"
+if sh -c "$condition"; then fail 'a read-only driver still skips the wait before a reboot enables Touch ID'; fi
+echo enabled >"$fixture/wait_sep/396400000.sep/diag/xart"
+sh -c "$condition" || fail 'a completed full attach from keystore-only still runs the Touch ID wait'
+rm -f "$fixture/touchid-on"
+rm -rf "$fixture/wait_sep"
+echo 0 >"$fixture/keystore_only"
+sh -c "$condition" || fail 'the wait still runs for a full Touch ID attach'
 wait_command=$(sed -n "s|^ExecStart=/usr/bin/sh -c '\(.*\)'$|\1|p" "$wait_unit")
 wait_command=${wait_command//\/dev\/sep-bio/$fixture/sep-bio}
 wait_command=${wait_command//\/sys\/bus\/platform\/drivers\/apple_sep/$fixture/wait_sep}
@@ -204,7 +263,12 @@ touch "$fixture/sep-bio"
 [[ $(waits) == 0 ]] || fail 'with the node already there, fprintd starts at once'
 rm "$fixture/sep-bio"
 [[ $(waits) == 150 ]] || fail 'with a device but no node, fprintd waits at most 15 s, then starts anyway'
-pass 'fprintd waits for Touch ID only on a Mac whose Secure Enclave driver has a device'
+mkdir -p "$fixture/wait_sep/396400000.sep/of_node"
+[[ $(waits) == 150 ]] || fail 'a device tree that does not rule out a sensor keeps the wait'
+touch "$fixture/wait_sep/396400000.sep/of_node/apple,no-biometric-sensor"
+[[ $(waits) == 0 ]] || fail 'on a Mac without a Touch ID sensor, fprintd starts at once'
+rm -rf "$fixture/wait_sep/396400000.sep/of_node"
+pass 'fprintd waits for Touch ID only where the Secure Enclave driver has a device and the device tree does not rule out a sensor'
 
 # Verified inside the staged root, whose stub commands stand in for the
 # runtime's platform check, so the result never depends on the host.

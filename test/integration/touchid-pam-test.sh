@@ -24,10 +24,17 @@ sync() {
     OMARCHY_MAC_TOUCHID_PAM_MODULE=$tmp/pam_aurora_touchid.so OMARCHY_MAC_TOUCHID_PAM_LOCK=$tmp/run/touchid-pam.lock \
     "$tmp/pkg/usr/lib/omarchy-mac/touchid-pam"
 }
-# The runtime's own PAM edits, pointed at a fixture directory.
-runtime() {
-  local script=$1 function=$2 directory=$3
-  PATH="$tmp/stub:$PATH" bash -c "$(sed -n "/^$function() {/,/^}/p" "$ROOT/bin/$script" | sed "s|/etc/pam.d/|$directory/|g"); $function" >/dev/null
+# The runtime's own PAM edits, pointed at a fixture directory $1: the script
+# fingerprint setup runs once a print is enrolled, and the removal script's
+# PAM function.
+runtime_setup() {
+  local script
+  script=$(sed "s|/etc/pam.d/|$1/|g" "$ROOT/bin/omarchy-apply-fingerprint-pam")
+  PATH="$tmp/stub:$PATH" bash -c "$script" >/dev/null
+}
+runtime_remove() {
+  PATH="$tmp/stub:$PATH" bash -c "$(sed -n '/^remove_pam_config() {/,/^}/p' "$ROOT/bin/omarchy-remove-security-fingerprint" |
+    sed "s|/etc/pam.d/|$1/|g"); remove_pam_config" >/dev/null
 }
 block() {
   grep -A2 -E '^auth[[:space:]]+include[[:space:]]+system-auth' "$1" | tail -n 2
@@ -39,11 +46,13 @@ without_block() {
 
 # enable-fingerprint runs before the runtime writes its fingerprint lines, and
 # the boot sync reaches the polkit stack the runtime creates after enrolling.
+grep -Eq '(^|[[:space:]])omarchy-apply-fingerprint-pam([[:space:]]|$)' "$ROOT/bin/omarchy-setup-security-fingerprint" ||
+  fail "the runtime's fingerprint setup applies its PAM edits with omarchy-apply-fingerprint-pam"
 touch "$tmp/etc/touchid-on"
 sync
-runtime omarchy-setup-security-fingerprint setup_pam_config "$tmp/pam.d"
+runtime_setup "$tmp/pam.d"
 sync
-runtime omarchy-setup-security-fingerprint setup_pam_config "$tmp/alone"
+runtime_setup "$tmp/alone"
 for service in sudo polkit-1; do
   [[ $(block "$tmp/pam.d/$service") == *pam_aurora_touchid.so ]] ||
     fail "$service carries the re-arm straight after its system-auth include" "$(<"$tmp/pam.d/$service")"
@@ -56,8 +65,8 @@ grep -n pam_fprintd "$tmp/pam.d/sudo" | cut -d: -f1 | {
 } || fail 'a fingerprint still ends sudo before the re-arm'
 pass "the runtime's fingerprint setup and the re-arm block keep each other's lines"
 
-runtime omarchy-remove-security-fingerprint remove_pam_config "$tmp/pam.d"
-runtime omarchy-remove-security-fingerprint remove_pam_config "$tmp/alone"
+runtime_remove "$tmp/pam.d"
+runtime_remove "$tmp/alone"
 rm "$tmp/etc/touchid-on"
 sync
 for service in sudo polkit-1; do
@@ -65,3 +74,12 @@ for service in sudo polkit-1; do
     fail "removing the fingerprint and turning Touch ID off leave $service as the runtime alone would" "$(<"$tmp/pam.d/$service")"
 done
 pass "the runtime's fingerprint removal and turning Touch ID off leave what the runtime alone would"
+
+# The runtime's omarchy-login and greetd-greeter wrappers pass greetd's placement check.
+cp "$ROOT/etc/pam.d/omarchy-login" "$ROOT/etc/pam.d/greetd-greeter" "$tmp/pam.d/"
+printf '#%%PAM-1.0\nauth       required     pam_securetty.so\nauth       requisite    pam_nologin.so\nauth       include      system-local-login\naccount    include      system-local-login\nsession    include      system-local-login\n' >"$tmp/pam.d/greetd"
+touch "$tmp/etc/touchid-on"
+sync
+grep -Fq -- '-auth      optional                    pam_aurora_touchid.so' "$tmp/pam.d/greetd" ||
+  fail "greetd receives the re-arm block alongside the runtime's omarchy-login and greetd-greeter wrappers" "$(<"$tmp/pam.d/greetd")"
+pass "the runtime's greetd wrappers stay compatible with greetd's re-arm block"

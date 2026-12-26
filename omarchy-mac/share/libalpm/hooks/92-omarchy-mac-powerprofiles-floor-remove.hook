@@ -1,0 +1,12 @@
+# Stop the CPU frequency floor monitor and remove its package-managed
+# enablement link and setup marker when omarchy-mac is removed.
+[Trigger]
+Type = Package
+Operation = Remove
+Target = omarchy-mac
+
+[Action]
+Description = Stopping and cleaning up Apple CPU frequency floor service...
+When = PreTransaction
+# Runs in chroots too (stops the unit only on a booted live system); never fails.
+Exec = /usr/bin/sh -c '/usr/lib/omarchy-mac/powerprofiles-floor-remove || true'

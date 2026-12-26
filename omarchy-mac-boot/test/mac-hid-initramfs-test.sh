@@ -58,6 +58,8 @@ grep -Fq 'sysinit.target.wants/omarchy-vendorfw-initrd.service' "$install_hook" 
   fail "the install hook links the early unit into sysinit.target.wants"
 grep -Fq 'systemd-cryptsetup@.service.d/omarchy-vendorfw-initrd.conf' "$install_hook" ||
   fail "the install hook installs the systemd-cryptsetup@.service drop-in"
+grep -Fq 'add_systemd_unit cryptsetup-pre.target' "$install_hook" ||
+  fail "the install hook adds cryptsetup-pre.target when systemd is in the initramfs"
 grep -Fq 'Wants=omarchy-vendorfw-initrd.service' "$cryptsetup_dropin" ||
   fail "the cryptsetup drop-in Wants the early vendorfw unit"
 grep -Fq 'After=omarchy-vendorfw-initrd.service' "$cryptsetup_dropin" ||
@@ -73,6 +75,30 @@ grep -Fq '/run/omarchy-vendorfw-initrd.status' "$early_sh" ||
   fail "the early helper records /run/omarchy-vendorfw-initrd.status when firmware is missing"
 grep -Fq 'missing' "$early_sh" ||
   fail "the early helper records status=missing"
+# The passphrase prompt waits for this helper, so it waits only for the
+# events it replays, never for the whole udev queue (a display driver can be
+# probing for seconds).
+if grep -Eq '^[[:space:]]*[^#]*udevadm settle' "$early_sh"; then
+  fail "the early helper must not wait for the whole udev queue"
+fi
+settled=$(grep -E '^[[:space:]]*[^#]*udevadm trigger .*--settle' "$early_sh" || true)
+[[ $(grep -c . <<<"$settled") == 1 ]] ||
+  fail "the early helper waits for exactly one replay" "$settled"
+for subsystem in hid input spi; do
+  grep -Fq -- "--subsystem-match=$subsystem" <<<"$settled" ||
+    fail "the early helper waits for the replayed $subsystem events (keyboard path)" "$settled"
+done
+if grep -Fq -- '--subsystem-match=platform' <<<"$settled"; then
+  fail "the early helper must not wait for replayed platform events" "$settled"
+fi
+grep -Eq '^[[:space:]]*udevadm trigger --action=add --subsystem-match=platform' "$early_sh" ||
+  fail "the early helper still replays platform devices"
+grep -Fq 'add_binary timeout' "$install_hook" ||
+  fail "the install hook adds timeout, which bounds the replay wait"
+grep -Eq '^[[:space:]]*bound="timeout 10"' "$early_sh" ||
+  fail "the early helper bounds the input replay wait to 10 seconds"
+grep -Fq '$bound udevadm trigger' <<<"$settled" ||
+  fail "the early helper runs the waited-for input replay under \$bound" "$settled"
 grep -Fq 'menci/archlinuxarm:latest' "${BASH_SOURCE[0]}" ||
   fail "the container image is Arch Linux ARM"
 if grep -Eq '[|][|] image=' "${BASH_SOURCE[0]}"; then
@@ -163,6 +189,35 @@ mapfile -t sourced < <(source_hid hid_apple=/lib/modules/x/hid-apple.ko)
   fail "a driver the kernel does not build is left out" "MODULES=(${sourced[1]})"
 echo 'ok - a driver the kernel does not build is left out'
 
+hook_calls=$tmp/vendorfw-hook.calls
+hook_err=$(HOOK_CALLS=$hook_calls bash -c '
+  add_binary() { :; }
+  add_file() { :; }
+  add_symlink() { :; }
+  add_dir() { :; }
+  add_systemd_unit() { printf "add_systemd_unit %s\n" "$*" >>"$HOOK_CALLS"; }
+  source "$1"
+  build
+' bash "$install_hook" 2>&1) || fail "the vendorfw install hook builds with add_systemd_unit" "$hook_err"
+[[ -z $hook_err ]] || fail "the vendorfw install hook emitted unexpected stderr with add_systemd_unit" "$hook_err"
+grep -Fxq 'add_systemd_unit cryptsetup-pre.target' "$hook_calls" ||
+  fail "the vendorfw install hook adds cryptsetup-pre.target in a systemd initramfs"
+hook_fallback_calls=$tmp/vendorfw-hook-fallback.calls
+hook_err=$(HOOK_CALLS=$hook_fallback_calls bash -c '
+  add_binary() { :; }
+  add_file() { printf "add_file %s\n" "$*" >>"$HOOK_CALLS"; }
+  add_symlink() { :; }
+  add_dir() { :; }
+  source "$1"
+  build
+' bash "$install_hook" 2>&1) || fail "the vendorfw install hook still builds in a busybox initramfs without add_systemd_unit" "$hook_err"
+[[ -z $hook_err ]] || fail "the vendorfw install hook emitted unexpected stderr without add_systemd_unit" "$hook_err"
+if [[ -f /usr/lib/systemd/system/cryptsetup-pre.target ]]; then
+  grep -Fxq 'add_file /usr/lib/systemd/system/cryptsetup-pre.target' "$hook_fallback_calls" ||
+    fail "without add_systemd_unit the vendorfw hook still copies cryptsetup-pre.target"
+fi
+echo 'ok - vendorfw install hook adds cryptsetup-pre.target with or without add_systemd_unit'
+
 if [[ ${OMARCHY_DISPOSABLE_BOOT_TESTS:-0} != "1" && ${IN_OMARCHY_MAC_HID_TEST:-0} != "1" ]]; then
   echo 'ok - source checks passed; disposable initramfs/block tests not run (OMARCHY_DISPOSABLE_BOOT_TESTS=1 opts in)'
   exit 0
@@ -185,7 +240,7 @@ fi
 
 command -v pacman >/dev/null 2>&1 || fail "the Arch container has pacman"
 pacman --disable-sandbox -Sy --noconfirm --needed \
-  mkinitcpio cpio binutils systemd cryptsetup kmod util-linux >/dev/null
+  mkinitcpio cpio binutils systemd cryptsetup btrfs-progs kmod util-linux >/dev/null
 command -v mkinitcpio >/dev/null 2>&1 || fail "mkinitcpio is installed in the container"
 command -v lsinitcpio >/dev/null 2>&1 || fail "lsinitcpio is installed in the container"
 command -v systemd-analyze >/dev/null 2>&1 || fail "systemd-analyze is installed in the container"
@@ -250,7 +305,7 @@ mint_ko() {
 }
 
 for module in hid-apple hid-magicmouse dockchannel-hid usbhid thunderbolt thunderbolt_apple \
-  crypto_lzo crypto_lz4 dm_crypt dm_integrity; do
+  crypto_lzo crypto_lz4 dm_crypt dm_integrity ext4 vfat overlay btrfs; do
   mint_ko "$module"
 done
 # HID drop-in looks under drivers/hid as well as extra/.
@@ -269,10 +324,18 @@ install -Dm644 "$late_unit" /usr/lib/omarchy/initcpio/omarchy-vendorfw.service
 install -Dm644 "$early_unit" /usr/lib/omarchy/initcpio/omarchy-vendorfw-initrd.service
 install -Dm644 "$cryptsetup_dropin" /usr/lib/omarchy/initcpio/omarchy-vendorfw-cryptsetup.conf
 install -Dm755 "$install_hook" /usr/lib/initcpio/install/omarchy-vendorfw
+install -Dm755 "$files/usr/lib/omarchy/initcpio/omarchy-mac-encrypt" /usr/lib/omarchy/initcpio/omarchy-mac-encrypt
+install -Dm644 "$files/usr/lib/omarchy/initcpio/omarchy-mac-encrypt.service" /usr/lib/omarchy/initcpio/omarchy-mac-encrypt.service
+install -Dm644 "$files/usr/lib/omarchy/initcpio/omarchy-mac-encrypt-cryptsetup.conf" /usr/lib/omarchy/initcpio/omarchy-mac-encrypt-cryptsetup.conf
+install -Dm644 "$files/usr/lib/omarchy/initcpio/omarchy-mac-encrypt-keydev.conf" /usr/lib/omarchy/initcpio/omarchy-mac-encrypt-keydev.conf
+install -Dm644 "$files/usr/lib/omarchy/initcpio/omarchy-mac-encrypt-keydev-umount.conf" /usr/lib/omarchy/initcpio/omarchy-mac-encrypt-keydev-umount.conf
+install -Dm755 "$files/usr/lib/omarchy/initcpio/omarchy-mac-snapshot-overlay" /usr/lib/omarchy/initcpio/omarchy-mac-snapshot-overlay
+install -Dm644 "$files/usr/lib/omarchy/initcpio/omarchy-mac-snapshot-overlay.service" /usr/lib/omarchy/initcpio/omarchy-mac-snapshot-overlay.service
+install -Dm644 "$files/usr/lib/omarchy/initcpio/omarchy-mac-plymouth.script" /usr/lib/omarchy/initcpio/omarchy-mac-plymouth.script
+install -Dm755 "$files/usr/lib/initcpio/install/omarchy-mac-encrypt" /usr/lib/initcpio/install/omarchy-mac-encrypt
 install -Dm644 "$hid_conf" /etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf
 install -Dm644 "$files/etc/mkinitcpio.conf.d/90-omarchy-mac.conf" /etc/mkinitcpio.conf.d/90-omarchy-mac.conf
-
-printf 'root UUID=00000000-0000-0000-0000-000000000001 none luks\n' >/etc/crypttab
+install -Dm644 "$files/etc/mkinitcpio.conf.d/91-omarchy-mac-encrypt.conf" /etc/mkinitcpio.conf.d/91-omarchy-mac-encrypt.conf
 
 cat >/etc/mkinitcpio.conf <<'CONF'
 MODULES=()
@@ -315,6 +378,8 @@ grep -Fq 'omarchy-vendorfw.sh' "$list" || fail "lsinitcpio lists the late vendor
 grep -Fq 'omarchy-vendorfw-initrd.sh' "$list" || fail "lsinitcpio lists the early vendorfw helper"
 grep -Fq 'omarchy-vendorfw.service' "$list" || fail "lsinitcpio lists the late vendorfw unit"
 grep -Fq 'omarchy-vendorfw-initrd.service' "$list" || fail "lsinitcpio lists the early vendorfw unit"
+grep -Eq '(^|/)usr/lib/systemd/system/cryptsetup-pre\.target$' "$list" ||
+  fail "lsinitcpio lists cryptsetup-pre.target" "$(cat "$list")"
 grep -Fq 'cryptsetup-pre.target.wants/omarchy-vendorfw-initrd.service' "$list" ||
   fail "lsinitcpio lists the cryptsetup-pre.target wants symlink" "$(cat "$list")"
 grep -Fq 'initrd-root-device.target.wants/omarchy-vendorfw-initrd.service' "$list" ||
@@ -323,18 +388,30 @@ grep -Fq 'sysinit.target.wants/omarchy-vendorfw-initrd.service' "$list" ||
   fail "lsinitcpio lists the sysinit.target wants symlink" "$(cat "$list")"
 grep -Fq 'systemd-cryptsetup@.service.d/omarchy-vendorfw-initrd.conf' "$list" ||
   fail "lsinitcpio lists the systemd-cryptsetup@.service drop-in" "$(cat "$list")"
+grep -Fq 'omarchy-mac-encrypt.service' "$list" ||
+  fail "lsinitcpio lists omarchy-mac-encrypt.service" "$(cat "$list")"
+grep -Fq 'initrd-root-device.target.requires/omarchy-mac-encrypt.service' "$list" ||
+  fail "lsinitcpio lists the initrd-root-device.target requires symlink for omarchy-mac-encrypt" "$(cat "$list")"
+grep -Fq 'systemd-cryptsetup@.service.d/omarchy-mac-encrypt.conf' "$list" ||
+  fail "lsinitcpio lists the encrypt systemd-cryptsetup@.service drop-in" "$(cat "$list")"
+grep -Fq 'run-systemd-cryptsetup-keydev\x2droot.mount.d/omarchy-mac-encrypt.conf' "$list" ||
+  fail "lsinitcpio lists the keydev mount ordering drop-in" "$(cat "$list")"
+grep -Fq 'keydev-root-umount.service.d/omarchy-mac-encrypt.conf' "$list" ||
+  fail "lsinitcpio lists the keydev unmount drop-in" "$(cat "$list")"
 grep -Fq 'initrd.target.wants/omarchy-vendorfw.service' "$list" ||
   fail "lsinitcpio lists the initrd.target wants symlink for the late unit" "$(cat "$list")"
 if grep -Fq 'tpmtfw-' "$list"; then
   fail "the image must not bake MTP firmware; the early helper unpacks it from the ESP"
 fi
-echo 'ok - lsinitcpio lists HID modules, thunderbolt, both vendorfw units and generated wants links'
+echo 'ok - lsinitcpio lists HID modules, thunderbolt, vendorfw, encrypt units and cryptsetup ordering drop-ins'
 
 extract=$tmp/initrd
 mkdir -p "$extract"
 (cd "$extract" && lsinitcpio -x "$img")
 [[ -f $extract/usr/lib/systemd/system/omarchy-vendorfw-initrd.service ]] ||
   fail "extracted initramfs contains omarchy-vendorfw-initrd.service"
+[[ -f $extract/usr/lib/systemd/system/cryptsetup-pre.target ]] ||
+  fail "extracted initramfs contains cryptsetup-pre.target"
 [[ -L $extract/usr/lib/systemd/system/cryptsetup-pre.target.wants/omarchy-vendorfw-initrd.service ]] ||
   fail "extracted initramfs contains cryptsetup-pre.target.wants/omarchy-vendorfw-initrd.service"
 [[ -L $extract/usr/lib/systemd/system/initrd-root-device.target.wants/omarchy-vendorfw-initrd.service ]] ||
@@ -343,6 +420,16 @@ mkdir -p "$extract"
   fail "extracted initramfs contains sysinit.target.wants/omarchy-vendorfw-initrd.service"
 [[ -f "$extract/usr/lib/systemd/system/systemd-cryptsetup@.service.d/omarchy-vendorfw-initrd.conf" ]] ||
   fail "extracted initramfs contains the systemd-cryptsetup@.service drop-in"
+[[ -f $extract/usr/lib/systemd/system/omarchy-mac-encrypt.service ]] ||
+  fail "extracted initramfs contains omarchy-mac-encrypt.service"
+[[ -L $extract/usr/lib/systemd/system/initrd-root-device.target.requires/omarchy-mac-encrypt.service ]] ||
+  fail "extracted initramfs contains initrd-root-device.target.requires/omarchy-mac-encrypt.service"
+[[ -f "$extract/usr/lib/systemd/system/systemd-cryptsetup@.service.d/omarchy-mac-encrypt.conf" ]] ||
+  fail "extracted initramfs contains the encrypt systemd-cryptsetup@.service drop-in"
+[[ -f "$extract/usr/lib/systemd/system/run-systemd-cryptsetup-keydev\\x2droot.mount.d/omarchy-mac-encrypt.conf" ]] ||
+  fail "extracted initramfs contains the keydev mount ordering drop-in"
+[[ -f "$extract/usr/lib/systemd/system/keydev-root-umount.service.d/omarchy-mac-encrypt.conf" ]] ||
+  fail "extracted initramfs contains the keydev unmount drop-in"
 [[ -L $extract/usr/lib/systemd/system/initrd.target.wants/omarchy-vendorfw.service ]] ||
   fail "extracted initramfs contains initrd.target.wants/omarchy-vendorfw.service"
 
@@ -350,51 +437,63 @@ verify_out=$tmp/verify.out
 if ! systemd-analyze --root="$extract" --man=no verify \
   omarchy-vendorfw-initrd.service \
   omarchy-vendorfw.service \
+  omarchy-mac-encrypt.service \
+  cryptsetup-pre.target \
   >"$verify_out" 2>&1; then
   fail "systemd-analyze verify rejected the initrd units" "$(cat "$verify_out")"
 fi
-echo 'ok - systemd-analyze verify accepts the early and late vendorfw units'
+echo 'ok - systemd-analyze verify accepts the vendorfw, encrypt and cryptsetup-pre units from the built initramfs'
 
-install -Dm644 /dev/stdin "$extract/usr/lib/systemd/system/omarchy-mac-encrypt.service" <<'UNIT'
-[Unit]
-Description=Stub T4a encrypt unit for vendorfw ordering
-DefaultDependencies=no
-Wants=omarchy-vendorfw-initrd.service
-After=omarchy-vendorfw-initrd.service
-Before=cryptsetup-pre.target initrd-root-device.target sysroot.mount
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/bin/true
-UNIT
-gen=$tmp/cryptsetup-gen
-mkdir -p "$gen"
-[[ -f /etc/crypttab ]] || fail "/etc/crypttab must exist so systemd-cryptsetup@root can be instantiated"
-/usr/lib/systemd/system-generators/systemd-cryptsetup-generator "$gen" "$gen" "$gen"
-[[ -f $gen/systemd-cryptsetup@root.service ]] ||
-  fail "systemd-cryptsetup-generator did not instantiate systemd-cryptsetup@root.service" "$(ls -la "$gen")"
-install -Dm644 "$gen/systemd-cryptsetup@root.service" \
-  "$extract/usr/lib/systemd/system/systemd-cryptsetup@root.service"
-if ! systemd-analyze --root="$extract" --man=no verify \
-  systemd-cryptsetup@root.service \
-  >"$verify_out" 2>&1; then
-  fail "systemd-analyze verify rejected systemd-cryptsetup@root.service with the vendorfw drop-in" "$(cat "$verify_out")"
-fi
-grep -Fq 'Wants=omarchy-vendorfw-initrd.service' \
-  "$extract/usr/lib/systemd/system/systemd-cryptsetup@.service.d/omarchy-vendorfw-initrd.conf" ||
-  fail "the instantiated cryptsetup graph includes the vendorfw drop-in"
-if ! systemd-analyze --root="$extract" --man=no verify \
-  omarchy-mac-encrypt.service \
-  omarchy-vendorfw-initrd.service \
-  systemd-cryptsetup@root.service \
-  >"$verify_out" 2>&1; then
-  fail "systemd-analyze verify found a cycle in the encrypt/vendorfw graph" "$(cat "$verify_out")"
-fi
-if grep -Ei 'cyclic|cycle' "$verify_out"; then
-  fail "the encrypt/vendorfw graph must not contain a cycle" "$(cat "$verify_out")"
-fi
-echo 'ok - systemd-analyze verify accepts systemd-cryptsetup@root.service and the stub encrypt unit without a cycle'
+# In the initrd, Macs unlock via rd.luks.name= (and rd.luks.key= before owner
+# re-key) on /proc/cmdline; run both cryptsetup and fstab generators per case.
+for mode in nokey keyed; do
+  gen=$tmp/cryptsetup-gen-$mode
+  case_root=$tmp/initrd-$mode
+  mkdir -p "$gen"
+  cp -a "$extract" "$case_root"
+  if [[ $mode == nokey ]]; then
+    cmdline="rd.luks.crypttab=no rd.luks.name=00000000-0000-0000-0000-000000000001=root root=UUID=4f4d5801-524f-4f54-8000-000000000001 rw rootflags=subvol=@,x-systemd.device-timeout=0"
+  else
+    cmdline="rd.luks.crypttab=no rd.luks.name=00000000-0000-0000-0000-000000000001=root rd.luks.key=00000000-0000-0000-0000-000000000001=/omarchy/luks-key:UUID=4f4d5801-424f-4f54-8000-000000000001 root=UUID=4f4d5801-524f-4f54-8000-000000000001 rw rootflags=subvol=@,x-systemd.device-timeout=0"
+  fi
+  SYSTEMD_IN_INITRD=1 SYSTEMD_PROC_CMDLINE="$cmdline" \
+    /usr/lib/systemd/system-generators/systemd-cryptsetup-generator "$gen" "$gen" "$gen"
+  SYSTEMD_IN_INITRD=1 SYSTEMD_PROC_CMDLINE="$cmdline" \
+    /usr/lib/systemd/system-generators/systemd-fstab-generator "$gen" "$gen" "$gen"
+  [[ -f $gen/systemd-cryptsetup@root.service ]] ||
+    fail "systemd-cryptsetup-generator ($mode) did not instantiate systemd-cryptsetup@root.service" "$(ls -la "$gen")"
+  [[ -f $gen/sysroot.mount && -f $gen/initrd-root-device.target.d/50-root-device.conf ]] ||
+    fail "systemd-fstab-generator ($mode) did not emit sysroot.mount and root device wiring" "$(ls -la "$gen")"
+  cp -a "$gen"/. "$case_root/usr/lib/systemd/system/"
+  if [[ $mode == keyed ]]; then
+    [[ -f "$gen/run-systemd-cryptsetup-keydev\\x2droot.mount" && -f $gen/keydev-root-umount.service ]] ||
+      fail "systemd-cryptsetup-generator (keyed) did not emit keydev mount and unmount units" "$(ls -la "$gen")"
+  else
+    [[ ! -e "$gen/run-systemd-cryptsetup-keydev\\x2droot.mount" && ! -e $gen/keydev-root-umount.service ]] ||
+      fail "systemd-cryptsetup-generator (nokey) must not emit keydev units" "$(ls -la "$gen")"
+  fi
+  if ! systemd-analyze --root="$case_root" --man=no verify initrd.target >"$verify_out" 2>&1; then
+    fail "systemd-analyze verify failed for the $mode initrd.target boot transaction" "$(cat "$verify_out")"
+  fi
+  if grep -Ei 'cyclic|cycle' "$verify_out"; then
+    fail "the $mode initrd.target graph must not contain a cycle" "$(cat "$verify_out")"
+  fi
+  printf '[Unit]\nDefaultDependencies=no\nRequires=emergency.target systemd-cryptsetup@root.service\n' \
+    >"$case_root/usr/lib/systemd/system/emergency-with-unlock.target"
+  if ! systemd-analyze --root="$case_root" --man=no verify emergency-with-unlock.target >"$verify_out" 2>&1; then
+    fail "systemd-analyze verify failed for combined $mode emergency + unlock transaction" "$(cat "$verify_out")"
+  fi
+  if grep -Ei 'cyclic|cycle' "$verify_out"; then
+    fail "the combined $mode emergency + unlock graph must not contain a cycle" "$(cat "$verify_out")"
+  fi
+  cat_out=$(systemd-analyze --root="$case_root" cat-config systemd/system/systemd-cryptsetup@.service)
+  grep -Fxq 'Wants=omarchy-vendorfw-initrd.service' <<<"$cat_out" &&
+    grep -Fxq 'After=omarchy-vendorfw-initrd.service' <<<"$cat_out" &&
+    grep -Fxq 'After=omarchy-mac-encrypt.service' <<<"$cat_out" &&
+    ! grep -Eq '^[[:space:]]*(Wants|Requires|BindsTo|Requisite|PartOf|Upholds)=.*\bomarchy-mac-encrypt\.service\b' <<<"$cat_out" ||
+    fail "merged systemd-cryptsetup@.service drop-ins ($mode) mismatch" "$cat_out"
+done
+echo 'ok - systemd-analyze verify accepts nokey, keyed and combined emergency+unlock initrd transactions without a cycle'
 
 # Fixture ESP: fake UUID node + blkid, recorded mount/cpio, firmware at the
 # kernel loader path, existing vendor file not hidden.
@@ -590,4 +689,74 @@ OMARCHY_VENDORFW_DEVICE_TREE_ESP=$tmp/device-tree-esp PATH="$tmp/helper-bin:$PAT
 grep -Fq "$esp_partuuid" "$tmp/noesp-dt.err" ||
   fail "a missing ESP names the device tree's PARTUUID" "$(cat "$tmp/noesp-dt.err")"
 echo 'ok - missing ESP records status=missing and exits 0'
+
+# A udev queue that does not empty (a display driver still probing) must not
+# hold the helper: it waits for the replayed input side only.
+reset_helper
+rm -f "$tmp/helper-bin/sleep"
+touch /dev/disk/by-uuid/4F4D-5801
+(cd "$cpiosrc" && find . -print | cpio -o -H newc --quiet) >"$esp/vendorfw/firmware.cpio"
+cat >"$tmp/helper-bin/udevadm" <<SH
+#!/bin/sh
+printf 'udevadm %s\n' "\$*" >>"$calls"
+case " \$* " in
+  *" settle "*|*" --settle "*"--subsystem-match=platform"*) exec sleep 30 ;;
+esac
+exit 0
+SH
+chmod +x "$tmp/helper-bin/udevadm"
+started=$(date +%s)
+PATH="$tmp/helper-bin:$PATH" /usr/lib/omarchy/initcpio/omarchy-vendorfw-initrd.sh \
+  >"$tmp/scoped.out" 2>"$tmp/scoped.err" ||
+  fail "the helper ran with a busy udev queue" "$(cat "$tmp/scoped.err")"
+elapsed=$(($(date +%s) - started))
+((elapsed < 5)) || fail "a busy udev queue held the helper for ${elapsed}s" "$(cat "$calls")"
+grep -Fxq 'udevadm trigger --settle --action=add --subsystem-match=hid --subsystem-match=input --subsystem-match=spi' "$calls" ||
+  fail "the helper waited for the replayed keyboard and trackpad events" "$(cat "$calls")"
+grep -Fxq 'udevadm trigger --action=add --subsystem-match=platform' "$calls" ||
+  fail "the helper still replays platform devices" "$(cat "$calls")"
+[[ $(grep '^udevadm' "$calls" | tail -1) == 'udevadm trigger --action=add --subsystem-match=platform' ]] ||
+  fail "platform devices are replayed after the waited-for input replay" "$(cat "$calls")"
+echo 'ok - the helper waits for its own input replay, not for the whole udev queue'
+
+# A blocking input replay must hit the timeout limit, and the helper must still
+# replay platform devices and exit 0. Wrap the real timeout binary so we check
+# the 10 s argument while keeping the test fast.
+reset_helper
+rm -f "$tmp/helper-bin/sleep"
+touch /dev/disk/by-uuid/4F4D-5801
+(cd "$cpiosrc" && find . -print | cpio -o -H newc --quiet) >"$esp/vendorfw/firmware.cpio"
+real_timeout=$(command -v timeout) || fail "timeout is installed in the test container"
+cat >"$tmp/helper-bin/timeout" <<SH
+#!/bin/sh
+printf 'timeout %s\n' "\$1" >>"$calls"
+shift
+exec "$real_timeout" 1 "\$@"
+SH
+chmod +x "$tmp/helper-bin/timeout"
+cat >"$tmp/helper-bin/udevadm" <<SH
+#!/bin/sh
+printf 'udevadm %s\n' "\$*" >>"$calls"
+case " \$* " in
+  *" --settle "*) exec sleep 30 ;;
+esac
+exit 0
+SH
+chmod +x "$tmp/helper-bin/udevadm"
+started=$(date +%s)
+"$real_timeout" 5 env PATH="$tmp/helper-bin:$PATH" /usr/lib/omarchy/initcpio/omarchy-vendorfw-initrd.sh \
+  >"$tmp/timeout.out" 2>"$tmp/timeout.err" ||
+  fail "a blocking input replay must be bounded by timeout and still exit 0" "$(cat "$tmp/timeout.err")"
+elapsed=$(($(date +%s) - started))
+((elapsed < 5)) || fail "a blocking input replay was not cut off by timeout (${elapsed}s)" "$(cat "$calls")"
+grep -Fxq 'timeout 10' "$calls" ||
+  fail "the helper bounds the input replay wait with timeout 10" "$(cat "$calls")"
+grep -Fxq 'udevadm trigger --settle --action=add --subsystem-match=hid --subsystem-match=input --subsystem-match=spi' "$calls" ||
+  fail "the helper invoked the waited-for input replay under timeout" "$(cat "$calls")"
+grep -Fxq 'udevadm trigger --action=add --subsystem-match=platform' "$calls" ||
+  fail "the helper still replays platform devices after input replay times out" "$(cat "$calls")"
+[[ $(grep '^udevadm' "$calls" | tail -1) == 'udevadm trigger --action=add --subsystem-match=platform' ]] ||
+  fail "platform devices are replayed after the timed-out input replay" "$(cat "$calls")"
+rm -f "$tmp/helper-bin/timeout"
+echo 'ok - a blocking input replay is bounded by timeout 10 and still replays platform devices'
 echo 'ok - omarchy-mac-hid-initramfs'

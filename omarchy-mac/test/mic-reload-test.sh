@@ -33,6 +33,12 @@ spec = importlib.util.spec_from_loader(loader.name, loader)
 mapper = importlib.util.module_from_spec(spec); loader.exec_module(mapper)
 mapper.PACMAN_LOCK = Path(sys.argv[2])
 mapper.AUDIO_FILES = ()
+orig_subscription = mapper.Subscription
+class FastSubscription(orig_subscription):
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault('poll', 0.2)
+        super().__init__(*args, **kwargs)
+mapper.Subscription = FastSubscription
 sys.argv = [sys.argv[1], '--watch']
 sys.exit(mapper.main())
 WATCH

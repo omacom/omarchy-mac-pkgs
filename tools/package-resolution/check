@@ -114,8 +114,8 @@ fetch_repo() {
       return 0
     fi
     mkdir -p "$dest"
-    if curl -fsSL --retry 3 --connect-timeout 20 -o "$dest/$repo.db.part" "$server/$repo.db" &&
-      curl -fsSL --retry 3 --connect-timeout 20 -o "$dest/$repo.files.part" "$server/$repo.files"; then
+    if curl -fsSL --retry 3 --retry-all-errors --connect-timeout 20 -o "$dest/$repo.db.part" "$server/$repo.db" &&
+      curl -fsSL --retry 3 --retry-all-errors --connect-timeout 20 -o "$dest/$repo.files.part" "$server/$repo.files"; then
       bsdtar -tf "$dest/$repo.files.part" | sed 's|/.*||' | sort -u >"$dest/$repo.files.entries"
       mv "$dest/$repo.db.part" "$dest/$repo.db"
       mv "$dest/$repo.files.part" "$dest/$repo.files"

@@ -145,3 +145,149 @@ pass 'a failed edit leaves sudo as it was'
 touch "$work/not-a-mac"
 sync && cmp -s "$work/sudo" "$work/pam.d/sudo" || fail 'off a Mac it changes nothing'
 pass 'off a Mac nothing changes'
+rm -f "$work/not-a-mac"
+
+# Local root login stacks (greetd, serving omarchy-login, and console login) get
+# the managed block after their single trailing system-local-login include, while
+# system-auth and sshd stay untouched.
+cat >"$work/greetd" <<'EOF'
+#%PAM-1.0
+
+auth       required     pam_securetty.so
+auth       requisite    pam_nologin.so
+auth       include      system-local-login
+account    include      system-local-login
+session    include      system-local-login
+EOF
+cat >"$work/login" <<'EOF'
+#%PAM-1.0
+
+auth       requisite    pam_nologin.so
+auth       include      system-local-login
+account    include      system-local-login
+session    include      system-local-login
+password   include      system-local-login
+EOF
+cat >"$work/omarchy-login" <<'EOF'
+#%PAM-1.0
+auth      include   greetd
+account   include   greetd
+session   include   greetd
+EOF
+cat >"$work/greetd-greeter" <<'EOF'
+#%PAM-1.0
+auth      include   greetd
+account   include   greetd
+session   include   greetd
+EOF
+cat >"$work/sshd" <<'EOF'
+#%PAM-1.0
+auth      include   system-remote-login
+account   include   system-remote-login
+EOF
+cat >"$work/system-auth" <<'EOF'
+#%PAM-1.0
+auth       [success=1 default=bad]     pam_unix.so try_first_pass nullok
+auth       [default=die]               pam_faillock.so authfail deny=10 unlock_time=120
+auth       optional                    pam_permit.so
+auth       required                    pam_faillock.so authsucc
+EOF
+rm -f "$work/pam.d/"*
+cp "$work/sudo" "$work/polkit-1" "$work/greetd" "$work/login" "$work/omarchy-login" "$work/greetd-greeter" "$work/sshd" "$work/system-auth" "$work/pam.d/"
+touch "$work/etc/touchid-on"
+sync || fail 'local login stacks get the re-arm block alongside sudo and polkit' "$(cat "$work/out")"
+for service in greetd login; do
+  file=$work/pam.d/$service
+  [[ $(grep -Fxc -- "$module" "$file") == 1 ]] || fail "$service carries the module once"
+  after=$(grep -A2 -E '^auth[[:space:]]+include[[:space:]]+system-local-login' "$file" | tail -2)
+  [[ $after == "$marker"$'\n'"$module" ]] || fail "$service has the module straight after its system-local-login include" "$after"
+  diff <(grep -Fxv -e "$module" -e "$marker" "$file") "$work/$service" >/dev/null ||
+    fail "$service keeps every other line, in order"
+done
+cmp -s "$work/sshd" "$work/pam.d/sshd" && cmp -s "$work/system-auth" "$work/pam.d/system-auth" ||
+  fail 'sshd and system-auth are never modified'
+cp "$work/pam.d/greetd" "$work/greetd.once"
+cp "$work/pam.d/login" "$work/login.once"
+sync && cmp -s "$work/greetd.once" "$work/pam.d/greetd" && cmp -s "$work/login.once" "$work/pam.d/login" ||
+  fail 'local login stacks are idempotent on a second sync'
+pass 'with the record greetd and login carry the module after system-local-login, leaving sshd and system-auth untouched'
+
+# A trailing auth line in greetd's wrapper (omarchy-login or greetd-greeter) or a
+# symlinked wrapper withdraws the block from greetd while keeping login intact,
+# while Omarchy's shipped guarded pam_gnome_keyring unlock in omarchy-login is accepted.
+cat >"$work/pam.d/omarchy-login" <<'EOF'
+#%PAM-1.0
+auth      include                     greetd
+auth      [success=ignore ignore=ignore default=1]  pam_exec.so quiet quiet_log /bin/sh -c [PATH=/usr/bin; test -n "$PAM_USER" && home=$(getent passwd "$PAM_USER" | cut -d: -f6) && test -n "$home" && test -f "$home/.local/share/keyrings/login.keyring"]
+-auth     optional                    pam_gnome_keyring.so
+account   include                     greetd
+session   required                    pam_env.so conffile=/usr/share/omarchy/default/splash/login-session.env readenv=0
+session   include                     greetd
+-session  optional                    pam_gnome_keyring.so auto_start
+EOF
+sync && [[ $(grep -Fxc -- "$module" "$work/pam.d/greetd") == 1 ]] ||
+  fail 'shipped omarchy-login with guarded pam_gnome_keyring keeps the block in greetd' "$(cat "$work/out")"
+printf 'auth include greetd\n-auth optional pam_gnome_keyring.so\naccount include greetd\n' >"$work/pam.d/omarchy-login"
+sync && [[ $(grep -Fxc -- "$module" "$work/pam.d/greetd") == 1 ]] ||
+  fail 'omarchy-login with bare optional pam_gnome_keyring keeps the block in greetd' "$(cat "$work/out")"
+for unsafe_wrapper in \
+  $'auth include greetd\nauth required pam_u2f.so\naccount include greetd' \
+  $'auth include greetd\nauth [success=ignore ignore=ignore default=1] pam_exec.so quiet /bin/true\nauth required pam_u2f.so\naccount include greetd' \
+  $'auth include greetd\nauth [success=ignore ignore=ignore default=2] pam_exec.so quiet /bin/true\n-auth optional pam_gnome_keyring.so\naccount include greetd' \
+  $'auth include greetd\nauth [success=ok ignore=ignore default=1] pam_exec.so quiet /bin/true\n-auth optional pam_gnome_keyring.so\naccount include greetd' \
+  $'auth include greetd\nauth [success=ignore ignore=ignore default=1] pam_exec.so expose_authtok /bin/true\n-auth optional pam_gnome_keyring.so\naccount include greetd' \
+  $'auth include greetd\nauth [success=ignore ignore=ignore default=1] pam_exec.so quiet /bin/true\naccount include greetd' \
+  $'auth include greetd\n-auth required pam_gnome_keyring.so\naccount include greetd' \
+  $'auth include greetd\n-auth optional pam_gnome_keyring.so\nauth required pam_u2f.so\naccount include greetd' \
+  $'auth include greetd\n-auth optional pam_gnome_keyring.so \\\naccount include greetd' \
+  $'auth include greetd\n-auth optional pam_gnome_keyring.so \\  \naccount include greetd' \
+  $'auth include greetd\nauth [success=ignore ignore=ignore default=1] pam_exec.so [expose_authtok] /bin/true\n-auth optional pam_gnome_keyring.so\naccount include greetd' \
+  $'auth include greetd\nauth [SUCCESS=ignore ignore=ignore default=1] pam_exec.so quiet /bin/true\n-auth optional pam_gnome_keyring.so\naccount include greetd' \
+  $'auth include greetd\nauth [success=ignore default=1] pam_exec.so quiet /bin/true\n-auth optional pam_gnome_keyring.so\naccount include greetd' \
+  $'auth include greetd\nauth [success=ignore ignore=ignore default=1 default=1] pam_exec.so quiet /bin/true\n-auth optional pam_gnome_keyring.so\naccount include greetd' \
+  $'auth include greetd\n[auth] required pam_u2f.so\naccount include greetd' \
+  $'auth include greetd\nbogus required pam_deny.so\naccount include greetd' \
+  $'auth include GREETD\naccount include greetd' \
+  $'auth include greetd\r\naccount include greetd' \
+  $'auth include greetd\n\vsession required pam_u2f.so\naccount include greetd' \
+  $'auth required pam_u2f.so\nauth include greetd\naccount include greetd'; do
+  printf '%s\n' "$unsafe_wrapper" >"$work/pam.d/omarchy-login"
+  sync && cmp -s "$work/greetd" "$work/pam.d/greetd" && grep -Fq 'omarchy-login has auth lines outside' "$work/out" &&
+    [[ $(grep -Fxc -- "$module" "$work/pam.d/login") == 1 ]] ||
+    fail 'unsafe trailing auth lines in omarchy-login withdraw the block from greetd while keeping login' "$unsafe_wrapper"$'\n'"$(cat "$work/out")"
+  cp "$work/omarchy-login" "$work/pam.d/omarchy-login"
+  sync && [[ $(grep -Fxc -- "$module" "$work/pam.d/greetd") == 1 ]] ||
+    fail 'restoring a clean omarchy-login restores the block in greetd'
+done
+printf 'auth include greetd\0\naccount include greetd\n' >"$work/pam.d/omarchy-login"
+sync && cmp -s "$work/greetd" "$work/pam.d/greetd" && grep -Fq 'omarchy-login has auth lines outside' "$work/out" ||
+  fail 'embedded NUL byte in omarchy-login withdraws the block from greetd' "$(cat "$work/out")"
+cp "$work/omarchy-login" "$work/pam.d/omarchy-login"
+sync && [[ $(grep -Fxc -- "$module" "$work/pam.d/greetd") == 1 ]] ||
+  fail 'restoring a clean omarchy-login after NUL test restores the block in greetd'
+printf '#!/bin/sh\nexit 2\n' >"$work/bin/tr"
+chmod +x "$work/bin/tr"
+sync && cmp -s "$work/greetd" "$work/pam.d/greetd" && grep -Fq 'omarchy-login has auth lines outside' "$work/out" ||
+  fail 'a failing byte scan in wrapper_safe withdraws the block from greetd' "$(cat "$work/out")"
+rm -f "$work/bin/tr"
+sync && [[ $(grep -Fxc -- "$module" "$work/pam.d/greetd") == 1 ]] ||
+  fail 'restoring tr restores the block in greetd'
+ln -sfn "$work/omarchy-login" "$work/pam.d/greetd-greeter"
+sync && cmp -s "$work/greetd" "$work/pam.d/greetd" && grep -Fq 'greetd-greeter has auth lines outside' "$work/out" ||
+  fail 'a symlinked greetd-greeter wrapper withdraws the block from greetd'
+rm -f "$work/pam.d/greetd-greeter"
+cp "$work/greetd-greeter" "$work/pam.d/greetd-greeter"
+sync && [[ $(grep -Fxc -- "$module" "$work/pam.d/greetd") == 1 ]] ||
+  fail 'restoring a regular greetd-greeter restores the block in greetd'
+pass 'greetd checks its omarchy-login and greetd-greeter wrappers before keeping the block'
+
+# Turning Touch ID off or passing --remove cleans greetd and login back to pristine.
+sync --remove && cmp -s "$work/greetd" "$work/pam.d/greetd" && cmp -s "$work/login" "$work/pam.d/login" ||
+  fail '--remove takes the block out of greetd and login'
+sync && [[ $(grep -Fxc -- "$module" "$work/pam.d/greetd") == 1 ]] || fail 'sync restores greetd after --remove'
+printf 'auth include system-local-login\nauth required pam_u2f.so\naccount include system-local-login\n' >"$work/pam.d/login"
+sync && ! grep -Fq -- "$module" "$work/pam.d/login" && grep -Fq "isn't its only 'auth include system-local-login'" "$work/out" ||
+  fail 'login with a trailing auth line is skipped with a clear reason' "$(cat "$work/out")"
+rm -f "$work/etc/touchid-on"
+sync && cmp -s "$work/greetd" "$work/pam.d/greetd" || fail 'turning Touch ID off cleans greetd'
+pass 'greetd and login clean up cleanly on --remove, disable and trailing auth lines'

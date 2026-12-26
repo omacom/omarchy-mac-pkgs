@@ -1,0 +1,21 @@
+#!/bin/bash
+# Emit the Hyprland two-card display environment for systemd user sessions on
+# M5 Macs whose boot loader handed the internal display controller over.
+if omarchy-hw-apple-silicon >/dev/null 2>&1; then
+  proc=/proc
+  dev=/dev
+  card=$dev/dri/by-path/platform-display-subsystem-card
+  if [[ -e $proc/device-tree/display-subsystem && -e $card ]] &&
+    grep -zqxE 'apple,(t6050|t8142)' "$proc/device-tree/compatible" 2>/dev/null; then
+    if [[ ! -v AQ_DRM_DEVICES ]]; then
+      printf 'AQ_DRM_DEVICES=/dev/dri/by-path/platform-display-subsystem-card\n'
+    fi
+    if [[ ! -v AQ_NO_MODIFIERS ]]; then
+      printf 'AQ_NO_MODIFIERS=1\n'
+    fi
+    if [[ ! -v MESA_LOADER_DRIVER_OVERRIDE ]]; then
+      printf 'MESA_LOADER_DRIVER_OVERRIDE=zink\n'
+    fi
+  fi
+fi
+exit 0

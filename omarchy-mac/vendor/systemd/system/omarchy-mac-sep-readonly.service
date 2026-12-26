@@ -1,0 +1,17 @@
+# One boot job even when both features need the Secure Enclave. Only wait
+# for the iBoot partition after the helper has checked the board and kernel.
+[Unit]
+Description=Start the Secure Enclave read-only for deep sleep or the built-in microphone
+ConditionPathExists=|/etc/omarchy-mac/sep-deep-sleep
+ConditionPathExists=|/etc/omarchy-mac/m1-microphone
+ConditionPathExists=|/run/omarchy-mac/sep-readonly
+ConditionPathExists=!/etc/omarchy-mac/touchid-on
+After=local-fs.target systemd-modules-load.service omarchy-mac-touchid-status.service omarchy-mac-touchid-load.service
+Before=omarchy-mac-m1-pro-sleep.service omarchy-mac-touchid-wait.service sleep.target
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/bin/omarchy-hw-apple-silicon
+ExecCondition=/usr/lib/omarchy-mac/sep-readonly --needed
+ExecStart=/usr/lib/omarchy-mac/sep-readonly
+TimeoutStartSec=60s

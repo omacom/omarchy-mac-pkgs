@@ -96,26 +96,34 @@ if [[ $* == *"--show-cursor"* ]]; then
 fi
 
 reject="wlan0: Association failed: status ${STATUS_CODE:-16}"
+kscan="ieee80211 phy0: brcmf_cfg80211_scan: scan error (${SCAN_ERR:--52})"
+uscan="wlan0: CTRL-EVENT-SCAN-FAILED ret=${SCAN_ERR:--52}"
 lines=()
-if [[ $* == *"--after-cursor"* ]]; then
-  # Only what wpa_supplicant logged after resume sits behind the cursor.
+append_post_resume() {
+  local j
   for ((j = 0; j < ${REJECT_LINES:-0}; j++)); do
     lines+=("$reject")
   done
+  for ((j = 0; j < ${KERNEL_SCAN_LINES:-0}; j++)); do
+    lines+=("$kscan")
+  done
+  for ((j = 0; j < ${SUPPLICANT_SCAN_LINES:-0}; j++)); do
+    lines+=("$uscan")
+  done
+}
+if [[ $* == *"--after-cursor"* ]]; then
+  # Only what the Wi-Fi stack and kernel logged after resume sits behind the cursor.
+  append_post_resume
 elif [[ $* == *"--since"* ]]; then
   # A --since window trusts the wall clock: empty when the clock stepped
   # backwards across resume (SINCE_EMPTY), the post-resume entries otherwise.
   if (( ${SINCE_EMPTY:-0} == 0 )); then
-    for ((j = 0; j < ${REJECT_LINES:-0}; j++)); do
-      lines+=("$reject")
-    done
+    append_post_resume
   fi
 else
   # An unwindowed read sweeps in pre-suspend history too: stale rejects from
   # the last genuine wedge that must never confirm a fresh one.
-  for ((j = 0; j < ${REJECT_LINES:-0}; j++)); do
-    lines+=("$reject")
-  done
+  append_post_resume
   for ((j = 0; j < ${STALE_REJECTS:-0}; j++)); do
     lines+=('wlan0: Association failed: status 16')
   done
@@ -165,10 +173,13 @@ run_fix() {
   rm -f "$reload_marker"
 
   RADIO_STATE="${RADIO_STATE:-enabled}" WIFI_STATE="${WIFI_STATE:-disconnected}" \
-    REJECT_LINES="${REJECT_LINES:-0}" SINCE_EMPTY="${SINCE_EMPTY:-0}" \
+    REJECT_LINES="${REJECT_LINES:-0}" KERNEL_SCAN_LINES="${KERNEL_SCAN_LINES:-0}" \
+    SUPPLICANT_SCAN_LINES="${SUPPLICANT_SCAN_LINES:-0}" SCAN_ERR="${SCAN_ERR:--52}" \
+    SINCE_EMPTY="${SINCE_EMPTY:-0}" \
     CURSOR_FAILS="${CURSOR_FAILS:-0}" STALE_REJECTS="${STALE_REJECTS:-0}" \
     STATUS_CODE="${STATUS_CODE:-16}" \
-    UNLOAD_FAILS="${UNLOAD_FAILS:-0}" RELOAD_MARKER="${RELOAD_MARKER-$reload_marker}" \
+    UNLOAD_FAILS="${UNLOAD_FAILS:-0}" LOAD_FAILS="${LOAD_FAILS:-0}" \
+    RELOAD_MARKER="${RELOAD_MARKER-$reload_marker}" \
     PATH="$stub_bin:$PATH" TEST_LOG="$calls" \
     "$fix"
 }
@@ -188,8 +199,16 @@ grep -q 'no reload needed' <<<"$out" ||
   fail "a healthy resume leaves the driver untouched" "$(cat "$calls")"
 pass "wifi that comes back on its own is left alone"
 
-# Two ASSOC-REJECT status_code=16 events confirm the wedge and reload without
-# sitting out the backstop timer.
+# Waking out of range of any known network leaves the interface disconnected
+# with no wedge signature; the driver must be left alone instead of reloaded.
+out=$(run_fix) || fail "waking without a known network exits cleanly" "$out"
+grep -q 'no wedge detected after 12s' <<<"$out" ||
+  fail "no-network wake reports standing down" "$out"
+[[ ! -s $calls ]] ||
+  fail "waking without a known network leaves the driver untouched" "$(cat "$calls")"
+pass "waking out of range of known networks leaves the driver alone"
+
+# Two ASSOC-REJECT status_code=16 events confirm the wedge and reload immediately.
 out=$(REJECT_LINES=2 run_fix) || fail "a confirmed wedge recovers" "$out"
 grep -q 'wedged firmware confirmed after 0s' <<<"$out" ||
   fail "two rejects confirm the wedge immediately" "$out"
@@ -201,23 +220,57 @@ grep -q 'reconnected' <<<"$out" ||
   fail "the reload is followed by a reconnect" "$out"
 pass "two association rejects confirm the wedge and reload the driver"
 
+# Repeated -52 (EBADE) scan failures from either brcmfmac or wpa_supplicant
+# also confirm a wedge even before association is attempted.
+out=$(KERNEL_SCAN_LINES=2 run_fix) || fail "repeated kernel -52 scan errors recover" "$out"
+grep -q 'wedged firmware confirmed after 0s' <<<"$out" ||
+  fail "two kernel -52 scan errors confirm a wedge" "$out"
+grep -Fxq $'modprobe\tbrcmfmac' "$calls" ||
+  fail "repeated kernel -52 scan errors reload the driver" "$(cat "$calls")"
+pass "two kernel -52 scan errors confirm the wedge and reload the driver"
+
+out=$(SUPPLICANT_SCAN_LINES=2 run_fix) || fail "repeated supplicant -52 scan errors recover" "$out"
+grep -q 'wedged firmware confirmed after 0s' <<<"$out" ||
+  fail "two supplicant -52 scan errors confirm a wedge" "$out"
+grep -Fxq $'modprobe\tbrcmfmac' "$calls" ||
+  fail "repeated supplicant -52 scan errors reload the driver" "$(cat "$calls")"
+pass "two supplicant -52 scan errors confirm the wedge and reload the driver"
+
+# A single scan error (even logged by both kernel and supplicant), an unrelated
+# scan errno, or one scan error plus one reject do not confirm a wedge.
+out=$(KERNEL_SCAN_LINES=1 SUPPLICANT_SCAN_LINES=1 REJECT_LINES=1 run_fix) ||
+  fail "single transient errors stand down cleanly" "$out"
+! grep -q 'wedged firmware confirmed' <<<"$out" ||
+  fail "single errors across layers must not combine into a wedge" "$out"
+[[ ! -s $calls ]] ||
+  fail "single transient errors leave the driver untouched" "$(cat "$calls")"
+pass "single transient scan/assoc errors never reload the driver"
+
+out=$(KERNEL_SCAN_LINES=2 SUPPLICANT_SCAN_LINES=2 SCAN_ERR=-520 run_fix) ||
+  fail "unrelated scan error codes stand down cleanly" "$out"
+[[ ! -s $calls ]] ||
+  fail "ret=-520 / scan error (-520) must not reload the driver" "$(cat "$calls")"
+pass "unrelated scan error codes do not confirm a wedge"
+
 # One reject is not a signature - a healthy association can be refused once -
-# so the command waits out the backstop instead of trusting it.
-out=$(REJECT_LINES=1 run_fix) || fail "the backstop still recovers" "$out"
+# so the command stands down instead of reloading.
+out=$(REJECT_LINES=1 run_fix) || fail "a single reject stands down cleanly" "$out"
 ! grep -q 'wedged firmware confirmed' <<<"$out" ||
   fail "one reject does not confirm a wedge" "$out"
-grep -q 'wifi not back after 12s' <<<"$out" ||
-  fail "one reject falls through to the backstop timer" "$out"
-grep -Fxq $'modprobe\tbrcmfmac' "$calls" ||
-  fail "the backstop still reloads the driver" "$(cat "$calls")"
-pass "a single reject waits for the backstop instead of reloading early"
+grep -q 'no wedge detected after 12s' <<<"$out" ||
+  fail "one reject waits out the observation window and stands down" "$out"
+[[ ! -s $calls ]] ||
+  fail "one reject leaves the driver untouched" "$(cat "$calls")"
+pass "a single reject stands down without reloading the driver"
 
 # A status code that merely starts with 16 is a different rejection, not the
 # wedge signature.
 out=$(REJECT_LINES=2 STATUS_CODE=160 run_fix) ||
-  fail "an unrelated status code still recovers via the backstop" "$out"
+  fail "an unrelated status code stands down cleanly" "$out"
 ! grep -q 'wedged firmware confirmed' <<<"$out" ||
   fail "status_code=160 does not count as status_code=16" "$out"
+[[ ! -s $calls ]] ||
+  fail "status_code=160 leaves the driver untouched" "$(cat "$calls")"
 pass "an unrelated status code does not confirm a wedge"
 
 # The cursor pins the journal position, so the clock stepping backwards across
@@ -238,13 +291,15 @@ pass "a failed cursor capture falls back to the --since window"
 
 # With no cursor and an empty window, stale rejects from the last genuine
 # wedge sit in the unwindowed journal; counting them would reload the driver
-# on a healthy resume. Degrading to the backstop is the correct answer.
+# on a healthy resume. Standing down is the correct answer.
 out=$(CURSOR_FAILS=1 SINCE_EMPTY=1 STALE_REJECTS=2 run_fix) ||
-  fail "an empty window degrades to the backstop" "$out"
+  fail "an empty window stands down cleanly" "$out"
 ! grep -q 'wedged firmware confirmed' <<<"$out" ||
   fail "stale pre-suspend rejects do not confirm a fresh wedge" "$out"
-grep -q 'wifi not back after 12s' <<<"$out" ||
-  fail "an empty window degrades to the backstop" "$out"
+grep -q 'no wedge detected after 12s' <<<"$out" ||
+  fail "an empty window stands down without reloading" "$out"
+[[ ! -s $calls ]] ||
+  fail "stale pre-suspend rejects leave the driver untouched" "$(cat "$calls")"
 pass "stale journal history never fakes a wedge"
 
 # A driver that will not unload needs a reboot, not a retry loop.
@@ -262,7 +317,7 @@ grep -q 'still not connected 30s after reload' <<<"$out" ||
   fail "a reload that never reconnects says so" "$out"
 pass "a reload that never reconnects fails loudly"
 
-out=$(LOAD_FAILS=1 run_fix) && fail "failed driver reload must fail" "$out"
+out=$(REJECT_LINES=2 LOAD_FAILS=1 run_fix) && fail "failed driver reload must fail" "$out"
 grep -q 'failed to reload' <<<"$out" || fail "failed reload is diagnosed" "$out"
 for spec in 'x86 4433' 'aarch64 4434' 'qualcomm 4425' 'error 4434' 'aarch64-apple 4488' 'aarch64-apple 0000'; do
   read -r PLATFORM WIFI_ID <<<"$spec"

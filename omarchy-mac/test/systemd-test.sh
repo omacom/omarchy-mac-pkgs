@@ -57,3 +57,54 @@ for target in suspend hibernate hybrid-sleep suspend-then-hibernate; do
 done
 [[ ! -e $work/fresh/etc/systemd/system/omarchy-wifi-resume-fix.service ]] || fail 'fresh setup writes no /etc unit'
 pass 'real systemctl enables recovery on a fresh BCM4388 Mac'
+
+# A shutdown must not have to stop a unit that a sleep target starts: systemd
+# then drops the shutdown if that start is still running after the wake.
+by_sleep=()
+units="$work/fresh/usr/lib/systemd/system"
+for unit in "$units"/*.service; do
+  name=${unit##*/}
+  settings=$(cat "$unit" "$unit".d/*.conf 2>/dev/null || true)
+  grep -Eq '^(WantedBy|RequiredBy|UpheldBy)=.*(suspend|hibernate|sleep)' <<<"$settings" ||
+    find "$units" -name "$name" | grep -Eq '(suspend|hibernate|sleep)[^/]*/[^/]+$' || continue
+  by_sleep+=("$name")
+  [[ $(sed -n 's/^DefaultDependencies=//p' <<<"$settings" | tail -n 1) == "no" ]] || fail "$name must not get the default conflict with shutdown.target"
+  # Each of these can stop it with another unit, such as NetworkManager.
+  tied=$(grep -E '^(Conflicts|Requires|RequiresMountsFor|Requisite|BindsTo|PartOf|StopPropagatedFrom)=' <<<"$settings") &&
+    fail "$name must not be stopped with another unit" "$tied"
+done
+[[ ${by_sleep[*]} == "omarchy-wifi-resume-fix.service" ]] || fail 'expected only the Wi-Fi recovery to be started by a sleep' "${by_sleep[*]}"
+pass 'a shutdown right after a wake is not dropped for the Wi-Fi recovery'
+
+# speakersafetyd waits for snd-soc-macaudio's ALSA control device before starting.
+dropin="$work/root/usr/lib/systemd/system/speakersafetyd.service.d/40-omarchy-mac-wait-for-macaudio.conf"
+wait_bin="$work/root/usr/lib/omarchy-mac/wait-for-macaudio"
+grep -qx 'ExecStartPre=-/usr/lib/omarchy-mac/wait-for-macaudio' "$dropin" ||
+  fail 'the speakersafetyd drop-in runs wait-for-macaudio before start'
+[[ -x $wait_bin ]] || fail 'wait-for-macaudio is installed executable'
+cp "$wait_bin" "$work/wait-for-macaudio"
+sed -i "s|^proc=/proc$|proc=$work/audio/proc|;s|^sys=/sys$|sys=$work/audio/sys|;s|^dev=/dev$|dev=$work/audio/dev|" "$work/wait-for-macaudio"
+mkdir -p "$work/audio/proc/device-tree/sound" "$work/audio/sys/bus/platform/devices/sound/sound" "$work/audio/dev/snd"
+# Without a card yet, the helper actively waits (does not return early before ALSA probes).
+wait_rc=0
+PATH="$work/bin:$PATH" OMARCHY_PROC_ROOT="$work/audio/proc" OMARCHY_SYS_ROOT="$work/audio/sys" \
+  OMARCHY_DEV_ROOT="$work/audio/dev" timeout 0.25 "$work/wait-for-macaudio" || wait_rc=$?
+(( wait_rc == 124 )) || fail 'wait-for-macaudio waits while macaudio card is absent' "rc=$wait_rc"
+# Without a control device yet (card sysfs exists, /dev/snd/controlC1 missing), it still waits.
+mkdir -p "$work/audio/sys/bus/platform/devices/sound/sound/card1"
+echo AppleJ416 >"$work/audio/sys/bus/platform/devices/sound/sound/card1/id"
+wait_rc=0
+PATH="$work/bin:$PATH" OMARCHY_PROC_ROOT="$work/audio/proc" OMARCHY_SYS_ROOT="$work/audio/sys" \
+  OMARCHY_DEV_ROOT="$work/audio/dev" timeout 0.25 "$work/wait-for-macaudio" || wait_rc=$?
+(( wait_rc == 124 )) || fail 'wait-for-macaudio waits until /dev/snd/controlC1 appears' "rc=$wait_rc"
+# Once both card1 and /dev/snd/controlC1 exist, wait returns immediately.
+: >"$work/audio/dev/snd/controlC1"
+PATH="$work/bin:$PATH" OMARCHY_PROC_ROOT="$work/audio/proc" OMARCHY_SYS_ROOT="$work/audio/sys" \
+  OMARCHY_DEV_ROOT="$work/audio/dev" timeout 2 "$work/wait-for-macaudio" ||
+  fail 'wait-for-macaudio returns cleanly once macaudio card and control device exist'
+# On a machine with no platform sound node, it exits 0 immediately without waiting.
+rm -rf "$work/audio/proc/device-tree/sound" "$work/audio/sys/bus/platform/devices/sound"
+PATH="$work/bin:$PATH" OMARCHY_PROC_ROOT="$work/audio/proc" OMARCHY_SYS_ROOT="$work/audio/sys" \
+  OMARCHY_DEV_ROOT="$work/audio/dev" timeout 2 "$work/wait-for-macaudio" ||
+  fail 'wait-for-macaudio skips immediately without a platform sound node'
+pass 'speakersafetyd drop-in waits cleanly for snd-soc-macaudio'

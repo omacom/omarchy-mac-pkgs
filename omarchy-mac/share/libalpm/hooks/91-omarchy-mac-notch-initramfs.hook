@@ -1,0 +1,14 @@
+# Refresh Limine UKIs once when an omarchy-mac upgrade retires the old static
+# /usr/lib/modprobe.d/asahi-notch.conf on a kernel without show_notch. Stock
+# 90-mkinitcpio-install.hook already rebuilds /boot initramfs on Remove of
+# usr/lib/modprobe.d/, whereas limine-mkinitcpio-hook does not watch it.
+[Trigger]
+Type = Path
+Operation = Remove
+Target = usr/lib/modprobe.d/asahi-notch.conf
+
+[Action]
+Description = Rebuilding Limine boot image after retiring static Apple notch modprobe config...
+When = PostTransaction
+# Skipped in a chroot or an unbooted root; never fails the transaction.
+Exec = /usr/bin/sh -c 'systemd-detect-virt --quiet --chroot || ! systemd-notify --booted || /usr/lib/omarchy-mac/notch-modprobe-sync --rebuild-if-retired || true'
