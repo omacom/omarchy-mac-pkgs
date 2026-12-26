@@ -136,8 +136,8 @@ for stats in yes no; do
     "$hook" post suspend 2>>"$work/log"
     [[ $(<"$mode") == "s2idle" ]] || fail "deep sleep must not come back after sleep $i"
   done
-  [[ $(grep -c 'Deep sleep is turned off (/etc/omarchy-mac/no-deep-sleep)' "$work/log") == 4 && ! -e $root/run ]] ||
-    fail 'each light sleep must say why, and none counts as failed' "$(cat "$work/log")"
+  [[ $(grep -c 'Deep sleep is turned off (/etc/omarchy-mac/no-deep-sleep)' "$work/log") == 4 && $(ls "$root/run/omarchy-mac") == "sep-held-deep" ]] ||
+    fail 'each light sleep must say why, be noted for status, and none counts as failed' "$(cat "$work/log")"
 done
 pass 'the off switch holds before every sleep, over MemorySleepMode=deep too'
 
@@ -172,7 +172,7 @@ for owner in nobody sep-readonly touchid other-loader; do
     restart "$boot"
     for i in 1 2; do
       nap 0 2>/dev/null
-      [[ $(<"$mode") == "s2idle" && -e $started ]] || fail "$owner: sleep $i after a deep sleep that ended in a restart must be light ($boot)"
+      [[ $(<"$mode") == "s2idle" && -e $started && -e $root/run/omarchy-mac/sep-held-deep ]] || fail "$owner: sleep $i after a deep sleep that ended in a restart must be light ($boot)"
     done
   done
   restart fifth
@@ -186,6 +186,15 @@ for owner in nobody sep-readonly touchid other-loader; do
   restart seventh
   nap 0 2>/dev/null
   [[ $(<"$mode") == "s2idle" ]] || fail "$owner: a second restart must count again"
+done
+# A note that can't be written stops neither the light sleep nor what follows.
+for why in off did-not-wake; do
+  fixture
+  if [[ $why == "off" ]]; then touch "$root/etc/omarchy-mac/no-deep-sleep"; else mkdir -p "${started%/*}"; echo "earlier 7.3.0-23-1-ARCH" >"$started"; fi
+  mkdir "$root/run"
+  touch "$root/run/omarchy-mac"
+  "$hook" pre suspend 2>"$work/log" || fail "a missing note must not fail the hook ($why)" "$(cat "$work/log")"
+  [[ $(<"$mode") == "s2idle" && $(wc -l <"$work/log") == 1 ]] || fail "a missing note must not change the sleep ($why)" "$(<"$mode") $(cat "$work/log")"
 done
 # A rebuild is the same kernel, but not in Aurora's own numbering.
 for releases in '7.3.0-23-1-ARCH 7.3.0-23-2-ARCH light' '7.3.0-23-2-ARCH 7.3.0-23-1.1-ARCH light' '7.3.0-23-1-ARCH 7.3.0-24-1-ARCH deep' \

@@ -281,6 +281,8 @@ evaluate_model() {
 
 refuse_sleep() {
   echo "No deep sleep on this Mac: $sleep_refusal. Keeping suspend-to-idle." >&2
+  # The off switch can go again, and then this s2idle isn't the kernel's choice.
+  if [[ -e $off ]] && mem_sleep_is_deep; then note_held; fi
   hold_s2idle
 }
 
@@ -504,10 +506,9 @@ report_status() {
     report off systemd no "MemorySleepMode=$configured in systemd's sleep.conf keeps it off"
   elif [[ -n $chosen && $chosen != "deep" ]]; then
     report off command-line no "mem_sleep_default=$chosen on the kernel command line keeps it off"
-  # The off switch, failure recovery and the M1 Pro guard can all leave
-  # s2idle selected even when the next boot will start in deep.
-  elif [[ -n $model_state && $modes != *"[deep]"* && ! -e $settings/no-deep-sleep &&
-    ! -e $gave_up && ! -s $not_started ]] && ! did_not_wake &&
+  # Failure recovery and the M1 Pro guard can leave s2idle selected even when
+  # the next boot will start in deep. The off switch notes that in $held.
+  elif [[ -n $model_state && $modes != *"[deep]"* && ! -e $gave_up && ! -s $not_started ]] && ! did_not_wake &&
     ! compatible "$tree" t6000 && ! may_select_deep "$sleep_note"; then
     report unavailable kernel no "$sleep_refusal"
   elif (( ! wanted )); then
@@ -554,12 +555,14 @@ hold_s2idle() {
   printf 's2idle\n' >"$mode" || fail "cannot select suspend-to-idle"
 }
 
+note_held() {
+  install -d -m 0755 "${held%/*}" && : >"$held" || true
+}
+
 # As hold_s2idle, for a start that may still bring deep sleep back, or a later
 # one if this one fails. A refused deep sleep is not coming back.
 hold_for_deep() {
-  if [[ $sleep_decision != "refuse" ]] && mem_sleep_is_deep; then
-    install -d -m 0755 "${held%/*}" && : >"$held" || true
-  fi
+  if [[ $sleep_decision != "refuse" ]] && mem_sleep_is_deep; then note_held; fi
   hold_s2idle
 }
 

@@ -15,6 +15,8 @@ off=$root/etc/omarchy-mac/no-deep-sleep
 started=$root/var/lib/omarchy-mac/deep-sleep-started
 boot=$(cat "$root/proc/sys/kernel/random/boot_id" 2>/dev/null) || boot=""
 kernel=$(cat "$root/proc/sys/kernel/osrelease" 2>/dev/null) || kernel=""
+# As in lib/sep-readonly: this s2idle took the place of deep, so on can undo it.
+held=$root/run/omarchy-mac/sep-held-deep
 # Set during one light sleep that spares an SD card.
 spared=$root/run/omarchy-mac/sep-sleep-spares-sd-card
 
@@ -74,6 +76,12 @@ sd_card_in_use() {
   return 1
 }
 
+# Whatever happens to the note, this sleep goes on.
+hold_s2idle() {
+  printf 's2idle\n' >"$mode"
+  { install -d -m 0755 "${held%/*}" && touch "$held"; } 2>/dev/null || true
+}
+
 omarchy-hw-apple-silicon && [[ -r $mode ]] || exit 0
 # Hibernation powers the Mac off, so nothing here applies to it, or to the second
 # half of suspend-then-hibernate. hybrid-sleep does suspend, in the mode chosen here.
@@ -82,10 +90,10 @@ omarchy-hw-apple-silicon && [[ -r $mode ]] || exit 0
 # before it asks the kernel to sleep, so the mode set here is the one used.
 if [[ ${1:-} == "pre" && -e $off && $(<"$mode") == *"[deep]"* ]]; then
   echo "Deep sleep is turned off (${off#"$root"}). Using suspend-to-idle." >&2
-  printf 's2idle\n' >"$mode"
+  hold_s2idle
 elif [[ ${1:-} == "pre" && $(<"$mode") == *"[deep]"* ]] && did_not_wake; then
   echo "This Mac did not wake from its last deep sleep. Using suspend-to-idle until the next kernel release. On supported Macs you can retry sooner with omarchy-mac-deep-sleep on." >&2
-  printf 's2idle\n' >"$mode"
+  hold_s2idle
 fi
 # The sleep that spared a card is over, or was cut short before its post: deep
 # sleep is back, and that sleep counts neither as failed nor as good.

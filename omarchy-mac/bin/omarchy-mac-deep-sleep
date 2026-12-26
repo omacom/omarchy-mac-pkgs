@@ -13,6 +13,7 @@ off=$settings/no-deep-sleep
 # Left by a deep sleep that this Mac did not wake from; it keeps deep sleep off.
 started=$root/var/lib/omarchy-mac/deep-sleep-started
 mode=$root/sys/power/mem_sleep
+held=$root/run/omarchy-mac/sep-held-deep
 
 usage() {
   cat <<'USAGE'
@@ -89,10 +90,11 @@ if [[ $command == "status" ]]; then
     print_status
   fi
 elif [[ $command == "off" ]]; then
-  # In one step, so that a canceled password changes nothing. The mode last: a
-  # loader that is just starting then sees the file.
+  # In one step, so that a canceled password changes nothing. The file first: a
+  # loader that is just starting then sees it. The note last, and off
+  # works without it: it tells this s2idle from one the kernel chose.
   # shellcheck disable=SC2016
-  as_root sh -c 'install -d -m 0755 "$1" && touch "$1/no-deep-sleep" && { ! grep -qs "\[deep\]" "$2" || echo s2idle >"$2"; }' sh "$settings" "$mode"
+  as_root sh -c 'set -e; install -d -m 0755 "$1"; touch "$1/no-deep-sleep"; if grep -qs "\[deep\]" "$2"; then echo s2idle >"$2"; { install -d -m 0755 "${3%/*}" && touch "$3"; } 2>/dev/null || true; fi' sh "$settings" "$mode" "$held"
   echo "Deep sleep is off. This Mac uses light sleep from now on; no restart is needed."
 else
   # What would hold without the off switch, so that a refusal changes nothing.

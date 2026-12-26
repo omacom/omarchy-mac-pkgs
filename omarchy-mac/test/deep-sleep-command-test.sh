@@ -178,6 +178,26 @@ for rows in opt-in default; do
   [[ $out == *"Restart this Mac to start it." && ! -e $settings/no-deep-sleep ]] || fail "on must remove the off switch ($rows)" "$out"
   if [[ $rows == "default" ]]; then [[ ! -e $settings/sep-deep-sleep ]] || fail 'a default Mac needs no opt-in file'; fi
 done
+# The s2idle that off chose isn't the kernel's, so the way back stays open.
+for rows in opt-in default; do
+  mac j604 t8132 26.6.2 7.3.0-22-1-ARCH "$rows"
+  running
+  "$tool" off >/dev/null
+  echo '[s2idle] deep' >"$mode"
+  for again in once twice; do
+    out=$("$tool" on 2>&1) || fail "on must work after off, also $again ($rows)" "$out"
+    [[ $out == "Deep sleep is turned on. Restart this Mac to start it." ]] || fail "on must ask for a restart, also $again ($rows)" "$out"
+    [[ $("$tool") == "Deep sleep is off: restart this Mac to start it." ]] || fail "status must agree with on ($rows)" "$("$tool")"
+  done
+done
+# Off works without its note, but not without the sleep mode.
+j604 default; running; rm -r "${stamp%/*}"; touch "${stamp%/*}"
+out=$("$tool" off 2>&1) || fail 'off must work when its note cannot be written' "$out"
+[[ $out == "Deep sleep is off."* && $(<"$mode") == "s2idle" && -e $settings/no-deep-sleep ]] || fail 'a missing note must not change what off does or says' "$out"
+if (( EUID != 0 )); then
+  j604 default; running; chmod a-w "$mode"
+  if out=$("$tool" off 2>&1); then fail 'off must fail if light sleep cannot be selected' "$out"; fi
+fi
 # A Mac that restarted in deep sleep gets another try when its owner asks.
 for rows in opt-in default touchid; do
   for turned_off in no yes; do

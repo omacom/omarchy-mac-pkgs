@@ -163,7 +163,7 @@ fixture() {
   unset PLATFORM OMARCHY_MAC_SEP_READY_TIMEOUT OMARCHY_MAC_SEP_LOCK_WAIT
   chmod -R u+w "$root" 2>/dev/null || true
   rm -rf "$root"
-  mkdir -p "$tree/chosen" "$settings" "$root/sys/power" "$root/sys/devices/system/cpu"
+  mkdir -p "$tree/chosen" "$settings" "$root/run" "$root/sys/power" "$root/sys/devices/system/cpu"
   printf 'apple,%s\0apple,%s\0apple,arm-platform\0' "${1:-j313}" "${2:-t8103}" >"$tree/compatible"
   enclave_nodes /soc/sep@1 okay /soc/mbox@2 absent
   printf '13.5\0' >"$tree/chosen/asahi,os-fw-version"
