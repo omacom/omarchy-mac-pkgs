@@ -112,7 +112,7 @@ aurora_check_stage2() {
   SOURCE="" M1N1="" U_BOOT="" CONFIG="" DTBS="" AURORA_DEVICE_TREE_COMPATIBLE="" AURORA_MONITOR_FREE_MARKER="" AURORA_BOOTCHAIN=""
   config_file=$(path /etc/default/update-m1n1)
   if [[ -e $config_file ]]; then
-    env -i PATH=/usr/bin:/bin OMARCHY_DTB_OVERLAYS=0 bash --noprofile --norc -c '
+    env -i PATH=/usr/bin:/bin OMARCHY_DTB_OVERLAYS=0 OMARCHY_DTB_OVERLAYS_ROOT="$root" bash --noprofile --norc -c '
       unset DTBS SOURCE M1N1 U_BOOT CONFIG AURORA_DEVICE_TREE_COMPATIBLE AURORA_MONITOR_FREE_MARKER AURORA_BOOTCHAIN M1N1_UPDATE_DISABLED
       . "$1" >/dev/null 2>&1 || exit 1
       for name in SOURCE M1N1 U_BOOT CONFIG AURORA_DEVICE_TREE_COMPATIBLE AURORA_MONITOR_FREE_MARKER AURORA_BOOTCHAIN M1N1_UPDATE_DISABLED; do

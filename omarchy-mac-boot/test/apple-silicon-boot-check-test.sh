@@ -7,6 +7,7 @@ source "$(dirname "$0")/base-test.sh"
 require_command gzip
 require_command realpath
 require_command locale
+require_command dtc
 require_command python3
 
 check="$ROOT/bin/omarchy-apple-silicon-boot-check"
@@ -644,6 +645,73 @@ run_check --boot-chain
 expect_fail "an overlay no package owns" "device tree overlay /usr/lib/omarchy-mac-boot/dtb-overlays/t8103/omarchy-ane.dtbo is not owned by a package"
 pass "package-owned device tree overlays are rebuilt into m1n1 stage 2 where the configuration applies them, and an unowned one fails"
 
+# The Mac's own device tree: /etc/default/update-m1n1 gives stock update-m1n1
+# only the tree with the running Mac's first compatible. The boot check passes
+# that image as well as a pre-upgrade full-DTB image of the same installed
+# kernel, fails a stale image, honors OMARCHY_DTB_MACHINE=0 from the caller,
+# and skips unrelated overlay warnings while restoring default for matched ones.
+system linux-aurora
+cp "$ROOT/files/etc/default/update-m1n1" "$root/etc/default/update-m1n1"
+mkdir -p "$root/proc/device-tree"
+printf 'apple,j274\0apple,t8103\0apple,arm-platform\0' >"$root/proc/device-tree/compatible"
+printf '/dts-v1/;\n/ { compatible = "apple,j274", "apple,t8103", "apple,arm-platform"; };\n' |
+  dtc -q -I dts -O dtb -o "$root${dtbs[2]}" - || fail "dtc builds the Mac's device tree"
+# A pre-upgrade full-DTB image of the same installed kernel still passes.
+write_boot_bin "${dtbs[@]}"
+run_check --boot-chain
+expect_pass "a pre-upgrade full-DTB image of the same installed kernel"
+# A stale image (wrong bytes) still fails even with the fallback enabled.
+printf 'stale-image' >"$root/boot/efi/m1n1/boot.bin"
+run_check --boot-chain
+expect_fail "a stale m1n1 image beside the machine-dtb configuration" "m1n1/boot.bin on the system ESP (/boot/efi) is not m1n1"
+# A single-DTB image built by stock update-m1n1 passes.
+write_boot_bin "${dtbs[2]}"
+run_check --boot-chain
+expect_pass "an m1n1 image update-m1n1 built with the Mac's own device tree"
+# OMARCHY_DTB_MACHINE=0 in the caller environment forces the full-DTB check.
+OMARCHY_DTB_MACHINE=0 run_check --boot-chain
+expect_fail "single-DTB image refused when caller sets OMARCHY_DTB_MACHINE=0" "m1n1/boot.bin on the system ESP (/boot/efi) is not m1n1"
+write_boot_bin "${dtbs[@]}"
+OMARCHY_DTB_MACHINE=0 run_check --boot-chain
+expect_pass "full-DTB image passes when caller sets OMARCHY_DTB_MACHINE=0"
+write_boot_bin "${dtbs[2]}"
+mkdir -p "$root/usr/lib/omarchy-mac-boot/dtb-overlays/t6000"
+printf 'overlay\n' >"$root/usr/lib/omarchy-mac-boot/dtb-overlays/t6000/omarchy-ane.dtbo"
+printf '/usr/lib/omarchy-mac-boot/dtb-overlays/t6000/omarchy-ane.dtbo omarchy-ane\n' >"$test_tmp/files/owners"
+run_check --boot-chain
+expect_pass "the Mac's own device tree beside an overlay for another one"
+! grep -Fq "leaves the device tree overlays out" "$test_tmp/err" ||
+  fail "an overlay for another device tree draws no warning" "$(cat "$test_tmp/err")"
+mkdir -p "$root/usr/lib/omarchy-mac-boot/dtb-overlays/t8103"
+printf 'overlay\n' >"$root/usr/lib/omarchy-mac-boot/dtb-overlays/t8103/omarchy-ane.dtbo"
+printf '/usr/lib/omarchy-mac-boot/dtb-overlays/t8103/omarchy-ane.dtbo omarchy-ane\n' >>"$test_tmp/files/owners"
+run_check --boot-chain
+expect_fail "an overlay for the Mac's own device tree, which brings back the default" "m1n1/boot.bin on the system ESP (/boot/efi) is not m1n1"
+pass "the Mac's own device tree is rebuilt as update-m1n1 builds it, preserves package-only upgrades, honors OMARCHY_DTB_MACHINE=0, and restores default for matched overlays"
+
+# A T8132 can reject a full image even when it fits in the CTXR slot.
+machine_system() {
+  local board=$1 soc=$2
+  system linux-aurora t6000-j314s.dtb "$soc-$board.dtb"
+  cp "$ROOT/files/etc/default/update-m1n1" "$root/etc/default/update-m1n1"
+  mkdir -p "$root/proc/device-tree"
+  printf 'apple,%s\0apple,%s\0apple,arm-platform\0' "$board" "$soc" >"$root/proc/device-tree/compatible"
+  printf '/dts-v1/;\n/ { compatible = "apple,%s", "apple,%s"; };\n' "$board" "$soc" |
+    dtc -q -I dts -O dtb -o "$root${dtbs[1]}" -
+}
+machine_system j604 t8132
+write_boot_bin "${dtbs[@]}"
+run_check --boot-chain
+expect_fail "a full image on T8132" "run sudo update-m1n1"
+cp "$esp/m1n1/boot.bin" "$esp/m1n1/boot-ctxr.bin"
+write_boot_bin "${dtbs[1]}"
+run_check --boot-chain
+expect_fail "a full confined image on T8132" "run sudo /usr/share/libalpm/scripts/omarchy-mac-boot-ctxr"
+cp "$esp/m1n1/boot.bin" "$esp/m1n1/boot-ctxr.bin"
+run_check --boot-chain
+expect_pass "both T8132 images with just the selected tree"
+pass "a T8132 with a unique match needs both images rebuilt with its own tree"
+
 # update-m1n1's defaults: := fills unset and empty settings alike.
 for config in '' 'DTBS=\nSOURCE=""\n' 'CONFIG=\nM1N1=\nU_BOOT=\n' 'M1N1_UPDATE_DISABLED=\n'; do
   system linux-aurora
@@ -1155,6 +1223,19 @@ run_check --boot-chain
 expect_fail "rebuilt image of exactly 16 MiB with stale boot-ctxr.bin" \
   "m1n1/boot-ctxr.bin on the system ESP (/boot/efi) $ctxr_mismatch; run sudo /usr/share/libalpm/scripts/omarchy-mac-boot-ctxr, then omarchy update"
 pass "stock update-m1n1 enforces aura's 16 MiB slot for m1n1/boot-ctxr.bin before stale advice, without affecting pre-M4 Macs or stand-downs"
+
+machine_system j616c t6041
+size_m1n1_for_image "$ctxr_slot"
+cp "$esp/m1n1/boot.bin" "$esp/m1n1/boot-ctxr.bin"
+write_boot_bin "${dtbs[1]}"
+run_check --boot-chain
+expect_pass "full confined image at the slot limit beside a single-tree boot.bin"
+size_m1n1_for_image "$ctxr_over"
+cp "$esp/m1n1/boot.bin" "$esp/m1n1/boot-ctxr.bin"
+write_boot_bin "${dtbs[1]}"
+run_check --boot-chain
+expect_fail "full confined image one byte over the slot limit" "run sudo /usr/share/libalpm/scripts/omarchy-mac-boot-ctxr"
+pass "the full-image fallback respects the confined slot size"
 
 # Aurora's update-m1n1 (asahi-scripts 20261023-9, test/fixtures/aurora) builds
 # Stage 2 with bootchain.py. On an M4 with aura's monitor-free marker that is

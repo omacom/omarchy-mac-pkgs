@@ -6,8 +6,100 @@
 # is rebuilt, which the boot check can then reproduce byte for byte.
 export LC_ALL=C
 
+# On stock update-m1n1, build Stage 2 with only this Mac's own device tree when
+# exactly one tree in the newest kernel matches /proc/device-tree/compatible.
+# Skips Aurora's bootchain wrapper, chroots, and matched overlays.
+omarchy_root=${OMARCHY_DTB_OVERLAYS_ROOT:-}
+omarchy_root=${omarchy_root%/}
+if [ -z "${DTBS:-}" ] && [ "${OMARCHY_DTB_MACHINE:-1}" != 0 ] &&
+  ! grep -Fqs AURORA_BOOTCHAIN "$omarchy_root/usr/bin/update-m1n1" 2>/dev/null &&
+  [ -r "$omarchy_root/proc/device-tree/compatible" ] &&
+  { ! ls -d "$omarchy_root/proc/1/root/" >/dev/null 2>&1 || [ "$omarchy_root/" -ef "$omarchy_root/proc/1/root" ]; }; then
+  omarchy_board=$(tr '\0' '\n' <"$omarchy_root/proc/device-tree/compatible" | awk 'NR==1{r=$0} END{if (r != "") print r}')
+  omarchy_dir=$({ /bin/ls -d "$omarchy_root"/lib/modules/*-ARCH 2>/dev/null || :; } | sort -rV | awk 'NR==1{r=$0} END{if (r != "") print r}')
+  omarchy_dtb="" omarchy_n=0
+  if [ -n "$omarchy_board" ] && [ -n "$omarchy_dir" ]; then
+    if command -v python3 >/dev/null 2>&1; then
+      omarchy_dtb=$(python3 -I - "$omarchy_board" "$omarchy_dir"/dtbs/*.dtb 2>/dev/null <<'PY' || :
+import struct, sys
+board = sys.argv[1].encode("ascii", "ignore")
+matches = []
+for path in sys.argv[2:]:
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        continue
+    if len(data) < 40:
+        continue
+    magic, _, off_s, off_str, _, ver, _, _, sz_str, sz_s = struct.unpack_from(">10I", data, 0)
+    if magic != 0xD00DFEED or off_s >= len(data) or off_str >= len(data):
+        continue
+    end = min(len(data), off_s + sz_s) if ver >= 17 else len(data)
+    send = min(len(data), off_str + sz_str) if ver >= 17 else len(data)
+    pos = off_s
+    while pos + 4 <= end:
+        tok = struct.unpack_from(">I", data, pos)[0]
+        pos += 4
+        if tok == 4:
+            continue
+        if tok != 1:
+            pos = end
+            break
+        nul = data.find(b"\0", pos, end)
+        if nul < 0:
+            pos = end
+            break
+        pos = (nul + 4) & ~3
+        break
+    while pos + 4 <= end:
+        tok = struct.unpack_from(">I", data, pos)[0]
+        pos += 4
+        if tok == 4:
+            continue
+        if tok != 3 or pos + 8 > end:
+            break
+        plen, noff = struct.unpack_from(">2I", data, pos)
+        pos += 8
+        if pos + plen > end:
+            break
+        val = data[pos:pos + plen]
+        pos = (pos + plen + 3) & ~3
+        npos = off_str + noff
+        nnul = data.find(b"\0", npos, send)
+        if nnul >= npos and data[npos:nnul] == b"compatible":
+            if val.split(b"\0", 1)[0] == board:
+                matches.append(path)
+            break
+if len(matches) == 1:
+    print(matches[0])
+PY
+      )
+      [ -z "$omarchy_dtb" ] || omarchy_n=1
+    elif command -v fdtget >/dev/null 2>&1; then
+      for omarchy_path in "$omarchy_dir"/dtbs/*.dtb; do
+        [ -f "$omarchy_path" ] || continue
+        omarchy_compat=$(fdtget -t s "$omarchy_path" / compatible 2>/dev/null) || continue
+        [ "${omarchy_compat%% *}" = "$omarchy_board" ] || continue
+        omarchy_dtb=$omarchy_path omarchy_n=$((omarchy_n + 1))
+      done
+    fi
+  fi
+  if [ "$omarchy_n" = 1 ]; then
+    for omarchy_path in "$omarchy_root"/usr/lib/omarchy-mac-boot/dtb-overlays/*/*.dtbo; do
+      [ -f "$omarchy_path" ] || continue
+      omarchy_path=${omarchy_path%/*}
+      case ${omarchy_dtb##*/} in "${omarchy_path##*/}.dtb" | "${omarchy_path##*/}"-*) omarchy_n=0 ;; esac
+    done
+    [ "$omarchy_n" != 1 ] || DTBS=${omarchy_dtb#"$omarchy_root"}
+  fi
+  unset omarchy_board omarchy_dir omarchy_dtb omarchy_n omarchy_path omarchy_compat
+fi
+unset omarchy_root
+
 # Package-owned device tree overlays under /usr/lib/omarchy-mac-boot/dtb-overlays
-# (dtb-overlays.sh). With none installed, DTBS keeps update-m1n1's default.
+# (dtb-overlays.sh). With none installed, DTBS keeps update-m1n1's default, or
+# the Mac's own device tree above.
 if [ -r /usr/lib/omarchy-mac/boot/dtb-overlays.sh ]; then
   . /usr/lib/omarchy-mac/boot/dtb-overlays.sh
   dtb_overlays_update_m1n1 || :

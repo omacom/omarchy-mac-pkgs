@@ -758,8 +758,10 @@ done
 # Only what update-m1n1 takes from its configuration, read in a clean shell.
 SOURCE="" M1N1="" U_BOOT="" CONFIG="" DTBS="" disabled=""
 config_file=$(path /etc/default/update-m1n1)
+machine_env=()
+[[ -z ${OMARCHY_DTB_MACHINE+x} ]] || machine_env=(OMARCHY_DTB_MACHINE="$OMARCHY_DTB_MACHINE")
 if [[ -e $config_file ]]; then
-  env -i PATH=/usr/bin:/bin OMARCHY_DTB_OVERLAYS=0 bash --noprofile --norc -c '
+  env -i PATH=/usr/bin:/bin OMARCHY_DTB_OVERLAYS=0 OMARCHY_DTB_OVERLAYS_ROOT="$root" "${machine_env[@]}" bash --noprofile --norc -c '
     unset DTBS SOURCE M1N1 U_BOOT CONFIG M1N1_UPDATE_DISABLED
     . "$1" >/dev/null 2>&1 || exit 1
     for name in DTBS SOURCE M1N1 U_BOOT CONFIG M1N1_UPDATE_DISABLED; do
@@ -780,6 +782,16 @@ if [[ -e $config_file ]]; then
 fi
 # dtb-overlays.sh leaves a DTBS the administrator set alone, overlays and all.
 config_dtbs=$DTBS
+# Distinguish the packaged single-DTB selection from an owner's explicit DTBS=.
+machine_dtb_selected=0
+if [[ -n $config_dtbs && -e $config_file && ${OMARCHY_DTB_MACHINE:-1} != 0 ]]; then
+  explicit_dtbs=$(env -i PATH=/usr/bin:/bin OMARCHY_DTB_OVERLAYS=0 OMARCHY_DTB_MACHINE=0 OMARCHY_DTB_OVERLAYS_ROOT="$root" bash --noprofile --norc -c '
+    unset DTBS
+    . "$1" >/dev/null 2>&1 || exit 1
+    printf "%s" "${DTBS-}"
+  ' _ "$config_file" 2>/dev/null) || explicit_dtbs="error"
+  [[ -n $explicit_dtbs ]] || machine_dtb_selected=1
+fi
 # update-m1n1 applies overlays only where its configuration calls for them,
 # which an edited copy kept over the packaged one's .pacnew does not.
 overlays_called=0
@@ -802,12 +814,16 @@ newest_match() {
 simple_path='^/[A-Za-z0-9._/+-]*$'
 source_path='^\$SOURCE(/[A-Za-z0-9._/+-]*)$'
 newest_dtbs='^\$\((/usr)?(/bin/)?ls -d (/[A-Za-z0-9._/*+-]+) \| sort -rV \| head -1\)(/[A-Za-z0-9._/*+-]*)$'
+default_dtbs=""
 for entry in "${defaults[@]}"; do
   name=${entry%%=*}
   value=${entry#*=}
+  [[ ! $value =~ ^\"(.*)\"$ ]] || value=${BASH_REMATCH[1]}
+  if [[ $name == DTBS && $value =~ $newest_dtbs ]]; then
+    default_dtbs=$(newest_match "${BASH_REMATCH[3]}")${BASH_REMATCH[4]}
+  fi
   # := fills a setting that is unset or empty alike.
   [[ -z ${!name} ]] || continue
-  [[ ! $value =~ ^\"(.*)\"$ ]] || value=${BASH_REMATCH[1]}
   expanded=""
   case "$name" in
     SOURCE | CONFIG)
@@ -820,12 +836,7 @@ for entry in "${defaults[@]}"; do
         expanded=$value
       fi
       ;;
-    DTBS)
-      if [[ $value =~ $newest_dtbs ]]; then
-        suffix=${BASH_REMATCH[4]}
-        expanded=$(newest_match "${BASH_REMATCH[3]}")$suffix
-      fi
-      ;;
+    DTBS) expanded=$default_dtbs ;;
   esac
   [[ -n $expanded ]] || fail "/usr/bin/update-m1n1 has a $name default this check does not recognise: $value"
   printf -v "$name" '%s' "$expanded"
@@ -883,7 +894,19 @@ if (( ${#overlays[@]} )); then
   if (( ! overlays_called )); then
     echo "Apple Silicon boot check: warning: /etc/default/update-m1n1 does not apply the device tree overlays, so update-m1n1 leaves them out; merge its .pacnew if there is one" >&2
   elif [[ -n $config_dtbs ]]; then
-    echo "Apple Silicon boot check: warning: DTBS is set in /etc/default/update-m1n1, so update-m1n1 leaves the device tree overlays out" >&2
+    # Only warn when an overlay targets one of the selected device trees.
+    overlays_left_out=0
+    for overlay in "${overlays[@]}"; do
+      prefix=${overlay%/*}
+      prefix=${prefix##*/}
+      for dtb in "${dtbs[@]}"; do
+        case ${dtb##*/} in
+          "$prefix.dtb" | "$prefix"-*) overlays_left_out=1 ;;
+        esac
+      done
+    done
+    (( ! overlays_left_out )) ||
+      echo "Apple Silicon boot check: warning: DTBS is set in /etc/default/update-m1n1, so update-m1n1 leaves the device tree overlays out" >&2
   elif ! dtb_overlays_supported "$script"; then
     echo "Apple Silicon boot check: warning: /usr/bin/update-m1n1 has a DTBS default the device tree overlays do not follow, so it leaves them out" >&2
   elif ! dtb_overlays_tools; then
@@ -911,11 +934,12 @@ m1n1_options() {
   done <"$root$CONFIG"
 }
 
-build_image() {
+build_image_from() {
   local image=$1 dtb paths=()
-  shift
+  local -n file_map=$2
+  shift 2
   for dtb; do
-    paths+=("${dtb_file[$dtb]}")
+    paths+=("${file_map[$dtb]}")
   done
   {
     cat "$root$M1N1" "${paths[@]}"
@@ -924,17 +948,60 @@ build_image() {
   } >"$image"
 }
 
-build_image "$workdir/boot.bin" "${dtbs[@]}"
+build_image_from "$workdir/boot.bin" dtb_file "${dtbs[@]}"
+
+# The first upgrade can precede the rebuild hook. On T8132 even a matching
+# full image can overlap Stage 1's heap, so require the selected tree there.
+has_full_fallback=0
+declare -A fallback_dtb_file=()
+fallback_dtbs=()
+if (( machine_dtb_selected )) && [[ -n $default_dtbs ]] &&
+  ! grep -Fxzq 'apple,t8132' "$root/proc/device-tree/compatible"; then
+  fallback_expr=$default_dtbs
+  if [[ -d $root$fallback_expr && $expands_directory == 1 ]]; then
+    fallback_expr="$fallback_expr/apple/t6*.dtb $fallback_expr/apple/t81*.dtb"
+  fi
+  mapfile -t fallback_dtbs < <(DTBS=$fallback_expr dtb_list C)
+  fallback_ok=1
+  (( ${#fallback_dtbs[@]} )) || fallback_ok=0
+  fallback_paths=()
+  for dtb in "${fallback_dtbs[@]}"; do
+    if [[ ! -f $root$dtb ]]; then
+      fallback_ok=0
+      break
+    fi
+    owned=$(realpath -e "$root$dtb")
+    [[ $root_real == / ]] || owned=${owned#"$root_real"}
+    if [[ $owned != /usr/lib/modules/$kver/* ]] || ! grep -Fxq -- "$owned" "$workdir/kernel-files"; then
+      fallback_ok=0
+      break
+    fi
+    fallback_paths+=("$root$dtb")
+  done
+  if (( fallback_ok )); then
+    if (( ${#overlays[@]} && overlays_called )) && dtb_overlays_supported "$script" && dtb_overlays_tools; then
+      mkdir "$workdir/dtbs-full"
+      mapfile -t fallback_paths < <(dtb_overlays_apply "$workdir/dtbs-full" "${fallback_paths[@]}")
+    fi
+    for i in "${!fallback_dtbs[@]}"; do
+      fallback_dtb_file[${fallback_dtbs[$i]}]=${fallback_paths[$i]}
+    done
+    build_image_from "$workdir/boot-full.bin" fallback_dtb_file "${fallback_dtbs[@]}"
+    has_full_fallback=1
+  fi
+fi
 
 # The device trees in IMAGE from byte OFFSET on, one per flattened device tree
 # header (magic, then its big-endian total size), named by the expected device
 # tree with the same bytes. Fails unless they are exactly the expected ones,
 # each as often, in whatever order.
-dtb_order() {
+dtb_order_from() {
   local image=$1 offset=$2 end magic size hash dtb
+  local -n file_map=$3
+  shift 3
   local -A by_hash=() left=()
-  for dtb in "${dtbs[@]}"; do
-    hash=$(sha256sum <"${dtb_file[$dtb]}")
+  for dtb; do
+    hash=$(sha256sum <"${file_map[$dtb]}")
     hash=${hash%% *}
     by_hash[$hash]=$dtb
     left[$hash]=$(( ${left[$hash]:-0} + 1 ))
@@ -960,23 +1027,39 @@ dtb_order() {
 # An image update-m1n1 wrote before the C locale was pinned holds the same
 # device trees in its caller's collation: rebuild it in the order it holds
 # them and compare again.
-esp_image_matches() {
-  local relative=$1 name=${1##*/} esp_order
+# Called as a plain statement setting image_matches so set -e still aborts if
+# build_image_from fails during a reordered rebuild.
+esp_image_matches_ref() {
+  local esp_copy=$1 ref=$2 map_name=$3 order_out=$4 esp_order
+  shift 4
   local -a esp_dtbs=()
+  if cmp -s "$ref" "$esp_copy"; then
+    image_matches=1
+    return 0
+  fi
+  if esp_order=$(dtb_order_from "$esp_copy" "$(stat -L -c %s "$root$M1N1")" "$map_name" "$@") && [[ -n $esp_order ]]; then
+    mapfile -t esp_dtbs <<<"$esp_order"
+    build_image_from "$order_out" "$map_name" "${esp_dtbs[@]}"
+    if cmp -s "$order_out" "$esp_copy"; then
+      image_matches=1
+    fi
+  fi
+}
+
+esp_image_matches() {
+  local relative=$1 name=${1##*/}
   image_matches=0
   if sudo cmp -s "$workdir/boot.bin" "$mountpoint/$relative"; then
     image_matches=1
-  else
-    # shellcheck disable=SC2024 # the copy is the check's own
-    sudo cat "$mountpoint/$relative" >"$workdir/esp-$name" ||
-      fail "cannot read $relative on the system ESP ($esp)"
-    if esp_order=$(dtb_order "$workdir/esp-$name" "$(stat -L -c %s "$root$M1N1")") && [[ -n $esp_order ]]; then
-      mapfile -t esp_dtbs <<<"$esp_order"
-      build_image "$workdir/esp-order-$name" "${esp_dtbs[@]}"
-      if cmp -s "$workdir/esp-order-$name" "$workdir/esp-$name"; then
-        image_matches=1
-      fi
-    fi
+    return 0
+  fi
+  # shellcheck disable=SC2024 # the copy is the check's own
+  sudo cat "$mountpoint/$relative" >"$workdir/esp-$name" ||
+    fail "cannot read $relative on the system ESP ($esp)"
+  esp_image_matches_ref "$workdir/esp-$name" "$workdir/boot.bin" dtb_file "$workdir/esp-order-$name" "${dtbs[@]}"
+  if (( ! image_matches && has_full_fallback )) &&
+      { [[ $relative != m1n1/boot-ctxr.bin ]] || (( $(stat -c %s "$workdir/boot-full.bin") <= (16 << 20) )); }; then
+    esp_image_matches_ref "$workdir/esp-$name" "$workdir/boot-full.bin" fallback_dtb_file "$workdir/esp-order-full-$name" "${fallback_dtbs[@]}"
   fi
 }
 
