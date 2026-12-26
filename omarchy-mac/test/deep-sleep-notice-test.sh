@@ -57,6 +57,13 @@ for touch_id in no yes; do
   "$notice"
   [[ $(sent) == 2 ]] || fail "the next one means another (Touch ID: $touch_id)" "$(cat "$work/sent")"
 done
+mac 'first 7.3.0-23-1-ARCH'
+printf 'apple,j713\0apple,t8132\0' >"$root/proc/device-tree/compatible"
+printf '27.2\0' >"$root/proc/device-tree/chosen/asahi,os-fw-version"
+"$notice"
+"$notice"
+[[ $(sent) == 1 ]] && grep -q 'kernel release' "$work/sent" && ! grep -q 'omarchy-mac-deep-sleep on' "$work/sent" ||
+  fail 'unsupported firmware still needs one notice without a command that would fail' "$(cat "$work/sent")"
 for quiet in no-note empty turned-off this-start other-kernel own-setting other-platform; do
   mac 'first 7.3.0-23-1-ARCH'
   case $quiet in

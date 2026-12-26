@@ -454,6 +454,10 @@ enclave_running() {
 # separated by tabs. Reads only, and needs no root.
 report() {
   local reason
+  # The sleep hook protects even Macs another loader put to sleep.
+  if [[ $1 == "unavailable" && $off == "$started" ]]; then
+    set -- unavailable did-not-wake no "$off_reason. Omarchy cannot turn deep sleep on because $4"
+  fi
   reason=$(tr '\001-\037' ' ' <<<"$4")
   printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$(sed 's/[. ]*$//' <<<"$reason")"
   exit 0

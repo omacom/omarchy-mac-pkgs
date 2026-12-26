@@ -134,7 +134,7 @@ Check the startup result with `journalctl -b -u omarchy-mac-sep-readonly`. To ch
 
 If verification fails after the driver loads, or another tool reloads the driver, restarting the service can leave the Mac in `s2idle` with a warning. Check the log, disable any competing loader and restart the Mac before trying again. If the service failed before it loaded the driver, `sudo systemctl restart omarchy-mac-sep-readonly` is enough once the cause is fixed.
 
-**If the Mac restarted instead of waking**, or its battery ran empty in a deep sleep, it uses suspend-to-idle from then on. A notification says so at the next login, and `omarchy-mac-deep-sleep status` shows it later. Run `omarchy-mac-deep-sleep on` and restart to try again. A new kernel release also gets another try; a rebuild of the same one doesn't. `MemorySleepMode=deep` in systemd overrides this.
+**If the Mac restarted instead of waking**, or its battery ran empty in a deep sleep, it uses suspend-to-idle from then on. A notification says so at the next login, and `omarchy-mac-deep-sleep status` shows it later. On supported Macs, run `omarchy-mac-deep-sleep on` and restart to try again. If another tool started the Secure Enclave on an unsupported Mac, `on` leaves the protection in place. A new kernel release allows another try on any Mac. A rebuild of the same release doesn't. `MemorySleepMode=deep` in systemd overrides this.
 
 **To turn deep sleep off**, whatever turned it on, run `omarchy-mac-deep-sleep off`. It takes effect at once. On supported Macs, `omarchy-mac-deep-sleep on` requests deep sleep for the next restart. A kernel can list `deep` but keep `s2idle` selected. If Omarchy can't select `deep`, the command says why. Check `omarchy-mac-deep-sleep status` after restarting.
 

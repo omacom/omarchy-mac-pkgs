@@ -132,6 +132,13 @@ did_not_wake() {
 }
 j604 default; did_not_wake 7.3.0-22-1-ARCH; expect 'a Mac that restarted in deep sleep' off did-not-wake no 'restarted or lost power in its last deep sleep. To use it again, run omarchy-mac-deep-sleep on'
 j604 opt-in; touchid; did_not_wake 7.3.0-22-1-ARCH; expect 'the same with Touch ID on' off did-not-wake no 'restarted or lost power'
+mac j713 t8132 27.2 7.3.0-1-100-ARCH opt-in
+running foreign
+echo '[s2idle] deep' >"$mode"
+did_not_wake 7.3.0-1-100-ARCH
+expect 'a restart with another loader on unsupported firmware' unavailable did-not-wake no 'restarted or lost power'
+if "$tool" on >"$work/out" 2>&1; then fail 'a failed wake must not make unsupported firmware eligible'; fi
+[[ -e $started && ! -s $work/sudo ]] || fail 'a refusal must leave the failed wake in place'
 j604 default; did_not_wake 7.3.0-21-1-ARCH; expect 'a restart on another kernel' off not-running yes 'restart this Mac'
 j604 opt-in; touchid; expect 'Touch ID on' on touch-id no "Touch ID's driver"
 j604 opt-in 21; touchid; echo '[s2idle] deep' >"$mode"; expect 'Touch ID on a kernel with a known fault' unavailable kernel no 'linux#6746'

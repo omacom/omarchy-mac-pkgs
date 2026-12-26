@@ -84,7 +84,7 @@ if [[ ${1:-} == "pre" && -e $off && $(<"$mode") == *"[deep]"* ]]; then
   echo "Deep sleep is turned off (${off#"$root"}). Using suspend-to-idle." >&2
   printf 's2idle\n' >"$mode"
 elif [[ ${1:-} == "pre" && $(<"$mode") == *"[deep]"* ]] && did_not_wake; then
-  echo "This Mac did not wake from its last deep sleep. Using suspend-to-idle until you run omarchy-mac-deep-sleep on, or install another kernel release." >&2
+  echo "This Mac did not wake from its last deep sleep. Using suspend-to-idle until the next kernel release. On supported Macs you can retry sooner with omarchy-mac-deep-sleep on." >&2
   printf 's2idle\n' >"$mode"
 fi
 # The sleep that spared a card is over, or was cut short before its post: deep
