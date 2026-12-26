@@ -390,7 +390,8 @@ else
       echo "Touch ID cannot install read-only defaults before conflicting apple_sep options in $options." >&2
       exit 1
     fi
-    exit 0
+    # Replace a legacy writable prefix even when owner options prevent activation.
+    (( managed_lines == 2 )) || exit 0
   fi
   if (( managed_lines == 3 )) && [[ $current_passive == "$passive" ]]; then
     exit 0

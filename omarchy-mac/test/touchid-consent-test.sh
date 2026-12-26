@@ -2098,6 +2098,16 @@ sep_v73() {
   cp "$fixture/apple-sep.ko.zst" "$fixture/expected-image"
 }
 passive_v73=$'blacklist apple_sep\noptions apple_sep keystore_only=1'
+machine apple,j313 apple,t8103
+sep_v73
+mkdir -p "$fixture/etc"
+touch "$fixture/etc/touchid-on"
+for mode in --migrate --sync; do
+  printf '%s\n' "$legacy_header" 'options apple_sep xart_writes=1 provision_keybag=1 xart_guard=1 xart_guard_pins=1' \
+    'options apple_sep keystore_only=0' >"$fixture/etc/modprobe.conf"
+  run touchid-options "$mode" && [[ $(tail -n +2 "$fixture/etc/modprobe.conf") == "$passive_v73"$'\noptions apple_sep keystore_only=0' ]] &&
+    ! run touchid-options --is-managed || fail "$mode replaces legacy writable defaults but preserves a conflicting owner line"
+done
 for board in "apple,j313 apple,t8103" "apple,j314c apple,t6001" "apple,j316c apple,t6001"; do
   read -r model chip <<<"$board"
   machine "$model" "$chip" apple,arm-platform
