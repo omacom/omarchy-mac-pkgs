@@ -8,7 +8,7 @@ systemd_mode() {
   local line section="" value token offered=""
   local -a modes=() words=()
   while IFS= read -r line; do
-    if [[ $line == "# /"* ]]; then
+    if [[ $line =~ ^#\ /.*/systemd/sleep\.conf(\.d/[^/]+\.conf)?$ ]]; then
       section=""
       continue
     fi

@@ -131,6 +131,15 @@ nap 1
 nap 1
 nap 1
 [[ $(<"$mode") == 's2idle [deep]' ]] || fail 'later MemorySleepMode=deep must replace earlier s2idle' "$(<"$mode")"
+# A comment starting with "# /" must not end [Sleep].
+fixture
+: >"$work/log"
+mkdir -p "$root/etc/systemd/sleep.conf.d"
+printf '[Sleep]\n# /sys/power/mem_sleep mode\nMemorySleepMode=deep\n' >"$root/etc/systemd/sleep.conf.d/10-owner.conf"
+nap 1
+nap 1
+nap 1
+[[ $(<"$mode") == 's2idle [deep]' ]] || fail 'comment starting with # / must not end [Sleep]' "$(<"$mode")"
 # A misplaced [Other] section must not suppress did_not_wake either.
 fixture
 mkdir -p "$root/etc/systemd/sleep.conf.d" "$root/var/lib/omarchy-mac"

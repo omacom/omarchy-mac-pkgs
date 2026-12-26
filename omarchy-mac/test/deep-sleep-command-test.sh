@@ -172,6 +172,11 @@ echo 's2idle [deep]' >"$mode"
 printf '[Sleep]\nMemorySleepMode=deep\nMemorySleepMode=shallow s2idle\n' >"$root/etc/systemd/sleep.conf.d/10-a.conf"
 rm -f "$root/etc/systemd/sleep.conf.d/20-b.conf"
 expect 'later same-file MemorySleepMode replaces earlier value' off systemd no 'MemorySleepMode=s2idle'
+printf '[Sleep]\n# /sys/power/mem_sleep mode\n# /etc/other.conf\nMemorySleepMode=s2idle\n' >"$root/etc/systemd/sleep.conf.d/10-a.conf"
+expect 'comment starting with # / does not end [Sleep]' off systemd no 'MemorySleepMode=s2idle'
+printf '[Sleep]\n# comment\n' >"$root/etc/systemd/sleep.conf.d/10-a.conf"
+printf 'MemorySleepMode=s2idle\n' >"$root/etc/systemd/sleep.conf.d/20-b.conf"
+expect 'drop-in without [Sleep] header does not inherit previous file section' on default no 'the default on this Mac'
 rm -f "$root/etc/systemd/sleep.conf.d/"*.conf
 printf '[Other]\nMemorySleepMode=deep\n' >"$root/etc/systemd/sleep.conf.d/own.conf"
 mkdir -p "$root/var/lib/omarchy-mac" "$root/proc/sys/kernel/random"
