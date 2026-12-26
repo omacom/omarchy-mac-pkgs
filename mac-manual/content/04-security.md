@@ -47,7 +47,7 @@ Turning Touch ID off later removes your fingerprints and stops the Touch ID driv
 
 ## Read-only Secure Enclave startup
 
-You can separately [start the Secure Enclave for sleep or the microphone]({{page:hardware}}#read-only-secure-enclave-startup) on a few MacBooks. This experimental option checks at startup that writes to the shared anti-replay records (xART), the trusted key service and the FileVault interface are disabled. It gives no permission to set up Touch ID. Back up macOS before testing.
+You can separately [start the Secure Enclave for sleep or the microphone]({{page:hardware}}#read-only-secure-enclave-startup) on supported Macs. This experimental option checks at startup that writes to the shared anti-replay records (xART), the trusted key service and the FileVault interface are disabled. It gives no permission to set up Touch ID. Back up macOS before testing.
 
 Avoid combining this option with other Secure Enclave tools. If another tool has already loaded the driver, Omarchy refuses read-only startup because it cannot verify which protections that tool requested. Disable any other loader and restart the Mac. A tool that completes the driver setup later can enable writes after the startup checks have passed.
 
