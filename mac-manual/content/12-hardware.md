@@ -188,6 +188,8 @@ pacman -Q omarchy omarchy-settings omarchy-mac omarchy-mac-boot linux-aurora m1n
 pacman-conf --repo-list
 ```
 
+For battery drain, include the output of `omarchy power report`. See [Battery and sleep]({{page:sleep}}) for how to read it.
+
 For an update that stopped, add the update output and `/var/log/pacman.log`. For an installer that stopped, add the app's log folder under `~/Library/Logs/`.
 
 Never post passwords, Wi-Fi credentials, private keys or complete connection profiles.
