@@ -1789,7 +1789,13 @@ for name in t8103-j313 t8140-j700 t8122-j613 t8132-j713 t6041-j614c t6041-j616c;
     if "$helper" >"$work/log" 2>&1; then fail "$name with a broken $broken must fail"; fi
     [[ $(<"$mode") == "s2idle" && ! -e $stamp ]] || fail "$name with a broken $broken must sleep lightly"
     show_mode
-    [[ $("$helper" --status) == $'off\tnot-started\tyes\tit could not start, because '* ]] || fail "$name with a broken $broken must keep the reason for --status" "$("$helper" --status)"
+    if [[ $broken == "config" ]]; then
+      [[ $("$helper" --status) == $'unavailable\tother-loader\tno\tapple-sep has custom module settings' ]] ||
+        fail "$name with a broken $broken must report the persistent policy conflict" "$("$helper" --status)"
+    else
+      [[ $("$helper" --status) == $'off\tnot-started\tyes\tit could not start, because '* ]] ||
+        fail "$name with a broken $broken must keep the reason for --status" "$("$helper" --status)"
+    fi
   done
 done
 pass 'an enclave that cannot start leaves an opted-in Mac in s2idle'

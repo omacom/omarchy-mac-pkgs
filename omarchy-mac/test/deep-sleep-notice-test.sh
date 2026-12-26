@@ -19,6 +19,12 @@ stub_apple_predicate "$work/bin"
 printf '#!/bin/bash\necho "${PLATFORM:-aarch64-apple}"\n' >"$work/bin/omarchy-hw-platform"
 printf '#!/bin/bash\n[[ ! -e "%s/not-ready" ]]\n' "$work" >"$work/bin/omarchy-notification-wait"
 printf '#!/bin/bash\n[[ ! -e "%s/refused" ]] || exit 1\nprintf "%%s|" "$@" >>"%s/sent"\necho >>"%s/sent"\n' "$work" "$work" "$work" >"$work/bin/omarchy-notification-send"
+cat >"$work/bin/modprobe" <<'STUB'
+#!/bin/bash
+[[ $* == "-c" ]] || exit 1
+root=${0%/*}/../root
+[[ ! -f $root/config ]] || cat "$root/config"
+STUB
 chmod +x "$work/bin/"*
 export PATH="$work/bin:$PATH" HOME=$work/home XDG_STATE_HOME=$work/state
 export OMARCHY_MAC_SEP_ROOT=$work/root OMARCHY_MAC_SEP_HELPER=$work/stage/usr/lib/omarchy-mac/sep-readonly

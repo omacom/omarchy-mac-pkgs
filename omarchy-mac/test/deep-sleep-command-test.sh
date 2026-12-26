@@ -24,6 +24,12 @@ mkdir "$work/bin"
 stub_apple_predicate "$work/bin"
 printf '#!/bin/bash\necho "${PLATFORM:-aarch64-apple}"\n' >"$work/bin/omarchy-hw-platform"
 printf '#!/bin/bash\necho "$*" >>"%s/sudo"\nexec "$@"\n' "$work" >"$work/bin/sudo"
+cat >"$work/bin/modprobe" <<'STUB'
+#!/bin/bash
+[[ $* == "-c" ]] || exit 1
+root=${0%/*}/../root
+[[ ! -f $root/config ]] || cat "$root/config"
+STUB
 chmod +x "$work/bin/"*
 export PATH="$work/bin:$PATH"
 
@@ -402,6 +408,54 @@ expect 'a default Mac with an old opt-in beside another loader' unavailable othe
 "$tool" off >/dev/null
 if out=$("$tool" on 2>&1); then fail 'on must refuse when the old opt-in would make our loader fail' "$out"; fi
 [[ -e $settings/no-deep-sleep && -e $settings/sep-deep-sleep ]] || fail 'a refusal must keep both settings'
+# Installed-but-inactive loaders and custom apple-sep module settings must also
+# fail on preflight without writing sep-deep-sleep or clearing protections.
+for rows in opt-in default; do
+  for conflict in binary unit modules-load modprobe cmdline; do
+    j604 "$rows"
+    mkdir -p "$settings" "${stamp%/*}"
+    touch "$settings/no-deep-sleep"
+    did_not_wake 7.3.0-22-1-ARCH
+    case $conflict in
+      binary) mkdir -p "$root/usr/bin"; touch "$root/usr/bin/aurora-sep-load"; why='another loader is installed at /usr/bin/aurora-sep-load' ;;
+      unit) mkdir -p "$root/usr/lib/systemd/system"; printf '[Unit]\nDescription=Aurora\n' >"$root/usr/lib/systemd/system/aurora-sep.service"; why='another loader is installed at /usr/lib/systemd/system/aurora-sep.service' ;;
+      modules-load) mkdir -p "$root/etc/modules-load.d"; echo 'apple-sep' >"$root/etc/modules-load.d/sep.conf"; why='another loader requests apple-sep in /etc/modules-load.d/sep.conf' ;;
+      modprobe) echo 'options apple_sep xart_writes=1' >"$root/config"; why='apple-sep has custom module settings' ;;
+      cmdline) echo 'quiet apple_sep.keystore_only=0' >"$root/proc/cmdline"; why='apple-sep has custom module settings' ;;
+    esac
+    if [[ $rows == "default" ]]; then
+      echo "$why" >"${stamp%/*}/sep-not-started"
+    fi
+    if out=$("$tool" on 2>&1); then fail "on must refuse inactive policy conflict ($rows, $conflict)" "$out"; fi
+    [[ $out == *"$why"* && -e $settings/no-deep-sleep && -e $started && ! -e $settings/sep-deep-sleep && ! -s $work/sudo ]] ||
+      fail "on must report policy conflict and change nothing ($rows, $conflict)" "$out"
+    rm -f "$settings/no-deep-sleep" "$started"
+    expect "inactive policy conflict ($rows, $conflict)" unavailable other-loader no "$why"
+  done
+done
+# A masked aurora-sep.service does not block opt-in; a default Mac with a live
+# independent loader keeps its exception when off is undone.
+j604 opt-in
+mkdir -p "$root/usr/lib/systemd/system" "$root/etc/systemd/system"
+printf '[Unit]\nDescription=Aurora\n' >"$root/usr/lib/systemd/system/aurora-sep.service"
+ln -s /dev/null "$root/etc/systemd/system/aurora-sep.service"
+expect 'masked aurora-sep.service is ignored' off not-chosen no 'available, but not turned on'
+j604 default
+mkdir -p "$root/usr/bin"
+touch "$root/usr/bin/aurora-sep-load"
+running foreign
+"$tool" off >/dev/null
+echo '[s2idle] deep' >"$mode"
+"$tool" on >/dev/null && [[ ! -e $settings/no-deep-sleep ]] ||
+  fail 'a default Mac with a live independent loader must still let on undo off'
+if (( EUID != 0 )); then
+  j604 opt-in
+  mkdir -p "$root/etc/modules-load.d"
+  echo 'unrelated' >"$root/etc/modules-load.d/secret.conf"
+  chmod 000 "$root/etc/modules-load.d/secret.conf"
+  expect 'unreadable modules-load.d entry does not break rootless status' off not-chosen no 'available, but not turned on'
+  chmod 644 "$root/etc/modules-load.d/secret.conf"
+fi
 # One password at most, and a canceled one changes nothing.
 j604 opt-in
 running

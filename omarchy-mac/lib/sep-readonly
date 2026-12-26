@@ -498,6 +498,10 @@ report_status() {
   elif { [[ $model_state != "default" ]] || has_opt_in; } && other_loader_running; then
     # Even on a default Mac, an old opt-in makes a conflicting loader select s2idle.
     report unavailable other-loader no "something else already started the Secure Enclave. If that was Touch ID, restart first"
+  elif [[ ! -e $settings/touchid-on ]] &&
+    ! { [[ $model_state == "default" ]] && ! has_opt_in && other_loader_running; } &&
+    find_policy_conflict preflight; then
+    report unavailable other-loader no "$policy_conflict"
   # Failure recovery can leave s2idle selected even when the next boot will
   # start in deep. The off switch and lib/m1-pro-sleep note that in $held.
   elif [[ -n $model_state && $modes != *"[deep]"* && ! -e $gave_up && ! -s $not_started ]] &&
@@ -639,13 +643,22 @@ unstamped_start_needed() {
   [[ $sleep_decision != "none" ]] || microphone_requested || { has_opt_in && driver_loaded; }
 }
 
-check_policy() {
-  local dir file name config directive first second rc
+policy_conflict=""
+# Sets policy_conflict and returns 0 when another loader or custom apple-sep
+# setting conflicts with read-only startup. With "strict", fails on unreadable
+# files or modprobe errors; with "preflight", skips unreadable entries so
+# rootless --status reports every conflict it can read.
+find_policy_conflict() {
+  local mode_arg=${1:-preflight} dir file name config directive first second rc
   local -A seen_units=() seen_modules=()
+  policy_conflict=""
   # Aurora's separate loader can write complete_attach after our readback.
   for file in "$root"/{usr/local,usr}/{sbin,bin}/aurora-sep-load \
     "$root"/{usr/local/lib,usr/lib}/aurora-sep/aurora-sep-load; do
-    [[ ! -e $file ]] || conflict "another loader is installed at $file"
+    if [[ -e $file ]]; then
+      policy_conflict="another loader is installed at ${file#"$root"}"
+      return 0
+    fi
   done
   # Follow systemd's system unit search path precedence; a /dev/null symlink
   # or 0-byte regular file masks lower-priority files.
@@ -668,7 +681,8 @@ check_policy() {
       [[ -z ${seen_units[$name]+x} ]] || continue
       seen_units[$name]=1
       [[ -s $file ]] || continue
-      conflict "another loader is installed at $file"
+      policy_conflict="another loader is installed at ${file#"$root"}"
+      return 0
     done
   done
   for dir in "$root/etc/modules-load.d" "$root/run/modules-load.d" \
@@ -682,31 +696,44 @@ check_policy() {
       rc=0
       grep -Eq '^[[:space:]]*-?apple[_-]sep([[:space:]]|$)' "$file" 2>/dev/null || rc=$?
       if (( rc == 0 )); then
-        conflict "another loader requests apple-sep in $file"
-      elif (( rc != 1 )); then
+        policy_conflict="another loader requests apple-sep in ${file#"$root"}"
+        return 0
+      elif (( rc != 1 )) && [[ $mode_arg == "strict" ]]; then
         fail "cannot read $file"
       fi
     done
   done
-  config=$(env -i PATH="$PATH" modprobe -c) || fail "cannot read the module configuration"
-  while read -r directive first second _; do
-    case $directive in
-      options | install | blacklist | mask | alias)
-        # modprobe -c prints names and patterns with _ for -, except in [...].
-        # Before kmod 34.4, modprobe.blacklist= names kept their dashes.
-        # shellcheck disable=SC2053
-        if [[ "apple_sep" == $first || ( $directive == "alias" && $second == "apple_sep" ) ]]; then
-          conflict "apple-sep has custom module settings"
-        fi
-        ;;
-    esac
-  done <<<"$config"
+  if config=$(env -i PATH="$PATH" modprobe -c 2>/dev/null); then
+    while read -r directive first second _; do
+      case $directive in
+        options | install | blacklist | mask | alias)
+          # modprobe -c prints names and patterns with _ for -, except in [...].
+          # Before kmod 34.4, modprobe.blacklist= names kept their dashes.
+          # shellcheck disable=SC2053
+          if [[ "apple_sep" == $first || ( $directive == "alias" && $second == "apple_sep" ) ]]; then
+            policy_conflict="apple-sep has custom module settings"
+            return 0
+          fi
+          ;;
+      esac
+    done <<<"$config"
+  elif [[ $mode_arg == "strict" ]]; then
+    fail "cannot read the module configuration"
+  fi
   rc=0
   grep -Eq '(^|[[:space:]])apple[_-]sep\.' "$root/proc/cmdline" 2>/dev/null || rc=$?
   if (( rc == 0 )); then
-    conflict "apple-sep has custom module settings"
-  elif (( rc != 1 )); then
+    policy_conflict="apple-sep has custom module settings"
+    return 0
+  elif (( rc != 1 )) && [[ $mode_arg == "strict" ]]; then
     fail "cannot read $root/proc/cmdline"
+  fi
+  return 1
+}
+
+check_policy() {
+  if find_policy_conflict strict; then
+    conflict "$policy_conflict"
   fi
 }
 
