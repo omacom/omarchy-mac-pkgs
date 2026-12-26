@@ -1881,3 +1881,58 @@ for name in t8132-j604 t8112-j415 t8132-j713 t8112-j413 t6000-j314s t6040-j614s 
   done
 done
 pass 'what omarchy-mac-deep-sleep on and status promise is what the next start does'
+
+# A missing, unreadable or half-upgraded sleep-config must still honor the off
+# switch and hold s2idle on start, --touchid-sleep and --needed, never deep.
+for broken in missing unreadable syntax incomplete; do
+  broken_cfg=$work/broken-sleep-config-$broken
+  rm -f "$broken_cfg"
+  case $broken in
+    missing) ;;
+    unreadable) printf '#!/bin/bash\n' >"$broken_cfg"; chmod 000 "$broken_cfg" ;;
+    syntax) printf 'systemd_mode() {\n' >"$broken_cfg" ;;
+    incomplete) printf '#!/bin/bash\n# truncated\n' >"$broken_cfg" ;;
+  esac
+  # Off switch wins on normal start and --touchid-sleep.
+  for how in '' --touchid-sleep; do
+    mac t8132-j604 26.6.2 7.3.0-23-1-ARCH
+    rm "$settings/"*
+    [[ -z $how ]] || touch "$settings/touchid-on"
+    touch "$off"
+    OMARCHY_MAC_SLEEP_CONFIG=$broken_cfg "$default_helper" --needed ||
+      fail "sep-readonly --needed with $broken sleep-config and off ($how) must succeed"
+    OMARCHY_MAC_SLEEP_CONFIG=$broken_cfg "$default_helper" $how >"$work/log" 2>&1 ||
+      fail "sep-readonly with $broken sleep-config and off ($how) must exit 0" "$(cat "$work/log")"
+    [[ $(<"$mode") == "s2idle" && -e $root/run/omarchy-mac/sep-held-deep && ! -s $root/calls ]] ||
+      fail "sep-readonly with $broken sleep-config and off ($how) must hold s2idle" "$(<"$mode") $(cat "$work/log")"
+  done
+  # Failed wake and normal start with broken sleep-config must hold s2idle before failing.
+  for state in normal failed-wake; do
+    mac t8132-j604 26.6.2 7.3.0-23-1-ARCH
+    rm "$settings/"*
+    if [[ $state == "failed-wake" ]]; then
+      mkdir -p "$root/proc/sys/kernel/random" "$root/var/lib/omarchy-mac"
+      echo now >"$root/proc/sys/kernel/random/boot_id"
+      echo 'earlier 7.3.0-23-1-ARCH' >"$root/var/lib/omarchy-mac/deep-sleep-started"
+    fi
+    OMARCHY_MAC_SLEEP_CONFIG=$broken_cfg "$default_helper" --needed ||
+      fail "sep-readonly --needed with $broken sleep-config ($state) must request start to hold s2idle"
+    if OMARCHY_MAC_SLEEP_CONFIG=$broken_cfg "$default_helper" >"$work/log" 2>&1; then
+      fail "sep-readonly with $broken sleep-config ($state) must not exit 0 without off" "$(cat "$work/log")"
+    fi
+    [[ $(<"$mode") == "s2idle" && -e $root/run/omarchy-mac/sep-held-deep && ! -s $root/calls ]] ||
+      fail "sep-readonly with $broken sleep-config ($state) must hold s2idle before failing" "$(<"$mode") $(cat "$work/log")"
+  done
+  # Status reports off when turned off and unavailable otherwise; on refuses.
+  mac t8132-j604 26.6.2 7.3.0-23-1-ARCH
+  rm "$settings/"*
+  touch "$off"
+  out=$(OMARCHY_MAC_SLEEP_CONFIG=$broken_cfg "$default_helper" --status)
+  [[ $out == $'off\tturned-off\tno\t'* ]] ||
+    fail "status with $broken sleep-config and off must report turned-off" "$out"
+  out=$(OMARCHY_MAC_SLEEP_CONFIG=$broken_cfg "$default_helper" --status without-off)
+  [[ $out == $'unavailable\thelper\tno\t'* ]] ||
+    fail "status without-off with $broken sleep-config must report unavailable" "$out"
+  [[ $broken != "unreadable" ]] || chmod 644 "$broken_cfg"
+done
+pass 'missing, unreadable or half-upgraded sleep-config still honors off and holds s2idle in sep-readonly'

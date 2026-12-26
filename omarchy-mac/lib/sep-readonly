@@ -29,6 +29,7 @@ lock_wait=${OMARCHY_MAC_SEP_LOCK_WAIT:-5}
 ready_timeout=${OMARCHY_MAC_SEP_READY_TIMEOUT:-20}
 lock_fd=""
 pinned_s2idle=0
+off_refused=0
 sleep_decision=none
 sleep_refusal=""
 sleep_note=""
@@ -282,7 +283,9 @@ evaluate_model() {
 }
 
 refuse_sleep() {
-  echo "No deep sleep on this Mac: $sleep_refusal. Keeping suspend-to-idle." >&2
+  if (( ! off_refused )) || mem_sleep_is_deep; then
+    echo "No deep sleep on this Mac: $sleep_refusal. Keeping suspend-to-idle." >&2
+  fi
   # The off switch can go again, and then this s2idle isn't the kernel's choice.
   if [[ -e $off ]] && mem_sleep_is_deep; then note_held; fi
   hold_s2idle
@@ -414,11 +417,6 @@ choose_touchid_sleep() {
     display_advice
   fi
 }
-
-sleep_config=${OMARCHY_MAC_SLEEP_CONFIG:-${BASH_SOURCE[0]%/*}/sleep-config}
-[[ -r $sleep_config ]] || sleep_config=/usr/lib/omarchy-mac/sleep-config
-# shellcheck source=sleep-config
-source "$sleep_config"
 
 enclave_running() {
   local diag
@@ -849,7 +847,7 @@ verify_existing_stamp() {
   # saw a temporary s2idle during probe never undoes a verified deep restore.
   mem_sleep_is_deep && live_deep=1
   evaluate_sleep_request "$live_deep"
-  if stamp_needs_s2idle; then
+  if stamp_needs_s2idle || (( off_refused )); then
     if [[ $sleep_decision == "refuse" ]]; then
       refuse_sleep
     else
@@ -895,6 +893,54 @@ check_locked_request() {
     exit 0
   fi
 }
+
+# Apply the owner's off switch before loading any helper, so a missing,
+# unreadable or half-upgraded sleep-config can never let deep sleep through.
+if [[ ${1:-} != "--needed" && ${1:-} != "--status" && -e $off ]] && omarchy-hw-apple-silicon && mem_sleep_is_deep; then
+  sleep_refusal=$off_reason
+  refuse_sleep
+  off_refused=1
+fi
+
+sleep_config_loaded=0
+if [[ -n ${OMARCHY_MAC_SLEEP_CONFIG+x} ]]; then
+  sleep_config=$OMARCHY_MAC_SLEEP_CONFIG
+else
+  sleep_config=${BASH_SOURCE[0]%/*}/sleep-config
+  [[ -r $sleep_config ]] || sleep_config=/usr/lib/omarchy-mac/sleep-config
+fi
+if [[ -r $sleep_config ]] && bash -n "$sleep_config" 2>/dev/null; then
+  # shellcheck source=sleep-config
+  if source "$sleep_config" && declare -F systemd_mode >/dev/null && declare -F did_not_wake >/dev/null; then
+    sleep_config_loaded=1
+  fi
+fi
+if (( ! sleep_config_loaded )); then
+  if [[ ${1:-} == "--needed" ]]; then
+    omarchy-hw-apple-silicon && mem_sleep_is_deep || exit 1
+    exit 0
+  fi
+  omarchy-hw-apple-silicon || exit 0
+  if [[ ${1:-} == "--status" ]]; then
+    [[ ${2:-} != "without-off" ]] || off=""
+    if [[ -n $off && -e $off ]]; then
+      report off turned-off no "you turned it off"
+    fi
+    report unavailable helper no "cannot read ${sleep_config#"$root"}"
+  fi
+  if [[ -e $off ]]; then
+    if [[ ${1:-} == "--touchid-sleep" || -e $settings/touchid-on ]] ||
+      { [[ ! -e $stamp && ! -L $stamp ]] && ! microphone_requested; }; then
+      exit 0
+    fi
+  fi
+  if mem_sleep_is_deep; then
+    note_held
+    hold_s2idle
+  fi
+  note_not_started "cannot read ${sleep_config#"$root"}"
+  fail "cannot read ${sleep_config#"$root"}"
+fi
 
 # From here on this counts as turned off, as if by the owner.
 if [[ ! -e $off ]] && did_not_wake; then

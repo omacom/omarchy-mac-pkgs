@@ -445,3 +445,45 @@ for untouched in s2idle no-stats platform; do
   unset PLATFORM
 done
 pass 'the hook leaves s2idle, kernels without counters and other platforms alone'
+
+# A missing, unreadable or half-upgraded sleep-config must still honor the off
+# switch, failed wakes and light sleep, never leaving deep selected.
+for broken in missing unreadable syntax incomplete; do
+  broken_cfg=$work/broken-sleep-config-$broken
+  rm -f "$broken_cfg"
+  case $broken in
+    missing) ;;
+    unreadable) printf '#!/bin/bash\n' >"$broken_cfg"; chmod 000 "$broken_cfg" ;;
+    syntax) printf 'systemd_mode() {\n' >"$broken_cfg" ;;
+    incomplete) printf '#!/bin/bash\n# truncated before functions\n' >"$broken_cfg" ;;
+  esac
+  # Off switch must win and exit 0 without loading sleep-config.
+  fixture
+  touch "$root/etc/omarchy-mac/no-deep-sleep"
+  OMARCHY_MAC_SLEEP_CONFIG=$broken_cfg "$hook" pre suspend 2>"$work/log" ||
+    fail "hook with $broken sleep-config and off switch must exit 0" "$(cat "$work/log")"
+  [[ $(<"$mode") == "s2idle" && -e $root/run/omarchy-mac/sep-held-deep ]] ||
+    fail "hook with $broken sleep-config and off switch must select s2idle" "$(<"$mode")"
+  # Failed wake must fall back to s2idle, never deep.
+  fixture
+  mkdir -p "$root/var/lib/omarchy-mac"
+  echo 'earlier 7.3.0-23-1-ARCH' >"$root/var/lib/omarchy-mac/deep-sleep-started"
+  OMARCHY_MAC_SLEEP_CONFIG=$broken_cfg "$hook" pre suspend 2>"$work/log" || true
+  [[ $(<"$mode") == "s2idle" && -e $root/run/omarchy-mac/sep-held-deep ]] ||
+    fail "hook with $broken sleep-config and failed wake must select s2idle" "$(<"$mode")"
+  # Unreadable sleep-config without off or failed wake must still hold s2idle,
+  # and must not restore deep from a spared SD-card sleep.
+  fixture
+  OMARCHY_MAC_SLEEP_CONFIG=$broken_cfg "$hook" pre suspend 2>"$work/log" || true
+  [[ $(<"$mode") == "s2idle" && -e $root/run/omarchy-mac/sep-held-deep ]] ||
+    fail "hook with $broken sleep-config must hold s2idle" "$(<"$mode")"
+  fixture
+  echo '[s2idle] deep' >"$mode"
+  mkdir -p "$root/run/omarchy-mac"
+  : >"$root/run/omarchy-mac/sep-sleep-spares-sd-card"
+  OMARCHY_MAC_SLEEP_CONFIG=$broken_cfg "$hook" post suspend 2>"$work/log" || true
+  [[ $(<"$mode") == '[s2idle] deep' && ! -e $root/run/omarchy-mac/sep-sleep-spares-sd-card ]] ||
+    fail "hook with $broken sleep-config must not restore deep from spared" "$(<"$mode")"
+  [[ $broken != "unreadable" ]] || chmod 644 "$broken_cfg"
+done
+pass 'missing, unreadable or half-upgraded sleep-config still honors off, failed wake and s2idle in the sleep hook'
