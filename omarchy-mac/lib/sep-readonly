@@ -498,7 +498,8 @@ report_status() {
     report unavailable kernel no "this kernel does not offer it here"
   elif [[ -e $settings/touchid-on ]] && touchid_sleep_has_fault; then
     report unavailable kernel no "$sleep_refusal"
-  elif [[ ! -e $settings/touchid-on ]] || touchid_sleep_follows_row || compatible "$tree" t6000; then
+  elif [[ ! -e $settings/touchid-on ]] || touchid_sleep_follows_row || compatible "$tree" t6000 ||
+    [[ $modes != *"[deep]"* && ! -e $held && ! -e $gave_up && ! -s $not_started ]]; then
     evaluate_model 1
     if [[ $sleep_decision != "allow" ]]; then
       report unavailable model no "$sleep_refusal"

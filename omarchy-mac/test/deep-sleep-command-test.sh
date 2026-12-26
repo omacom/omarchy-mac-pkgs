@@ -164,6 +164,37 @@ j604 opt-in 21; touchid; echo '[s2idle] deep' >"$mode"; expect 'Touch ID on a ke
 mac j416c t6021 13.5 7.3.0-22-1-ARCH opt-in; touchid; expect 'Touch ID on a model outside the table' on touch-id no "Touch ID's driver"
 mac j415 t8112 13.5 7.3.0-23-1-ARCH opt-in; touchid; echo '[s2idle] deep' >"$mode"; expect 'Touch ID where its owner has to choose' off not-chosen no 'not turned on'
 mac j493 t8112 13.5 7.3.0-23-1-ARCH opt-in; touchid; echo '[s2idle] deep' >"$mode"; expect 'Touch ID on an untested model' unavailable model no 'untested'
+# Touch ID Macs whose kernel booted [s2idle] deep outside touchid_sleep_follows_row.
+for case in 'j604 t8132 26.6.2 default kernel' 'j713 t8132 26.6.2 opt-in kernel' 'j616c t6041 26.6.2 opt-in kernel' 'j514s t6030 27.2 opt-in model' 'j815 t8142 26.6.2 opt-in model'; do
+  read -r board chip fw rows code <<<"$case"
+  mac "$board" "$chip" "$fw" 7.3.0-23-1-ARCH "$rows"
+  touchid
+  echo '[s2idle] deep' >"$mode"
+  if [[ $code == "kernel" ]]; then why='suspend-to-idle is already selected'; else why='deep sleep'; fi
+  expect "Touch ID with kernel-selected s2idle ($board)" unavailable "$code" no "$why"
+  touch "$settings/no-deep-sleep"
+  did_not_wake 7.3.0-23-1-ARCH
+  if out=$("$tool" on 2>&1); then fail "on must refuse Touch ID with kernel-selected s2idle ($board)" "$out"; fi
+  [[ -e $settings/no-deep-sleep && -e $started && ! -e $settings/sep-deep-sleep ]] ||
+    fail "a refused on must keep protection files ($board)" "$out"
+done
+# With apple_sleep.deep=1 on an opt-in Touch ID Mac, on must write sep-deep-sleep.
+mac j713 t8132 26.6.2 7.3.0-23-1-ARCH opt-in
+touchid
+echo '[s2idle] deep' >"$mode"
+mkdir -p "$root/sys/module/apple_sleep/parameters"
+echo Y >"$root/sys/module/apple_sleep/parameters/deep"
+expect 'Touch ID with apple_sleep.deep=1 and no opt-in' off not-chosen no 'not turned on'
+out=$("$tool" on 2>&1) || fail 'on must opt in when Touch ID needs sep-deep-sleep for apple_sleep.deep=1' "$out"
+[[ -f $settings/sep-deep-sleep ]] || fail 'on must create sep-deep-sleep for Touch ID + apple_sleep.deep=1' "$out"
+# Turning off a Touch ID Mac that booted in deep keeps the way back without sep-deep-sleep.
+mac j713 t8132 26.6.2 7.3.0-23-1-ARCH opt-in
+touchid
+"$tool" off >/dev/null
+echo '[s2idle] deep' >"$mode"
+out=$("$tool" on 2>&1) || fail 'on must undo off on a Touch ID Mac that booted in deep' "$out"
+[[ ! -e $settings/no-deep-sleep && ! -e $settings/sep-deep-sleep ]] ||
+  fail 'on must not create sep-deep-sleep when Touch ID booted in deep' "$out"
 pass 'status says in one line, or in JSON, whether deep sleep is on and why, and changes nothing'
 
 # A kernel can offer deep sleep without letting this loader select it.
