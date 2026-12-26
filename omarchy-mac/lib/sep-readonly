@@ -138,12 +138,12 @@ hold_s2idle() {
 
 acquire_lock() {
   local timeout_deep
-  [[ ! -e $settings/touchid-on ]] || exit 0
+  leave_to_touch_id
   install -d -m 0755 "${lock%/*}"
   exec {lock_fd}>>"$lock"
   if ! flock -w "$lock_wait" "$lock_fd"; then
     # Touch ID setup may have recorded consent while holding touchid.lock.
-    [[ ! -e $settings/touchid-on ]] || exit 0
+    leave_to_touch_id
     timeout_deep=$pinned_s2idle
     mem_sleep_is_deep && timeout_deep=1
     evaluate_sleep_request "$timeout_deep"
@@ -157,7 +157,7 @@ acquire_lock() {
     fi
     fail "Touch ID setup is in progress"
   fi
-  [[ ! -e $settings/touchid-on ]] || exit 0
+  leave_to_touch_id
 }
 
 release_lock() {
@@ -173,6 +173,41 @@ driver_bound() {
 
 driver_loaded() {
   [[ -d $module ]] || driver_bound
+}
+
+# Before linux-aurora 7.3.0-22 an M4 laptop can lose its keyboard and trackpad
+# after a deep sleep (aurora-silicon/linux#6746). A kernel that can't be compared
+# is not limited, nor are Aurora's own packages, whose releases read 7.3.0-1-92.
+touchid_sleep_faulty() {
+  local release pkgbase
+  mem_sleep_is_deep && compatible "$tree" t8132 || return 1
+  compatible "$tree" j604 || compatible "$tree" j713 || compatible "$tree" j715 || return 1
+  [[ -r $root/proc/sys/kernel/osrelease ]] && read -r release <"$root/proc/sys/kernel/osrelease" || return 1
+  [[ $release =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-[0-9]+(\.[0-9]+)*-ARCH$ && ! $release =~ ^[0-9.]+-1- ]] || return 1
+  pkgbase=$root/usr/lib/modules/$release/pkgbase
+  # An update can remove the running kernel's files, but the kernel itself
+  # still names its package as the user that built it.
+  if [[ -e $pkgbase ]]; then
+    grep -Fxq linux-aurora "$pkgbase" 2>/dev/null || return 1
+  else
+    grep -Fq '(linux-aurora@' "$root/proc/version" 2>/dev/null || return 1
+  fi
+  ! printf '%s\n' 7.3.0-22-1-ARCH "$release" | sort -VC
+}
+
+# Touch ID owns the driver, and its driver makes deep sleep work. Nothing here
+# loads, checks or stops it: only the sleep mode changes.
+choose_touchid_sleep() {
+  if touchid_sleep_faulty; then
+    echo "No deep sleep on this Mac: before linux-aurora 7.3.0-22, the keyboard and trackpad can stop working after a deep sleep (aurora-silicon/linux#6746). Keeping suspend-to-idle." >&2
+    hold_s2idle
+  fi
+}
+
+leave_to_touch_id() {
+  [[ -e $settings/touchid-on ]] || return 0
+  choose_touchid_sleep
+  exit 0
 }
 
 module_identity() {
@@ -445,7 +480,10 @@ check_locked_request() {
 
 if [[ ${1:-} == "--needed" ]]; then
   omarchy-hw-apple-silicon || exit 1
-  [[ ! -e $settings/touchid-on ]] || exit 1
+  if [[ -e $settings/touchid-on ]]; then
+    touchid_sleep_faulty || exit 1
+    exit 0
+  fi
   initial_deep=0
   mem_sleep_is_deep && initial_deep=1
   evaluate_sleep_request "$initial_deep"
@@ -463,7 +501,13 @@ if [[ ${1:-} == "--needed" ]]; then
 fi
 
 omarchy-hw-apple-silicon || exit 0
-[[ ! -e $settings/touchid-on ]] || exit 0
+# lib/touchid-enable asks for this alone, just before it loads the driver, and
+# 90-omarchy-mac-touchid-sleep.hook after an update.
+if [[ ${1:-} == "--touchid-sleep" ]]; then
+  choose_touchid_sleep
+  exit 0
+fi
+leave_to_touch_id
 [[ $lock_wait =~ ^[1-9][0-9]*$ ]] || fail "invalid lock timeout: $lock_wait"
 [[ $ready_timeout =~ ^[1-9][0-9]*$ ]] || fail "invalid readiness timeout: $ready_timeout"
 
