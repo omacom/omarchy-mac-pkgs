@@ -38,6 +38,9 @@ mac() {
   echo linux-aurora >"$root/usr/lib/modules/7.3.0-23-1-ARCH/pkgbase"
   echo now >"$root/proc/sys/kernel/random/boot_id"
   echo '[s2idle] deep' >"$root/sys/power/mem_sleep"
+  # As the helper and the hook note it when they select light sleep for that.
+  mkdir -p "$root/run/omarchy-mac"
+  touch "$root/run/omarchy-mac/sep-held-deep"
   echo "$1" >"$started"
 }
 sent() { grep -c . "$work/sent" || true; }

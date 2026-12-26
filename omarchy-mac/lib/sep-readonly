@@ -451,6 +451,11 @@ enclave_running() {
   return 1
 }
 
+# Whether another tool's loader runs the enclave, not Touch ID or this helper.
+other_loader_running() {
+  [[ ! -e $settings/touchid-on && ! -e $stamp ]] && enclave_running
+}
+
 # For omarchy-mac-deep-sleep: state, code, whether a restart changes it, and why,
 # separated by tabs. Reads only, and needs no root.
 report() {
@@ -468,7 +473,11 @@ report_status() {
   [[ ! -r $mode ]] || modes=$(<"$mode")
   chosen=$(chosen_mode)
   configured=$(systemd_mode)
-  if [[ $modes == *"[deep]"* && ! -e $off && ( -z $configured || $configured == "deep" ) ]] && enclave_running; then
+  # After a failed wake, or with the off switch made by hand, deep can stay
+  # selected until the first sleep, where the hook holds it back. So it isn't on,
+  # and "on" has to pass the checks below.
+  if [[ $modes == *"[deep]"* && ! -e $off && ( -z $configured || $configured == "deep" ) ]] && enclave_running &&
+    [[ ! -e $settings/no-deep-sleep ]] && ! did_not_wake; then
     if [[ -e $settings/touchid-on ]]; then
       report on touch-id no "Touch ID's driver runs the Secure Enclave"
     elif [[ ! -e $stamp ]]; then
@@ -498,22 +507,23 @@ report_status() {
       wanted=0
     fi
   fi
-  if [[ -e $off && $off == "$started" ]]; then
-    report off did-not-wake no "$off_reason. To use it again, run omarchy-mac-deep-sleep on"
-  elif [[ -e $off ]]; then
+  if [[ -e $off && $off != "$started" ]]; then
     report off turned-off no "you turned it off"
   elif [[ -n $configured && $configured != "deep" ]]; then
     report off systemd no "MemorySleepMode=$configured in systemd's sleep.conf keeps it off"
   elif [[ -n $chosen && $chosen != "deep" ]]; then
     report off command-line no "mem_sleep_default=$chosen on the kernel command line keeps it off"
-  elif (( ! wanted )) && [[ ! -e $settings/touchid-on && ! -e $stamp ]] && enclave_running; then
+  elif [[ $model_state != "default" ]] && other_loader_running; then
     # An opt-in would start our loader too, which then fails and selects s2idle.
     report unavailable other-loader no "something else already started the Secure Enclave. If that was Touch ID, restart first"
   # Failure recovery and the M1 Pro guard can leave s2idle selected even when
   # the next boot will start in deep. The off switch notes that in $held.
-  elif [[ -n $model_state && $modes != *"[deep]"* && ! -e $gave_up && ! -s $not_started ]] && ! did_not_wake &&
+  elif [[ -n $model_state && $modes != *"[deep]"* && ! -e $gave_up && ! -s $not_started ]] &&
     ! compatible "$tree" t6000 && ! may_select_deep "$sleep_note"; then
     report unavailable kernel no "$sleep_refusal"
+  # Only once nothing above would make "on" refuse.
+  elif [[ -e $off ]]; then
+    report off did-not-wake no "$off_reason. To use it again, run omarchy-mac-deep-sleep on"
   elif (( ! wanted )); then
     report off not-chosen no "it is available, but not turned on"
   elif [[ -e $gave_up ]]; then

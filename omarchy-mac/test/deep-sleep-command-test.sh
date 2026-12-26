@@ -214,6 +214,83 @@ for rows in opt-in default touchid; do
     [[ $out == "Deep sleep is turned on. Restart this Mac to start it." && ! -e $started && ! -e $settings/no-deep-sleep ]] || fail "on must forget the restart in deep sleep ($rows)" "$out"
   done
 done
+# Beside another tool's loader, on must agree with the notice, before the first
+# sleep of this start (deep still selected) and after it.
+for board in 'j713 t8132 27.2 7.3.0-1-100-ARCH' 'j416c t6021 13.5 7.3.0-23-1-ARCH' 'j713 t8132 26.6.2 7.3.0-23-1-ARCH'; do
+  for selected in 's2idle [deep]' '[s2idle] deep'; do
+    for turned_off in no yes; do
+      # shellcheck disable=SC2086
+      mac $board opt-in
+      running foreign
+      echo "$selected" >"$mode"
+      mkdir -p "$settings"
+      did_not_wake "${board##* }"
+      [[ $turned_off == "no" ]] || touch "$settings/no-deep-sleep"
+      before=$(ls -A "$settings")
+      [[ $turned_off == "yes" ]] || expect "another loader's failed wake ($board, $selected)" unavailable did-not-wake no 'Omarchy cannot turn deep sleep on'
+      if out=$("$tool" on 2>&1); then fail "on must refuse after another loader's failed wake ($board, $selected, off: $turned_off)" "$out"; fi
+      [[ -e $started && $(ls -A "$settings") == "$before" && ! -s $work/sudo ]] || fail "a refused on must keep the note ($board, $selected, off: $turned_off)" "$out"
+    done
+  done
+done
+# With Touch ID on, where the kernel has a fault or the Mac is an M1 Pro, and with
+# the off switch made by hand: deep is still selected, but on must not clear a thing.
+for board in 'j604 t8132 26.6.2 7.3.0-21-1-ARCH' 'j614s t6040 26.6.2 7.3.0-23-1-ARCH' 'j316s t6000 13.5 7.3.0-23-1-ARCH'; do
+  for kept in note off; do
+    # shellcheck disable=SC2086
+    mac $board opt-in
+    touchid
+    if [[ $kept == "note" ]]; then did_not_wake "${board##* }"; else touch "$settings/no-deep-sleep"; fi
+    if out=$("$tool" on 2>&1); then fail "on must refuse with Touch ID on ($board, $kept)" "$out"; fi
+    [[ ( $kept == "note" && -e $started ) || ( $kept == "off" && -e $settings/no-deep-sleep ) ]] || fail "a refused on must change nothing with Touch ID on ($board, $kept)" "$out"
+  done
+done
+for board in 'j713 t8132 27.2 7.3.0-1-100-ARCH' 'j416c t6021 13.5 7.3.0-23-1-ARCH' 'j713 t8132 26.6.2 7.3.0-23-1-ARCH'; do
+  # shellcheck disable=SC2086
+  mac $board opt-in
+  running foreign
+  mkdir -p "$settings"
+  touch "$settings/no-deep-sleep"
+  if out=$("$tool" on 2>&1); then fail "on must refuse beside another loader with the off switch made by hand ($board)" "$out"; fi
+  [[ -e $settings/no-deep-sleep ]] || fail "a refused on must keep the off switch ($board)" "$out"
+done
+# An opt-in from before the other loader changes nothing: ours would still fail.
+mac j713 t8132 26.6.2 7.3.0-23-1-ARCH opt-in
+running foreign
+mkdir -p "$settings"
+touch "$settings/sep-deep-sleep"
+did_not_wake 7.3.0-23-1-ARCH
+echo '[s2idle] deep' >"$mode"
+touch "${stamp%/*}/sep-held-deep"
+expect 'an old opt-in beside another loader' unavailable did-not-wake no 'something else already started'
+if out=$("$tool" on 2>&1); then fail 'on must refuse with an old opt-in beside another loader' "$out"; fi
+[[ -e $started ]] || fail 'a refused on must keep the note with an old opt-in' "$out"
+# Without another loader, on is the way back, and the notice says so.
+mac j713 t8132 26.6.2 7.3.0-23-1-ARCH opt-in
+did_not_wake 7.3.0-23-1-ARCH
+mkdir -p "${stamp%/*}"
+touch "${stamp%/*}/sep-held-deep"
+expect 'an opt-in Mac without another loader' off did-not-wake no 'run omarchy-mac-deep-sleep on'
+# Where the kernel itself chose light sleep, a restart brings no deep sleep.
+for rows in opt-in default; do
+  mac j713 t8132 26.6.2 7.3.0-23-1-ARCH "$rows"
+  did_not_wake 7.3.0-23-1-ARCH
+  expect "a failed wake where the kernel now chooses light sleep ($rows)" unavailable did-not-wake no 'suspend-to-idle is already selected'
+  if out=$("$tool" on 2>&1); then fail "on must not promise what the kernel refuses after a failed wake ($rows)" "$out"; fi
+  [[ -e $started && ! -e $settings/sep-deep-sleep ]] || fail "a refused on must change nothing there ($rows)" "$out"
+done
+# Where deep sleep is the default, on gives it another try.
+for selected in 's2idle [deep]' '[s2idle] deep'; do
+  mac j713 t8132 26.6.2 7.3.0-23-1-ARCH default
+  running foreign
+  mkdir -p "${stamp%/*}"
+  [[ $selected == "s2idle [deep]" ]] || touch "${stamp%/*}/sep-held-deep"
+  echo "$selected" >"$mode"
+  did_not_wake 7.3.0-23-1-ARCH
+  expect "a default Mac beside another loader ($selected)" off did-not-wake no 'run omarchy-mac-deep-sleep on'
+  out=$("$tool" on) || fail "on must work there ($selected)" "$out"
+  [[ $out == "Deep sleep is turned on. Restart this Mac to start it." && ! -e $started ]] || fail "on must remove the note there ($selected)" "$out"
+done
 # On must not claim what it can't do.
 for scenario in unavailable command-line systemd; do
   case $scenario in
