@@ -39,14 +39,34 @@ dt=${OMARCHY_VENDORFW_DEVICE_TREE_ESP:-/proc/device-tree/chosen/asahi,efi-system
 [ -e "$dt" ] || exit 0
 esp=$(tr -d '\0' <"$dt")
 [ -n "$esp" ] || exit 0
-mnt=/run/omarchy-vendorfw-esp
-mkdir -p "$mnt"
-mount -o ro "PARTUUID=$esp" "$mnt"
-if [ -f "$mnt/vendorfw/firmware.cpio" ]; then
-    (cd / && cpio -i <"$mnt/vendorfw/firmware.cpio")
+
+find_esp() {
+    # Only a visible mount of the whole partition can supply the archive.
+    IFS= read -r esp_mnt <<EOF
+$(findmnt -nluo TARGET -S "PARTUUID=$esp" --uniq --filter 'FSROOT == "/"' 2>/dev/null || true)
+EOF
+    [ -d "$esp_mnt" ]
+}
+
+if ! find_esp; then
+    esp_mnt=${OMARCHY_VENDORFW_ESP_MOUNT:-/run/omarchy-vendorfw-esp}
+    mkdir -p "$esp_mnt"
+    if mount -o ro "PARTUUID=$esp" "$esp_mnt"; then
+        trap 'umount "$esp_mnt" || umount -l "$esp_mnt" || true
+              rmdir "$esp_mnt" 2>/dev/null || true' EXIT
+    else
+        rmdir "$esp_mnt" 2>/dev/null || true
+        # Another unit may have mounted the ESP since our first lookup.
+        if ! find_esp; then
+            printf 'omarchy-vendorfw: failed to mount ESP (PARTUUID=%s); continuing without vendor firmware\n' "$esp" >&2
+            exit 0
+        fi
+    fi
 fi
-umount "$mnt"
-rmdir "$mnt" 2>/dev/null || true
+
+if [ -f "$esp_mnt/vendorfw/firmware.cpio" ]; then
+    (cd "${OMARCHY_VENDORFW_EXTRACT_ROOT:-/}" && cpio -i <"$esp_mnt/vendorfw/firmware.cpio")
+fi
 [ -d "$vendorfw_dir" ] || exit 0
 mkdir -p "$dst"
 mount -t tmpfs -o mode=0755 vendorfw "$dst"
