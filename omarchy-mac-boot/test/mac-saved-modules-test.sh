@@ -106,10 +106,14 @@ m1n1_hook() {
 }
 
 verify() {
+  local extra_path=${1:-}
   set +e
   (
     eval "$(limine_mac_env "$ROOT/bin" "$running")"
-    bash "$entrypoint"
+    if [[ -n $extra_path ]]; then
+      PATH="$extra_path:$PATH"
+    fi
+    TEST_STATE=$state MAC_STUBS=$mac_stubs bash "$entrypoint"
   ) >"$tmp/out" 2>"$tmp/err"
   status=$?
   set -e
@@ -190,22 +194,50 @@ retire_hook
 rm -rf "$tmp/elsewhere"
 pass "an upgrade, a reinstall, an owned or intervening tree (said why), no kernel-modules-hook, or DTBS not from the -ARCH default moves nothing"
 
-# dtc 1.7.1 or newer for dtb-overlays.sh: fdtoverlay -i BASE -o OUT OVERLAY,
-# and fdtget finds no opt-in or skip property.
-mkdir -p "$tmp/dtc"
+# dtc 1.7.1 or newer for dtb-overlays.sh: fdtoverlay appends the overlay name
+# to the fixture DTB body with a valid FDT header, dtc accepts it, and fdtget
+# finds no opt-in or skip property.
+mkdir -p "$tmp/dtc" "$tmp/verify-stubs"
 cat >"$tmp/dtc/dtc" <<'SH'
 #!/bin/bash
-[[ $1 != "--version" ]] || echo "Version: DTC 1.7.2"
+if [[ $1 == "--version" ]]; then
+  echo "Version: DTC 1.7.2"
+else
+  file=${!#}
+  [[ $(od -An -tx1 -N4 "$file" | tr -d ' \n') == "d00dfeed" ]]
+fi
 SH
 cat >"$tmp/dtc/fdtoverlay" <<'SH'
 #!/bin/bash
-cat "$2" "$5" >"$4"
+[[ $1 == "-i" && $3 == "-o" ]] || exit 1
+body="$(tail -c +9 "$2")"$'\n'"overlay ${5##*/}"$'\n'
+size=$(( 8 + ${#body} ))
+{
+  printf '\xd0\x0d\xfe\xed'
+  printf "$(printf '\\x%02x' $(( size >> 24 & 255 )) $(( size >> 16 & 255 )) $(( size >> 8 & 255 )) $(( size & 255 )))"
+  printf '%s' "$body"
+} >"$4"
 SH
 cat >"$tmp/dtc/fdtget" <<'SH'
 #!/bin/bash
 exit 1
 SH
-chmod +x "$tmp/dtc"/*
+# Answer the boot check's overlay ownership query; forward the rest to
+# limine-mac.sh's pacman stub.
+cat >"$tmp/verify-stubs/pacman" <<'SH'
+#!/bin/bash
+if [[ $1 == "-Qoq" ]]; then
+  owner=$(awk -v path="$2" '$1 == path { print $2; exit }' "$TEST_STATE/owned")
+  if [[ -n $owner ]]; then
+    echo "$owner"
+  else
+    exit 1
+  fi
+else
+  exec "$MAC_STUBS/pacman" "$@"
+fi
+SH
+chmod +x "$tmp/dtc"/* "$tmp/verify-stubs/pacman"
 
 # The packaged configuration with a package-owned overlay that applies to the
 # running kernel's t6000 device tree, through dtb-overlays.sh and those tools.
@@ -214,10 +246,28 @@ overlay_mac() {
   downgraded
   mkdir -p "$mac_root/usr/lib/omarchy-mac-boot/dtb-overlays/t6000"
   printf 'overlay\n' >"$mac_root/usr/lib/omarchy-mac-boot/dtb-overlays/t6000/omarchy-ane.dtbo"
+  printf '/usr/lib/omarchy-mac-boot/dtb-overlays/t6000/omarchy-ane.dtbo omarchy-ane\n' >>"$state/owned"
   {
     printf '%s\n' "PATH=$tmp/dtc:\$PATH" "OMARCHY_DTB_OVERLAYS_ROOT=$mac_root" "$@"
     sed "s|/usr/lib/omarchy-mac/boot/dtb-overlays.sh|$ROOT/lib/dtb-overlays.sh|" "$ROOT/files/etc/default/update-m1n1"
   } >"$mac_root/etc/default/update-m1n1"
+}
+
+# 95-m1n1-install.hook: run the staged update-m1n1 against the fixture root
+# with /etc/default/update-m1n1 and its overlay call live.
+update_m1n1_hook() {
+  local staged=$tmp/update-m1n1 boot_bin=$mac_root/boot/efi/m1n1/boot.bin
+  rm -f "$mac_root/run/m1n1.conf" "$boot_bin.new"
+  sed -e "s|/etc/default/update-m1n1|$mac_root/etc/default/update-m1n1|g" \
+    -e "s|/usr/lib/asahi-boot/|$mac_root/usr/lib/asahi-boot/|g" \
+    -e "s|/lib/modules/\*-ARCH|$mac_root/lib/modules/*-ARCH|g" \
+    -e "s|/etc/m1n1\.conf|$mac_root/etc/m1n1.conf|g" \
+    -e "s|/run/m1n1\.conf|$mac_root/run/m1n1.conf|g" \
+    "$mac_root/usr/bin/update-m1n1" >"$staged"
+  env -i PATH=/usr/bin:/bin sh "$staged" "$boot_bin" ||
+    fail "update-m1n1 runs with the overlay call live"
+  mv -f "$boot_bin.new" "$boot_bin" ||
+    fail "update-m1n1 writes the staged boot.bin"
 }
 overlay_mac
 configured_dtbs=$(env -i PATH=/usr/bin:/bin bash --noprofile --norc -c '. "$1" 2>/dev/null; printf "%s" "${DTBS-}"' _ "$mac_root/etc/default/update-m1n1")
@@ -234,6 +284,20 @@ retire_hook
   fail "a downgrade's saved modules move to .old when only a package-owned overlay sets DTBS" "status $retire_status: $(ls -A "$modules")"
 [[ ! -e $mac_root/run/omarchy-dtb-overlays ]] || fail "reading update-m1n1's configuration builds no overlaid device trees"
 pass "an overlay that applies is not an owner's DTBS: the hook reads the configuration without building overlays and retires the saved modules"
+verify "$tmp/verify-stubs:$tmp/dtc"
+(( status == 1 )) && grep -Fq "m1n1/boot.bin on the system ESP (/boot/efi) is not m1n1, linux-aurora $mac_kver's device trees" "$tmp/err" ||
+  fail "before update-m1n1 applies the overlay, update-verify refuses the un-overlaid boot.bin" "status $status: $(cat "$tmp/out" "$tmp/err")"
+update_m1n1_hook
+[[ -f $mac_root/run/omarchy-dtb-overlays/t6000-j314s.dtb ]] &&
+  grep -aFq "overlay omarchy-ane.dtbo" "$mac_root/run/omarchy-dtb-overlays/t6000-j314s.dtb" &&
+  grep -aFq "overlay omarchy-ane.dtbo" "$mac_root/boot/efi/m1n1/boot.bin" &&
+  ! grep -aFq "from $running" "$mac_root/boot/efi/m1n1/boot.bin" ||
+  fail "update-m1n1 rebuilds boot.bin with the installed kernel's overlaid device tree" "$(ls -A "$mac_root/run/omarchy-dtb-overlays" 2>/dev/null || true)"
+verify "$tmp/verify-stubs:$tmp/dtc"
+(( status == 0 )) && [[ ! -s $tmp/err ]] &&
+  grep -Fq "installed linux-aurora $mac_kver boot files match; running $running, reboot pending" "$tmp/out" ||
+  fail "after retiring the saved modules, update-verify agrees with update-m1n1's overlaid boot.bin" "status $status: $(cat "$tmp/out" "$tmp/err")"
+pass "after the hook retires the saved modules with an overlay live, update-m1n1 builds the overlaid boot.bin and update-verify agrees"
 for setting in "DTBS=\"/lib/modules/$mac_kver/dtbs/*.dtb\"" "M1N1_UPDATE_DISABLED=1"; do
   for line in "OMARCHY_DTB_OVERLAYS=0; $setting" "if . $ROOT/lib/dtb-overlays.sh; then $setting; fi"; do
     overlay_mac "$line"
