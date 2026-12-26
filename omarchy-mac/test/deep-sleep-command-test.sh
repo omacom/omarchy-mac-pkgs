@@ -107,7 +107,7 @@ done
 mac j314s t6000 13.5 7.3.0-22-1-ARCH default; echo 0-9 >"$root/sys/devices/system/cpu/present"
 if out=$("$tool" on 2>&1); then fail 'on must refuse a 10-core M1 Pro' "$out"; fi
 j604 default 21; expect 'an older kernel' unavailable model no 'needs linux-aurora 7.3.0-22 or newer'
-mac j416s t6020 13.5 7.3.0-22-1-ARCH default; expect 'a model not tested yet' unavailable model no 'read-only enclave'
+mac j493 t8112 13.5 7.3.0-23-1-ARCH default; expect 'a model not tested yet' unavailable model no 'untested'
 mac j316s t6000 13.5 7.3.0-22-1-ARCH default; expect 'a model that restarts' unavailable model no 'have restarted'
 j604 default; echo '[s2idle]' >"$mode"; expect 'a kernel without deep sleep' unavailable kernel no 'does not offer it'
 j604 default; running; mkdir -p "$settings"; touch "$settings/no-deep-sleep"; expect 'the off switch' off turned-off no 'you turned it off'
@@ -168,7 +168,7 @@ done
 # On must not claim what it can't do.
 for scenario in unavailable command-line systemd; do
   case $scenario in
-    unavailable) mac j416s t6020 13.5 7.3.0-22-1-ARCH opt-in ;;
+    unavailable) mac j416c t6021 13.5 7.3.0-22-1-ARCH opt-in ;;
     command-line) j604 opt-in; echo 'mem_sleep_default=s2idle' >"$root/proc/cmdline" ;;
     systemd) j604 opt-in; mkdir -p "$root/etc/systemd/sleep.conf.d"; printf '[Sleep]\nMemorySleepMode=s2idle\n' >"$root/etc/systemd/sleep.conf.d/own.conf" ;;
   esac

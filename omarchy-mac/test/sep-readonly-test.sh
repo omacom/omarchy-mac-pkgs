@@ -1018,7 +1018,7 @@ declare -A oldest=(
   [t6040-j614s/26.6.2]=7.3.0-22 [t6040-j616s/26.6.2]=7.3.0-22 [t6041-j614c/26.6.2]=7.3.0-22
   [t6041-j616c/26.6.2]=7.3.0-22 [t6041-j616c/27.2]=7.3.0-22
   [t8112-j413/13.5]=7.3.0-23 [t8112-j415/13.5]=7.3.0-23 [t6001-j314c/13.5]=7.3.0-23
-  [t6020-j414s/13.5]=7.3.0-23 [t6021-j414c/13.5]=7.3.0-23
+  [t6020-j414s/13.5]=7.3.0-23 [t6020-j416s/13.5]=7.3.0-23 [t6021-j414c/13.5]=7.3.0-23
   [t8140-j700/13.5]=7.3.0-11 [t8140-j700/14.8.3]=7.3.0-11 [t8140-j700/26.6.2]=7.3.0-11 [t8140-j700/27.2]=7.3.0-11
 )
 loads() {
@@ -1057,7 +1057,7 @@ pass 'each Mac, startup firmware and kernel gets deep sleep only where the model
 
 # Known to restart or lose the display: refused whatever the firmware or kernel.
 for unsafe in 't6000-j314s 13.5 10 restarted' 't6000-j314s 27.2 10 restarted' 't6000-j316s 13.5 10 restarted' \
-  't6020-j416s 13.5 12 read-only' 't6020-j414s 27.2 12 untested' 't6021-j414c 27.2 12 untested' \
+  't6020-j414s 27.2 12 untested' 't6020-j416s 27.2 12 untested' 't6021-j416c 13.5 12 unfinished' 't6021-j414c 27.2 12 untested' \
   't8112-j413 27.2 8 read-only' 't8112-j415 27.2 8 read-only' 't8112-j493 13.5 8 untested' 't8112-j493 27.2 8 untested' \
   't6001-j316c 13.5 10 unfinished' 't6001-j314c 27.2 10 untested' \
   't8122-j613 14.8.3 8 untested' 't8132-j773g 26.6.2 10 desktop'; do
@@ -1186,7 +1186,7 @@ default_mac() {
   if [[ $1 == @(t8112-j41[35]|t6001-j314c) ]]; then echo '[s2idle] deep' >"$mode"; fi
 }
 # The Macs that passed with this package. The manual names the same ones.
-declare -A by_default=([t8132-j604/26.6.2]=1 [t8112-j415/13.5]=1 [t6001-j314c/13.5]=1 [t6020-j414s/13.5]=1)
+declare -A by_default=([t8132-j604/26.6.2]=1 [t8112-j415/13.5]=1 [t6001-j314c/13.5]=1 [t6020-j414s/13.5]=1 [t6020-j416s/13.5]=1)
 helper=$shipped_helper
 for key in "${!oldest[@]}"; do
   default_mac "${key%/*}" "${key#*/}" "${oldest[$key]}-1-ARCH"
@@ -1226,6 +1226,12 @@ for key in "${!oldest[@]}"; do
     "$helper" >"$work/log" 2>&1 || fail "$key on another $other must exit cleanly" "$(cat "$work/log")"
     [[ ! -s $root/calls && $(<"$mode") == "$before" ]] || fail "$key on another $other must be left alone" "$(cat "$work/log")"
   done
+  # A kernel whose sleep driver doesn't start there, or that has none.
+  default_mac "${key%/*}" "${key#*/}" "$release-1-ARCH"
+  echo '[s2idle]' >"$mode"
+  if "$helper" --needed; then fail "$key must be skipped on a kernel without deep sleep"; fi
+  "$helper" >"$work/log" 2>&1 || fail "$key without deep sleep must exit cleanly" "$(cat "$work/log")"
+  [[ ! -s $root/calls && $(<"$mode") == '[s2idle]' ]] || fail "$key must stay in light sleep on a kernel without deep sleep" "$(cat "$work/log")"
 done
 pass 'a default Mac sleeps deeply without a file, and is left alone on another kernel or startup firmware'
 
