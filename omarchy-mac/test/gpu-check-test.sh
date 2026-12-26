@@ -556,9 +556,9 @@ for idx, (log_line, expected_fragment) in enumerate(
 for idx, (log_text, expected_fragment) in enumerate(
     (
         (
-            "aurora 582600000.gpu: unsupported GPU firmware build: 26.1.0\n"
+            "aurora 582600000.gpu: unsupported GPU firmware build: TEXT 0x60000 sha256 1234\n"
             "aurora 582600000.gpu: Unsupported GPU firmware image (reported macOS version 26.1)\n",
-            "Unsupported GPU firmware image",
+            "unsupported GPU firmware build: TEXT 0x60000 sha256 1234",
         ),
         (
             "aurora 582600000.gpu: Unsupported GPU firmware image (reported macOS version 26.1)\n",
@@ -576,6 +576,7 @@ for idx, (log_text, expected_fragment) in enumerate(
     data = json.loads(res.stdout)
     check(res.returncode == 1 and data["cause"] == "firmware_refused", data)
     check(expected_fragment in (data["kernel_findings"]["fw_unsupported"] or ""), data)
+    check(expected_fragment in data["report_snippet"], data)
     check(data["kernel_findings"]["unsupported_board"] is None, data)
 
 # 9. driver_failed with unreadable journalctl/dmesg, plus G17:/G18: error log matching and non-error inverse.

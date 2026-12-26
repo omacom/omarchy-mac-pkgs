@@ -87,9 +87,9 @@ REFUSAL_HINT_WINDOW_LINES = 10
 
 RE_DEV_PREFIX = re.compile(r"^(?:\[[^\]]+\]\s+)?(?:\S+\s+kernel:\s+)?([a-zA-Z0-9_.-]+\s+[0-9a-fA-F]+\.[a-zA-Z0-9_.-]+):")
 RE_FW_UNSUPPORTED = re.compile(
-    r"(unsupported GPU firmware build:[^\r\n]*|"
+    r"(?P<build>unsupported GPU firmware build:[^\r\n]*)|"
     r"Unsupported GPU firmware image[^\r\n]*|"
-    r"Unsupported GPU/firmware combination[^\r\n]*)"
+    r"Unsupported GPU/firmware combination[^\r\n]*"
 )
 RE_FW_PREFIX_HINT = re.compile(
     r"to try this unpinned build for one boot, at your own risk:\s*"
@@ -618,7 +618,9 @@ def parse_kernel_log(log_text):
 
         m = RE_FW_UNSUPPORTED.search(line)
         if m:
-            findings["fw_unsupported"] = m.group(1).strip()
+            # G17 logs the build identity before the generic image refusal.
+            if m["build"] or dev != last_refusal_dev or not findings["fw_unsupported"]:
+                findings["fw_unsupported"] = m.group().strip()
             findings["fw_accept_prefix"] = None
             last_refusal_idx = idx
             last_refusal_dev = dev
