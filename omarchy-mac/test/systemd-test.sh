@@ -58,6 +58,24 @@ done
 [[ ! -e $work/fresh/etc/systemd/system/omarchy-wifi-resume-fix.service ]] || fail 'fresh setup writes no /etc unit'
 pass 'real systemctl enables recovery on a fresh BCM4388 Mac'
 
+# A shutdown must not have to stop a unit that a sleep target starts: systemd
+# then drops the shutdown if that start is still running after the wake.
+by_sleep=()
+units="$work/fresh/usr/lib/systemd/system"
+for unit in "$units"/*.service; do
+  name=${unit##*/}
+  settings=$(cat "$unit" "$unit".d/*.conf 2>/dev/null || true)
+  grep -Eq '^(WantedBy|RequiredBy|UpheldBy)=.*(suspend|hibernate|sleep)' <<<"$settings" ||
+    find "$units" -name "$name" | grep -Eq '(suspend|hibernate|sleep)[^/]*/[^/]+$' || continue
+  by_sleep+=("$name")
+  [[ $(sed -n 's/^DefaultDependencies=//p' <<<"$settings" | tail -n 1) == "no" ]] || fail "$name must not get the default conflict with shutdown.target"
+  # Each of these can stop it with another unit, such as NetworkManager.
+  tied=$(grep -E '^(Conflicts|Requires|RequiresMountsFor|Requisite|BindsTo|PartOf|StopPropagatedFrom)=' <<<"$settings") &&
+    fail "$name must not be stopped with another unit" "$tied"
+done
+[[ ${by_sleep[*]} == "omarchy-wifi-resume-fix.service" ]] || fail 'expected only the Wi-Fi recovery to be started by a sleep' "${by_sleep[*]}"
+pass 'a shutdown right after a wake is not dropped for the Wi-Fi recovery'
+
 # speakersafetyd waits for snd-soc-macaudio's ALSA control device before starting.
 dropin="$work/root/usr/lib/systemd/system/speakersafetyd.service.d/40-omarchy-mac-wait-for-macaudio.conf"
 wait_bin="$work/root/usr/lib/omarchy-mac/wait-for-macaudio"
