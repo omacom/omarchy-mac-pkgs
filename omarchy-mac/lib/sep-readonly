@@ -13,6 +13,8 @@ module=$root/sys/module/apple_sep
 driver=$root/sys/bus/platform/drivers/apple_sep
 lock=$root/run/omarchy-mac/touchid.lock
 stamp=$root/run/omarchy-mac/sep-readonly
+# Set while this helper loads and verifies apple-sep, cleared once stamped.
+probing=$root/run/omarchy-mac/sep-readonly-probing
 # Set while this helper keeps s2idle selected over a deep sleep it found.
 held=$root/run/omarchy-mac/sep-held-deep
 # Set once deep sleep is on because it is this Mac's default. For m1-pro-sleep.
@@ -453,7 +455,7 @@ enclave_running() {
 
 # Whether another tool's loader runs the enclave, not Touch ID or this helper.
 other_loader_running() {
-  [[ ! -e $settings/touchid-on && ! -e $stamp ]] && enclave_running
+  [[ ! -e $settings/touchid-on && ! -e $stamp && ! -e $probing ]] && enclave_running
 }
 
 # For omarchy-mac-deep-sleep: state, code, whether a restart changes it, and why,
@@ -477,7 +479,7 @@ report_status() {
   # selected until the first sleep, where the hook holds it back. So it isn't on,
   # and "on" has to pass the checks below.
   if [[ $modes == *"[deep]"* && ! -e $off && ( -z $configured || $configured == "deep" ) ]] && enclave_running &&
-    [[ ! -e $settings/no-deep-sleep ]] && ! did_not_wake; then
+    [[ ! -e $settings/no-deep-sleep && ( -e $settings/touchid-on || ! -e $probing ) ]] && ! did_not_wake; then
     if [[ -e $settings/touchid-on ]]; then
       report on touch-id no "Touch ID's driver runs the Secure Enclave"
     elif [[ ! -e $stamp ]]; then
@@ -867,9 +869,14 @@ check_locked_request() {
   verify_existing_stamp
   has_opt_in || sleep_is_default || exit 0
   if driver_loaded; then
+    if [[ -e $probing ]]; then
+      hold_s2idle
+      fail "an earlier read-only Secure Enclave load did not finish verification. Check the log and reboot before trying again."
+    fi
     ! has_opt_in || hold_s2idle
     conflict "a preloaded apple-sep driver is unsupported because its requested guard level is unknown. Disable any other loader and reboot."
   fi
+  rm -f "$probing"
 
   deep_available=$pinned_s2idle
   mem_sleep_is_deep && deep_available=1
@@ -972,8 +979,12 @@ check_policy
 # A binding alone can turn a microphone request into real deep sleep.
 # Remember a deep mode we put on hold for the microphone so the owner can opt in later.
 hold_for_deep
-env -i PATH="$PATH" modprobe -C /dev/null --first-time --ignore-install apple-sep keystore_only=1 trusted_keys=0 filevault_api=0 xart_guard=2 ||
+install -d -m 0755 "${probing%/*}"
+: >"$probing"
+if ! env -i PATH="$PATH" modprobe -C /dev/null --first-time --ignore-install apple-sep keystore_only=1 trusted_keys=0 filevault_api=0 xart_guard=2; then
+  driver_loaded || rm -f "$probing"
   fail "the driver did not load"
+fi
 loaded_module=$(module_identity) || fail "cannot identify the loaded driver"
 
 # Probe returns before the handshake completes and keystore_only alone
@@ -994,6 +1005,7 @@ for ((attempt = 0; attempt < 200 && SECONDS < deadline; attempt++)); do
     check_readback "$diag"
     device_dir=${diag%/diag}
     write_stamp "${device_dir##*/}" "$loaded_module"
+    rm -f "$probing"
     if [[ $sleep_decision == "allow" ]] && { sleep_opted_in || sleep_is_default; }; then
       if ! sleep_opted_in; then : >"$default_on"; fi
       rm -f "$held" "$not_started"

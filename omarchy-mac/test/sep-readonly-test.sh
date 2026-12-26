@@ -759,7 +759,7 @@ show_mode
 : >"$root/calls"
 "$helper" --needed || fail 'a failed sleep-only attach must still pass ExecCondition in s2idle'
 if "$helper" >"$work/log" 2>&1; then fail 'refuse the unstamped driver after a failed sleep-only attach'; fi
-grep -q 'preloaded.*reboot' "$work/log" || fail 'explain how to recover from a failed attach'
+grep -q 'did not finish verification.*reboot' "$work/log" || fail 'explain how to recover from a failed attach'
 [[ ! -s $root/calls && ! -e $stamp && $(<"$mode") == '[s2idle] deep' ]] ||
   fail 'an unstamped retry must keep s2idle without waiting or loading again'
 touch "$settings/touchid-on"
@@ -1274,6 +1274,42 @@ for scenario in options cmdline loader modules-load preloaded late-options late-
   done
 done
 pass 'another loader or custom driver settings leave a default Mac as it was'
+
+# A concurrent helper on a default Mac must never restore deep sleep after
+# another instance loaded the driver and failed verification.
+for failure in attach-failed readback-failed; do
+  default_mac t8132-j604 26.6.2 7.3.0-22-1-ARCH
+  if [[ $failure == "attach-failed" ]]; then
+    echo failed >"$root/diag/attach"
+  else
+    echo 'xart_writes=1 trusted_keys=0 filevault_api=0 xart_guard=0' >"$root/diag/policy"
+  fi
+  touch "$root/concurrent" "$root/wait-gate-once" "$root/wait-release"
+  "$helper" >"$work/p2.log" 2>&1 &
+  p2=$!
+  bg_pids+=("$p2")
+  for ((i = 0; i < 60; i++)); do
+    [[ -f $root/wait-entered ]] && break
+    "$real_sleep" 0.05
+  done
+  [[ -f $root/wait-entered ]] || fail "concurrent default helper ($failure) never entered partition wait"
+  show_mode
+  if "$helper" >"$work/p1.log" 2>&1; then
+    fail "first concurrent default helper ($failure) must fail verification"
+  fi
+  show_mode
+  rm -f "$root/wait-release"
+  p2_rc=0
+  wait "$p2" || p2_rc=$?
+  bg_pids=()
+  (( p2_rc != 0 )) || fail "second concurrent default helper ($failure) must not restore deep sleep" "$(cat "$work/p2.log")"
+  show_mode
+  [[ $(<"$mode") == '[s2idle] deep' && ! -e $stamp ]] ||
+    fail "concurrent failure ($failure) must leave a default Mac in s2idle" "$(<"$mode")"
+  [[ $("$helper" --status) == $'off\tnot-started\tyes\t'* ]] ||
+    fail "status after concurrent failure ($failure) must report not-started, not another loader" "$("$helper" --status)"
+done
+pass 'a concurrent default-on start never restores deep sleep after a failed enclave check'
 
 # The owner's choice of light sleep wins, and an enclave that can't start still
 # means light sleep.
