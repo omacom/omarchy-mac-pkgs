@@ -1,0 +1,5 @@
+[Unit]
+Description=Update Apple camera anti-flicker frequency when the timezone changes
+
+[Timer]
+OnTimezoneChange=yes

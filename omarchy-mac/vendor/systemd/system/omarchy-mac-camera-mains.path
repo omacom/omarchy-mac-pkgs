@@ -1,8 +1,0 @@
-# Re-apply Apple ISP camera anti-flicker frequency when the timezone changes
-# (such as first-boot timezone selection or timedatectl set-timezone).
-[Unit]
-Description=Watch system timezone for Apple camera anti-flicker frequency
-After=local-fs.target
-
-[Path]
-PathChanged=/etc/localtime

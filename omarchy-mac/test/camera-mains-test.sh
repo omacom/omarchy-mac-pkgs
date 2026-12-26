@@ -8,17 +8,17 @@ stage="$work/stage"
 rule="$stage/usr/lib/udev/rules.d/94-omarchy-mac-camera-mains.rules"
 helper="$stage/usr/lib/omarchy-mac/camera-mains"
 units="$stage/usr/lib/systemd/system"
-path_unit="$units/omarchy-mac-camera-mains.path"
+timer_unit="$units/omarchy-mac-camera-mains.timer"
 service_unit="$units/omarchy-mac-camera-mains.service"
-wants_link="$units/multi-user.target.wants/omarchy-mac-camera-mains.path"
-[[ -x $helper && -f $rule && -f $path_unit && -f $service_unit ]] ||
+wants_link="$units/multi-user.target.wants/omarchy-mac-camera-mains.timer"
+[[ -x $helper && -f $rule && -f $timer_unit && -f $service_unit ]] ||
   fail 'stages the camera mains helper, udev rule and timezone watcher units'
-[[ $(readlink "$wants_link") == "../omarchy-mac-camera-mains.path" ]] ||
-  fail 'enables the timezone path watcher through multi-user.target.wants'
+[[ $(readlink "$wants_link") == "../omarchy-mac-camera-mains.timer" ]] ||
+  fail 'enables the timezone timer through multi-user.target.wants'
 grep -Fxq 'ACTION=="add", SUBSYSTEM=="video4linux", DRIVERS=="apple-isp", RUN+="/usr/lib/omarchy-mac/camera-mains $devnode"' "$rule" ||
   fail 'rule runs the staged helper only for the Apple ISP camera'
-grep -Fxq 'PathChanged=/etc/localtime' "$path_unit" ||
-  fail 'path unit watches /etc/localtime'
+grep -Fxq 'OnTimezoneChange=yes' "$timer_unit" ||
+  fail 'timer reacts to timezone changes'
 for line in 'Type=oneshot' 'ExecCondition=/usr/bin/omarchy-hw-apple-silicon' \
   'ExecStart=/usr/lib/omarchy-mac/camera-mains --present' 'TimeoutStartSec=30s'; do
   grep -Fxq "$line" "$service_unit" || fail "missing service directive: $line"
@@ -31,10 +31,10 @@ if command -v systemd-analyze >/dev/null; then
   printf '#!/bin/sh\nexit 0\n' >"$stage/usr/bin/omarchy-hw-apple-silicon"
   chmod +x "$stage/usr/bin/omarchy-hw-apple-silicon"
   systemd-analyze --root="$stage" verify --man=no \
-    /usr/lib/systemd/system/omarchy-mac-camera-mains.path \
+    /usr/lib/systemd/system/omarchy-mac-camera-mains.timer \
     /usr/lib/systemd/system/omarchy-mac-camera-mains.service
 fi
-pass 'stages the Apple ISP udev rule and verified /etc/localtime watcher units'
+pass 'stages the Apple ISP udev rule and verified timezone units'
 
 zoneinfo="$work/usr/share/zoneinfo"
 mkdir -p "$zoneinfo/Africa" "$zoneinfo/America" "$zoneinfo/Europe" "$zoneinfo/Asia" "$zoneinfo/Pacific" "$zoneinfo/US" "$zoneinfo/Etc"
@@ -169,8 +169,8 @@ hook_command=${hook_command//\/usr\/lib\/omarchy-mac\/camera-mains/$helper}
 : >"$SET_LOG"; : >"$SYSTEMCTL_LOG"
 sh -c "$hook_command"
 [[ $(<"$SET_LOG") == "$work/dev/video1 $write60" ]] || fail 'upgrade reaches only the existing Apple ISP camera'
-grep -Fxq 'systemctl --quiet start omarchy-mac-camera-mains.path' "$SYSTEMCTL_LOG" ||
-  fail 'upgrade starts the timezone watcher path unit on live boots'
+grep -Fxq 'systemctl --quiet start omarchy-mac-camera-mains.timer' "$SYSTEMCTL_LOG" ||
+  fail 'upgrade starts the timezone timer on live boots'
 # Switching timezone to a 50 Hz country and re-running --present resets to 50 Hz.
 : >"$SET_LOG"
 ln -sfn "$zoneinfo/Europe/Berlin" "$work/localtime"
