@@ -33,14 +33,91 @@ mem_sleep_is_deep() {
   [[ -r $mode && $(<"$mode") == *"[deep]"* ]]
 }
 
-enclave_enabled() {
-  local node
-  for node in "$tree"/soc/sep@*; do
-    if compatible "$node" sep && [[ ! -e $node/status || $(tr -d '\0' <"$node/status") == "okay" ]]; then
-      return 0
+dt_status_okay() {
+  local status
+  [[ ! -e $1/status ]] && return 0
+  [[ -f $1/status && -r $1/status ]] || return 1
+  status=$(tr -d '\0' <"$1/status")
+  [[ $status == "okay" || $status == "ok" ]]
+}
+
+dt_status_disabled() {
+  [[ -f $1/status && -r $1/status && $(tr -d '\0' <"$1/status") == "disabled" ]]
+}
+
+dt_phandle_hex() {
+  local value
+  [[ -f $1 && -r $1 ]] || return 1
+  value=$(od -An -N5 -tx1 "$1" | tr -d ' \n')
+  (( ${#value} == 8 )) || return 1
+  printf '%s\n' "$value"
+}
+
+# Verify that the SEP node's first 4-byte mboxes phandle is valid (not 0 or
+# 0xffffffff) and resolves uniquely to one available mailbox node.
+enclave_mbox_okay() {
+  local node=$1 target mailbox primary alias matched_mailbox=""
+  local -i matches=0
+  [[ -f $node/mboxes && -r $node/mboxes ]] || return 1
+  target=$(od -An -N4 -tx1 "$node/mboxes" | tr -d ' \n')
+  (( ${#target} == 8 )) || return 1
+  [[ $target != "00000000" && $target != "ffffffff" ]] || return 1
+  for mailbox in "$tree"/mailbox@* "$tree"/mbox@* "$tree"/soc/mailbox@* "$tree"/soc/mbox@*; do
+    primary=""
+    alias=""
+    if [[ -e $mailbox/phandle && -e $mailbox/linux,phandle ]]; then
+      primary=$(dt_phandle_hex "$mailbox/phandle" 2>/dev/null) || primary=""
+      alias=$(dt_phandle_hex "$mailbox/linux,phandle" 2>/dev/null) || alias=""
+      if [[ -z $primary || -z $alias || $primary != "$alias" ]]; then
+        if [[ $primary == "$target" || $alias == "$target" ]]; then
+          return 1
+        fi
+        continue
+      fi
+    elif [[ -e $mailbox/phandle ]]; then
+      primary=$(dt_phandle_hex "$mailbox/phandle" 2>/dev/null) || continue
+    elif [[ -e $mailbox/linux,phandle ]]; then
+      primary=$(dt_phandle_hex "$mailbox/linux,phandle" 2>/dev/null) || continue
+    else
+      continue
+    fi
+    if [[ $primary == "$target" ]]; then
+      matches+=1
+      matched_mailbox=$mailbox
     fi
   done
-  return 1
+  (( matches == 1 )) && dt_status_okay "$matched_mailbox"
+}
+
+m4_soc() {
+  compatible "$tree" t8132 || compatible "$tree" t6040 || compatible "$tree" t6041
+}
+
+enclave_enabled() {
+  local node sep_node=""
+  local -i sep_count=0
+  if ! m4_soc; then
+    for node in "$tree"/soc/sep@*; do
+      if compatible "$node" sep && dt_status_okay "$node"; then
+        return 0
+      fi
+    done
+    return 1
+  fi
+  for node in "$tree"/soc/sep@* "$tree"/sep@*; do
+    compatible "$node" sep || continue
+    sep_count+=1
+    sep_node=$node
+  done
+  (( sep_count == 1 )) || return 1
+  if dt_status_okay "$sep_node"; then
+    enclave_mbox_okay "$sep_node"
+    return $?
+  fi
+  # On T6040 and T6041 (t604x.dtsi), the root SEP node stays disabled until
+  # apple_sep enables it via OF changeset at module init, gated on sep_mbox.
+  [[ $sep_node == "$tree"/sep@* ]] && { compatible "$tree" t6040 || compatible "$tree" t6041; } &&
+    dt_status_disabled "$sep_node" && enclave_mbox_okay "$sep_node"
 }
 
 # Match lib/m1-pro-sleep's CPU range parser and fail closed on invalid, empty
@@ -105,7 +182,7 @@ evaluate_sleep_request() {
   sleep_opted_in || return 0
   (( deep_available )) && [[ -r $tree/chosen/aurora,s2r-mailbox ]] || return 0
 
-  if compatible "$tree" j700 && compatible "$tree" t8140; then
+  if { compatible "$tree" j700 && compatible "$tree" t8140; } || m4_soc; then
     sleep_decision=allow
     return 0
   fi
