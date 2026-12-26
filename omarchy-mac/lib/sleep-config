@@ -22,10 +22,8 @@ systemd_mode() {
     if [[ $line =~ ^MemorySleepMode[[:space:]]*=[[:space:]]*(.*)$ ]]; then
       value=${BASH_REMATCH[1]}
       value=${value%"${value##*[![:space:]]}"}
-      if [[ -z $value ]]; then
-        modes=()
-        continue
-      fi
+      modes=()
+      [[ -n $value ]] || continue
       read -ra words <<<"$value"
       for token in "${words[@]}"; do
         if [[ $token =~ ^\"([^\"]*)\"$ || $token =~ ^\'([^\']*)\'$ ]]; then

@@ -156,6 +156,23 @@ printf '[Other]\nMemorySleepMode=s2idle\n' >"$root/etc/systemd/sleep.conf.d/own.
 expect 'MemorySleepMode outside [Sleep] is ignored' on default no 'the default on this Mac'
 printf '[Sleep]\nMemorySleepMode=s2idle\nMemorySleepMode=\n' >"$root/etc/systemd/sleep.conf.d/own.conf"
 expect 'reset MemorySleepMode in sleep.conf' on default no 'the default on this Mac'
+rm -f "$root/etc/systemd/sleep.conf.d/"*.conf
+printf '[Sleep]\nMemorySleepMode=deep\n' >"$root/etc/systemd/sleep.conf.d/10-a.conf"
+printf '[Sleep]\nMemorySleepMode=s2idle\n' >"$root/etc/systemd/sleep.conf.d/20-b.conf"
+expect 'later drop-in MemorySleepMode=s2idle replaces deep' off systemd no 'MemorySleepMode=s2idle'
+printf '[Sleep]\nMemorySleepMode=s2idle\n' >"$root/etc/systemd/sleep.conf.d/10-a.conf"
+printf '[Sleep]\nMemorySleepMode=deep\n' >"$root/etc/systemd/sleep.conf.d/20-b.conf"
+expect 'later drop-in MemorySleepMode=deep replaces s2idle' on default no 'the default on this Mac'
+"$tool" off >/dev/null
+echo '[s2idle] deep' >"$mode"
+"$tool" on >/dev/null && [[ ! -e $settings/no-deep-sleep ]] ||
+  fail 'on must succeed when a later drop-in replaces MemorySleepMode=s2idle with deep'
+echo 's2idle [deep]' >"$mode"
+: >"$work/sudo"
+printf '[Sleep]\nMemorySleepMode=deep\nMemorySleepMode=shallow s2idle\n' >"$root/etc/systemd/sleep.conf.d/10-a.conf"
+rm -f "$root/etc/systemd/sleep.conf.d/20-b.conf"
+expect 'later same-file MemorySleepMode replaces earlier value' off systemd no 'MemorySleepMode=s2idle'
+rm -f "$root/etc/systemd/sleep.conf.d/"*.conf
 printf '[Other]\nMemorySleepMode=deep\n' >"$root/etc/systemd/sleep.conf.d/own.conf"
 mkdir -p "$root/var/lib/omarchy-mac" "$root/proc/sys/kernel/random"
 echo now >"$root/proc/sys/kernel/random/boot_id"
