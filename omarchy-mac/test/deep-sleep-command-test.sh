@@ -40,7 +40,11 @@ mac() {
   echo '[s2idle] deep' >"$mode"
   export OMARCHY_MAC_SEP_HELPER=$work/$5
 }
-j604() { mac j604 t8132 26.6.2 "7.3.0-${2:-22}-1-ARCH" "$1"; }
+j604() {
+  mac j604 t8132 26.6.2 "7.3.0-${2:-22}-1-ARCH" "$1"
+  mkdir -p "$root/sys/module/apple_sleep/parameters"
+  echo Y >"$root/sys/module/apple_sleep/parameters/deep"
+}
 # What the loader leaves after a good start: a bound driver, its stamp and deep.
 running() {
   mkdir -p "$driver/396400000.sep/diag" "${stamp%/*}"
@@ -113,6 +117,8 @@ j604 default; echo '[s2idle]' >"$mode"; expect 'a kernel without deep sleep' una
 j604 default; running; mkdir -p "$settings"; touch "$settings/no-deep-sleep"; expect 'the off switch' off turned-off no 'you turned it off'
 j604 default; mkdir -p "$root/etc/systemd/sleep.conf.d"; running
 printf '[Sleep]\nMemorySleepMode=s2idle\n' >"$root/etc/systemd/sleep.conf.d/own.conf"; expect 'light sleep in sleep.conf' off systemd no 'MemorySleepMode=s2idle'
+printf '[Sleep]\nMemorySleepMode="deep" s2idle\n' >"$root/etc/systemd/sleep.conf.d/own.conf"
+expect 'quoted deep sleep in sleep.conf' on default no 'the default on this Mac'
 j604 default; echo 'mem_sleep_default=s2idle' >"$root/proc/cmdline"; expect 'light sleep on the command line' off command-line no 'mem_sleep_default=s2idle'
 j604 default; echo 'mem_sleep_default="a\b"' >"$root/proc/cmdline"; expect 'an odd command line' off command-line no 'mem_sleep_default="a\b"'
 j604 default; printf 'mem_sleep_default=a\001b\n' >"$root/proc/cmdline"; expect 'a control character' off command-line no 'mem_sleep_default=a b'
@@ -133,6 +139,18 @@ mac j416c t6021 13.5 7.3.0-22-1-ARCH opt-in; touchid; expect 'Touch ID on a mode
 mac j415 t8112 13.5 7.3.0-23-1-ARCH opt-in; touchid; echo '[s2idle] deep' >"$mode"; expect 'Touch ID where its owner has to choose' off not-chosen no 'not turned on'
 mac j493 t8112 13.5 7.3.0-23-1-ARCH opt-in; touchid; echo '[s2idle] deep' >"$mode"; expect 'Touch ID on an untested model' unavailable model no 'untested'
 pass 'status says in one line, or in JSON, whether deep sleep is on and why, and changes nothing'
+
+# A kernel can offer deep sleep without letting this loader select it.
+mac j516s t6030 27.2 7.3.0-22-1-ARCH opt-in
+expect 'deep offered but not selectable' unavailable kernel no 'suspend-to-idle is already selected'
+if out=$("$tool" on 2>&1); then fail 'on must refuse a mode the loader cannot select' "$out"; fi
+[[ ! -e $settings/sep-deep-sleep && ! -s $work/sudo ]] || fail 'a refused mode must not leave an opt-in'
+echo 's2idle [deep]' >"$mode"
+expect 'deep selected on the same Mac' off not-chosen no 'available, but not turned on'
+"$tool" off >/dev/null
+echo '[s2idle] deep' >"$mode"
+"$tool" on >/dev/null || fail 'off must be reversible when it changed the mode'
+[[ ! -e $settings/no-deep-sleep && -f $settings/sep-deep-sleep ]] || fail 'on must restore the opt-in'
 
 # Turning it on and off, on a Mac where it is the default and one where it isn't.
 for rows in opt-in default; do

@@ -412,11 +412,12 @@ choose_touchid_sleep() {
   fi
 }
 
-# The first MemorySleepMode= in systemd's sleep.conf, if any.
+# The first mode in the last MemorySleepMode= setting, if any.
 systemd_mode() {
   local modes
   modes=$(systemd-analyze --root="${root:-/}" cat-config systemd/sleep.conf 2>/dev/null |
-    sed -n 's/^[[:space:]]*MemorySleepMode[[:space:]]*=[[:space:]]*//p' | tail -n 1) || true
+    sed -n 's/^[[:space:]]*MemorySleepMode[[:space:]]*=[[:space:]]*//p' |
+    tail -n 1 | sed -E "s/^(['\"])([[:alnum:]]+)\1([[:space:]]|$)/\2\3/") || true
   echo "${modes%%[[:space:]]*}"
 }
 
@@ -500,6 +501,12 @@ report_status() {
     report off systemd no "MemorySleepMode=$configured in systemd's sleep.conf keeps it off"
   elif [[ -n $chosen && $chosen != "deep" ]]; then
     report off command-line no "mem_sleep_default=$chosen on the kernel command line keeps it off"
+  # The off switch, failure recovery and the M1 Pro guard can all leave
+  # s2idle selected even when the next boot will start in deep.
+  elif [[ -n $model_state && $modes != *"[deep]"* && ! -e $settings/no-deep-sleep &&
+    ! -e $gave_up && ! -s $not_started ]] && ! did_not_wake &&
+    ! compatible "$tree" t6000 && ! may_select_deep "$sleep_note"; then
+    report unavailable kernel no "$sleep_refusal"
   elif (( ! wanted )); then
     report off not-chosen no "it is available, but not turned on"
   elif [[ -e $gave_up ]]; then

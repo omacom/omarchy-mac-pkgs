@@ -95,10 +95,10 @@ sleep_conf() {
   mkdir -p "$root/etc/systemd/sleep.conf.d"
   printf '[Sleep]\n%s\n' "$2" >"$root/etc/systemd/sleep.conf.d/$1.conf"
 }
-for setting in deep deep-first; do
+for setting in deep 'deep s2idle' '"deep"' "'deep' s2idle"; do
   fixture
   : >"$work/log"
-  sleep_conf 10-owner "MemorySleepMode=$([[ $setting == "deep" ]] && echo deep || echo 'deep s2idle')"
+  sleep_conf 10-owner "MemorySleepMode=$setting"
   nap 1
   nap 1
   nap 1

@@ -23,7 +23,8 @@ spared=$root/run/omarchy-mac/sep-sleep-spares-sd-card
 owner_chose_deep() {
   local modes
   modes=$(systemd-analyze --root="${root:-/}" cat-config systemd/sleep.conf 2>/dev/null |
-    sed -n 's/^[[:space:]]*MemorySleepMode[[:space:]]*=[[:space:]]*//p' | tail -n 1) || true
+    sed -n 's/^[[:space:]]*MemorySleepMode[[:space:]]*=[[:space:]]*//p' |
+    tail -n 1 | sed -E "s/^(['\"])([[:alnum:]]+)\1([[:space:]]|$)/\2\3/") || true
   [[ ${modes%%[[:space:]]*} == "deep" ]]
 }
 
