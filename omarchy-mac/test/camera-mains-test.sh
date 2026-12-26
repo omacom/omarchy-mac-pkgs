@@ -171,6 +171,16 @@ sh -c "$hook_command"
 [[ $(<"$SET_LOG") == "$work/dev/video1 $write60" ]] || fail 'upgrade reaches only the existing Apple ISP camera'
 grep -Fxq 'systemctl --quiet start omarchy-mac-camera-mains.timer' "$SYSTEMCTL_LOG" ||
   fail 'upgrade starts the timezone timer on live boots'
+# Only a busy camera needs another attempt after the stream ends.
+status=0
+IOCTL_ERRNO=EBUSY "$helper" --present 2>"$work/busy.log" || status=$?
+(( status != 0 )) && grep -Fxq "RestartForceExitStatus=$status" "$service_unit" || fail 'a busy camera must request a retry from the service' "status=$status"
+IOCTL_ERRNO=EIO "$helper" --present 2>"$work/io.log" || fail 'a permanent error must not start a retry loop'
+IOCTL_ERRNO=EBUSY sh -c "$hook_command" 2>"$work/upgrade.log" || fail 'a busy camera must not fail the upgrade'
+grep -Fxq 'systemctl --quiet --no-block start omarchy-mac-camera-mains.service' "$SYSTEMCTL_LOG" ||
+  fail 'a busy upgrade hands the retry to the service'
+pass 'retries a busy camera after timezone changes and upgrades without blocking pacman'
+
 # Switching timezone to a 50 Hz country and re-running --present resets to 50 Hz.
 : >"$SET_LOG"
 ln -sfn "$zoneinfo/Europe/Berlin" "$work/localtime"

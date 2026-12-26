@@ -4,25 +4,15 @@ set -uo pipefail
 
 omarchy-hw-apple-silicon 2>/dev/null || exit 0
 
-# Live upgrades and timezone changes reach cameras already present.
-if [[ ${1:-} == "--present" ]]; then
-  for override in /etc/udev/rules.d/94-omarchy-mac-camera-mains.rules /run/udev/rules.d/94-omarchy-mac-camera-mains.rules; do
-    [[ -e $override || -L $override ]] && exit 0
-  done
-  for node in /sys/class/video4linux/video[0-9]*; do
-    [[ -e $node && $(readlink "$node/device/driver" 2>/dev/null) == */apple-isp ]] && "$0" "/dev/${node##*/}"
-  done
-  exit 0
-fi
+set_frequency() {
+  local device=$1
+  local localtime=${CAMERA_MAINS_LOCALTIME:-/etc/localtime}
+  local zonetab=${CAMERA_MAINS_ZONETAB:-/usr/share/zoneinfo/zone.tab}
 
-device=${1:-}
-localtime=${CAMERA_MAINS_LOCALTIME:-/etc/localtime}
-zonetab=${CAMERA_MAINS_ZONETAB:-/usr/share/zoneinfo/zone.tab}
+  [[ -c $device ]] || return 0
 
-[[ -c $device ]] || exit 0
-
-# VIDIOC_S_CTRL with V4L2_CID_POWER_LINE_FREQUENCY (1 = 50 Hz, 2 = 60 Hz).
-python3 - "$device" "$localtime" "$zonetab" <<'EOF' || true
+  # VIDIOC_S_CTRL with V4L2_CID_POWER_LINE_FREQUENCY (1 = 50 Hz, 2 = 60 Hz).
+  python3 - "$device" "$localtime" "$zonetab" <<'EOF'
 import errno, fcntl, os, struct, sys
 
 # Uniform 60 Hz countries (ISO 3166-1 alpha-2). Split 50/60 Hz regions (JP, PF)
@@ -83,5 +73,27 @@ try:
 except OSError as err:
     if err.errno not in (errno.EINVAL, errno.ENOTTY):
         print(f"camera-mains: {device}: {err}", file=sys.stderr)
+    if err.errno == errno.EBUSY:
+        sys.exit(os.EX_TEMPFAIL)
 EOF
-exit 0
+}
+
+# Live upgrades and timezone changes reach cameras already present.
+if [[ ${1:-} == "--present" ]]; then
+  for override in /etc/udev/rules.d/94-omarchy-mac-camera-mains.rules /run/udev/rules.d/94-omarchy-mac-camera-mains.rules; do
+    [[ -e $override || -L $override ]] && exit 0
+  done
+  status=0
+  for node in /sys/class/video4linux/video[0-9]*; do
+    if [[ -e $node && $(readlink "$node/device/driver" 2>/dev/null) == */apple-isp ]]; then
+      set_frequency "/dev/${node##*/}"
+      if (( $? == 75 )); then
+        status=75
+      fi
+    fi
+  done
+  exit "$status"
+else
+  set_frequency "${1:-}"
+  exit 0
+fi
