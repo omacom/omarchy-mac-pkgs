@@ -1430,7 +1430,12 @@ for scenario in during late after microphone; do
     case $scenario in
       during) touch "$root/turn-off" ;;
       # With the driver loaded and its enclave not yet up.
-      late) touch "$root/turn-off-late" "$root/delay"; echo closed >"$root/diag/keystore" ;;
+      late)
+        mkdir -p "$root/run/omarchy-mac"
+        echo 'earlier start failed' >"$root/run/omarchy-mac/sep-not-started"
+        touch "$root/turn-off-late" "$root/delay"
+        echo closed >"$root/diag/keystore"
+        ;;
       after)
         one_load "deep sleep before it is turned off ($by)"
         show_mode
@@ -1441,6 +1446,10 @@ for scenario in during late after microphone; do
     esac
     "$helper" >"$work/log" 2>&1 || fail "deep sleep turned off ($scenario, $by) must exit cleanly" "$(cat "$work/log")"
     [[ $(<"$mode") == "s2idle" ]] || fail "deep sleep turned off ($scenario, $by) must stay off" "$(cat "$work/log")"
+    if [[ $scenario == "late" ]]; then
+      [[ ! -e $root/run/omarchy-mac/sep-deep-by-default && -e $root/run/omarchy-mac/sep-held-deep && -e $root/run/omarchy-mac/sep-not-started ]] ||
+        fail "late off ($by) must not write sep-deep-by-default or clear sep-held-deep/sep-not-started" "$(ls -A "$root/run/omarchy-mac")"
+    fi
     if [[ $scenario == "microphone" ]]; then grep -q apple-sep "$root/calls" || fail "the microphone must still start with deep sleep off"; fi
     [[ $scenario != "during" ]] || ! grep -q apple-sep "$root/calls" || fail "deep sleep turned off during a start must not load the driver ($by)"
   done

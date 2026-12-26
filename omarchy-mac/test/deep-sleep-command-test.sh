@@ -489,6 +489,22 @@ if (( EUID != 0 )); then
   expect 'unreadable sep-not-started does not break rootless status' off not-running yes 'restart this Mac to start it'
   chmod 644 "${stamp%/*}/sep-not-started"
 fi
+# A failed or in-progress read-only probe (sep-readonly-probing present without
+# a stamp) must not be misreported as another loader or as deep sleep being on.
+j604 opt-in
+mkdir -p "$settings" "${stamp%/*}"
+touch "$settings/sep-deep-sleep"
+running foreign
+echo '[s2idle] deep' >"$mode"
+touch "${stamp%/*}/sep-readonly-probing" "${stamp%/*}/sep-held-deep"
+echo 'xart_writes is enabled' >"${stamp%/*}/sep-not-started"
+expect 'failed read-only probe is not misreported as another loader' off not-started yes 'xart_writes is enabled'
+j604 default
+running foreign
+mkdir -p "${stamp%/*}"
+touch "${stamp%/*}/sep-readonly-probing"
+echo 'probe not verified' >"${stamp%/*}/sep-not-started"
+expect 'unverified read-only probe in deep is not reported as on' off not-started yes 'probe not verified'
 # One password at most, and a canceled one changes nothing.
 j604 opt-in
 running
