@@ -1,0 +1,99 @@
+#!/bin/bash
+# Set Apple ISP camera anti-flicker frequency from the system timezone's country.
+set -uo pipefail
+
+omarchy-hw-apple-silicon 2>/dev/null || exit 0
+
+set_frequency() {
+  local device=$1
+  local localtime=${CAMERA_MAINS_LOCALTIME:-/etc/localtime}
+  local zonetab=${CAMERA_MAINS_ZONETAB:-/usr/share/zoneinfo/zone.tab}
+
+  [[ -c $device ]] || return 0
+
+  # VIDIOC_S_CTRL with V4L2_CID_POWER_LINE_FREQUENCY (1 = 50 Hz, 2 = 60 Hz).
+  python3 - "$device" "$localtime" "$zonetab" <<'EOF'
+import errno, fcntl, os, struct, sys
+
+# Uniform 60 Hz countries (ISO 3166-1 alpha-2). Split 50/60 Hz regions (JP, PF)
+# keep the 50 Hz default; unknown or country-less zones (UTC) leave it alone.
+HZ60 = frozenset((
+    "US", "CA", "MX", "GT", "BZ", "SV", "HN", "NI", "CR", "PA", "CU", "DO",
+    "HT", "PR", "BS", "TT", "AG", "AI", "KN", "MS", "SX", "MF", "BL", "AW", "BM", "KY",
+    "TC", "VG", "VI", "AS", "GU", "MP", "UM", "CO", "VE", "EC", "PE", "BR",
+    "SR", "GY", "SA", "KR", "TW", "PH", "FM", "MH", "PW",
+))
+
+device, localtime, zonetab = sys.argv[1], sys.argv[2], sys.argv[3]
+zone_path = os.path.realpath(localtime)
+if not os.path.exists(zone_path) or "/zoneinfo/" not in zone_path:
+    sys.exit(0)
+head, _, zone = zone_path.rpartition("/zoneinfo/")
+zoneinfo_dir = head + "/zoneinfo"
+
+zones = {}
+try:
+    with open(zonetab, encoding="utf-8") as f:
+        for line in f:
+            if not line or line.startswith("#"):
+                continue
+            fields = line.split("\t")
+            if len(fields) >= 3:
+                zones[fields[2].strip()] = fields[0].strip()
+except OSError:
+    sys.exit(0)
+
+country = zones.get(zone)
+if country is not None:
+    freq = 2 if country in HZ60 else 1
+else:
+    # Arch tzdata ships alias zones like US/Central as hardlinks to canonical files.
+    try:
+        target = os.stat(zone_path)
+    except OSError:
+        sys.exit(0)
+    freqs = set()
+    for name, code in zones.items():
+        try:
+            st = os.stat(os.path.join(zoneinfo_dir, name))
+        except OSError:
+            continue
+        if (st.st_dev, st.st_ino) == (target.st_dev, target.st_ino):
+            freqs.add(2 if code in HZ60 else 1)
+    if len(freqs) != 1:
+        sys.exit(0)
+    freq = next(iter(freqs))
+
+try:
+    fd = os.open(device, os.O_RDWR | os.O_NONBLOCK)
+    try:
+        fcntl.ioctl(fd, 0xC008561C, struct.pack("Ii", 0x00980918, freq))
+    finally:
+        os.close(fd)
+except OSError as err:
+    if err.errno not in (errno.EINVAL, errno.ENOTTY):
+        print(f"camera-mains: {device}: {err}", file=sys.stderr)
+    if err.errno == errno.EBUSY:
+        sys.exit(os.EX_TEMPFAIL)
+EOF
+}
+
+# Live upgrades and timezone changes reach cameras already present.
+if [[ ${1:-} == "--present" ]]; then
+  for override in /etc/udev/rules.d/94-omarchy-mac-camera-mains.rules /run/udev/rules.d/94-omarchy-mac-camera-mains.rules; do
+    [[ -e $override || -L $override ]] && exit 0
+  done
+  status=0
+  for node in /sys/class/video4linux/video[0-9]*; do
+    if [[ -e $node && $(readlink "$node/device/driver" 2>/dev/null) == */apple-isp ]]; then
+      set_frequency "/dev/${node##*/}"
+      if (( $? == 75 )); then
+        status=75
+      fi
+    fi
+  done
+  exit "$status"
+else
+  set_frequency "${1:-}"
+  exit 0
+fi

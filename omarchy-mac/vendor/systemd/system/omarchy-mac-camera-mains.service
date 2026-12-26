@@ -1,0 +1,15 @@
+# Re-apply Apple ISP camera anti-flicker frequency when /etc/localtime changes.
+[Unit]
+Description=Set Apple camera anti-flicker frequency from system timezone
+After=local-fs.target
+PartOf=omarchy-mac-camera-mains.timer
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/bin/omarchy-hw-apple-silicon
+ExecStart=/usr/lib/omarchy-mac/camera-mains --present
+TimeoutStartSec=30s
+# The ISP locks the control while streaming.
+RestartForceExitStatus=75
+RestartMode=direct
+RestartSec=30s
