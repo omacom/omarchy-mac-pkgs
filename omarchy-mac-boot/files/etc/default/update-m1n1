@@ -20,7 +20,7 @@ if [ -z "${DTBS:-}" ] && [ "${OMARCHY_DTB_MACHINE:-1}" != 0 ] &&
   omarchy_dtb="" omarchy_n=0
   if [ -n "$omarchy_board" ] && [ -n "$omarchy_dir" ]; then
     if command -v python3 >/dev/null 2>&1; then
-      omarchy_dtb=$(python3 - "$omarchy_board" "$omarchy_dir"/dtbs/*.dtb 2>/dev/null <<'PY' || :
+      omarchy_dtb=$(python3 -I - "$omarchy_board" "$omarchy_dir"/dtbs/*.dtb 2>/dev/null <<'PY' || :
 import struct, sys
 board = sys.argv[1].encode("ascii", "ignore")
 matches = []

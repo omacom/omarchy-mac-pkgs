@@ -24,7 +24,7 @@ dtb() {
     list="$list${list:+, }\"$word\""
   done
   mkdir -p "${out%/*}"
-  printf '/dts-v1/;\n/ { compatible = %s; #address-cells = <2>; #size-cells = <2>; };\n' "$list" |
+  printf '/dts-v1/;\n/ { #address-cells = <2>; #size-cells = <2>; compatible = %s; child { compatible = "apple,j604"; }; };\n' "$list" |
     dtc -q -I dts -O dtb -o "$out" - || fail "dtc builds the fixture $out"
 }
 

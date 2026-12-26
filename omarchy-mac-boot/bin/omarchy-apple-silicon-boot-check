@@ -818,12 +818,12 @@ default_dtbs=""
 for entry in "${defaults[@]}"; do
   name=${entry%%=*}
   value=${entry#*=}
+  [[ ! $value =~ ^\"(.*)\"$ ]] || value=${BASH_REMATCH[1]}
   if [[ $name == DTBS && $value =~ $newest_dtbs ]]; then
     default_dtbs=$(newest_match "${BASH_REMATCH[3]}")${BASH_REMATCH[4]}
   fi
   # := fills a setting that is unset or empty alike.
   [[ -z ${!name} ]] || continue
-  [[ ! $value =~ ^\"(.*)\"$ ]] || value=${BASH_REMATCH[1]}
   expanded=""
   case "$name" in
     SOURCE | CONFIG)
@@ -836,12 +836,7 @@ for entry in "${defaults[@]}"; do
         expanded=$value
       fi
       ;;
-    DTBS)
-      if [[ $value =~ $newest_dtbs ]]; then
-        suffix=${BASH_REMATCH[4]}
-        expanded=$(newest_match "${BASH_REMATCH[3]}")$suffix
-      fi
-      ;;
+    DTBS) expanded=$default_dtbs ;;
   esac
   [[ -n $expanded ]] || fail "/usr/bin/update-m1n1 has a $name default this check does not recognise: $value"
   printf -v "$name" '%s' "$expanded"
@@ -955,13 +950,13 @@ build_image_from() {
 
 build_image_from "$workdir/boot.bin" dtb_file "${dtbs[@]}"
 
-# When the packaged machine-DTB selector narrowed DTBS, also accept a stock
-# full-DTB image of the same installed kernel (for package-only upgrades before
-# the config hook ran, or an ad-hoc OMARCHY_DTB_MACHINE=0 update-m1n1).
+# The first upgrade can precede the rebuild hook. On T8132 even a matching
+# full image can overlap Stage 1's heap, so require the selected tree there.
 has_full_fallback=0
 declare -A fallback_dtb_file=()
 fallback_dtbs=()
-if (( machine_dtb_selected )) && [[ -n $default_dtbs ]]; then
+if (( machine_dtb_selected )) && [[ -n $default_dtbs ]] &&
+  ! grep -Fxzq 'apple,t8132' "$root/proc/device-tree/compatible"; then
   fallback_expr=$default_dtbs
   if [[ -d $root$fallback_expr && $expands_directory == 1 ]]; then
     fallback_expr="$fallback_expr/apple/t6*.dtb $fallback_expr/apple/t81*.dtb"
