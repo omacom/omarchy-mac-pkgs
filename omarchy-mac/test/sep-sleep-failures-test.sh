@@ -377,6 +377,48 @@ for scenario in no-post turned-off; do
   fi
   [[ $(<"$mode") == "$expected" ]] || fail "after a sleep that spared a card ($scenario) the mode must be $expected" "$(<"$mode")"
 done
+# A cut-short spared sleep must not override did_not_wake on the next pre or post.
+for when in pre post; do
+  fixture
+  sleep_conf 10-owner 'MemorySleepMode=deep'
+  mkdir -p "${started%/*}"
+  echo 'earlier 7.3.0-23-1-ARCH' >"$started"
+  card
+  touch "$root/sys/block/mmcblk0/holders/dm-1"
+  "$hook" pre suspend 2>/dev/null
+  show_mode
+  rm "$root/sys/block/mmcblk0/holders/dm-1" "$root/etc/systemd/sleep.conf.d/10-owner.conf"
+  "$hook" "$when" suspend 2>"$work/log"
+  [[ $(<"$mode") == '[s2idle] deep' && $(<"$started") == 'earlier 7.3.0-23-1-ARCH' && ! -e $root/run/omarchy-mac/sep-sleep-spares-sd-card && -e $root/run/omarchy-mac/sep-held-deep ]] ||
+    fail "spared restore ($when) must not override did_not_wake or overwrite deep-sleep-started" "$(<"$mode") $(<"$started")"
+  [[ $when != "pre" ]] || grep -q 'did not wake from its last deep sleep' "$work/log" ||
+    fail 'spared restore (pre) under did_not_wake must say why sleep stays light' "$(cat "$work/log")"
+done
+# Turning deep sleep off while post restores deep from a spared sleep must win.
+fixture
+rm "$mode"
+mkfifo "$mode"
+mkdir -p "$root/run/omarchy-mac"
+touch "$root/run/omarchy-mac/sep-sleep-spares-sd-card"
+"$hook" post suspend 2>/dev/null &
+hook_pid=$!
+for ((i = 0; i < 100; i++)); do
+  [[ $(cat "/proc/$hook_pid/wchan" 2>/dev/null || true) == "wait_for_partner" ]] && break
+  sleep 0.02
+done
+[[ $(cat "/proc/$hook_pid/wchan" 2>/dev/null || true) == "wait_for_partner" ]] || {
+  kill "$hook_pid" 2>/dev/null || true
+  wait "$hook_pid" 2>/dev/null || true
+  fail 'hook did not reach deep restore write'
+}
+touch "$root/etc/omarchy-mac/no-deep-sleep"
+exec 3<>"$mode"
+IFS= read -r -t 2 first <&3 || first=""
+IFS= read -r -t 2 second <&3 || second=""
+exec 3<&-
+wait "$hook_pid"
+[[ $first == "deep" && $second == "s2idle" && -e $root/run/omarchy-mac/sep-held-deep ]] ||
+  fail 'off racing with spared deep restore must re-select s2idle' "$first/$second"
 pass 'an SD card in use gets one light sleep, said in the journal and not counted, and the next sleep is deep again'
 
 for untouched in s2idle no-stats platform; do

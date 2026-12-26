@@ -86,6 +86,31 @@ omarchy-hw-apple-silicon && [[ -r $mode ]] || exit 0
 # Hibernation powers the Mac off, so nothing here applies to it, or to the second
 # half of suspend-then-hibernate. hybrid-sleep does suspend, in the mode chosen here.
 [[ ${SYSTEMD_SLEEP_ACTION:-${2:-}} != "hibernate" ]] || exit 0
+# The sleep that spared a card is over, or was cut short before its post: deep
+# sleep is back unless turned off or held back by a failed wake, and that sleep
+# counts neither as failed nor as good.
+if [[ -e $spared ]]; then
+  rm -f "$spared"
+  if [[ -e $off ]] || did_not_wake; then
+    { install -d -m 0755 "${held%/*}" && touch "$held"; } 2>/dev/null || true
+    if [[ ${1:-} == "pre" ]]; then
+      if [[ -e $off ]]; then
+        echo "Deep sleep is turned off (${off#"$root"}). Using suspend-to-idle." >&2
+      else
+        echo "This Mac did not wake from its last deep sleep. Using suspend-to-idle until the next kernel release. On supported Macs you can retry sooner with omarchy-mac-deep-sleep on." >&2
+      fi
+    fi
+  else
+    printf 'deep\n' >"$mode"
+    if [[ -e $off ]]; then
+      if [[ ${1:-} == "pre" ]]; then
+        echo "Deep sleep is turned off (${off#"$root"}). Using suspend-to-idle." >&2
+      fi
+      hold_s2idle
+    fi
+  fi
+  [[ ${1:-} != "post" ]] || exit 0
+fi
 # systemd writes MemorySleepMode= before it runs its hooks, and waits for them
 # before it asks the kernel to sleep, so the mode set here is the one used.
 if [[ ${1:-} == "pre" && -e $off && $(<"$mode") == *"[deep]"* ]]; then
@@ -94,13 +119,6 @@ if [[ ${1:-} == "pre" && -e $off && $(<"$mode") == *"[deep]"* ]]; then
 elif [[ ${1:-} == "pre" && $(<"$mode") == *"[deep]"* ]] && did_not_wake; then
   echo "This Mac did not wake from its last deep sleep. Using suspend-to-idle until the next kernel release. On supported Macs you can retry sooner with omarchy-mac-deep-sleep on." >&2
   hold_s2idle
-fi
-# The sleep that spared a card is over, or was cut short before its post: deep
-# sleep is back, and that sleep counts neither as failed nor as good.
-if [[ -e $spared ]]; then
-  rm -f "$spared"
-  [[ -e $off ]] || printf 'deep\n' >"$mode"
-  [[ ${1:-} != "post" ]] || exit 0
 fi
 # Deep sleep can disconnect the card and lose what was still to be written. Newer
 # kernels check for a disk in use themselves, and then also choose suspend-to-idle.
