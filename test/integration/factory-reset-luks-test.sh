@@ -187,7 +187,11 @@ SH
 chmod +x "$stub_bin"/*
 
 omarchy=$tmp/omarchy
-mkdir -p "$omarchy/bin"
+mkdir -p "$omarchy/bin" "$omarchy/install"
+# The reset sources its device-consent helpers from the installed runtime.
+ln -s "$ROOT/install/helpers" "$omarchy/install/helpers"
+# Model a passphrase-only installation. Never reconcile the host's TPM.
+ln -s /usr/bin/false "$omarchy/bin/omarchy-luks-tpm2"
 for command in omarchy-lifecycle-dispatch omarchy-hw-platform; do
   ln -s "$ROOT/bin/$command" "$omarchy/bin/$command"
 done
