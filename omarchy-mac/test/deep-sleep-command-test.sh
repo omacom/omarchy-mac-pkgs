@@ -107,7 +107,7 @@ done
 mac j314s t6000 13.5 7.3.0-22-1-ARCH default; echo 0-9 >"$root/sys/devices/system/cpu/present"
 if out=$("$tool" on 2>&1); then fail 'on must refuse a 10-core M1 Pro' "$out"; fi
 j604 default 21; expect 'an older kernel' unavailable model no 'needs linux-aurora 7.3.0-22 or newer'
-mac j416s t6020 13.5 7.3.0-22-1-ARCH default; expect 'a model not tested yet' unavailable model no 'linux#5619'
+mac j416s t6020 13.5 7.3.0-22-1-ARCH default; expect 'a model not tested yet' unavailable model no 'read-only enclave'
 mac j316s t6000 13.5 7.3.0-22-1-ARCH default; expect 'a model that restarts' unavailable model no 'have restarted'
 j604 default; echo '[s2idle]' >"$mode"; expect 'a kernel without deep sleep' unavailable kernel no 'does not offer it'
 j604 default; running; mkdir -p "$settings"; touch "$settings/no-deep-sleep"; expect 'the off switch' off turned-off no 'you turned it off'
@@ -119,7 +119,7 @@ j604 default; printf 'mem_sleep_default=a\001b\n' >"$root/proc/cmdline"; expect 
 j604 default; mkdir -p "${stamp%/*}"; touch "${stamp%/*}/sep-sleep-gave-up"; expect 'deep sleep that gave up' off failed yes 'failed three times'
 j604 opt-in; touchid; expect 'Touch ID on' on touch-id no "Touch ID's driver"
 j604 opt-in 21; touchid; echo '[s2idle] deep' >"$mode"; expect 'Touch ID on a kernel with a known fault' unavailable kernel no 'linux#6746'
-mac j414s t6020 13.5 7.3.0-22-1-ARCH opt-in; touchid; expect 'Touch ID on a model outside the table' on touch-id no "Touch ID's driver"
+mac j416c t6021 13.5 7.3.0-22-1-ARCH opt-in; touchid; expect 'Touch ID on a model outside the table' on touch-id no "Touch ID's driver"
 mac j415 t8112 13.5 7.3.0-23-1-ARCH opt-in; touchid; echo '[s2idle] deep' >"$mode"; expect 'Touch ID where its owner has to choose' off not-chosen no 'not turned on'
 mac j493 t8112 13.5 7.3.0-23-1-ARCH opt-in; touchid; echo '[s2idle] deep' >"$mode"; expect 'Touch ID on an untested model' unavailable model no 'untested'
 pass 'status says in one line, or in JSON, whether deep sleep is on and why, and changes nothing'

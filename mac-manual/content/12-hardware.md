@@ -83,11 +83,11 @@ Everything below the desktop is the Asahi Linux project's work, and the authorit
 
 On some MacBooks the kernel can select `deep` but fall back to suspend-to-idle because the Secure Enclave did not prepare for sleep. On the M1 MacBook Air the built-in microphone can also record silence until the enclave starts. With Touch ID off, Omarchy can [start the enclave read-only]({{page:security}}#read-only-secure-enclave-startup) for both.
 
-**On three models deep sleep is on by default:** the 14-inch M4 MacBook Pro, the 14-inch M1 Max and the 15-inch M2 MacBook Air, with the OS firmware and kernel in the table. It uses much less battery with the lid closed. On the other models in the table it is off until you turn it on.
+**On four models deep sleep is on by default:** the 14-inch M4 MacBook Pro, the 14-inch M1 Max, the 14-inch M2 Pro and the 15-inch M2 MacBook Air, with the OS firmware and kernel in the table. It uses much less battery with the lid closed. On the other models in the table it is off until you turn it on.
 
 **What the risk is:** deep sleep on Linux is new. A Mac that fails to wake restarts, and unsaved work is lost. Deep sleep also starts the Secure Enclave, whose records Linux and macOS share. Omarchy checks at startup that writing to them is disabled, but if a bug ever damaged them, macOS could lose data. **Back up macOS**, and turn deep sleep off if you can't.
 
-If you turned deep sleep on earlier by creating `/etc/omarchy-mac/sep-deep-sleep`, removing that file no longer turns it off on the three models above. Use `omarchy-mac-deep-sleep off`.
+If you turned deep sleep on earlier by creating `/etc/omarchy-mac/sep-deep-sleep`, removing that file no longer turns it off on the four models above. Use `omarchy-mac-deep-sleep off`.
 
 | Mac | OS firmware | Kernel, `uname -r` | Deep sleep |
 | --- | --- | --- | --- |
@@ -96,6 +96,8 @@ If you turned deep sleep on earlier by creating `/etc/omarchy-mac/sep-deep-sleep
 | 15-inch M2 MacBook Air (`apple,j415`) | 13.5 | 7.3.0-23 or newer | **On by default** |
 | 13-inch M2 MacBook Air (`apple,j413`) | 13.5 | 7.3.0-23 or newer | Off until you turn it on |
 | 14-inch M1 Max (`apple,j314c`) | 13.5 | 7.3.0-23 or newer | **On by default** |
+| 14-inch M2 Pro (`apple,j414s`) | 13.5 | 7.3.0-23 or newer | **On by default** |
+| 14-inch M2 Max (`apple,j414c`) | 13.5 | 7.3.0-23 or newer | Off until you turn it on |
 | 13-inch and 15-inch M3 MacBook Air (`apple,j613`, `apple,j615`) | 27.2 | 7.3.0-22 or newer | Off until you turn it on |
 | 16-inch M3 Pro and 16-core M3 Max (`apple,j516s`, `apple,j516c`) | 27.2 | 7.3.0-22 or newer | Off until you turn it on |
 | 14-inch M4 MacBook Pro (`apple,j604`) | 26.6.2 | 7.3.0-22 or newer | **On by default** |
@@ -107,10 +109,10 @@ If you turned deep sleep on earlier by creating `/etc/omarchy-mac/sep-deep-sleep
 
 A Mac that would sleep deeply by default keeps its own sleep mode if its OS firmware or kernel isn't the one in the table, or if you use another Secure Enclave loader or your own `apple_sep` settings. On any other Mac, OS firmware or kernel, asking for deep sleep loads nothing and selects suspend-to-idle, and the service's journal says why:
 
-- **Not yet:** the 13-inch M2 MacBook Pro, and the M2 MacBook Airs on other OS firmware, which have not been tested enough; the 14-inch and 16-inch M2 Pro and 14-inch M2 Max, which could restart if the charger changed while they fell asleep, until a Mac passes with the fix; and the 16-inch M1 Max, 16-inch M2 Max, 14-inch M3, 14-inch M3 Pro, 14-inch M3 Max and 14-core M3 Max models, whose kernel support is unfinished.
+- **Not yet:** the 13-inch M2 MacBook Pro, the 16-inch M2 Pro, and the M2 MacBook Airs on other OS firmware, which have not been tested enough; and the 16-inch M1 Max, 16-inch M2 Max, 14-inch M3, 14-inch M3 Pro, 14-inch M3 Max and 14-core M3 Max models, whose kernel support is unfinished.
 - **Never:** 10-core M1 Pro models, which have restarted entering deep sleep, and desktop Macs.
 
-**External displays:** with a USB-C display attached, an M2 MacBook Air on kernel 7.3.0-23 or newer sleeps lightly instead, because deep sleep there has ended in a restart instead of a wake ([aurora-silicon/linux#7130](https://github.com/aurora-silicon/linux/issues/7130)). A display that is switched off but still plugged in can look unplugged, and then the Mac sleeps deeply. On an older kernel, unplug the display first. On the M1 Pro and M1 Max deep sleep has been tested only with the built-in display, so unplug others before the Mac sleeps.
+**External displays:** with a USB-C display attached, an M2 MacBook Air on kernel 7.3.0-23 or newer sleeps lightly instead, because deep sleep there has ended in a restart instead of a wake ([aurora-silicon/linux#7130](https://github.com/aurora-silicon/linux/issues/7130)). A display that is switched off but still plugged in can look unplugged, and then the Mac sleeps deeply. On an older kernel, unplug the display first. On the M1 Pro, M1 Max, M2 Pro and M2 Max deep sleep has been tested only with the built-in display, so unplug others before the Mac sleeps.
 
 With an SD card mounted in the built-in slot, the Mac sleeps lightly instead, because deep sleep has disconnected a mounted card on an M4 Max and lost writes that were still pending. Omarchy mounts a card in the slot by itself when you log in, so a card left there means light sleep every time. Eject the card to sleep deeply again. The same goes for a USB disk in use.
 

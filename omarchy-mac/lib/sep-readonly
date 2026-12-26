@@ -138,9 +138,9 @@ j415 t8112 - 13.5 7.3.0-23 default may-select
 j314c t6001 - 13.5 7.3.0-23 default may-select
 j413,j415 t8112 - - - not-yet with this startup firmware the read-only enclave has not been tested for deep sleep
 j493 t8112 - - - not-yet the kernel still marks deep sleep on this model as untested
-j414s t6020 - 13.5 7.3.0-22 not-yet no Mac has passed with the fix for a charger change while falling asleep (aurora-silicon/linux#5619)
-j416s t6020 - 13.5 7.3.0-22 not-yet no Mac has passed with the fix for a charger change while falling asleep (aurora-silicon/linux#5619)
-j414c t6021 - 13.5 7.3.0-22 not-yet no Mac has passed with the fix for a charger change while falling asleep (aurora-silicon/linux#5619)
+j414s t6020 - 13.5 7.3.0-23 default
+j414c t6021 - 13.5 7.3.0-23 opt-in
+j416s t6020 - 13.5 7.3.0-23 not-yet no 16-inch M2 Pro has been tested with the read-only enclave
 j316c,j416c,j504,j514s,j514c,j514m,j516m - - - - not-yet the kernel's deep sleep is unfinished on this model
 j314s t6000 10 - - never 10-core M1 Pro Macs have restarted entering deep sleep
 j316s t6000 - - - never 10-core M1 Pro Macs have restarted entering deep sleep
@@ -497,7 +497,7 @@ sleep_reason() {
 display_advice() {
   if compatible "$tree" t8112; then
     kernel_at_least 7.3.0-23 || echo "Unplug USB-C displays before this Mac sleeps: with one connected, an M2 Air has restarted instead of waking (aurora-silicon/linux#7130)."
-  elif compatible "$tree" t6000 || compatible "$tree" t6001; then
+  elif compatible "$tree" t6000 || compatible "$tree" t6001 || one_of_boards j414s,j416s,j414c,j416c; then
     echo "Unplug external displays before this Mac sleeps: its deep sleep has been tested only with the built-in one."
   fi
 }

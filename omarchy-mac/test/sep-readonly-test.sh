@@ -1018,6 +1018,7 @@ declare -A oldest=(
   [t6040-j614s/26.6.2]=7.3.0-22 [t6040-j616s/26.6.2]=7.3.0-22 [t6041-j614c/26.6.2]=7.3.0-22
   [t6041-j616c/26.6.2]=7.3.0-22 [t6041-j616c/27.2]=7.3.0-22
   [t8112-j413/13.5]=7.3.0-23 [t8112-j415/13.5]=7.3.0-23 [t6001-j314c/13.5]=7.3.0-23
+  [t6020-j414s/13.5]=7.3.0-23 [t6021-j414c/13.5]=7.3.0-23
   [t8140-j700/13.5]=7.3.0-11 [t8140-j700/14.8.3]=7.3.0-11 [t8140-j700/26.6.2]=7.3.0-11 [t8140-j700/27.2]=7.3.0-11
 )
 loads() {
@@ -1045,6 +1046,8 @@ for key in "${!oldest[@]}"; do
   release=${oldest[$key]}
   mac "${key%/*}" "${key#*/}" "$release-1-ARCH"
   loads "$key" || fail "$key must sleep deeply from linux-aurora $release" "$(cat "$work/log")"
+  if [[ $key == t60[02]* ]]; then advice=1; else advice=0; fi
+  [[ $(grep -c '^Unplug external displays before this Mac sleeps' "$work/log") == "$advice" ]] || fail "$key must be told about displays only where deep sleep was tested without one" "$(cat "$work/log")"
   [[ $release != *-11 ]] || continue
   mac "${key%/*}" "${key#*/}" "7.3.0-$((${release##*-} - 1))-9-ARCH"
   if loads "$key"; then fail "$key must not load the enclave before linux-aurora $release"; fi
@@ -1054,7 +1057,7 @@ pass 'each Mac, startup firmware and kernel gets deep sleep only where the model
 
 # Known to restart or lose the display: refused whatever the firmware or kernel.
 for unsafe in 't6000-j314s 13.5 10 restarted' 't6000-j314s 27.2 10 restarted' 't6000-j316s 13.5 10 restarted' \
-  't6020-j416s 13.5 12 linux#5619' \
+  't6020-j416s 13.5 12 read-only' 't6020-j414s 27.2 12 untested' 't6021-j414c 27.2 12 untested' \
   't8112-j413 27.2 8 read-only' 't8112-j415 27.2 8 read-only' 't8112-j493 13.5 8 untested' 't8112-j493 27.2 8 untested' \
   't6001-j316c 13.5 10 unfinished' 't6001-j314c 27.2 10 untested' \
   't8122-j613 14.8.3 8 untested' 't8132-j773g 26.6.2 10 desktop'; do
@@ -1183,7 +1186,7 @@ default_mac() {
   if [[ $1 == @(t8112-j41[35]|t6001-j314c) ]]; then echo '[s2idle] deep' >"$mode"; fi
 }
 # The Macs that passed with this package. The manual names the same ones.
-declare -A by_default=([t8132-j604/26.6.2]=1 [t8112-j415/13.5]=1 [t6001-j314c/13.5]=1)
+declare -A by_default=([t8132-j604/26.6.2]=1 [t8112-j415/13.5]=1 [t6001-j314c/13.5]=1 [t6020-j414s/13.5]=1)
 helper=$shipped_helper
 for key in "${!oldest[@]}"; do
   default_mac "${key%/*}" "${key#*/}" "${oldest[$key]}-1-ARCH"
@@ -1293,7 +1296,7 @@ pass 'on a default Mac light sleep can be chosen, a failed start sleeps lightly,
 # The owner's off switch wins over the file, the default, the command line and
 # another loader, and nothing starts for sleep.
 off=$settings/no-deep-sleep
-for name in 't8103-j313 13.5' 't8132-j604 26.6.2' 't8140-j700 26.6.2' 't8112-j415 13.5' 't6001-j314c 13.5' 't6020-j416s 13.5'; do
+for name in 't8103-j313 13.5' 't8132-j604 26.6.2' 't8140-j700 26.6.2' 't8112-j415 13.5' 't6001-j314c 13.5' 't6020-j414s 13.5' 't6020-j416s 13.5'; do
   read -r name firmware <<<"$name"
   for on_by in file default cmdline nothing loader preloaded; do
     mac "$name" "$firmware" 7.3.0-23-1-ARCH
@@ -1312,7 +1315,7 @@ for name in 't8103-j313 13.5' 't8132-j604 26.6.2' 't8140-j700 26.6.2' 't8112-j41
   done
 done
 # Also with Touch ID on, whose driver isn't ours to stop.
-for name in 't8132-j604 26.6.2' 't8112-j415 13.5' 't6001-j314c 13.5' 't6020-j416s 13.5' 't8140-j700 26.6.2'; do
+for name in 't8132-j604 26.6.2' 't8112-j415 13.5' 't6001-j314c 13.5' 't6020-j414s 13.5' 't6020-j416s 13.5' 't8140-j700 26.6.2'; do
   read -r name firmware <<<"$name"
   for how in '' --touchid-sleep; do
     for on_by in file default cmdline offered; do
@@ -1422,8 +1425,13 @@ for case in "${cases[@]}"; do
     fi
     before=$(snapshot)
     if [[ $outcome == "keep" ]]; then
-      if "$helper" --needed; then fail "$case with Touch ID must be skipped"; fi
+      # An owner who opted in is told about displays, and nothing else happens.
+      if [[ $opt_in == "yes" && $name == t602?-j41* ]]; then advice=1; else advice=0; fi
+      needed=0
+      ! "$helper" --needed || needed=1
+      (( needed == advice )) || fail "$case with Touch ID must run only to give advice (opt-in: $opt_in)"
       "$helper" >"$work/log" 2>&1 || fail "$case with Touch ID must exit cleanly" "$(cat "$work/log")"
+      [[ $(grep -c '^Unplug external displays' "$work/log") == "$advice" ]] || fail "$case with Touch ID: wrong display advice (opt-in: $opt_in)" "$(cat "$work/log")"
       [[ $(<"$mode") == 's2idle [deep]' ]] || fail "$case with Touch ID must keep deep sleep"
     else
       "$helper" --needed || fail "$case with Touch ID must run to select s2idle"
