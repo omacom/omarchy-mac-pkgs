@@ -122,7 +122,7 @@ The microphone option is for the M1 MacBook Air only, with any OS firmware and k
 
 Check the board with `tr '\0' '\n' < /proc/device-tree/compatible` and the OS firmware with `tr -d '\0' < /proc/device-tree/chosen/asahi,os-fw-version`. Older kernels can restart an M1 MacBook if the charger changes while it falls asleep, or leave an M4 MacBook's keyboard and trackpad dead after waking. Sleep also needs a kernel that offers `deep` in `/sys/power/mem_sleep` and a boot loader that supplies `/chosen/aurora,s2r-mailbox`. It leaves `mem_sleep_default=s2idle` on the kernel command line alone.
 
-Where deep sleep is off until you turn it on, run `omarchy-mac-deep-sleep on` and restart. For the microphone, create its file and restart:
+Where deep sleep is off until you turn it on, run `omarchy-mac-deep-sleep on` and restart. On an M2 MacBook Air with Touch ID on, if you selected deep sleep by hand in `/sys/power/mem_sleep`, run `omarchy-mac-deep-sleep on` to keep it after a restart. For the microphone, create its file and restart:
 
 ```bash
 sudo install -d /etc/omarchy-mac

@@ -471,6 +471,11 @@ report_status() {
   if [[ $modes == *"[deep]"* && ! -e $off && ( -z $configured || $configured == "deep" ) ]] && enclave_running &&
     [[ ! -e $settings/no-deep-sleep && ( -e $settings/touchid-on || ! -e $probing ) ]] && ! did_not_wake; then
     if [[ -e $settings/touchid-on ]]; then
+      if touchid_sleep_unchosen; then
+        [[ $sleep_decision == "allow" ]] || report unavailable model no "$sleep_refusal"
+        [[ -z $chosen ]] || report off command-line no "mem_sleep_default=$chosen on the kernel command line keeps it off"
+        report on until-restart yes "nothing turns it on for the next start, so it ends when you restart"
+      fi
       report on touch-id no "Touch ID's driver runs the Secure Enclave"
     elif [[ ! -e $stamp ]]; then
       report on other-loader no "another tool started the Secure Enclave"

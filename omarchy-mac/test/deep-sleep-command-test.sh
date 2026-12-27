@@ -261,6 +261,18 @@ j604 opt-in 21; touchid; echo '[s2idle] deep' >"$mode"; expect 'Touch ID on a ke
 mac j416c t6021 13.5 7.3.0-22-1-ARCH opt-in; touchid; expect 'Touch ID on a model outside the table' on touch-id no "Touch ID's driver"
 mac j415 t8112 13.5 7.3.0-23-1-ARCH opt-in; touchid; echo '[s2idle] deep' >"$mode"; expect 'Touch ID where its owner has to choose' off not-chosen no 'not turned on'
 mac j493 t8112 13.5 7.3.0-23-1-ARCH opt-in; touchid; echo '[s2idle] deep' >"$mode"; expect 'Touch ID on an untested model' unavailable model no 'untested'
+for board in j413 j415; do
+  mac "$board" t8112 13.5 7.3.0-23-1-ARCH opt-in
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  touchid
+  chmod 0700 "$settings"
+  expect "manually selected deep on $board" on until-restart yes 'ends when you restart'
+  "$tool" on >/dev/null
+  [[ -f $settings/sep-deep-sleep ]] || fail "on must save the choice on $board"
+  [[ $(stat -c %a "$settings") == "700" ]] || fail 'on must keep private settings private'
+  "$tool" off >/dev/null
+  [[ $(stat -c %a "$settings") == "700" ]] || fail 'off must keep private settings private'
+done
 # Touch ID Macs whose kernel booted [s2idle] deep outside touchid_sleep_follows_row.
 for case in 'j604 t8132 26.6.2 default kernel' 'j713 t8132 26.6.2 opt-in kernel' 'j616c t6041 26.6.2 opt-in kernel' 'j514s t6030 27.2 opt-in model' 'j815 t8142 26.6.2 opt-in model'; do
   read -r board chip fw rows code <<<"$case"

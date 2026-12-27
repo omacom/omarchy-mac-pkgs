@@ -90,7 +90,7 @@ elif [[ $command == "off" ]]; then
   # loader that is just starting then sees it. The note last, and off
   # works without it: it tells this s2idle from one the kernel chose.
   # shellcheck disable=SC2016
-  as_root sh -c 'set -e; install -d -m 0755 "$1"; touch "$1/no-deep-sleep"; if grep -qs "\[deep\]" "$2"; then echo s2idle >"$2"; { install -d -m 0755 "${3%/*}" && touch "$3"; } 2>/dev/null || true; fi' sh "$settings" "$mode" "$held"
+  as_root sh -c 'set -e; mkdir -p -m 0755 "$1"; touch "$1/no-deep-sleep"; if grep -qs "\[deep\]" "$2"; then echo s2idle >"$2"; { install -d -m 0755 "${3%/*}" && touch "$3"; } 2>/dev/null || true; fi' sh "$settings" "$mode" "$held"
   echo "Deep sleep is off. This Mac uses light sleep from now on; no restart is needed."
 else
   # Rootless check first so obvious refusals do not prompt for sudo.
@@ -106,7 +106,7 @@ else
     exit 0
   fi
   # shellcheck disable=SC2016
-  strict_line=$(as_root sh -c 'set -eu; line=$("$1" --status without-off strict); printf "%s\n" "$line"; t=$(printf "\t"); st=${line%%"$t"*}; r=${line#*"$t"}; cd=${r%%"$t"*}; r=${r#*"$t"}; rst=${r%%"$t"*}; if [ "$st" = "on" ] && [ "$cd" != "until-restart" ]; then if [ -e "$3" ] || [ -e "$4" ]; then rm -f "$3" "$4"; fi; elif [ "$cd" = "not-chosen" ] || [ "$cd" = "until-restart" ]; then install -d -m 0755 "$2" && touch "$2/sep-deep-sleep" && rm -f "$3" "$4"; elif [ "$rst" = "yes" ]; then if [ -e "$3" ] || [ -e "$4" ]; then rm -f "$3" "$4"; fi; else exit 10; fi' sh "$helper" "$settings" "$off" "$started") || {
+  strict_line=$(as_root sh -c 'set -eu; line=$("$1" --status without-off strict); printf "%s\n" "$line"; t=$(printf "\t"); st=${line%%"$t"*}; r=${line#*"$t"}; cd=${r%%"$t"*}; r=${r#*"$t"}; rst=${r%%"$t"*}; if [ "$st" = "on" ] && [ "$cd" != "until-restart" ]; then if [ -e "$3" ] || [ -e "$4" ]; then rm -f "$3" "$4"; fi; elif [ "$cd" = "not-chosen" ] || [ "$cd" = "until-restart" ]; then mkdir -p -m 0755 "$2" && touch "$2/sep-deep-sleep" && rm -f "$3" "$4"; elif [ "$rst" = "yes" ]; then if [ -e "$3" ] || [ -e "$4" ]; then rm -f "$3" "$4"; fi; else exit 10; fi' sh "$helper" "$settings" "$off" "$started") || {
     rc=$?
     if (( rc == 10 )) && [[ -n ${strict_line:-} ]]; then
       IFS=$'\t' read -r state code restart reason <<<"$strict_line"
