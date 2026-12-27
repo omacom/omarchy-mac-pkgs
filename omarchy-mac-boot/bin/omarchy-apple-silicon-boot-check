@@ -629,6 +629,9 @@ if (( has_crypttab_root || busybox_luks )) && [[ -f $host_vconsole ]]; then
         missing_text=$(printf '%s, ' "${layout_missing[@]}")
         fail "$initramfs_label carries /etc/vconsole.conf but not what loads it at the disk passphrase prompt (missing ${missing_text%, }); rebuild the boot image with '$rebuild'"
       fi
+      if [[ -d $initrd_dir/etc/xkb ]] && ! broken=$(boot_image_xkb_loads "$initrd_dir" "$host_vconsole"); then
+        fail "$initramfs_label carries /etc/vconsole.conf, but $broken does not load from the image's own files. Include the missing XKB files and rebuild with '$rebuild'"
+      fi
       sudo rm -rf "$initrd_dir"
     fi
     if (( ! busybox_luks )) && [[ -z $root || ${OMARCHY_BOOT_CHECK_LIVE_JOURNAL:-0} == 1 ]]; then
