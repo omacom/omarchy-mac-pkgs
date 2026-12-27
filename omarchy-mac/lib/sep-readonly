@@ -411,6 +411,11 @@ touchid_sleep_needs_start() {
 # Nothing here loads, checks or stops the driver, which belongs to Touch ID.
 # Only a start of the unit ($1) selects deep, never an update or Touch ID setup.
 choose_touchid_sleep() {
+  # An interrupted SD-card sleep can leave s2idle selected with a restore pending.
+  local spared=$root/run/omarchy-mac/sep-sleep-spares-sd-card
+  if [[ -e $spared ]] && touchid_sleep_has_fault; then
+    rm -f "$spared"
+  fi
   if touchid_sleep_off || touchid_sleep_faulty || touchid_sleep_unchosen; then
     refuse_sleep
   elif [[ ${1:-} == "start" ]] && touchid_may_select_deep; then

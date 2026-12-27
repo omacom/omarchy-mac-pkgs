@@ -475,31 +475,35 @@ if (( EUID != 0 )); then
     fi
   done
 fi
-# Turning deep sleep off while post restores deep from a spared sleep must win.
-fixture
-rm "$mode"
-mkfifo "$mode"
-mkdir -p "$root/run/omarchy-mac"
-touch "$root/run/omarchy-mac/sep-sleep-spares-sd-card"
-"$hook" post suspend 2>/dev/null &
-hook_pid=$!
-for ((i = 0; i < 100; i++)); do
-  [[ $(cat "/proc/$hook_pid/wchan" 2>/dev/null || true) == "wait_for_partner" ]] && break
-  sleep 0.02
+for marker in etc/omarchy-mac/no-deep-sleep run/omarchy-mac/sep-readonly-probing run/omarchy-mac/sep-sleep-gave-up; do
+  fixture
+  rm "$mode"
+  mkfifo "$mode"
+  mkdir -p "$root/run/omarchy-mac"
+  touch "$root/run/omarchy-mac/sep-sleep-spares-sd-card"
+  "$hook" post suspend 2>/dev/null &
+  hook_pid=$!
+  for ((i = 0; i < 100; i++)); do
+    [[ $(cat "/proc/$hook_pid/wchan" 2>/dev/null || true) == "wait_for_partner" ]] && break
+    sleep 0.02
+  done
+  [[ $(cat "/proc/$hook_pid/wchan" 2>/dev/null || true) == "wait_for_partner" ]] || {
+    kill "$hook_pid" 2>/dev/null || true
+    wait "$hook_pid" 2>/dev/null || true
+    fail 'hook did not reach deep restore write'
+  }
+  touch "$root/$marker"
+  exec 3<>"$mode"
+  IFS= read -r -t 2 first <&3 || first=""
+  IFS= read -r -t 2 second <&3 || second=""
+  exec 3<&-
+  wait "$hook_pid"
+  [[ $first == "deep" && $second == "s2idle" ]] ||
+    fail "$marker racing with spared deep restore must re-select s2idle" "$first/$second"
+  if [[ $marker == "etc/omarchy-mac/no-deep-sleep" ]]; then
+    [[ -e $root/run/omarchy-mac/sep-held-deep ]] || fail 'off must keep the hold for a retry'
+  fi
 done
-[[ $(cat "/proc/$hook_pid/wchan" 2>/dev/null || true) == "wait_for_partner" ]] || {
-  kill "$hook_pid" 2>/dev/null || true
-  wait "$hook_pid" 2>/dev/null || true
-  fail 'hook did not reach deep restore write'
-}
-touch "$root/etc/omarchy-mac/no-deep-sleep"
-exec 3<>"$mode"
-IFS= read -r -t 2 first <&3 || first=""
-IFS= read -r -t 2 second <&3 || second=""
-exec 3<&-
-wait "$hook_pid"
-[[ $first == "deep" && $second == "s2idle" && -e $root/run/omarchy-mac/sep-held-deep ]] ||
-  fail 'off racing with spared deep restore must re-select s2idle' "$first/$second"
 pass 'an SD card in use gets one light sleep, said in the journal and not counted, and the next sleep is deep again'
 
 for untouched in s2idle no-stats platform; do

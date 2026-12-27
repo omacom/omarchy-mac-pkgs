@@ -175,8 +175,8 @@ did_not_wake() {
 
 # The one gate every caller must pass before writing "deep" to mem_sleep:
 # off absent, no failed wake, no active/failed probe, no gave-up marker, and
-# no explicit light sleep in systemd's sleep.conf. Rechecks $off after writing
-# so a racing "off" is immediately reversed to s2idle.
+# no explicit light sleep in systemd's sleep.conf. Recheck the markers
+# after the write in case a probe started or the owner chose light sleep.
 # Return codes: 0=wrote deep, 1=blocked by policy/off, 2=failed writing deep,
 # 3=failed reversing to s2idle after racing off.
 write_deep_mode() {
@@ -187,7 +187,7 @@ write_deep_mode() {
     return 1
   fi
   printf 'deep\n' >"$mode" || return 2
-  if [[ -n ${off:-} && -e $off ]]; then
+  if [[ ( -n ${off:-} && -e $off ) || -e $p || -e $g ]]; then
     printf 's2idle\n' >"$mode" || return 3
     return 1
   fi

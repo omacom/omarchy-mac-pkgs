@@ -1725,6 +1725,19 @@ for name in t6040-j614s t6040-j616s; do
     done
   done
 done
+for name in t6040-j614s t8132-j604; do
+  touchid_mac "$name" 26.6.2 7.3.0-23-1-ARCH
+  echo '[s2idle] deep' >"$mode"
+  mkdir -p "$root/run/omarchy-mac"
+  spared=$root/run/omarchy-mac/sep-sleep-spares-sd-card
+  touch "$spared"
+  "$helper" --touchid-sleep
+  if [[ $name == "t6040-j614s" ]]; then
+    [[ ! -e $spared ]] || fail 'Touch ID must cancel a pending SD-card restore on a faulty kernel'
+  else
+    [[ -e $spared ]] || fail 'Touch ID must keep a safe pending SD-card restore'
+  fi
+done
 pass 'an M4 Pro sleeps lightly with Touch ID on until a kernel has the fix, unless its owner asks for deep by name'
 
 # From 7.3.0-23 the kernel can select deep sleep by itself on these Macs. With
