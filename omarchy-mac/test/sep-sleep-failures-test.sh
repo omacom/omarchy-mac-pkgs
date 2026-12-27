@@ -463,6 +463,18 @@ ln -s /etc/gone "$root/etc/systemd/sleep.conf.d/10-x.conf"
 "$hook" pre suspend 2>"$work/log"
 [[ $(<"$mode") == '[s2idle] deep' && ! -e $root/run/omarchy-mac/sep-sleep-spares-sd-card ]] ||
   fail 'spared restore must not let a dangling /etc drop-in mask lower MemorySleepMode=s2idle' "$(<"$mode")"
+if (( EUID != 0 )); then
+  for when in pre post; do
+    fixture
+    echo '[s2idle] deep' >"$mode"
+    mkdir -p "$root/run/omarchy-mac"
+    touch "$root/run/omarchy-mac/sep-sleep-spares-sd-card"
+    chmod a-w "$mode"
+    if "$hook" "$when" suspend 2>"$work/log"; then
+      fail "spared restore ($when) must report a failed mode write"
+    fi
+  done
+fi
 # Turning deep sleep off while post restores deep from a spared sleep must win.
 fixture
 rm "$mode"

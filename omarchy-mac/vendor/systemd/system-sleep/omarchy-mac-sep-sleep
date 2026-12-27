@@ -141,8 +141,12 @@ if [[ -e $spared ]]; then
         echo "This Mac did not wake from its last deep sleep. Using suspend-to-idle until the next kernel release. On supported Macs you can retry sooner with omarchy-mac-deep-sleep on." >&2
       fi
     fi
-  elif ! write_deep_mode; then
-    if [[ -e $off ]]; then
+  else
+    restore_status=0
+    write_deep_mode || restore_status=$?
+    # A policy refusal keeps light sleep. A failed write must fail the hook.
+    (( restore_status <= 1 )) || exit "$restore_status"
+    if (( restore_status == 1 )) && [[ -e $off ]]; then
       if [[ ${1:-} == "pre" ]]; then
         echo "Deep sleep is turned off (${off#"$root"}). Using suspend-to-idle." >&2
       fi
