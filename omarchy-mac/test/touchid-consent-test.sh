@@ -616,6 +616,13 @@ for board in "${guarded_boards[@]}"; do
     run touchid-retry-aside --recover && [[ -e $fixture/guard-list ]] || fail "committed state $state keeps its guard list"
   done
 done
+machine apple,j313 apple,t8103
+recovery_records
+mkdir -p "$fixture/etc"
+touch "$fixture/etc/touchid-on"
+rm "$tree/chosen/apfs-preboot-uuid"
+! run touchid-load --boot 2>/dev/null && [[ -s $fixture/guard-list ]] && ! grep -q insmod "$fixture/calls" ||
+  fail 'a missing boot identity prevents both recovery and writable insertion'
 machine apple,j316c apple,t6001
 recovery_records
 mkdir -p "$fixture/module"
@@ -1204,6 +1211,8 @@ for consent in yes no; do
   : >"$fixture/calls"
   run touchid-status && ! grep -Fq 'stop fprintd' "$fixture/calls" || fail 'status can still run before fprintd is installed'
   echo disabled >"$diag/xart"
+  ! run touchid-kernel-ready reader || fail 'disabled xART alone cannot prove provisioning is off'
+  echo 'xart_writes=0 provision_keybag=0' >"$diag/policy"
   run touchid-kernel-ready reader || fail 'positive read-only storage lets fprintd serve other readers'
   rm -rf "$fixture/module" "$fixture/sep-bio"
   run touchid-kernel-ready reader || fail 'a USB reader remains available when SEP is absent'
@@ -1312,6 +1321,7 @@ touch "$fixture/sep-bio"
 echo enabled >"$fixture/driver/test.sep/diag/xart"
 ! ask unsupported:m1-family '' || fail 'manual consent does not authorize a writable J293 reader'
 echo disabled >"$fixture/driver/test.sep/diag/xart"
+echo 'xart_writes=0 provision_keybag=0' >"$fixture/driver/test.sep/diag/policy"
 ask unsupported:m1-family '' && run touchid-options --remove &&
   [[ $(<"$fixture/etc/modprobe.conf") == "$manual" ]] ||
   fail 'read-only SEP allows USB and package opt-out preserves unmanaged pins'
@@ -1326,6 +1336,7 @@ touch "$fixture/sep-bio"
 echo enabled >"$fixture/driver/test.sep/diag/xart"
 ! ask unsupported:m1-family '' && ! run touchid-kernel-ready reader || fail 'the unsupported M1 cannot delegate enrollment to a writable driver'
 echo disabled >"$fixture/driver/test.sep/diag/xart"
+echo 'xart_writes=0 provision_keybag=0' >"$fixture/driver/test.sep/diag/policy"
 ask unsupported:m1-family '' && run touchid-kernel-ready reader || fail 'the read-only M1 can delegate safe enumeration'
 rm "$tree/compatible"
 ! run touchid-kernel-ready reader || fail 'an unidentified board with a SEP node cannot authorize reader enumeration'
@@ -1339,7 +1350,7 @@ for board in "apple,j504 apple,t8122" "apple,j274 apple,t8103"; do
   touch "$fixture/sep-bio"
   diag=$fixture/driver/test.sep/diag
   echo disabled >"$diag/xart"
-  run touchid-kernel-ready reader || fail "$model with read-only SEP can use USB"
+  ! run touchid-kernel-ready reader || fail "$model must prove provisioning is off before enumeration"
   echo 'xart_writes=0 provision_keybag=1' >"$diag/policy"
   ! run touchid-kernel-ready reader || fail "$model cannot treat a provisioning driver as read-only"
   echo 'xart_writes=0 provision_keybag=0' >"$diag/policy"
@@ -1469,10 +1480,10 @@ cp "$work/factory/j616s-cal.bin" "$fixture/firmware/updates/apple/mesacal-j616s.
 [[ $(eligibility) == "unsupported:no-root-key" ]] || fail "an M4 Pro with a calibration but no records can't rebuild its sensor key"
 cp "$work/factory/j616s-key.bin" "$fixture/firmware/updates/apple/msrk-j616s.bin"
 [[ $(eligibility) == "available" ]] || fail 'an M4 Pro whose calibration and key are installed needs nothing else'
-machine apple,j614s apple,t6040 apple,arm-platform
+machine apple,j773s apple,t6040 apple,arm-platform
 [[ $(eligibility) == "unsupported:board" ]] || fail 'a T6040 board the driver has not been tried on is unsupported'
 j616s
-printf '%s\0' apple,j614s apple,t6040 apple,arm-platform >"$tree/compatible"
+printf '%s\0' apple,j773s apple,t6040 apple,arm-platform >"$tree/compatible"
 [[ $(eligibility) == "unsupported:board" ]] || fail 'an unlisted board whose sensor sits at the root is unsupported too' "$(eligibility)"
 j616s
 echo ready >"$fixture/activation"
@@ -1508,6 +1519,42 @@ PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >/dev/null 2>&1 &&
   [[ -z $(find "$fixture/firmware" -name '*j616s*') && ! -e $fixture/etc/touchid-on ]] ||
   fail "turning it off deletes an M4 Pro's sensor key and the calibration rebuilt with it"
 pass 'the 16-inch M4 Pro rebuilds its calibration and sensor key from its own factory records'
+
+# The 14-inch M4 Pro: the 16-inch's sensor, wiring and SoC (T6040), with its
+# own board's file names.
+j614s() {
+  j616s
+  printf '%s\0' apple,j614s apple,t6040 apple,arm-platform >"$tree/compatible"
+  printf 'apple/mesacal-j614s.bin\0apple/msrk-j614s.bin\0' >"$tree/spi@429108000/fingerprint@0/firmware-name"
+}
+j614s
+touch "$fixture/sep-bio"
+run touchid-kernel-ready activate && run touchid-kernel-ready reader ||
+  fail 'the 14-inch M4 Pro can activate Touch ID and start fprintd with the reader present'
+[[ $(eligibility) == "available" ]] || fail 'a 14-inch M4 Pro with its factory records on the ESP is available' "$(eligibility)"
+rm "$fixture/esp/asahi/all_firmware.tar.gz"
+[[ $(eligibility) == "unsupported:no-calibration" ]] || fail "a 14-inch M4 Pro without its factory records can't rebuild its calibration"
+mkdir -p "$fixture/firmware/updates/apple"
+cp "$work/factory/j616s-cal.bin" "$fixture/firmware/updates/apple/mesacal-j614s.bin"
+[[ $(eligibility) == "unsupported:no-root-key" ]] || fail "a 14-inch M4 Pro with a calibration but no records can't rebuild its sensor key"
+j614s
+printf '%s\0' apple,j614s apple,t6041 apple,arm-platform >"$tree/compatible"
+[[ $(eligibility) == "unsupported:board" ]] || fail 'a J614s on any SoC but the T6040 is unsupported' "$(eligibility)"
+j614s
+echo ready >"$fixture/activation"
+container=$work/factory/j616s-isc.img
+out=$(run touchid-enable 2>&1) || fail 'a 14-inch M4 Pro turns on' "$out"
+for file in cal:mesacal-j614s.bin key:msrk-j614s.bin; do
+  installed=$fixture/firmware/updates/apple/${file#*:}
+  cmp -s "$installed" "$work/factory/j616s-${file%%:*}.bin" && [[ $(stat -c %a "$installed") == 600 ]] ||
+    fail "the 14-inch M4 Pro's ${file#*:} is rebuilt from its factory records, root-only" "$out"
+done
+unset container
+mkdir -p "$fixture/etc" && touch "$fixture/etc/touchid-on"
+PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >/dev/null 2>&1 &&
+  [[ -z $(find "$fixture/firmware" -name '*j614s*') && ! -e $fixture/etc/touchid-on ]] ||
+  fail "turning it off deletes a 14-inch M4 Pro's sensor key and calibration"
+pass 'the 14-inch M4 Pro rebuilds its calibration and sensor key from its own factory records'
 
 # The 16-inch M4 Max: the M4 Pro's sensor, wiring and enclave profile on its
 # own SoC (T6041), so its records are sealed for 00006041.
@@ -2068,6 +2115,16 @@ sep_v73() {
   cp "$fixture/apple-sep.ko.zst" "$fixture/expected-image"
 }
 passive_v73=$'blacklist apple_sep\noptions apple_sep keystore_only=1'
+machine apple,j313 apple,t8103
+sep_v73
+mkdir -p "$fixture/etc"
+touch "$fixture/etc/touchid-on"
+for mode in --migrate --sync; do
+  printf '%s\n' "$legacy_header" 'options apple_sep xart_writes=1 provision_keybag=1 xart_guard=1 xart_guard_pins=1' \
+    'options apple_sep keystore_only=0' >"$fixture/etc/modprobe.conf"
+  run touchid-options "$mode" && [[ $(tail -n +2 "$fixture/etc/modprobe.conf") == "$passive_v73"$'\noptions apple_sep keystore_only=0' ]] &&
+    ! run touchid-options --is-managed || fail "$mode replaces legacy writable defaults but preserves a conflicting owner line"
+done
 for board in "${guarded_boards[@]}"; do
   read -r model chip <<<"$board"
   machine "$model" "$chip" apple,arm-platform
@@ -2559,8 +2616,9 @@ if [[ \$1 == "-c" ]]; then
   if [[ -f "$sep_root/etc/modprobe.d/omarchy-mac-touchid.conf" ]]; then
     awk '{
       if (sub(/\\\\\$/, "")) { buf = buf \$0; next }
-      line = buf \$0; buf = ""
-      if (line !~ /^[[:space:]]*(#|\$)/) print line
+      \$0 = buf \$0; buf = ""
+      if (\$1 == "alias") gsub(/-/, "_", \$3)
+      if (\$0 !~ /^[[:space:]]*(#|\$)/) print
     } END { if (buf != "" && buf !~ /^[[:space:]]*(#|\$)/) print buf }' "$sep_root/etc/modprobe.d/omarchy-mac-touchid.conf"
   fi
   exit 0

@@ -3,17 +3,16 @@
 # section, then the asahi-alarm-keyring package and its signing key. Omarchy
 # builds every package Macs took from it, and this package is only published
 # with them. Machine-wide and idempotent: omarchy-mac-drop-asahi-alarm.service
-# runs it as root at boot and after every pacman transaction until it records
-# a verified cleanup, and again if [asahi-alarm] comes back. Anything that still needs the keyring leaves everything
-# in place for the next run, since omarchy-update-keyring reinstalls a listed
-# keyring from a repository that must still exist.
+# runs it as root at every boot until it records a verified cleanup, and again
+# if [asahi-alarm] comes back. Anything that still needs the keyring leaves
+# everything in place for the next boot, since omarchy-update-keyring reinstalls
+# a listed keyring from a repository that must still exist.
 set -euo pipefail
 
 state=${OMARCHY_MAC_ASAHI_ALARM_STATE:-/var/lib/omarchy/mac-drop-asahi-alarm}
 pacman_conf=${OMARCHY_MAC_PACMAN_CONF:-/etc/pacman.conf}
 platform_keyrings=${OMARCHY_MAC_PLATFORM_KEYRINGS:-/usr/share/omarchy-platform/keyrings}
 pacman_lock=${OMARCHY_MAC_PACMAN_LOCK:-/var/lib/pacman/db.lck}
-lock_wait=${OMARCHY_MAC_PACMAN_LOCK_WAIT:-600}
 repo=asahi-alarm
 keyring=asahi-alarm-keyring
 key=12CE6799A94A3F1B5DDFFE88F576553597FB8FEB
@@ -40,13 +39,10 @@ install -d -m 0755 "$state"
 exec {lock_fd}>"$state/lock"
 flock -n "$lock_fd" || pending "another run is in progress"
 
-# Queued by a pacman hook, so the transaction that queued it may still hold
-# the database. Never run pacman under someone else's transaction.
-for (( waited = 0; waited < lock_wait; waited++ )); do
-  [[ -e $pacman_lock ]] || break
-  sleep 1
-done
-[[ ! -e $pacman_lock ]] || pending "pacman is still busy"
+# Leave a busy pacman to the next boot instead of waiting for it: an update
+# runs one transaction after another, and taking the database between two of
+# them fails the update.
+[[ ! -e $pacman_lock ]] || pending "pacman is busy"
 
 repos=$(pacman-conf --config "$pacman_conf" --repo-list)
 has_repo() { grep -qx "$repo" <<<"$repos"; }
