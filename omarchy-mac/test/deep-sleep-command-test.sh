@@ -812,6 +812,39 @@ echo 's2idle [deep]' >"$mode"
 expect 'shipped J416s on 7.3.0-23 is default' off not-running yes 'restart this Mac'
 pass 'on and off change one file, say whether a restart is needed, and on admits what it cannot do'
 
+# Shipped table: J713 and J715 stay opt-in on 7.3.0-22/7.3.0-23 and default from 7.3.0-24.
+for m4air in j713 j715; do
+  for opt_kr in 7.3.0-22-1-ARCH 7.3.0-23-143-ARCH; do
+    mac "$m4air" t8132 26.6.2 "$opt_kr" opt-in
+    export OMARCHY_MAC_SEP_HELPER=$shipped
+    echo 's2idle [deep]' >"$mode"
+    expect "shipped $m4air on 26.6.2/$opt_kr is opt-in" off not-chosen no 'not turned on'
+    out=$("$tool" on 2>&1) || fail "shipped $m4air on $opt_kr must allow on" "$out"
+    [[ -f $settings/sep-deep-sleep && $out != *"MagSafe charger fix"* ]] ||
+      fail "shipped $m4air on $opt_kr must opt in cleanly" "$out"
+  done
+  mac "$m4air" t8132 26.6.2 7.3.0-24-1-ARCH default
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  echo 's2idle [deep]' >"$mode"
+  expect "shipped $m4air on 26.6.2/7.3.0-24 is default" off not-running yes 'restart this Mac'
+  "$tool" off >/dev/null
+  : >"$work/sudo"
+  echo '[s2idle] deep' >"$mode"
+  expect "off wins on shipped $m4air default" off turned-off no 'you turned it off'
+  out=$("$tool" on 2>&1) || fail "on must re-enable $m4air default on 7.3.0-24" "$out"
+  [[ ! -e $settings/no-deep-sleep && $out != *"MagSafe charger fix"* ]] ||
+    fail "on must clear no-deep-sleep cleanly on $m4air default" "$out"
+  mac "$m4air" t8132 26.6.2 7.3.0-24-1-ARCH default
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  touchid
+  expect "Touch ID on shipped $m4air on 7.3.0-24 keeps deep sleep" on touch-id no "Touch ID's driver"
+  "$tool" off >/dev/null
+  : >"$work/sudo"
+  echo '[s2idle] deep' >"$mode"
+  expect "off wins on shipped $m4air with Touch ID on" off turned-off no 'you turned it off'
+done
+pass 'shipped J713 and J715 stay opt-in on 7.3.0-22/7.3.0-23 and default from 7.3.0-24, and off wins'
+
 # Shipped table: J813 is allowed as opt-in on 7.3.0-22/7.3.0-23 (with a warning
 # on `on`) and defaults from 7.3.0-24 only with MagSafe apple,charger-lost-in-deep-sleep.
 for opt_kr in 7.3.0-22-1-ARCH 7.3.0-23-143-ARCH; do

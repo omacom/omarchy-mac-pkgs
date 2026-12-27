@@ -1430,6 +1430,43 @@ one_load 't6020-j416s on 7.3.0-23 as shipped'
   fail 'J416s on 7.3.0-23 must sleep deeply by default'
 pass 'as shipped, only the default Macs sleep deeply by default'
 
+# J713 and J715 as shipped: stay opt-in on 7.3.0-22/7.3.0-23 and turn default
+# from 7.3.0-24 on 26.6.2; off switch wins with Touch ID on or off.
+for m4air in t8132-j713 t8132-j715; do
+  default_mac "$m4air" 26.6.2 7.3.0-24-1-ARCH
+  one_load "$m4air on 26.6.2/7.3.0-24 as shipped"
+  [[ $(<"$mode") == "deep" && -e $root/run/omarchy-mac/sep-deep-by-default ]] ||
+    fail "$m4air on 26.6.2/7.3.0-24 must sleep deeply by default"
+  default_mac "$m4air" 26.6.2 7.3.0-24-1-ARCH
+  touch "$settings/no-deep-sleep"
+  "$helper" >"$work/log" 2>&1 || fail "$m4air off switch on 7.3.0-24 must exit cleanly" "$(cat "$work/log")"
+  [[ ! -s $root/calls && $(<"$mode") == "s2idle" ]] || fail "off switch must win on $m4air default"
+  touchid_mac "$m4air" 26.6.2 7.3.0-24-1-ARCH
+  if "$helper" --needed; then fail "$m4air with Touch ID on 7.3.0-24 needs no sleep change"; fi
+  touch "$settings/no-deep-sleep"
+  "$helper" >"$work/log" 2>&1 || fail "$m4air off switch with Touch ID must exit cleanly" "$(cat "$work/log")"
+  [[ ! -s $root/calls && $(<"$mode") == "s2idle" ]] || fail "off switch must win on $m4air with Touch ID"
+  for opt_kr in 7.3.0-22-1-ARCH 7.3.0-23-143-ARCH; do
+    default_mac "$m4air" 26.6.2 "$opt_kr"
+    if "$helper" --needed; then fail "$m4air on $opt_kr without opt-in must stay opt-in"; fi
+    "$helper" >"$work/log" 2>&1 || fail "$m4air on $opt_kr without opt-in must exit cleanly" "$(cat "$work/log")"
+    [[ ! -s $root/calls && $(<"$mode") == 's2idle [deep]' ]] || fail "$m4air on $opt_kr without opt-in must leave sleep untouched"
+    mac "$m4air" 26.6.2 "$opt_kr"
+    one_load "$m4air opted in on $opt_kr as shipped"
+    [[ $(<"$mode") == "deep" && ! -e $root/run/omarchy-mac/sep-deep-by-default ]] ||
+      fail "$m4air opted in on $opt_kr must sleep deeply as opt-in"
+  done
+  mac "$m4air" 26.6.2 7.3.0-21-1-ARCH
+  if loads "$m4air on 7.3.0-21 as shipped"; then fail "$m4air on 7.3.0-21 must refuse"; fi
+  grep -q 'needs linux-aurora 7.3.0-22 or newer' "$work/log" ||
+    fail "$m4air on 7.3.0-21 must report the 7.3.0-22 opt-in floor" "$(cat "$work/log")"
+  default_mac "$m4air" 27.2 7.3.0-24-1-ARCH
+  if "$helper" --needed; then fail "$m4air on 27.2/7.3.0-24 without opt-in must stay idle"; fi
+  mac "$m4air" 27.2 7.3.0-24-1-ARCH
+  if loads "$m4air on 27.2/7.3.0-24 as shipped"; then fail "$m4air on 27.2/7.3.0-24 must refuse"; fi
+done
+pass 'J713 and J715 stay opt-in on 7.3.0-22/7.3.0-23 and turn default from 7.3.0-24, and off wins'
+
 # J813 as shipped: rests on J815, allowed as opt-in on 7.3.0-22/7.3.0-23 and
 # default from 7.3.0-24 only with MagSafe apple,charger-lost-in-deep-sleep,
 # with honest display advice; off wins with Touch ID on or off.
