@@ -27,15 +27,20 @@ running_dtb_has() {
   LC_ALL=C tr '\0' '\n' <"$dtb" | LC_ALL=C grep -aEq "$2$"
 }
 
-# linux-aurora 7.3.0.aurora12 and newer read Touch ID factory records directly
+# linux-aurora 7.3.0-12 and newer read Touch ID factory records directly
 # from the Mac's iBoot System Container on ENOENT, without ESP copies.
 kernel_reads_factory_records() {
   local release pkgbase
   release=$(uname -r 2>/dev/null) || return 1
   [[ $release =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-[0-9]+(\.[0-9]+)*-ARCH$ ]] || return 1
   pkgbase=$modules_dir/$release/pkgbase
-  [[ -r $pkgbase ]] && grep -Fxq linux-aurora "$pkgbase" &&
-    printf '%s\n' 7.3.0-12-1-ARCH "$release" | sort -VC
+  if [[ -e $pkgbase ]]; then
+    grep -Fxq linux-aurora "$pkgbase" || return 1
+  else
+    # An upgrade can remove the running kernel's modules before reboot.
+    grep -Fq '(linux-aurora@' "${OMARCHY_MAC_TOUCHID_PROC_VERSION:-/proc/version}" 2>/dev/null || return 1
+  fi
+  printf '%s\n' 7.3.0-12-1-ARCH "$release" | sort -VC
 }
 
 if [[ ${1:-} == "kernel-ready" || ${1:-} == "factory-ready" ]]; then
@@ -110,10 +115,11 @@ if [[ ${1:-} == "kernel-ready" ]]; then
       exit 1
     fi
   fi
-  if [[ -n $sensor ]] && { sealed_board || compatible apple,t8140; }; then
+  if sealed_board || compatible apple,t8140; then
+    [[ -n $sensor ]] || exit 1
     if ! installed "$calibration" || ! installed "$root_key"; then
       if ! kernel_reads_factory_records; then
-        echo "touchid-eligibility: Touch ID needs linux-aurora 7.3.0.aurora12 or newer (or installed firmware files) on this Mac" >&2
+        echo "touchid-eligibility: Touch ID needs linux-aurora 7.3.0-12 or newer (or installed firmware files) on this Mac" >&2
         exit 1
       fi
     fi
@@ -156,7 +162,12 @@ can_supply_record() {
   fi
 }
 if sealed_board; then
-  if ! installed "$calibration" && ! can_supply_record; then
+  if installed "$calibration"; then
+    if ! command -v "$python" >/dev/null; then
+      echo unsupported:no-calibration
+      exit 0
+    fi
+  elif ! can_supply_record; then
     echo unsupported:no-calibration
     exit 0
   fi
