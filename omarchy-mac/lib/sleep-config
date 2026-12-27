@@ -1,29 +1,47 @@
 #!/bin/bash
-# Shared systemd sleep.conf and failed-wake helpers for lib/sep-readonly and
-# vendor/systemd/system-sleep/omarchy-mac-sep-sleep.
+# Shared systemd sleep.conf, failed-wake, and deep-sleep write helpers for
+# lib/sep-readonly and vendor/systemd/system-sleep/omarchy-mac-sep-sleep.
 
-# The first MemorySleepMode= token in [Sleep] offered by /sys/power/mem_sleep,
-# or the first configured token if none is offered or mem_sleep is unreadable.
-systemd_mode() {
-  local line section="" value token offered=""
-  local -a modes=() words=()
-  while IFS= read -r line; do
-    if [[ $line =~ ^#\ /.*/systemd/sleep\.conf(\.d/[^/]+\.conf)?$ ]]; then
-      section=""
-      continue
+# Resolve a config path within ${root:-}, following symlinks up to 16 hops so
+# both live roots and test --root fixtures behave like systemd.
+_sleep_conf_resolve() {
+  local path=$1 r=${root:-} target hops=0
+  r=${r%/}
+  while [[ -L $path ]]; do
+    (( ++hops <= 16 )) || return 1
+    target=$(readlink "$path") || return 1
+    if [[ $target == "/dev/null" ]]; then
+      echo "/dev/null"
+      return 0
+    elif [[ $target == /* ]]; then
+      path=$r$target
+    else
+      path=${path%/*}/$target
     fi
-    line=${line#"${line%%[![:space:]]*}"}
-    [[ -n $line && $line != [#\;]* ]] || continue
-    if [[ $line =~ ^\[([^]]+)\][[:space:]]*$ ]]; then
+  done
+  [[ -f $path && -r $path ]] || return 1
+  echo "$path"
+}
+
+# Parse one sleep.conf file into caller's `modes` array, honoring [Sleep]
+# sections and systemd.syntax(7) backslash line continuations.
+_sleep_conf_parse_file() {
+  local file=$1 line="" section="" logical="" value token
+  local -a words=()
+  _sleep_conf_apply_line() {
+    local l=$1
+    l=${l#"${l%%[![:space:]]*}"}
+    [[ -n $l ]] || return 0
+    if [[ $l =~ ^\[([^]]+)\][[:space:]]*$ ]]; then
       section=${BASH_REMATCH[1]}
-      continue
+      return 0
     fi
-    [[ $section == "Sleep" ]] || continue
-    if [[ $line =~ ^MemorySleepMode[[:space:]]*=[[:space:]]*(.*)$ ]]; then
+    [[ $section == "Sleep" ]] || return 0
+    if [[ $l =~ ^MemorySleepMode[[:space:]]*=[[:space:]]*(.*)$ ]]; then
       value=${BASH_REMATCH[1]}
       value=${value%"${value##*[![:space:]]}"}
       modes=()
-      [[ -n $value ]] || continue
+      [[ -n $value ]] || return 0
       read -ra words <<<"$value"
       for token in "${words[@]}"; do
         if [[ $token =~ ^\"([^\"]*)\"$ || $token =~ ^\'([^\']*)\'$ ]]; then
@@ -34,7 +52,80 @@ systemd_mode() {
         fi
       done
     fi
-  done < <(systemd-analyze --root="${root:-/}" cat-config systemd/sleep.conf 2>/dev/null || true)
+  }
+  while IFS= read -r line || [[ -n $line ]]; do
+    line=${line%$'\r'}
+    local stripped=${line#"${line%%[![:space:]]*}"}
+    if [[ $stripped == [#\;]* ]]; then
+      continue
+    fi
+    if [[ -n $logical ]]; then
+      logical="$logical $line"
+    else
+      logical=$line
+    fi
+    if [[ $logical == *\\ ]]; then
+      logical=${logical%\\}
+      continue
+    fi
+    _sleep_conf_apply_line "$logical"
+    logical=""
+  done <"$file"
+  if [[ -n $logical ]]; then
+    _sleep_conf_apply_line "$logical"
+  fi
+}
+
+# The first MemorySleepMode= token in [Sleep] offered by /sys/power/mem_sleep,
+# or the first configured token if none is offered or mem_sleep is unreadable.
+systemd_mode() {
+  local r=${root:-} dir file name resolved offered="" token
+  local -a modes=() names=()
+  local -A dropins=()
+  r=${r%/}
+
+  # Main sleep.conf: highest-priority readable entry wins; /dev/null or 0-byte
+  # masks lower files, while a dangling symlink is skipped as systemd does.
+  for dir in "$r/etc/systemd" "$r/run/systemd" "$r/usr/local/lib/systemd" "$r/usr/lib/systemd"; do
+    file=$dir/sleep.conf
+    [[ -e $file || -L $file ]] || continue
+    resolved=$(_sleep_conf_resolve "$file") || continue
+    if [[ $resolved != "/dev/null" && -s $resolved ]]; then
+      _sleep_conf_parse_file "$resolved"
+    fi
+    break
+  done
+
+  # Drop-ins: highest-priority readable entry per basename wins; /dev/null or
+  # 0-byte masks lower files, while a dangling symlink is skipped.
+  for dir in \
+    "$r/etc/systemd/sleep.conf.d" \
+    "$r/run/systemd/sleep.conf.d" \
+    "$r/usr/local/lib/systemd/sleep.conf.d" \
+    "$r/usr/lib/systemd/sleep.conf.d"; do
+    [[ -d $dir ]] || continue
+    for file in "$dir"/*.conf; do
+      [[ -e $file || -L $file ]] || continue
+      name=${file##*/}
+      [[ -z ${dropins[$name]+x} ]] || continue
+      resolved=$(_sleep_conf_resolve "$file") || continue
+      if [[ $resolved != "/dev/null" && -s $resolved ]]; then
+        dropins[$name]=$resolved
+      else
+        dropins[$name]=""
+      fi
+    done
+  done
+
+  if (( ${#dropins[@]} > 0 )); then
+    mapfile -t names < <(printf '%s\n' "${!dropins[@]}" | LC_ALL=C sort)
+    for name in "${names[@]}"; do
+      resolved=${dropins[$name]}
+      [[ -n $resolved ]] || continue
+      _sleep_conf_parse_file "$resolved"
+    done
+  fi
+
   (( ${#modes[@]} > 0 )) || return 0
   if [[ -f ${mode:-} && -r $mode ]]; then
     offered=$(<"$mode")
@@ -47,6 +138,13 @@ systemd_mode() {
     done
   fi
   echo "${modes[0]}"
+}
+
+# Whether systemd's sleep.conf explicitly asks for a light-sleep mode.
+systemd_wants_light_sleep() {
+  local configured
+  configured=$(systemd_mode)
+  [[ -n $configured && $configured != "deep" ]]
 }
 
 # A linux-aurora release without its rebuild number: a rebuild is the same kernel.
@@ -69,6 +167,27 @@ did_not_wake() {
   [[ -n $current_boot && $before != "$current_boot" &&
     $(kernel_release "$before_kernel") == "$(kernel_release "$current_kernel")" &&
     $(systemd_mode) != "deep" ]]
+}
+
+# The one gate every caller must pass before writing "deep" to mem_sleep:
+# off absent, no failed wake, no active/failed probe, no gave-up marker, and
+# no explicit light sleep in systemd's sleep.conf. Rechecks $off after writing
+# so a racing "off" is immediately reversed to s2idle.
+# Return codes: 0=wrote deep, 1=blocked by policy/off, 2=failed writing deep,
+# 3=failed reversing to s2idle after racing off.
+write_deep_mode() {
+  local p=${probing:-${root:-}/run/omarchy-mac/sep-readonly-probing}
+  local g=${gave_up:-${root:-}/run/omarchy-mac/sep-sleep-gave-up}
+  if [[ ( -n ${off:-} && -e $off ) || -e $p || -e $g ]] ||
+    did_not_wake || systemd_wants_light_sleep; then
+    return 1
+  fi
+  printf 'deep\n' >"$mode" || return 2
+  if [[ -n ${off:-} && -e $off ]]; then
+    printf 's2idle\n' >"$mode" || return 3
+    return 1
+  fi
+  return 0
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then

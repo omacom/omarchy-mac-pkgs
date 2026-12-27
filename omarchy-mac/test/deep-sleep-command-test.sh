@@ -174,10 +174,55 @@ rm -f "$root/etc/systemd/sleep.conf.d/20-b.conf"
 expect 'later same-file MemorySleepMode replaces earlier value' off systemd no 'MemorySleepMode=s2idle'
 printf '[Sleep]\n# /sys/power/mem_sleep mode\n# /etc/other.conf\nMemorySleepMode=s2idle\n' >"$root/etc/systemd/sleep.conf.d/10-a.conf"
 expect 'comment starting with # / does not end [Sleep]' off systemd no 'MemorySleepMode=s2idle'
+printf '[Sleep]\nMemorySleepMode=deep\n# /etc/systemd/sleep.conf\nMemorySleepMode=\n' >"$root/etc/systemd/sleep.conf.d/10-a.conf"
+mkdir -p "$root/var/lib/omarchy-mac" "$root/proc/sys/kernel/random"
+echo now >"$root/proc/sys/kernel/random/boot_id"
+echo 'before 7.3.0-22-1-ARCH' >"$root/var/lib/omarchy-mac/deep-sleep-started"
+expect 'comment matching sleep.conf path does not end [Sleep] or bypass did-not-wake' off did-not-wake no 'restarted or lost power'
+rm -f "$root/var/lib/omarchy-mac/deep-sleep-started"
 printf '[Sleep]\n# comment\n' >"$root/etc/systemd/sleep.conf.d/10-a.conf"
 printf 'MemorySleepMode=s2idle\n' >"$root/etc/systemd/sleep.conf.d/20-b.conf"
 expect 'drop-in without [Sleep] header does not inherit previous file section' on default no 'the default on this Mac'
+rm -f "$root/etc/systemd/sleep.conf.d/20-b.conf"
+mkdir -p "$root/etc/target"
+printf 'MemorySleepMode=s2idle\n' >"$root/etc/target/real.conf"
+ln -s /etc/target/real.conf "$root/etc/systemd/sleep.conf.d/20-link.conf"
+expect 'symlink drop-in without [Sleep] header does not inherit previous file section' on default no 'the default on this Mac'
+rm -f "$root/etc/systemd/sleep.conf.d/20-link.conf" "$root/etc/target/real.conf"
+printf '[Sleep]\nMemorySleepMode=shallow \\\n# comment between continued lines\ndeep\n' >"$root/etc/systemd/sleep.conf.d/10-a.conf"
+expect 'backslash continuation in sleep.conf joins lines' on default no 'the default on this Mac'
+printf '[Sleep]\nMemorySleepMode=shallow \\\ns2idle\n' >"$root/etc/systemd/sleep.conf.d/10-a.conf"
+expect 'backslash continuation in sleep.conf selects s2idle' off systemd no 'MemorySleepMode=s2idle'
 rm -f "$root/etc/systemd/sleep.conf.d/"*.conf
+# Dangling symlinks are skipped (not treated as masks), matching systemd.
+mkdir -p "$root/usr/lib/systemd/sleep.conf.d"
+printf '[Sleep]\nMemorySleepMode=s2idle\n' >"$root/usr/lib/systemd/sleep.conf.d/10-x.conf"
+ln -s /etc/gone "$root/etc/systemd/sleep.conf.d/10-x.conf"
+expect 'dangling drop-in symlink does not mask lower s2idle' off systemd no 'MemorySleepMode=s2idle'
+# A /dev/null symlink or same-name file in /etc masks/overrides the lower drop-in.
+ln -sfn /dev/null "$root/etc/systemd/sleep.conf.d/10-x.conf"
+expect '/dev/null drop-in symlink masks lower s2idle' on default no 'the default on this Mac'
+rm -f "$root/etc/systemd/sleep.conf.d/10-x.conf"
+printf '[Sleep]\nMemorySleepMode=deep\n' >"$root/etc/systemd/sleep.conf.d/10-x.conf"
+expect 'same-name higher drop-in overrides lower s2idle' on default no 'the default on this Mac'
+rm -rf "$root/usr/lib/systemd/sleep.conf.d" "$root/etc/systemd/sleep.conf.d/10-x.conf"
+# /run and /usr/local/lib drop-in directories are read.
+mkdir -p "$root/run/systemd/sleep.conf.d"
+printf '[Sleep]\nMemorySleepMode=s2idle\n' >"$root/run/systemd/sleep.conf.d/10-run.conf"
+expect '/run drop-in MemorySleepMode=s2idle is read' off systemd no 'MemorySleepMode=s2idle'
+rm -rf "$root/run/systemd/sleep.conf.d"
+mkdir -p "$root/usr/local/lib/systemd/sleep.conf.d"
+printf '[Sleep]\nMemorySleepMode=s2idle\n' >"$root/usr/local/lib/systemd/sleep.conf.d/10-local.conf"
+expect '/usr/local/lib drop-in MemorySleepMode=s2idle is read' off systemd no 'MemorySleepMode=s2idle'
+rm -rf "$root/usr/local/lib/systemd/sleep.conf.d"
+# Main sleep.conf precedence: /etc wins over /usr/lib, and a dangling /etc link falls through.
+mkdir -p "$root/etc/systemd" "$root/usr/lib/systemd"
+printf '[Sleep]\nMemorySleepMode=s2idle\n' >"$root/usr/lib/systemd/sleep.conf"
+printf '[Sleep]\nMemorySleepMode=deep\n' >"$root/etc/systemd/sleep.conf"
+expect 'higher main sleep.conf wins over lower main sleep.conf' on default no 'the default on this Mac'
+ln -sfn /etc/gone "$root/etc/systemd/sleep.conf"
+expect 'dangling main sleep.conf symlink falls through to /usr/lib' off systemd no 'MemorySleepMode=s2idle'
+rm -f "$root/etc/systemd/sleep.conf" "$root/usr/lib/systemd/sleep.conf"
 printf '[Other]\nMemorySleepMode=deep\n' >"$root/etc/systemd/sleep.conf.d/own.conf"
 mkdir -p "$root/var/lib/omarchy-mac" "$root/proc/sys/kernel/random"
 echo now >"$root/proc/sys/kernel/random/boot_id"
