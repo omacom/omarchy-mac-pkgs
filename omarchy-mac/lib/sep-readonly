@@ -611,10 +611,9 @@ conflict() {
       fi
     fi
     if [[ ! -e $settings/touchid-on && ! -e $probing && ! -e $stamp && ! -L $stamp && ! -e $gave_up && -e $held ]]; then
-      rm -f "$held"
-      if ! select_deep; then
-        release_lock
-        exit 0
+      if select_deep; then
+        rm -f "$held"
+        if [[ -e $off ]]; then note_held; fi
       fi
     fi
     release_lock

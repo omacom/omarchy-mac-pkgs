@@ -1231,6 +1231,20 @@ for opt_key in t8112-j415 t6020-j416s; do
   [[ $(<"$mode") == "deep" ]] || fail "$opt_key opted in on 7.3.0-23 must sleep deeply"
 done
 pass 'as shipped, only the Macs that passed sleep deeply by default'
+
+default_mac t8132-j604 26.6.2 7.3.0-22-1-ARCH
+mkdir -p "$root/etc/systemd"
+printf '[Sleep]\nMemorySleepMode=s2idle\n' >"$root/etc/systemd/sleep.conf"
+echo 'options apple_sep trusted_keys=1' >"$root/config"
+"$helper" >"$work/log" 2>&1 || fail 'a policy conflict must leave light sleep selected' "$(cat "$work/log")"
+show_mode
+[[ $(<"$mode") == '[s2idle] deep' ]] || fail 'systemd must keep the conflicting start in light sleep'
+rm "$root/etc/systemd/sleep.conf"
+: >"$root/config"
+"$helper" --needed || fail 'removing both conflicts must let the default start retry'
+one_load 'retry after a conflict kept light sleep'
+[[ $(<"$mode") == "deep" ]] || fail 'retry must restore the original deep mode'
+pass 'a default Mac can retry after systemd held back a conflicting start'
 helper=$default_helper
 for key in "${!oldest[@]}"; do
   release=${oldest[$key]}
