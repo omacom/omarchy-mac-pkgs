@@ -111,6 +111,12 @@ cat >"$work/bin/modprobe" <<'STUB'
 [[ -z ${MODPROBE_OPTIONS+x} ]] || exit 1
 root=${0%/*}/../fixture
 if [[ $* == "-c" ]]; then
+  if [[ -f $root/policy-gate-once ]] && rm -f "$root/policy-gate-once" 2>/dev/null; then
+    touch "$root/policy-entered"
+    while [[ -d $root && -f $root/policy-release ]]; do
+      "$REAL_SLEEP" 0.05
+    done
+  fi
   if [[ -f $root/turn-off-at-scan ]]; then touch "$root/etc/omarchy-mac/no-deep-sleep"; fi
   cat "$root/config"
   exit $?
@@ -1313,6 +1319,67 @@ for failure in attach-failed readback-failed; do
     fail "concurrent failure ($failure) must leave a default Mac in s2idle" "$(<"$mode")"
   [[ $("$helper" --status) == $'off\tnot-started\tyes\t'* ]] ||
     fail "status after concurrent failure ($failure) must report not-started, not another loader" "$("$helper" --status)"
+done
+# Same race via pre-wait check_policy (unlocked) hitting conflict() after a concurrent probe fails.
+default_mac t8132-j604 26.6.2 7.3.0-22-1-ARCH
+echo failed >"$root/diag/attach"
+touch "$root/concurrent" "$root/policy-gate-once" "$root/policy-release"
+"$helper" >"$work/p2.log" 2>&1 &
+p2=$!
+bg_pids+=("$p2")
+for ((i = 0; i < 60; i++)); do
+  [[ -f $root/policy-entered ]] && break
+  "$real_sleep" 0.05
+done
+[[ -f $root/policy-entered ]] || fail 'concurrent default helper never entered pre-wait check_policy'
+show_mode
+if "$helper" >"$work/p1.log" 2>&1; then
+  fail 'first concurrent default helper must fail verification'
+fi
+show_mode
+echo 'options apple_sep trusted_keys=1' >"$root/config"
+rm -f "$root/policy-release"
+wait "$p2" || true
+bg_pids=()
+show_mode
+[[ $(<"$mode") == '[s2idle] deep' && ! -e $stamp && -e $root/run/omarchy-mac/sep-held-deep ]] ||
+  fail 'unlocked pre-wait conflict must not restore deep sleep after a failed concurrent probe' "$(<"$mode") $(cat "$work/p2.log")"
+# conflict() must wait for touchid.lock (and give up on timeout) before restoring deep.
+for lock_case in timeout serialize; do
+  default_mac t8132-j604 26.6.2 7.3.0-22-1-ARCH
+  touch "$root/policy-gate-once" "$root/policy-release"
+  if [[ $lock_case == "timeout" ]]; then lock_wait_val=1; else lock_wait_val=5; fi
+  OMARCHY_MAC_SEP_LOCK_WAIT=$lock_wait_val "$helper" >"$work/p2.log" 2>&1 &
+  p2=$!
+  bg_pids+=("$p2")
+  for ((i = 0; i < 60; i++)); do
+    [[ -f $root/policy-entered ]] && break
+    "$real_sleep" 0.05
+  done
+  [[ -f $root/policy-entered ]] || fail "conflict lock test ($lock_case) never entered pre-wait check_policy"
+  show_mode
+  echo 'options apple_sep trusted_keys=1' >"$root/config"
+  mkdir -p "$root/run/omarchy-mac"
+  exec {lock_hold}>>"$root/run/omarchy-mac/touchid.lock"
+  flock "$lock_hold"
+  rm -f "$root/policy-release"
+  if [[ $lock_case == "serialize" ]]; then
+    "$real_sleep" 0.25
+    kill -0 "$p2" 2>/dev/null && [[ $(<"$mode") == '[s2idle] deep' ]] || {
+      exec {lock_hold}>&-
+      fail 'conflict() must wait on touchid.lock before restoring deep sleep' "$(<"$mode")"
+    }
+    : >"$root/run/omarchy-mac/sep-readonly-probing"
+    exec {lock_hold}>&-
+    wait "$p2" || true
+  else
+    wait "$p2" || true
+    exec {lock_hold}>&-
+  fi
+  bg_pids=()
+  show_mode
+  [[ $(<"$mode") == '[s2idle] deep' && ! -e $stamp && -e $root/run/omarchy-mac/sep-held-deep ]] ||
+    fail "conflict() lock $lock_case must not restore deep sleep or remove sep-held-deep" "$(<"$mode") $(cat "$work/p2.log")"
 done
 pass 'a concurrent default-on start never restores deep sleep after a failed enclave check'
 

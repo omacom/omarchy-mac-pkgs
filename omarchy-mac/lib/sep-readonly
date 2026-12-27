@@ -380,17 +380,22 @@ touchid_enclave_ready() {
   return 1
 }
 
-# Selects deep sleep unless the owner turned it off, also while this ran: "off"
-# writes its file first and the mode second, so one of the two sees the other.
+# Selects deep sleep through the shared write_deep_mode gate (no off switch,
+# no failed wake, no active/failed probe, no explicit systemd light sleep).
 select_deep() {
-  if [[ ! -e $off ]]; then
-    printf 'deep\n' >"$mode" || fail "cannot select deep sleep"
-  fi
-  if [[ -e $off ]]; then
-    printf 's2idle\n' >"$mode" || fail "cannot select suspend-to-idle"
-    echo "No deep sleep on this Mac: $off_reason. Keeping suspend-to-idle." >&2
-    return 1
-  fi
+  local rc=0
+  write_deep_mode || rc=$?
+  case $rc in
+    0) return 0 ;;
+    2) fail "cannot select deep sleep" ;;
+    3) fail "cannot select suspend-to-idle" ;;
+    *)
+      if [[ -e $off ]]; then
+        echo "No deep sleep on this Mac: $off_reason. Keeping suspend-to-idle." >&2
+      fi
+      return 1
+      ;;
+  esac
 }
 
 touchid_sleep_off() {
@@ -577,8 +582,23 @@ conflict() {
   fi
   note_not_started "$1"
   if (( pinned_s2idle )) && [[ -e $held ]]; then
-    rm -f "$held"
-    select_deep || exit 0
+    if [[ -z $lock_fd ]]; then
+      install -d -m 0755 "${lock%/*}"
+      exec {lock_fd}>>"$lock"
+      if ! flock -w "$lock_wait" "$lock_fd"; then
+        release_lock
+        echo "Leaving this Mac's sleep as it is: $1"
+        exit 0
+      fi
+    fi
+    if [[ ! -e $settings/touchid-on && ! -e $probing && ! -e $stamp && ! -L $stamp && ! -e $gave_up && -e $held ]]; then
+      rm -f "$held"
+      if ! select_deep; then
+        release_lock
+        exit 0
+      fi
+    fi
+    release_lock
   fi
   echo "Leaving this Mac's sleep as it is: $1"
   exit 0
@@ -915,7 +935,7 @@ else
 fi
 if [[ -r $sleep_config ]] && bash -n "$sleep_config" 2>/dev/null; then
   # shellcheck source=sleep-config
-  if source "$sleep_config" && declare -F systemd_mode >/dev/null && declare -F did_not_wake >/dev/null; then
+  if source "$sleep_config" && declare -F systemd_mode >/dev/null && declare -F did_not_wake >/dev/null && declare -F write_deep_mode >/dev/null; then
     sleep_config_loaded=1
   fi
 fi
