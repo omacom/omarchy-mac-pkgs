@@ -1,0 +1,40 @@
+{
+  "files": [
+    {
+      "path": "AGENTS.md",
+      "description": "Repository contract: package isolation, platform gating, udev/pacman hook pairing, invitation ship order, test rules, and style conventions."
+    },
+    {
+      "path": "CONTRIBUTING.md",
+      "description": "Canonical 11-repository Apple Silicon ownership map, package-vs-upstream rules, PR expectations, and release summary."
+    },
+    {
+      "path": "docs/architecture.md",
+      "description": "Apple Silicon pin chain, board-support source-of-truth precedence, omarchy-mac vs omarchy-mac-boot split, /usr/share/omarchy-platform/ schemas, and lifecycle entrypoints."
+    },
+    {
+      "path": "agents/skills/package-releases.md",
+      "description": "Release bump, tagging, mac-release pinning, dependency promotion, and candidate-set signing procedure.",
+      "scope": [
+        "tools/release/**",
+        "tools/package-resolution/**",
+        "omarchy-mac/version",
+        ".github/scripts/check-version-bump"
+      ]
+    },
+    {
+      "path": "omarchy-mac/README.md",
+      "description": "Runtime package subsystem documentation for omarchy-mac.",
+      "scope": [
+        "omarchy-mac/**"
+      ]
+    },
+    {
+      "path": "omarchy-mac-boot/README.md",
+      "description": "Boot-chain package subsystem documentation for omarchy-mac-boot.",
+      "scope": [
+        "omarchy-mac-boot/**"
+      ]
+    }
+  ]
+}
