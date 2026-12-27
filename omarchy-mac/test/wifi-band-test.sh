@@ -20,7 +20,8 @@ chmod +x "$work/bin/omarchy-hw-platform"
 stub_apple_predicate "$work/bin"
 cat >"$work/bin/lspci" <<'STUB'
 #!/bin/bash
-echo "Network controller [0280]: [${WIFI_ID:-14e4:4434}]"
+[[ -n $WIFI_ID ]] && echo "Network controller [0280]: [$WIFI_ID]"
+exit "${LSPCI_STATUS:-0}"
 STUB
 chmod +x "$work/bin/lspci"
 export PATH="$work/bin:$PATH"
@@ -92,11 +93,12 @@ for spec in 'aarch64-apple 14e4:4434' 'aarch64-apple 14e4:4433' 'aarch64-apple 1
   PLATFORM=$platform WIFI_ID=$wifi iwd_start
   apple_default "$spec"
 done
-mkdir -p "$work/failing"
-printf '#!/bin/bash\nexit 1\n' >"$work/failing/lspci"
-chmod +x "$work/failing/lspci"
-WIFI_ID=106b:1900 PATH="$work/failing:$PATH" iwd_start
-apple_default "lspci fails"
+# A failed scan must clear the previous link even if it printed the N1 first.
+for wifi in "" 106b:1900; do
+  WIFI_ID=106b:1900 iwd_start
+  WIFI_ID=$wifi LSPCI_STATUS=1 iwd_start
+  apple_default "lspci fails after the N1 ($wifi)"
+done
 pass "iwd joins 2.4 GHz and 5 GHz but never 6 GHz on every Mac but the N1"
 
 # The N1's two functions; the next start on another chip undoes it.
