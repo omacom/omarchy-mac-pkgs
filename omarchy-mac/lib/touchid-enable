@@ -140,36 +140,22 @@ elif tr '\0' '\n' <"$tree/compatible" | grep -Fxq apple,j616c; then
 elif tr '\0' '\n' <"$tree/compatible" | grep -Fxq apple,j713; then
   chip=00008132
 fi
-kernel_factory_ready=0
-if "$helpers/touchid-eligibility" factory-ready >/dev/null 2>&1; then
-  kernel_factory_ready=1
-fi
-# True when the ESP archive is absent or cleanly omits Touch ID factory records
-# (as on native Swift installs); corrupt or tampered archives still fail below.
+# Exit 4 means the entire archive lacks Touch ID records, so the sensor
+# key can use the same result as the calibration.
+use_kernel=0
 archive_omits_records() {
   local rc=0
-  [[ -e $esp/asahi/all_firmware.tar.gz ]] || return 0
-  command -v "$python" >/dev/null || return 1
-  "$python" -I "$helpers/touchid-root-key" --record "$1" --archive "$esp/asahi/all_firmware.tar.gz" --has-records >/dev/null 2>&1 || rc=$?
-  (( rc == 4 ))
+  (( use_kernel )) && return 0
+  "$helpers/touchid-eligibility" factory-ready || return 1
+  if [[ -e $esp/asahi/all_firmware.tar.gz ]]; then
+    "$python" -I "$helpers/touchid-root-key" --record "$1" --archive "$esp/asahi/all_firmware.tar.gz" --has-records || rc=$?
+    (( rc == 0 )) && return 1
+    (( rc == 4 )) || fail "this Mac's Touch ID factory archive is incomplete or unreadable"
+  fi
+  use_kernel=1
 }
-if [[ $chip == 00006040 || $chip == 00006041 || $chip == 00008132 ]] && ! sealed_record_installed FSC2 "$calibration" "calibration"; then
-  if (( ! kernel_factory_ready )) || ! archive_omits_records FSC2; then
-    # Rebuilt from the factory records asahi-installer leaves on the ESP and
-    # checked against this Mac's iBoot System Container, like the root key.
-    echo "Reading this Mac's Touch ID calibration..."
-    mkdir -p -m 0755 "$firmware/updates/${calibration%/*}"
-    rebuilt_calibration=1
-    "$python" -I "$helpers/touchid-root-key" --record FSC2 --chip "$chip" --archive "$esp/asahi/all_firmware.tar.gz" \
-      --container "$container" -o "$firmware/updates/$calibration" || fail "this Mac's calibration could not be read"
-  fi
-elif [[ $chip == 00008140 ]]; then
-  sealed_record_installed FSC2 "$calibration" "calibration" "$firmware/updates" || true
+if [[ -z $chip ]]; then
   if ! installed "$calibration"; then
-    (( kernel_factory_ready )) || fail "this Mac's calibration could not be read"
-  fi
-elif [[ $chip != 00006040 && $chip != 00006041 && $chip != 00008132 && $chip != 00008140 ]] && ! installed "$calibration"; then
-  if [[ -x $extractors/extract-mesa-calibration ]] && command -v "$python" >/dev/null; then
     echo "Copying this Mac's Touch ID calibration..."
     mkdir -p -m 0755 "$firmware/updates/${calibration%/*}"
     # A partial carve never takes the calibration's name, which a retry would
@@ -178,24 +164,33 @@ elif [[ $chip != 00006040 && $chip != 00006041 && $chip != 00008132 && $chip != 
     "$extractors/extract-mesa-calibration" -o "$carved.new" >/dev/null ||
       { rm -f "$carved.new"; fail "this Mac's calibration could not be read"; }
     chmod 0644 "$carved.new" && mv -f "$carved.new" "$carved" || { rm -f "$carved.new"; fail "this Mac's calibration could not be installed"; }
-  elif (( ! kernel_factory_ready )); then
+  fi
+elif [[ $chip == 00008140 ]]; then
+  sealed_record_installed FSC2 "$calibration" "calibration" "$firmware/updates" || true
+  if ! installed "$calibration" && ! "$helpers/touchid-eligibility" factory-ready; then
     fail "this Mac's calibration could not be read"
   fi
+elif ! sealed_record_installed FSC2 "$calibration" "calibration" && ! archive_omits_records FSC2; then
+  # Rebuilt from the factory records asahi-installer leaves on the ESP and
+  # checked against this Mac's iBoot System Container, like the root key.
+  echo "Reading this Mac's Touch ID calibration..."
+  mkdir -p -m 0755 "$firmware/updates/${calibration%/*}"
+  rebuilt_calibration=1
+  "$python" -I "$helpers/touchid-root-key" --record FSC2 --chip "$chip" --archive "$esp/asahi/all_firmware.tar.gz" \
+    --container "$container" -o "$firmware/updates/$calibration" || fail "this Mac's calibration could not be read"
 fi
-if [[ -n $chip ]] && ! sealed_record_installed MSRk "$root_key" "sensor key"; then
-  if (( ! kernel_factory_ready )) || ! archive_omits_records MSRk; then
-    # Rebuilt only now, from the factory records asahi-installer leaves on the
-    # ESP and checked against this Mac's iBoot System Container; root-only, and
-    # it takes its name only once whole. Turning Touch ID off deletes it.
-    echo "Reading this Mac's Touch ID sensor key..."
-    mkdir -p -m 0755 "$firmware/updates/apple"
-    # No whole key was installed, so whatever takes its name from here is this run's:
-    # a failure, even one the extractor reports after its rename, takes it back
-    # with the agreement.
-    rebuilt=1
-    "$python" -I "$helpers/touchid-root-key" --chip "$chip" --archive "$esp/asahi/all_firmware.tar.gz" \
-      --container "$container" -o "$firmware/updates/$root_key" || fail "this Mac's sensor key could not be read"
-  fi
+if [[ -n $chip ]] && ! sealed_record_installed MSRk "$root_key" "sensor key" && ! archive_omits_records MSRk; then
+  # Rebuilt only now, from the factory records asahi-installer leaves on the
+  # ESP and checked against this Mac's iBoot System Container; root-only, and
+  # it takes its name only once whole. Turning Touch ID off deletes it.
+  echo "Reading this Mac's Touch ID sensor key..."
+  mkdir -p -m 0755 "$firmware/updates/apple"
+  # No whole key was installed, so whatever takes its name from here is this run's:
+  # a failure, even one the extractor reports after its rename, takes it back
+  # with the agreement.
+  rebuilt=1
+  "$python" -I "$helpers/touchid-root-key" --chip "$chip" --archive "$esp/asahi/all_firmware.tar.gz" \
+    --container "$container" -o "$firmware/updates/$root_key" || fail "this Mac's sensor key could not be read"
 fi
 
 # The record is the agreement: omarchy-mac-touchid-load.service loads the

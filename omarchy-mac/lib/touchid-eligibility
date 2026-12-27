@@ -146,27 +146,30 @@ if [[ ! -r $tree/chosen/apfs-preboot-uuid ]]; then
   exit 0
 fi
 
-# touchid-root-key (Python) rebuilds sealed factory data once the owner agrees,
-# from the factory records asahi-installer leaves on the ESP.
-can_reseal() {
-  [[ -r $esp/asahi/all_firmware.tar.gz ]] && command -v "$python" >/dev/null
+# A present archive must be checked after consent, even on a kernel that
+# can read missing records itself.
+can_supply_record() {
+  if [[ -e $esp/asahi/all_firmware.tar.gz ]]; then
+    [[ -r $esp/asahi/all_firmware.tar.gz ]] && command -v "$python" >/dev/null
+  else
+    kernel_reads_factory_records
+  fi
 }
-# On linux-aurora 7.3.0.aurora12+, apple_sep reads missing factory records
-# directly from the iBoot System Container. Older kernels need packaged files,
-# ESP factory records, or extract-mesa-calibration.
 if sealed_board; then
-  if ! installed "$calibration" && ! kernel_reads_factory_records && ! can_reseal; then
+  if ! installed "$calibration" && ! can_supply_record; then
     echo unsupported:no-calibration
     exit 0
   fi
-elif ! installed "$calibration" && ! kernel_reads_factory_records &&
-  { compatible apple,t8140 || ! can_extract extract-mesa-calibration; }; then
+elif compatible apple,t8140; then
+  if ! installed "$calibration" && ! kernel_reads_factory_records; then
+    echo unsupported:no-calibration
+    exit 0
+  fi
+elif ! installed "$calibration" && ! can_extract extract-mesa-calibration; then
   echo unsupported:no-calibration
   exit 0
 fi
-# The Neo's and the sealed boards' sensor root key is rebuilt the same way.
-if { compatible apple,t8140 || sealed_board; } && ! installed "$root_key" &&
-  ! kernel_reads_factory_records && ! can_reseal; then
+if { compatible apple,t8140 || sealed_board; } && ! installed "$root_key" && ! can_supply_record; then
   echo unsupported:no-root-key
   exit 0
 fi

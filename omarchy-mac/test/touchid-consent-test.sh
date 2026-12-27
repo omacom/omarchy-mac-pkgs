@@ -1585,6 +1585,23 @@ run touchid-eligibility factory-ready || fail 'linux-aurora 7.3.0-12-1-ARCH qual
 # linux-aurora 7.3.0-22-1-ARCH with native-Swift archive (or no archive): Neo and
 # sealed M4 boards enable without writing rebuilt firmware files to disk.
 set_kernel 7.3.0-22-1-ARCH linux-aurora
+machine apple,j414c apple,t6021 apple,arm-platform
+[[ $(python=no-such-python eligibility) == "unsupported:no-calibration" ]] ||
+  fail 'an M2 still needs its calibration extractor on aurora12 and later'
+j713
+cp "$work/factory/native-swift.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+[[ $(python=no-such-python eligibility) == "unsupported:no-calibration" ]] ||
+  fail 'a present archive needs Python to check it before using the kernel'
+rm "$fixture/esp/asahi/all_firmware.tar.gz"
+[[ $(python=no-such-python eligibility) == "available" ]] ||
+  fail 'the kernel needs no Python when there is no archive'
+j713
+container=$work/factory/j713-isc.img
+truncate -s -8 "$fixture/esp/asahi/all_firmware.tar.gz"
+! out=$(run touchid-enable 2>&1) && [[ $out == *"incomplete or unreadable"* && ! -e $fixture/etc/touchid-on ]] &&
+  ! grep -q modprobe "$fixture/calls" ||
+  fail 'a missing gzip trailer stops setup even when all records could be rebuilt' "$out"
+unset container
 echo ready >"$fixture/activation"
 for board_fn in j713 j614s j616s j616c; do
   "$board_fn"
