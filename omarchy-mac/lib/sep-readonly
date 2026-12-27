@@ -186,8 +186,11 @@ j616s t6040 - 26.6.2 - 7.3.0-24 default
 j614s t6040 - 27.2 - 7.3.0-24 opt-in
 j616s t6040 - 27.2 - 7.3.0-24 opt-in
 j614c t6041 - 26.6.2 - 7.3.0-22 opt-in
+# 14-inch M4 Max rests on J616c until a J614c unit passes.
+j614c t6041 - 27.2 - 7.3.0-24 default
 j614c t6041 - 27.2 - 7.3.0-22 opt-in
 j616c t6041 - 26.6.2 - 7.3.0-22 opt-in
+j616c t6041 - 27.2 - 7.3.0-24 default
 j616c t6041 - 27.2 - 7.3.0-22 opt-in
 j413 t8112 - 13.5 - $j413_default_kernel default may-select,magsafe-veto
 j413 t8112 - 13.5 - 7.3.0-23 opt-in may-select

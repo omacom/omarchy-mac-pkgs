@@ -1096,6 +1096,40 @@ echo '[s2idle] deep' >"$mode"
 expect 'Touch ID on shipped J813 on 7.3.0-24 without MagSafe property reports missing MagSafe fix' unavailable kernel no 'the device tree this Mac started with lacks the MagSafe charger fix'
 pass 'shipped J813 is opt-in on 7.3.0-22/7.3.0-23 and defaults from 7.3.0-24 only with MagSafe property, and Touch ID/off behave safely'
 
+# Shipped table: J616c and J614c default on 27.2 from 7.3.0-24 while 26.6.2 and
+# 7.3.0-22/7.3.0-23 stay opt-in; off wins with Touch ID on or off.
+for m4max in j616c j614c; do
+  for opt_kr in 7.3.0-22-1-ARCH 7.3.0-23-143-ARCH; do
+    mac "$m4max" t6041 27.2 "$opt_kr" opt-in
+    export OMARCHY_MAC_SEP_HELPER=$shipped
+    echo 's2idle [deep]' >"$mode"
+    expect "shipped $m4max on 27.2/$opt_kr is opt-in" off not-chosen no 'not turned on'
+    "$tool" on >/dev/null || fail "shipped $m4max on 27.2/$opt_kr must allow on"
+    [[ -f $settings/sep-deep-sleep ]] || fail "shipped $m4max on 27.2/$opt_kr must write sep-deep-sleep"
+  done
+  mac "$m4max" t6041 26.6.2 7.3.0-24-1-ARCH opt-in
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  echo 's2idle [deep]' >"$mode"
+  expect "shipped $m4max on 26.6.2/7.3.0-24 stays opt-in" off not-chosen no 'not turned on'
+  mac "$m4max" t6041 27.2 7.3.0-24-1-ARCH default
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  echo 's2idle [deep]' >"$mode"
+  expect "shipped $m4max on 27.2/7.3.0-24 is default" off not-running yes 'restart this Mac'
+  "$tool" off >/dev/null
+  : >"$work/sudo"
+  echo '[s2idle] deep' >"$mode"
+  expect "off wins on shipped $m4max default" off turned-off no 'you turned it off'
+  mac "$m4max" t6041 27.2 7.3.0-24-1-ARCH default
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  touchid
+  expect "Touch ID on shipped $m4max on 27.2/7.3.0-24 keeps deep sleep" on touch-id no "Touch ID's driver"
+  "$tool" off >/dev/null
+  : >"$work/sudo"
+  echo '[s2idle] deep' >"$mode"
+  expect "off wins on shipped $m4max with Touch ID on" off turned-off no 'you turned it off'
+done
+pass 'shipped J616c and J614c default on 27.2 from 7.3.0-24 while 26.6.2 and older kernels stay opt-in, and off wins'
+
 for arguments in --help -h; do
   out=$("$tool" "$arguments") || fail "$arguments must succeed"
   [[ $out == "Usage: omarchy-mac-deep-sleep "* && $out == *"Back up macOS"* ]] || fail "$arguments must explain the command" "$out"
