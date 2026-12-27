@@ -540,6 +540,11 @@ if (( EUID != 0 )); then
   echo 'unrelated' >"$root/etc/modules-load.d/secret.conf"
   chmod 000 "$root/etc/modules-load.d/secret.conf"
   expect 'unreadable modules-load.d entry does not break rootless status' off not-chosen no 'available, but not turned on'
+  if out=$("$tool" on 2>&1); then
+    chmod 644 "$root/etc/modules-load.d/secret.conf"
+    fail 'on must refuse when strict policy scan cannot read modules-load.d' "$out"
+  fi
+  [[ ! -e $settings/sep-deep-sleep ]] || { chmod 644 "$root/etc/modules-load.d/secret.conf"; fail 'refused strict on must not write sep-deep-sleep' "$out"; }
   chmod 644 "$root/etc/modules-load.d/secret.conf"
   j604 default
   mkdir -p "${stamp%/*}"
@@ -547,6 +552,47 @@ if (( EUID != 0 )); then
   chmod 000 "${stamp%/*}/sep-not-started"
   expect 'unreadable sep-not-started does not break rootless status' off not-running yes 'restart this Mac to start it'
   chmod 644 "${stamp%/*}/sep-not-started"
+fi
+# Microphone-only stamp + manual [deep] with a newly added module conflict must not let on save consent.
+mac j313 t8103 13.5 7.3.0-22-1-ARCH opt-in
+running
+mkdir -p "$settings"
+touch "$settings/m1-microphone"
+echo 'options apple_sep trusted_keys=1' >"$root/config"
+if out=$("$tool" on 2>&1); then
+  fail 'on must refuse microphone-only until-restart when module policy conflicts' "$out"
+fi
+[[ ! -e $settings/sep-deep-sleep && $out == *"apple-sep has custom module settings"* ]] ||
+  fail 'microphone-only policy conflict must report custom module settings without writing sep-deep-sleep' "$out"
+# Failing modprobe -c must be caught by strict preflight on `on`.
+j604 opt-in
+cat >"$work/bin/modprobe" <<'STUB'
+#!/bin/bash
+exit 1
+STUB
+chmod +x "$work/bin/modprobe"
+if out=$("$tool" on 2>&1); then
+  fail 'on must refuse when modprobe -c fails under strict preflight' "$out"
+fi
+[[ ! -e $settings/sep-deep-sleep && $out == *"cannot read the module configuration"* ]] ||
+  fail 'failed modprobe -c must report unreadable module configuration without writing sep-deep-sleep' "$out"
+cat >"$work/bin/modprobe" <<'STUB'
+#!/bin/bash
+[[ $* == "-c" ]] || exit 1
+root=${0%/*}/../root
+[[ ! -f $root/config ]] || cat "$root/config"
+STUB
+chmod +x "$work/bin/modprobe"
+if (( EUID != 0 )); then
+  j604 opt-in
+  chmod 000 "$root/proc/cmdline"
+  if out=$("$tool" on 2>&1); then
+    chmod 644 "$root/proc/cmdline"
+    fail 'on must refuse when /proc/cmdline is unreadable under strict preflight' "$out"
+  fi
+  chmod 644 "$root/proc/cmdline"
+  [[ ! -e $settings/sep-deep-sleep && $out == *"cannot read /proc/cmdline"* ]] ||
+    fail 'unreadable /proc/cmdline must refuse without writing sep-deep-sleep' "$out"
 fi
 # A failed or in-progress read-only probe (sep-readonly-probing present without
 # a stamp) must not be misreported as another loader or as deep sleep being on.

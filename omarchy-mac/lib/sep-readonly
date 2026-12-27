@@ -475,6 +475,9 @@ report_status() {
     if sleep_is_default; then
       report on default no "it is the default on this Mac"
     elif [[ $sleep_decision == "allow" ]]; then
+      if [[ ! -e $settings/touchid-on ]] && find_policy_conflict "$policy_mode"; then
+        report unavailable other-loader no "$policy_conflict"
+      fi
       report on until-restart yes "nothing turns it on for the next start, so it ends when you restart"
     else
       report unavailable model no "$sleep_refusal"
@@ -509,7 +512,7 @@ report_status() {
     report unavailable other-loader no "something else already started the Secure Enclave. If that was Touch ID, restart first"
   elif [[ ! -e $settings/touchid-on ]] &&
     ! { [[ $model_state == "default" && ( $sleep_note != "may-select" || -e $held ) ]] && ! has_opt_in && other_loader_running; } &&
-    find_policy_conflict preflight; then
+    find_policy_conflict "$policy_mode"; then
     report unavailable other-loader no "$policy_conflict"
   # Failure recovery can leave s2idle selected even when the next boot will
   # start in deep. The off switch and lib/m1-pro-sleep note that in $held.
@@ -668,6 +671,7 @@ unstamped_start_needed() {
 }
 
 policy_conflict=""
+policy_mode=preflight
 # Sets policy_conflict and returns 0 when another loader or custom apple-sep
 # setting conflicts with read-only startup. With "strict", fails on unreadable
 # files or modprobe errors; with "preflight", skips unreadable entries so
@@ -724,6 +728,9 @@ find_policy_conflict() {
         return 0
       elif (( rc != 1 )) && [[ $mode_arg == "strict" ]]; then
         fail "cannot read $file"
+      elif (( rc != 1 )) && [[ $mode_arg == "strict-status" ]]; then
+        policy_conflict="cannot read ${file#"$root"}"
+        return 0
       fi
     done
   done
@@ -743,6 +750,9 @@ find_policy_conflict() {
     done <<<"$config"
   elif [[ $mode_arg == "strict" ]]; then
     fail "cannot read the module configuration"
+  elif [[ $mode_arg == "strict-status" ]]; then
+    policy_conflict="cannot read the module configuration"
+    return 0
   fi
   rc=0
   grep -Eq '(^|[[:space:]])apple[_-]sep\.' "$root/proc/cmdline" 2>/dev/null || rc=$?
@@ -751,6 +761,9 @@ find_policy_conflict() {
     return 0
   elif (( rc != 1 )) && [[ $mode_arg == "strict" ]]; then
     fail "cannot read $root/proc/cmdline"
+  elif (( rc != 1 )) && [[ $mode_arg == "strict-status" ]]; then
+    policy_conflict="cannot read /proc/cmdline"
+    return 0
   fi
   return 1
 }
@@ -998,6 +1011,7 @@ omarchy-hw-apple-silicon || exit 0
 # "on" asks what would hold without the off switch.
 if [[ ${1:-} == "--status" ]]; then
   [[ ${2:-} != "without-off" ]] || off=""
+  [[ ${3:-} != "strict" ]] || policy_mode=strict-status
   report_status
 fi
 # lib/touchid-enable asks for this alone, just before it loads the driver, and
