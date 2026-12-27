@@ -1597,7 +1597,13 @@ default_mac t8132-j604 26.6.2 7.3.0-22-1-ARCH
 echo 'options apple_sep xart_guard=0' >"$root/config"
 touch "$root/turn-off-at-scan"
 "$helper" >"$work/log" 2>&1 || fail 'a conflict found while deep sleep is turned off must exit cleanly' "$(cat "$work/log")"
-[[ $(<"$mode") == "s2idle" && ! -e $root/run/omarchy-mac/sep-held-deep ]] || fail 'a conflict must not bring back a deep sleep that was turned off' "$(<"$mode")"
+[[ $(<"$mode") == "s2idle" && -e $root/run/omarchy-mac/sep-held-deep ]] || fail 'a conflict found while deep sleep is turned off must stay in s2idle and keep sep-held-deep' "$(<"$mode")"
+show_mode
+rm -f "$off" "$root/turn-off-at-scan"
+: >"$root/config"
+"$helper" --needed || fail 'clearing off and the conflict must let the default start retry'
+one_load 'retry after off during a conflicting policy scan'
+[[ $(<"$mode") == "deep" ]] || fail 'retrying after off during a conflicting scan must restore deep sleep' "$(<"$mode")"
 helper=$opt_in_helper
 pass 'the off switch wins over every choice and default, with Touch ID on or off'
 

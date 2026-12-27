@@ -611,10 +611,7 @@ conflict() {
       fi
     fi
     if [[ ! -e $settings/touchid-on && ! -e $probing && ! -e $stamp && ! -L $stamp && ! -e $gave_up && -e $held ]]; then
-      # An explicit off ends our hold. A temporary policy refusal can be retried.
-      if [[ -e $off ]]; then
-        rm -f "$held"
-      elif select_deep; then
+      if select_deep; then
         rm -f "$held"
         if [[ -e $off ]]; then note_held; fi
       fi
