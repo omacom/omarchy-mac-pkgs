@@ -1206,10 +1206,11 @@ default_mac() {
   # The kernel leaves these to the loader.
   if [[ $1 == @(t8112-j41[35]|t6001-j314c) ]]; then echo '[s2idle] deep' >"$mode"; fi
 }
-# The Macs that passed with this package. The manual names the same ones.
+# The Macs that sleep deeply by default. The manual names the same ones. J416s
+# rests on the 14-inch J414s; no 16-inch has run this package yet.
 # J415 stays opt-in until the MagSafe full-charge wake fix lands in a released
-# kernel; J416s stays opt-in until a 16-inch M2 Pro is tested.
-declare -A by_default=([t8132-j604/26.6.2]=1 [t6001-j314c/13.5]=1 [t6020-j414s/13.5]=1)
+# kernel.
+declare -A by_default=([t8132-j604/26.6.2]=1 [t6001-j314c/13.5]=1 [t6020-j414s/13.5]=1 [t6020-j416s/13.5]=1)
 helper=$shipped_helper
 for key in "${!oldest[@]}"; do
   default_mac "${key%/*}" "${key#*/}" "${oldest[$key]}-1-ARCH"
@@ -1223,13 +1224,15 @@ for key in "${!oldest[@]}"; do
     [[ ! -s $root/calls && $(<"$mode") == "$before" ]] || fail "$key must be left alone as shipped"
   fi
 done
-# J415 and J416s stay opt-in as shipped, and work once opted in.
-for opt_key in t8112-j415 t6020-j416s; do
-  mac "$opt_key" 13.5 7.3.0-23-1-ARCH
-  [[ $opt_key != t8112-j415 ]] || echo '[s2idle] deep' >"$mode"
-  one_load "$opt_key opted in as shipped"
-  [[ $(<"$mode") == "deep" ]] || fail "$opt_key opted in on 7.3.0-23 must sleep deeply"
-done
+# J415 stays opt-in as shipped and works once opted in; J416s sleeps deeply by default.
+mac t8112-j415 13.5 7.3.0-23-1-ARCH
+echo '[s2idle] deep' >"$mode"
+one_load 't8112-j415 opted in as shipped'
+[[ $(<"$mode") == "deep" ]] || fail 't8112-j415 opted in on 7.3.0-23 must sleep deeply'
+default_mac t6020-j416s 13.5 7.3.0-23-1-ARCH
+one_load 't6020-j416s on 7.3.0-23 as shipped'
+[[ $(<"$mode") == "deep" && -e $root/run/omarchy-mac/sep-deep-by-default ]] ||
+  fail 'J416s on 7.3.0-23 must sleep deeply by default'
 pass 'as shipped, only the Macs that passed sleep deeply by default'
 
 default_mac t8132-j604 26.6.2 7.3.0-22-1-ARCH

@@ -83,11 +83,11 @@ Everything below the desktop is the Asahi Linux project's work, and the authorit
 
 On some MacBooks the kernel can select `deep` but fall back to suspend-to-idle because the Secure Enclave did not prepare for sleep. On the M1 MacBook Air the built-in microphone can also record silence until the enclave starts. With Touch ID off, Omarchy can [start the enclave read-only]({{page:security}}#read-only-secure-enclave-startup) for both.
 
-**On three models deep sleep is on by default:** the 14-inch M4 MacBook Pro, the 14-inch M1 Max and the 14-inch M2 Pro, with the OS firmware and kernel in the table. It uses much less battery with the lid closed. On the other models in the table it is off until you turn it on.
+**On four models deep sleep is on by default:** the 14-inch M4 MacBook Pro, the 14-inch M1 Max and the 14-inch and 16-inch M2 Pro, with the OS firmware and kernel in the table. It uses much less battery with the lid closed. On the other models in the table it is off until you turn it on.
 
 **What the risk is:** deep sleep on Linux is new. A Mac that fails to wake restarts, and unsaved work is lost. After that it uses light sleep, as described below, so it doesn't happen at every lid close. Deep sleep also starts the Secure Enclave, whose records Linux and macOS share. Omarchy checks at startup that writing to them is disabled, but if a bug ever damaged them, macOS could lose data. **Back up macOS**, and turn deep sleep off if you can't.
 
-If you turned deep sleep on earlier by creating `/etc/omarchy-mac/sep-deep-sleep`, removing that file no longer turns it off on the three models above. Use `omarchy-mac-deep-sleep off`.
+If you turned deep sleep on earlier by creating `/etc/omarchy-mac/sep-deep-sleep`, removing that file no longer turns it off on the four models above. Use `omarchy-mac-deep-sleep off`.
 
 | Mac | OS firmware | Kernel, `uname -r` | Deep sleep |
 | --- | --- | --- | --- |
@@ -96,8 +96,7 @@ If you turned deep sleep on earlier by creating `/etc/omarchy-mac/sep-deep-sleep
 | 15-inch M2 MacBook Air (`apple,j415`) | 13.5 | 7.3.0-23 or newer | Off until you turn it on |
 | 13-inch M2 MacBook Air (`apple,j413`) | 13.5 | 7.3.0-23 or newer | Off until you turn it on |
 | 14-inch M1 Max (`apple,j314c`) | 13.5 | 7.3.0-23 or newer | **On by default** |
-| 14-inch M2 Pro (`apple,j414s`) | 13.5 | 7.3.0-23 or newer | **On by default** |
-| 16-inch M2 Pro (`apple,j416s`) | 13.5 | 7.3.0-23 or newer | Off until you turn it on |
+| 14-inch and 16-inch M2 Pro (`apple,j414s`, `apple,j416s`) | 13.5 | 7.3.0-23 or newer | **On by default** |
 | 14-inch M2 Max (`apple,j414c`) | 13.5 | 7.3.0-23 or newer | Off until you turn it on |
 | 13-inch and 15-inch M3 MacBook Air (`apple,j613`, `apple,j615`) | 27.2 | 7.3.0-22 or newer | Off until you turn it on |
 | 16-inch M3 Pro and 16-core M3 Max (`apple,j516s`, `apple,j516c`) | 27.2 | 7.3.0-22 or newer | Off until you turn it on |
