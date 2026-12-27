@@ -91,7 +91,7 @@ If you turned deep sleep on earlier by creating `/etc/omarchy-mac/sep-deep-sleep
 
 | Mac | OS firmware | Kernel, `uname -r` | Deep sleep |
 | --- | --- | --- | --- |
-| 2020 M1 MacBook Air and 13-inch M1 MacBook Pro (`apple,j313`, `apple,j293`) | 13.5 | 7.3.0-22 or newer | Off until you turn it on |
+| 2020 M1 MacBook Air and 13-inch M1 MacBook Pro (`apple,j313`, `apple,j293`) | 13.5 (system firmware 27.0 or newer) | 7.3.0-22 or newer | Off until you turn it on |
 | 14-inch 8-core M1 Pro (`apple,j314s`) | 13.5 | 7.3.0-22 or newer | Off until you turn it on |
 | 15-inch M2 MacBook Air (`apple,j415`) | 13.5 | 7.3.0-23 (opt-in); 7.3.0-24 or newer (default) | **On by default** from 7.3.0-24 (light sleep if MagSafe is connected when it sleeps, deep on battery); off until you turn it on on 7.3.0-23 |
 | 13-inch M2 MacBook Air (`apple,j413`) | 13.5 | 7.3.0-23 (opt-in); 7.3.0-24 or newer (default) | **On by default** from 7.3.0-24 (rests on the 15-inch M2 Air and Aurora's own runs; expected light sleep if MagSafe is connected when it sleeps, deep on battery); off until you turn it on on 7.3.0-23 |
@@ -123,7 +123,7 @@ With Touch ID on, its driver makes deep sleep available without this option, and
 
 The microphone option is for the M1 MacBook Air only, with any OS firmware and kernel.
 
-Check the board with `tr '\0' '\n' < /proc/device-tree/compatible` and the OS firmware with `tr -d '\0' < /proc/device-tree/chosen/asahi,os-fw-version`. Older kernels can restart an M1 MacBook if the charger changes while it falls asleep, or leave an M4 MacBook's keyboard and trackpad dead after waking. Sleep also needs a kernel that offers `deep` in `/sys/power/mem_sleep` and a boot loader that supplies `/chosen/aurora,s2r-mailbox`. It leaves `mem_sleep_default=s2idle` on the kernel command line alone.
+Check the board with `tr '\0' '\n' < /proc/device-tree/compatible`, the OS firmware with `tr -d '\0' < /proc/device-tree/chosen/asahi,os-fw-version`, and on an M1 MacBook Air or 13-inch M1 MacBook Pro the system firmware with `tr -d '\0' < /proc/device-tree/chosen/asahi,system-fw-version` (if that prints `unknown` on a newer macOS release, `asahi,iboot1-version` carries the build string; 27.0 starts at `mBoot-20457.1.29`, and updating macOS on the same Mac updates system firmware without changing the 13.5 OS stub). Older kernels can restart an M1 MacBook if the charger changes while it falls asleep, or leave an M4 MacBook's keyboard and trackpad dead after waking. On an M1 MacBook Air or 13-inch M1 MacBook Pro with system firmware older than 27.0 (or unknown), Omarchy keeps suspend-to-idle even if you turned deep sleep on or enabled Touch ID ([aurora-silicon/linux#8329](https://github.com/aurora-silicon/linux/issues/8329)). Sleep also needs a kernel that offers `deep` in `/sys/power/mem_sleep` and a boot loader that supplies `/chosen/aurora,s2r-mailbox`. It leaves `mem_sleep_default=s2idle` on the kernel command line alone.
 
 Where deep sleep is off until you turn it on, run `omarchy-mac-deep-sleep on` and restart. On an M2 MacBook Air with Touch ID on, if you selected deep sleep by hand in `/sys/power/mem_sleep`, run `omarchy-mac-deep-sleep on` to keep it after a restart. For the microphone, create its file and restart:
 

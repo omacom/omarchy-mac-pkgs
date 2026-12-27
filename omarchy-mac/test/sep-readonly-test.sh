@@ -178,6 +178,7 @@ fixture() {
   printf 'apple,%s\0apple,%s\0apple,arm-platform\0' "${1:-j313}" "${2:-t8103}" >"$tree/compatible"
   enclave_nodes /soc/sep@1 okay /soc/mbox@2 absent
   printf '13.5\0' >"$tree/chosen/asahi,os-fw-version"
+  printf '27.2\0' >"$tree/chosen/asahi,system-fw-version"
   echo 0-7 >"$root/sys/devices/system/cpu/present"
   touch "$tree/chosen/aurora,s2r-mailbox" "$root/config" "$root/calls" "$root/sleeps" "$root/proc/cmdline"
   printf '%s\n' keystore_only:byte trusted_keys:u8 filevault_api:u8 xart_guard:i8 >"$root/parameters"
@@ -2605,3 +2606,91 @@ fi
 [[ $(<"$mode") == '[s2idle] deep' ]] ||
   fail 'Touch ID must not select deep after a failed read-only check in the same boot' "$(<"$mode") $(cat "$work/log")"
 pass 'Touch ID does not select deep after a failed read-only check in the same boot'
+
+# M1 laptops (J313 and J293) require known system firmware 27.0 or newer
+# (aurora-silicon/linux#8329), with iboot1-version fallback when aura prints
+# "unknown" on unlisted 27.x releases such as macOS 27.3/27.3.1 (mBoot-20457.61.4).
+set_sysfw() {
+  rm -f "$tree/chosen/asahi,system-fw-version" "$tree/chosen/aurora,system-fw-version" \
+    "$tree/chosen/asahi,iboot1-version" "$tree/chosen/aurora,iboot1-version"
+  local prefix=${3:-asahi}
+  [[ $1 == "missing" ]] || printf '%s\0' "$1" >"$tree/chosen/$prefix,system-fw-version"
+  [[ -z ${2:-} ]] || printf '%s\0' "$2" >"$tree/chosen/$prefix,iboot1-version"
+}
+for board in t8103-j313 t8103-j293; do
+  for bad in \
+    '26.3|' '26.6.2|' '26.7.1|' '13.5|' '27.0 beta|' '27.0 RC|' '27.0.00 beta1|' \
+    'missing|' 'unknown|' 'unknown|unknown' \
+    'unknown|iBoot-13822.81.10' 'unknown|mBoot-18000.161.10' \
+    'unknown|mBoot-20457.0.99' 'unknown|mBoot-20457.1.28' \
+    'garbage|mBoot-20457.61.4'; do
+    sf=${bad%%|*} ib=${bad#*|}
+    # Opted-in Mac on older/missing/unknown system firmware: refuses deep and selects s2idle.
+    mac "$board" 13.5 7.3.0-22-1-ARCH
+    set_sysfw "$sf" "$ib"
+    helper=$opt_in_helper
+    if loads "$board opted in with sysfw=$sf iboot1=$ib"; then
+      fail "$board opted in with sysfw=$sf iboot1=$ib must not load SEP for sleep"
+    fi
+    [[ $(<"$mode") == "s2idle" ]] ||
+      fail "$board opted in with sysfw=$sf iboot1=$ib must select s2idle" "$(<"$mode")"
+    grep -q 'update macOS on this Mac' "$work/log" ||
+      fail "$board refusal ($sf/$ib) must tell the owner to update macOS" "$(cat "$work/log")"
+    # Default-mode helper without opt-in: does not load SEP on older/missing/unknown system firmware.
+    mac "$board" 13.5 7.3.0-22-1-ARCH
+    rm "$settings/"*
+    set_sysfw "$sf" "$ib"
+    helper=$default_helper
+    if "$helper" --needed; then
+      fail "$board default without opt-in and sysfw=$sf iboot1=$ib must not need start"
+    fi
+    # Touch ID path: also refuses deep sleep and selects s2idle on older/missing/unknown system firmware.
+    touchid_mac "$board" 13.5 7.3.0-22-1-ARCH
+    set_sysfw "$sf" "$ib"
+    "$shipped_helper" --needed ||
+      fail "$board with Touch ID and sysfw=$sf iboot1=$ib must run to refuse deep sleep"
+    "$shipped_helper" >"$work/log" 2>&1 ||
+      fail "$board Touch ID refusal ($sf/$ib) must exit 0" "$(cat "$work/log")"
+    if [[ $(<"$mode") != "s2idle" ]] || ! grep -q 'linux#8329' "$work/log"; then
+      fail "$board with Touch ID and sysfw=$sf iboot1=$ib must select s2idle and cite #8329" "$(<"$mode") $(cat "$work/log")"
+    fi
+  done
+  for good in \
+    '27.0||asahi' '27.0.1 beta1||asahi' '27.2||asahi' '27.3 beta||asahi' '27.3.1||asahi' '28.0||asahi' \
+    'unknown|mBoot-20457.1.29|asahi' 'unknown|mBoot-20457.61.4|asahi' \
+    'unknown|mBoot-20457.80.49.0.1|asahi' 'unknown|mBoot-22000.1.0|asahi' \
+    '27.2||aurora' 'unknown|mBoot-20457.61.4|aurora'; do
+    IFS='|' read -r sf ib pfx <<<"$good"
+    mac "$board" 13.5 7.3.0-22-1-ARCH
+    set_sysfw "$sf" "$ib" "$pfx"
+    helper=$opt_in_helper
+    one_load "$board opted in with $pfx sysfw=$sf iboot1=$ib"
+    [[ $(<"$mode") == "deep" ]] ||
+      fail "$board opted in with $pfx sysfw=$sf iboot1=$ib must restore deep" "$(<"$mode")"
+    touchid_mac "$board" 13.5 7.3.0-22-1-ARCH
+    set_sysfw "$sf" "$ib" "$pfx"
+    if "$shipped_helper" --needed; then
+      fail "$board with Touch ID and $pfx sysfw=$sf iboot1=$ib must keep deep sleep"
+    fi
+  done
+done
+# J313 with both m1-microphone and sep-deep-sleep on 26.3: keeps s2idle while loading mic.
+mac t8103-j313 13.5 7.3.0-22-1-ARCH
+touch "$settings/m1-microphone"
+set_sysfw 26.3
+helper=$opt_in_helper
+one_load 'J313 microphone + sep-deep-sleep on 26.3 system firmware'
+[[ $(<"$mode") == "s2idle" ]] ||
+  fail 'J313 microphone + sep-deep-sleep on 26.3 must stay in s2idle' "$(<"$mode")"
+# M1 Pro (J314s 8-core) and M1 Max (J314c) are unchanged on 26.6.2 or missing system firmware.
+for m1pm in 't6000-j314s 7.3.0-22-1-ARCH' 't6001-j314c 7.3.0-23-1-ARCH'; do
+  read -r b k <<<"$m1pm"
+  for sf in 26.6.2 26.3 missing; do
+    mac "$b" 13.5 "$k"
+    set_sysfw "$sf"
+    helper=$opt_in_helper
+    one_load "$b on 13.5 with sysfw=$sf stays allowed"
+  done
+done
+helper=$shipped_helper
+pass 'J313 and J293 require known 27.0+ system firmware (with iboot1 fallback for 27.3+) across read-only and Touch ID'

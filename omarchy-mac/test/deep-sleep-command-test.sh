@@ -40,6 +40,7 @@ mac() {
   mkdir -p "$root/proc/device-tree/chosen" "$root/proc/sys/kernel" "$root/usr/lib/modules/$4" "$root/sys/power" "$root/sys/devices/system/cpu"
   printf 'apple,%s\0apple,%s\0' "$1" "$2" >"$root/proc/device-tree/compatible"
   printf '%s\0' "$3" >"$root/proc/device-tree/chosen/asahi,os-fw-version"
+  printf '27.2\0' >"$root/proc/device-tree/chosen/asahi,system-fw-version"
   touch "$root/proc/device-tree/chosen/aurora,s2r-mailbox" "$root/proc/cmdline"
   echo 0-7 >"$root/sys/devices/system/cpu/present"
   echo "$4" >"$root/proc/sys/kernel/osrelease"
@@ -1002,3 +1003,53 @@ expect 'Touch ID on shipped J415 on 7.3.0-24 with MagSafe property keeps deep sl
 echo '[s2idle] deep' >"$mode"
 expect 'off wins on shipped J415 with Touch ID on' off turned-off no 'you turned it off'
 pass 'shipped J415 stays opt-in on 7.3.0-23 and defaults from 7.3.0-24 only with MagSafe property, and off wins'
+
+# J313 and J293 require 27.0+ system firmware (with iboot1 fallback for aura "unknown" on 27.3+).
+for board in j313 j293; do
+  for case_spec in \
+    '26.3||older than 27.0; update macOS on this Mac' \
+    'missing||system firmware version is unknown and deep sleep needs 27.0 or newer; update macOS on this Mac' \
+    'unknown||system firmware version is unknown and deep sleep needs 27.0 or newer; update macOS on this Mac' \
+    'unknown|iBoot-13822.81.10|older than 27.0; update macOS on this Mac' \
+    'unknown|mBoot-18000.161.10|older than 27.0; update macOS on this Mac'; do
+    IFS='|' read -r sf ib want <<<"$case_spec"
+    for rows in opt-in default; do
+      mac "$board" t8103 13.5 7.3.0-22-1-ARCH "$rows"
+      echo 's2idle [deep]' >"$mode"
+      rm -f "$root/proc/device-tree/chosen/asahi,system-fw-version" "$root/proc/device-tree/chosen/asahi,iboot1-version"
+      [[ $sf == "missing" ]] || printf '%s\0' "$sf" >"$root/proc/device-tree/chosen/asahi,system-fw-version"
+      [[ -z $ib ]] || printf '%s\0' "$ib" >"$root/proc/device-tree/chosen/asahi,iboot1-version"
+      expect "$board ($rows) with sysfw=$sf iboot1=$ib" unavailable model no "$want"
+      if out=$("$tool" on 2>&1); then
+        fail "on must refuse $board ($rows) with sysfw=$sf iboot1=$ib" "$out"
+      fi
+      [[ $out == *"$want"* && ! -e $settings/sep-deep-sleep ]] ||
+        fail "on must explain refusal without writing sep-deep-sleep ($board $rows $sf/$ib)" "$out"
+      "$tool" off >/dev/null
+      [[ -e $settings/no-deep-sleep ]] || fail "off must still write no-deep-sleep ($board $rows $sf/$ib)"
+    done
+    # Touch ID path on older/unknown system firmware also reports unavailable (even if deep was still selected).
+    mac "$board" t8103 13.5 7.3.0-22-1-ARCH opt-in
+    touchid
+    rm -f "$root/proc/device-tree/chosen/asahi,system-fw-version" "$root/proc/device-tree/chosen/asahi,iboot1-version"
+    [[ $sf == "missing" ]] || printf '%s\0' "$sf" >"$root/proc/device-tree/chosen/asahi,system-fw-version"
+    [[ -z $ib ]] || printf '%s\0' "$ib" >"$root/proc/device-tree/chosen/asahi,iboot1-version"
+    expect "$board Touch ID with sysfw=$sf iboot1=$ib" unavailable model no "$want"
+    if out=$("$tool" on 2>&1); then
+      fail "on must refuse $board Touch ID with sysfw=$sf iboot1=$ib" "$out"
+    fi
+  done
+  # 27.3/27.3.1 on shipped aura ("unknown" + mBoot-20457.61.4) is accepted; off still wins.
+  mac "$board" t8103 13.5 7.3.0-22-1-ARCH opt-in
+  echo 's2idle [deep]' >"$mode"
+  printf 'unknown\0' >"$root/proc/device-tree/chosen/asahi,system-fw-version"
+  printf 'mBoot-20457.61.4\0' >"$root/proc/device-tree/chosen/asahi,iboot1-version"
+  expect "$board opt-in on 27.3.1 (unknown + mBoot-20457.61.4)" off not-chosen no 'available, but not turned on'
+  out=$("$tool" on 2>&1) || fail "on must succeed on $board with mBoot-20457.61.4" "$out"
+  [[ -f $settings/sep-deep-sleep ]] || fail "on must write sep-deep-sleep on $board with mBoot-20457.61.4"
+  "$tool" off >/dev/null
+  : >"$work/sudo"
+  echo '[s2idle] deep' >"$mode"
+  expect "off wins on $board with mBoot-20457.61.4" off turned-off no 'you turned it off'
+done
+pass 'omarchy-mac-deep-sleep enforces 27.0+ system firmware on J313 and J293, explains how to update macOS, and keeps off winning'
