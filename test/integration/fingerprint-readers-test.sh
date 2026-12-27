@@ -124,3 +124,37 @@ rm -rf "$tmp/module" "$tmp/sep-bio"
 ! setup && grep -q GetDefaultDevice "$tmp/probes" && grep -q fprintd-enroll "$tmp/probes" ||
   fail "the same setup reaches USB enumeration and enrollment with SEP absent" "$(cat "$tmp/setup-output")"
 pass "fingerprint setup honors the owner hook before D-Bus or enrollment, including with a USB reader attached"
+
+# Run the installed status helper against a J314s before any driver load. The
+# runtime should only offer setup when the kernel advertises the board limits.
+rm -rf "$tmp/usb/1-0"
+sensor=$tmp/tree/soc/spi@39b108000/fingerprint@0
+mkdir -p "$sensor" "$tmp/tree/chosen" "$tmp/firmware/apple"
+printf 'apple,j314s\0apple,t6000\0apple,arm-platform\0' >"$tmp/tree/compatible"
+printf 'apple,mesa-fingerprint\0' >"$sensor/compatible"
+printf 'apple/mesacal-j314s.bin\0' >"$sensor/firmware-name"
+touch "$tmp/tree/chosen/apfs-preboot-uuid" "$tmp/firmware/apple/mesacal-j314s.bin"
+cat >"$tmp/stub/modinfo" <<'SH'
+#!/bin/bash
+case "$*" in
+  '-F xart_guard_pins_abi apple_sep') echo "$PIN_ABI" ;;
+  '-p apple_sep') printf '%s\n' xart_guard: xart_guard_pins: keystore_only: ;;
+  *) exit 1 ;;
+esac
+SH
+chmod +x "$tmp/stub/modinfo"
+for abi in 1 ""; do
+  PATH="$tmp/bin:$tmp/stub:/usr/bin" PIN_ABI="$abi" OMARCHY_LIFECYCLE_ROOT="$tmp/pkg" \
+    OMARCHY_MAC_TOUCHID_TREE="$tmp/tree" OMARCHY_MAC_TOUCHID_FIRMWARE="$tmp/firmware" \
+    OMARCHY_MAC_TOUCHID_MODULE="$tmp/module" OMARCHY_MAC_TOUCHID_HELPERS="$helpers" \
+    OMARCHY_MAC_TOUCHID_STATUS="$tmp/run/omarchy-mac/touchid" OMARCHY_MAC_TOUCHID_AGREED="$tmp/pkg/etc/omarchy-mac/touchid-on" \
+    OMARCHY_MAC_TOUCHID_KEYBAG="$tmp/keybag" OMARCHY_MAC_TOUCHID_GUARD_LIST="$tmp/guard-list" \
+    "$helpers/touchid-status"
+  if [[ $abi == "1" ]]; then
+    detects || fail "the runtime offers setup on a guarded M1 Pro"
+  else
+    [[ $(<"$tmp/run/omarchy-mac/touchid") == "unsupported:kernel" ]] && ! detects ||
+      fail "a driver without the guard ABI withdraws the offer"
+  fi
+done
+pass "the M1 Pro fingerprint offer follows the installed guard ABI"

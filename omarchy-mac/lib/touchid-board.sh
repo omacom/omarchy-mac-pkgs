@@ -41,13 +41,11 @@ r3_t8132_board() {
     running_dtb_has t8132-j604.dtb apple,mesa-r3-fingerprint
 }
 
+# The kernel limits first-setup writes by board. Match each to its own chip.
 guarded_m1() {
-  { compatible apple,t8103 && compatible apple,j313; } || guarded_m1_max
-}
-
-# The 14-inch and 16-inch M1 Max share the T6000 sensor profile.
-guarded_m1_max() {
-  compatible apple,t6001 && { compatible apple,j314c || compatible apple,j316c; }
+  { compatible apple,t8103 && compatible apple,j313; } ||
+    { compatible apple,t6000 && { compatible apple,j314s || compatible apple,j316s; }; } ||
+    { compatible apple,t6001 && { compatible apple,j314c || compatible apple,j316c; }; }
 }
 
 m1_family() {
