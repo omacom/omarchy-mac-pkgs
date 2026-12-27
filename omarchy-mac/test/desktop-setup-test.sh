@@ -211,6 +211,7 @@ for opt_out in \
   '-disable-skia-graphite' \
   '--disable-features=SkiaGraphite' \
   '--disable-features=Foo,SkiaGraphite:param/1,Bar' \
+  "--disable-features='Foo, SkiaGraphite'" \
   '--disable-features="SkiaGraphite"' \
   '--disable-features="Foo, SkiaGraphite"' \
   '"--disable-features=Foo,SkiaGraphite"' \
@@ -415,11 +416,10 @@ grep -Fq '"$root/usr/lib/omarchy-mac/steam-launcher"' "$stage/usr/bin/omarchy-ma
   fail 'system setup runs the Steam step, told whether this is an image first boot'
 pass 'system setup installs the Steam FEX launcher wherever Steam is, online and only on Apple Silicon'
 
-# User setup's live steps run only without a staging root: a copy reads the
-# staged helpers and staged /etc, and the Electron ones see no installed apps.
-sed -e 's|"$root/usr/lib/omarchy-mac/|"'"$stage"'/usr/lib/omarchy-mac/|' \
-  -e 's|"$root/etc/chromium-flags.conf"|"'"$stage"'/etc/chromium-flags.conf"|' \
-  "$setup_user" >"$work/setup-user-live"
+# Exercise live Steam setup with a fresh home so no browser file triggers a read of /etc.
+export HOME="$work/steam-home"
+mkdir -p "$HOME"
+sed 's|"$root/usr/lib/omarchy-mac/|"'"$stage"'/usr/lib/omarchy-mac/|' "$setup_user" >"$work/setup-user-live"
 chmod +x "$work/setup-user-live"
 setup_user=$work/setup-user-live
 export OMARCHY_CHROMIUM_BIN="$work/missing" OMARCHY_1PASSWORD_BIN="$work/missing" OMARCHY_CURSOR_BIN="$work/missing"
