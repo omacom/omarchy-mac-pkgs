@@ -1161,3 +1161,30 @@ out=$("$tool" on 2>&1) || fail 'on must succeed on j293 with mBoot-20457.61.4' "
 echo '[s2idle] deep' >"$mode"
 expect 'off wins on j293 with mBoot-20457.61.4' off turned-off no 'you turned it off'
 pass 'omarchy-mac-deep-sleep enforces 27.0+ system firmware on J293 and J313 Touch ID and keeps off winning'
+
+# Shipped table: J293 stays opt-in on 7.3.0-22/7.3.0-23 and defaults from
+# 7.3.0-24 (27.0+ system firmware).
+for opt_kr in 7.3.0-22-1-ARCH 7.3.0-23-143-ARCH; do
+  mac j293 t8103 13.5 "$opt_kr" opt-in
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  echo 's2idle [deep]' >"$mode"
+  expect "shipped J293 on 13.5/$opt_kr is opt-in" off not-chosen no 'not turned on'
+  out=$("$tool" on 2>&1) || fail "shipped J293 on $opt_kr must allow on" "$out"
+  [[ -f $settings/sep-deep-sleep && $out != *"MagSafe charger fix"* ]] ||
+    fail "shipped J293 on $opt_kr must opt in cleanly" "$out"
+done
+mac j293 t8103 13.5 7.3.0-24-1-ARCH default
+export OMARCHY_MAC_SEP_HELPER=$shipped
+echo 's2idle [deep]' >"$mode"
+expect 'shipped J293 on 13.5/7.3.0-24 is default' off not-running yes 'restart this Mac'
+printf 'iBoot-13822.81.10\0' >"$root/proc/device-tree/chosen/asahi,iboot1-version"
+expect 'shipped J293 on 13.5/7.3.0-24 with 26.3 system firmware is unavailable' unavailable model no 'needs system firmware 27.0 or newer; update macOS on this Mac'
+printf 'mBoot-20457.41.3\0' >"$root/proc/device-tree/chosen/asahi,iboot1-version"
+"$tool" off >/dev/null
+: >"$work/sudo"
+echo '[s2idle] deep' >"$mode"
+expect 'off wins on shipped J293 default' off turned-off no 'you turned it off'
+out=$("$tool" on 2>&1) || fail 'on must re-enable J293 default on 7.3.0-24' "$out"
+[[ ! -e $settings/no-deep-sleep && $out != *"MagSafe charger fix"* ]] ||
+  fail 'on must clear no-deep-sleep cleanly on J293 default' "$out"
+pass 'shipped J293 stays opt-in on 7.3.0-22/7.3.0-23 and defaults from 7.3.0-24, and off wins'

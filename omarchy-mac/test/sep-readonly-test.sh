@@ -564,7 +564,7 @@ for scenario in platform none touchid touchid-mic wrong-chip wrong-board mic-chi
     idle) echo '[s2idle] deep' >"$mode" ;;
     firmware) printf '13.50\0' >"$tree/chosen/asahi,os-fw-version" ;;
     mailbox) rm "$tree/chosen/aurora,s2r-mailbox" ;;
-    touchid) fixture j293 t8103; touch "$settings/touchid-on" ;;
+    touchid) fixture j700 t8140; touch "$settings/touchid-on" ;;
     touchid-mic) touch "$settings/touchid-on" "$settings/m1-microphone" ;;
     ten-cores | hidden-cores | bad-cpus | reversed-cpus | trailing-comma | dup-cpus | no-consent | pro-firmware | pro-board)
       fixture j314s t6000
@@ -600,16 +600,19 @@ for scenario in platform none touchid touchid-mic wrong-chip wrong-board mic-chi
   [[ ! -s $root/calls && ! -e $stamp ]] || fail "$scenario must not load the driver"
   unset PLATFORM
 done
-# On J313 with Touch ID on and sep-deep-sleep present, the helper runs only to
-# log display advice without touching the driver or sleep mode.
-fixture
-touch "$settings/touchid-on" "$settings/sep-deep-sleep" "$settings/m1-microphone"
-"$helper" --needed || fail 'J313 with Touch ID and sep-deep-sleep must run to log display advice'
-"$helper" >"$work/log" 2>&1 || fail 'J313 with Touch ID and sep-deep-sleep must exit cleanly' "$(cat "$work/log")"
-grep -q '^Unplug external displays before this Mac sleeps' "$work/log" ||
-  fail 'J313 with Touch ID and sep-deep-sleep must log display advice' "$(cat "$work/log")"
-[[ $(<"$mode") == 's2idle [deep]' && ! -s $root/calls && ! -e $stamp ]] ||
-  fail 'J313 with Touch ID must keep mem_sleep untouched and not load the driver'
+# On J313 and J293 with Touch ID on and sep-deep-sleep present, the helper runs
+# only to log display advice without touching the driver or sleep mode.
+for t8103_board in j313 j293; do
+  fixture "$t8103_board" t8103
+  touch "$settings/touchid-on" "$settings/sep-deep-sleep"
+  if [[ $t8103_board == "j313" ]]; then touch "$settings/m1-microphone"; fi
+  "$helper" --needed || fail "$t8103_board with Touch ID and sep-deep-sleep must run to log display advice"
+  "$helper" >"$work/log" 2>&1 || fail "$t8103_board with Touch ID and sep-deep-sleep must exit cleanly" "$(cat "$work/log")"
+  grep -q '^Unplug external displays before this Mac sleeps' "$work/log" ||
+    fail "$t8103_board with Touch ID and sep-deep-sleep must log display advice" "$(cat "$work/log")"
+  [[ $(<"$mode") == 's2idle [deep]' && ! -s $root/calls && ! -e $stamp ]] ||
+    fail "$t8103_board with Touch ID must keep mem_sleep untouched and not load the driver"
+done
 # Invalid readiness or lock timeout fails before waiting or loading the driver.
 for var in OMARCHY_MAC_SEP_READY_TIMEOUT OMARCHY_MAC_SEP_LOCK_WAIT; do
   fixture
@@ -1082,7 +1085,7 @@ for key in "${!oldest[@]}"; do
   release=${oldest[$key]}
   mac "${key%/*}" "${key#*/}" "$release-1-ARCH"
   loads "$key" || fail "$key must sleep deeply from linux-aurora $release" "$(cat "$work/log")"
-  if [[ $key == @(t60[02]*|t8103-j313/*|t8142-j81[35]/*) ]]; then advice=1; else advice=0; fi
+  if [[ $key == @(t60[02]*|t8103-j313/*|t8103-j293/*|t8142-j81[35]/*) ]]; then advice=1; else advice=0; fi
   [[ $(grep -c '^Unplug external displays before this Mac sleeps' "$work/log") == "$advice" ]] || fail "$key must be told about displays only where deep sleep was tested without one" "$(cat "$work/log")"
   [[ $release != *-11 ]] || continue
   mac "${key%/*}" "${key#*/}" "7.3.0-$((${release##*-} - 1))-9-ARCH"
@@ -1871,6 +1874,38 @@ if loads 't8112-j413 on 7.3.0-22 as shipped'; then fail 'J413 on 7.3.0-22 must r
 grep -q 'needs linux-aurora 7.3.0-23 or newer' "$work/log" ||
   fail 'J413 on 7.3.0-22 must report the 7.3.0-23 opt-in floor' "$(cat "$work/log")"
 pass 'J413 stays opt-in on 7.3.0-23 and turns default from 7.3.0-24 only with MagSafe property, and off wins'
+# J293 as shipped: stays opt-in on 7.3.0-22/7.3.0-23 and turns default from
+# 7.3.0-24 on 13.5 with 27.0+ system firmware; off wins.
+default_mac t8103-j293 13.5 7.3.0-24-1-ARCH
+one_load 't8103-j293 on 13.5/7.3.0-24 as shipped'
+[[ $(<"$mode") == "deep" && -e $root/run/omarchy-mac/sep-deep-by-default ]] ||
+  fail 'J293 on 13.5/7.3.0-24 must sleep deeply by default'
+grep -q '^Unplug external displays before this Mac sleeps' "$work/log" ||
+  fail 'J293 on 13.5/7.3.0-24 must print display advice' "$(cat "$work/log")"
+default_mac t8103-j293 13.5 7.3.0-24-1-ARCH
+printf 'iBoot-13822.81.10\0' >"$tree/chosen/asahi,iboot1-version"
+if "$helper" --needed; then fail 'J293 on 13.5/7.3.0-24 with 26.3 system firmware must not sleep deeply by default'; fi
+default_mac t8103-j293 13.5 7.3.0-24-1-ARCH
+touch "$settings/no-deep-sleep"
+"$helper" >"$work/log" 2>&1 || fail 'J293 off switch on 7.3.0-24 must exit cleanly' "$(cat "$work/log")"
+[[ ! -s $root/calls && $(<"$mode") == "s2idle" ]] || fail 'off switch must win on J293 default'
+for opt_kr in 7.3.0-22-1-ARCH 7.3.0-23-143-ARCH; do
+  default_mac t8103-j293 13.5 "$opt_kr"
+  if "$helper" --needed; then fail "J293 on $opt_kr without opt-in must stay opt-in"; fi
+  mac t8103-j293 13.5 "$opt_kr"
+  one_load "t8103-j293 opted in on $opt_kr as shipped"
+  [[ $(<"$mode") == "deep" && ! -e $root/run/omarchy-mac/sep-deep-by-default ]] ||
+    fail "J293 opted in on $opt_kr must sleep deeply as opt-in"
+done
+mac t8103-j293 13.5 7.3.0-21-1-ARCH
+if loads 't8103-j293 on 7.3.0-21 as shipped'; then fail 'J293 on 7.3.0-21 must refuse'; fi
+grep -q 'needs linux-aurora 7.3.0-22 or newer' "$work/log" ||
+  fail 'J293 on 7.3.0-21 must report the 7.3.0-22 opt-in floor' "$(cat "$work/log")"
+default_mac t8103-j293 27.2 7.3.0-24-1-ARCH
+if "$helper" --needed; then fail 'J293 on 27.2/7.3.0-24 without opt-in must stay idle'; fi
+mac t8103-j293 27.2 7.3.0-24-1-ARCH
+if loads 't8103-j293 on 27.2/7.3.0-24 as shipped'; then fail 'J293 on 27.2/7.3.0-24 must refuse'; fi
+pass 'J293 stays opt-in on 7.3.0-22/7.3.0-23 and turns default from 7.3.0-24, and off wins'
 helper=$default_helper
 for key in "${!oldest[@]}"; do
   release=${oldest[$key]}
