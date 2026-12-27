@@ -197,6 +197,8 @@ j413 t8112 - 13.5 - 7.3.0-23 opt-in may-select
 j415 t8112 - 13.5 - $j415_default_kernel default may-select,magsafe-veto
 j415 t8112 - 13.5 - 7.3.0-23 opt-in may-select
 j314c t6001 - 13.5 - 7.3.0-23 default may-select
+# 16-inch M1 Max rests on J314c and Aurora #6634/#4305; first kernel with J316c sleep.
+j316c t6001 - 13.5 - 7.3.0-24 default may-select
 j413,j415 t8112 - - - - not-yet with this startup firmware the read-only enclave has not been tested for deep sleep
 j493 t8112 - - - - not-yet the kernel still marks deep sleep on this model as untested
 j414s t6020 - 13.5 - 7.3.0-23 default
@@ -204,7 +206,7 @@ j416s t6020 - 13.5 - 7.3.0-23 default
 j414c t6021 - 13.5 - 7.3.0-23 default
 # 16-inch M2 Max rests on J414c and J416s; first kernel with aurora-silicon/linux#8642.
 j416c t6021 - 13.5 - 7.3.0-24 default
-j316c,j504,j514s,j514c,j514m,j516m - - - - - not-yet the kernel's deep sleep is unfinished on this model
+j504,j514s,j514c,j514m,j516m - - - - - not-yet the kernel's deep sleep is unfinished on this model
 j314s t6000 10 - - - never 10-core M1 Pro Macs have restarted entering deep sleep
 j316s t6000 - - - - never 10-core M1 Pro Macs have restarted entering deep sleep
 j274,j375c,j375d,j433,j434,j456,j457,j473,j474s,j475c,j475d,j180d - - - - - never desktop Macs use suspend-to-idle
@@ -502,7 +504,7 @@ touchid_sleep_follows_row() {
     ! tr '\0' '\n' 2>/dev/null <"$tree/chosen/asahi,os-fw-version" | grep -q '^27\.'
   else
     { compatible "$tree" t8112 && compatible "$tree" j493; } ||
-      { compatible "$tree" t6001 && compatible "$tree" j314c; }
+      { compatible "$tree" t6001 && one_of_boards j314c,j316c; }
   fi
 }
 
