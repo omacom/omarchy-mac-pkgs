@@ -21,7 +21,9 @@ With --check FILE it only says whether FILE is a whole sealed record of that
 kind: it exits 3 when FILE is not one, and 1 when it could not tell. With
 --has-records it inspects only archive member names under com.apple.factorydata
 and exits 0 when the needed records are named, 4 when the archive omits all
-Touch ID factory records, and 1 when it is unreadable or incomplete."""
+Touch ID factory records, and 1 when it is unreadable or incomplete. With
+-o/--output it also exits 4 when a valid archive omits all Touch ID factory
+records."""
 
 import argparse
 import gzip
@@ -423,6 +425,8 @@ def main():
         return has_records(arguments.archive, arguments.record)
     try:
         records = factory_records(arguments.archive)
+        if not records and has_records(arguments.archive, arguments.record) == ABSENT:
+            return ABSENT
         _, record = one(records, f"{arguments.record}-")
         seal_name, seal = one(records, "seal-")
         if not seal_name.upper().startswith(f"SEAL-{arguments.chip}-"):

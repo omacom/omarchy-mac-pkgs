@@ -1565,17 +1565,26 @@ rm "$fixture/esp/asahi/all_firmware.tar.gz"
 [[ $(eligibility) == "unsupported:no-calibration" ]] ||
   fail 'an M4 Air on 7.3.0-11 without an archive is unsupported:no-calibration' "$(eligibility)"
 cp "$work/factory/native-swift.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
-! out=$(run touchid-enable 2>&1) && [[ $out == *"calibration could not be read"* && ! -e $fixture/etc/touchid-on ]] &&
+! out=$(run touchid-enable 2>&1) &&
+  [[ $out == *"linux-aurora 7.3.0-12 or newer"* && $out == *"omarchy update"* && $out == *"restart"* && ! -e $fixture/etc/touchid-on ]] &&
   ! grep -q modprobe "$fixture/calls" ||
-  fail 'an M4 Air on 7.3.0-11 with a native-Swift archive stops before modprobe' "$out"
+  fail 'an M4 Air on 7.3.0-11 with a native-Swift archive stops before modprobe with an update-and-restart message' "$out"
+for bad in partial-seal-only native-corrupt-header native-truncated-eof; do
+  cp "$work/factory/$bad.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+  ! out=$(run touchid-enable 2>&1) &&
+    [[ $out == *"calibration could not be read"* && $out != *"7.3.0-12"* && ! -e $fixture/etc/touchid-on ]] &&
+    ! grep -q modprobe "$fixture/calls" ||
+    fail "an M4 Air on 7.3.0-11 with $bad still reports unreadable calibration, not a kernel update" "$out"
+done
 neo
 rm "$fixture/esp/asahi/all_firmware.tar.gz"
 [[ $(eligibility) == "unsupported:no-root-key" ]] ||
   fail 'a Neo on 7.3.0-11 without an archive is unsupported:no-root-key' "$(eligibility)"
 cp "$work/factory/native-swift.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
-! out=$(run touchid-enable 2>&1) && [[ $out == *"sensor key could not be read"* && ! -e $fixture/etc/touchid-on ]] &&
+! out=$(run touchid-enable 2>&1) &&
+  [[ $out == *"linux-aurora 7.3.0-12 or newer"* && $out == *"omarchy update"* && $out == *"restart"* && ! -e $fixture/etc/touchid-on ]] &&
   ! grep -q modprobe "$fixture/calls" ||
-  fail 'a Neo on 7.3.0-11 with a native-Swift archive stops before modprobe' "$out"
+  fail 'a Neo on 7.3.0-11 with a native-Swift archive stops before modprobe with an update-and-restart message' "$out"
 # Non-aurora kernels of the same version do not qualify.
 set_kernel 7.3.0-22-1-ARCH linux-asahi
 ! run touchid-eligibility factory-ready || fail 'non-aurora kernels do not qualify for in-kernel factory records'

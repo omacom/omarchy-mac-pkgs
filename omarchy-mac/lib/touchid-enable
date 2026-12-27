@@ -176,8 +176,14 @@ elif ! sealed_record_installed FSC2 "$calibration" "calibration" && ! archive_om
   echo "Reading this Mac's Touch ID calibration..."
   mkdir -p -m 0755 "$firmware/updates/${calibration%/*}"
   rebuilt_calibration=1
+  rc=0
   "$python" -I "$helpers/touchid-root-key" --record FSC2 --chip "$chip" --archive "$esp/asahi/all_firmware.tar.gz" \
-    --container "$container" -o "$firmware/updates/$calibration" || fail "this Mac's calibration could not be read"
+    --container "$container" -o "$firmware/updates/$calibration" || rc=$?
+  if (( rc == 4 )); then
+    fail "this Mac needs linux-aurora 7.3.0-12 or newer; run omarchy update and restart"
+  elif (( rc != 0 )); then
+    fail "this Mac's calibration could not be read"
+  fi
 fi
 if [[ -n $chip ]] && ! sealed_record_installed MSRk "$root_key" "sensor key" && ! archive_omits_records MSRk; then
   # Rebuilt only now, from the factory records asahi-installer leaves on the
@@ -189,8 +195,14 @@ if [[ -n $chip ]] && ! sealed_record_installed MSRk "$root_key" "sensor key" && 
   # a failure, even one the extractor reports after its rename, takes it back
   # with the agreement.
   rebuilt=1
+  rc=0
   "$python" -I "$helpers/touchid-root-key" --chip "$chip" --archive "$esp/asahi/all_firmware.tar.gz" \
-    --container "$container" -o "$firmware/updates/$root_key" || fail "this Mac's sensor key could not be read"
+    --container "$container" -o "$firmware/updates/$root_key" || rc=$?
+  if (( rc == 4 )); then
+    fail "this Mac needs linux-aurora 7.3.0-12 or newer; run omarchy update and restart"
+  elif (( rc != 0 )); then
+    fail "this Mac's sensor key could not be read"
+  fi
 fi
 
 # The record is the agreement: omarchy-mac-touchid-load.service loads the
