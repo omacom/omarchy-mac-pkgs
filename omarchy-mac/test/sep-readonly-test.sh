@@ -1207,10 +1207,10 @@ default_mac() {
   # The kernel leaves these to the loader.
   if [[ $1 == @(t8112-j41[35]|t6001-j314c) ]]; then echo '[s2idle] deep' >"$mode"; fi
 }
-# The Macs that sleep deeply by default. The manual names the same ones. J416s
-# rests on the 14-inch J414s; no 16-inch has run this package yet.
-# J415 stays opt-in until the MagSafe full-charge wake fix lands in a released
-# kernel.
+# The Macs that sleep deeply by default on their oldest supported kernel.
+# The manual names the same ones. J416s rests on the 14-inch J414s; no 16-inch
+# has run this package yet. J815, J813, J413 and J415 stay opt-in below
+# 7.3.0-24 (and without their live MagSafe property) and are checked below.
 declare -A by_default=([t8132-j604/26.6.2]=1 [t6001-j314c/13.5]=1 [t6020-j414s/13.5]=1 [t6020-j416s/13.5]=1)
 helper=$shipped_helper
 for key in "${!oldest[@]}"; do
@@ -1330,11 +1330,100 @@ if loads 't8142-j815 on 7.3.0-21 as shipped'; then fail 'J815 on 7.3.0-21 must r
 grep -q 'needs linux-aurora 7.3.0-22 or newer' "$work/log" ||
   fail 'J815 on 7.3.0-21 must report the 7.3.0-22 opt-in floor' "$(cat "$work/log")"
 pass 'J815 is opt-in on 7.3.0-22/7.3.0-23 and turns default from 7.3.0-24 only with MagSafe property, and off wins'
-# J415 stays opt-in as shipped and works once opted in; J416s sleeps deeply by default.
-mac t8112-j415 13.5 7.3.0-23-1-ARCH
+# J415 as shipped: stays opt-in on 7.3.0-23 and turns default from 7.3.0-24
+# (j415_default_kernel) ONLY when the live device tree carries
+# apple,charger-lost-in-deep-sleep on its MagSafe port (hpm5). Without that
+# property (or with it only on a USB-C port), 7.3.0-24 falls through to opt-in.
+j415_default_kernel=$(sed -n 's/^j415_default_kernel=//p' "$shipped_helper")
+[[ $j415_default_kernel == "7.3.0-24" ]] ||
+  fail 'shipped helper must set j415_default_kernel=7.3.0-24' "$j415_default_kernel"
+default_mac t8112-j415 13.5 7.3.0-24-1-ARCH
+magsafe_node t8112 magsafe
 echo '[s2idle] deep' >"$mode"
-one_load 't8112-j415 opted in as shipped'
-[[ $(<"$mode") == "deep" ]] || fail 't8112-j415 opted in on 7.3.0-23 must sleep deeply'
+one_load 't8112-j415 on 7.3.0-24 with MagSafe property as shipped'
+[[ $(<"$mode") == "deep" && -e $root/run/omarchy-mac/sep-deep-by-default ]] ||
+  fail 'J415 on 7.3.0-24 with MagSafe property must sleep deeply by default'
+for dt_state in none usbc-only; do
+  default_mac t8112-j415 13.5 7.3.0-24-1-ARCH
+  magsafe_node t8112 "$dt_state"
+  echo '[s2idle] deep' >"$mode"
+  if "$helper" --needed; then fail "J415 on 7.3.0-24 without MagSafe property ($dt_state) must stay opt-in"; fi
+  "$helper" >"$work/log" 2>&1 || fail "J415 on 7.3.0-24 ($dt_state) without opt-in must exit cleanly" "$(cat "$work/log")"
+  [[ ! -s $root/calls && $(<"$mode") == '[s2idle] deep' ]] ||
+    fail "J415 on 7.3.0-24 ($dt_state) without opt-in must leave sleep untouched"
+  [[ $("$helper" --status) == $'off\tnot-chosen\tno\t'*'the device tree this Mac started with lacks the MagSafe charger fix'* ]] ||
+    fail "J415 status on 7.3.0-24 ($dt_state) must explain missing MagSafe fix" "$("$helper" --status)"
+  mac t8112-j415 13.5 7.3.0-24-1-ARCH
+  magsafe_node t8112 "$dt_state"
+  echo '[s2idle] deep' >"$mode"
+  one_load "t8112-j415 opted in on 7.3.0-24 ($dt_state) as shipped"
+  [[ $(<"$mode") == "deep" && ! -e $root/run/omarchy-mac/sep-deep-by-default ]] ||
+    fail "J415 opted in on 7.3.0-24 ($dt_state) must sleep deeply as opt-in"
+  touchid_mac t8112-j415 13.5 7.3.0-24-1-ARCH
+  magsafe_node t8112 "$dt_state"
+  echo '[s2idle] deep' >"$mode"
+  if "$helper" --needed; then fail "J415 with Touch ID on 7.3.0-24 ($dt_state) without opt-in must stay idle in s2idle"; fi
+  echo 's2idle [deep]' >"$mode"
+  "$helper" >"$work/log" 2>&1 || fail "J415 with Touch ID on 7.3.0-24 ($dt_state) without opt-in must exit cleanly" "$(cat "$work/log")"
+  [[ ! -s $root/calls && $(<"$mode") == "s2idle" ]] || fail "J415 with Touch ID on 7.3.0-24 ($dt_state) without opt-in must hold s2idle"
+done
+default_mac t8112-j415 13.5 7.3.0-24-1-ARCH
+magsafe_node t8112 magsafe
+touch "$settings/no-deep-sleep"
+echo 's2idle [deep]' >"$mode"
+"$helper" >"$work/log" 2>&1 || fail 'J415 off switch must exit cleanly' "$(cat "$work/log")"
+[[ ! -s $root/calls && $(<"$mode") == "s2idle" ]] || fail 'off switch must win on J415 default'
+touchid_mac t8112-j415 13.5 7.3.0-24-1-ARCH
+magsafe_node t8112 magsafe
+echo '[s2idle] deep' >"$mode"
+"$helper" --needed && "$helper" >"$work/log" 2>&1 || fail 'J415 with Touch ID on 7.3.0-24 with MagSafe property must select deep' "$(cat "$work/log")"
+[[ ! -s $root/calls && $(<"$mode") == "deep" ]] || fail 'J415 with Touch ID on 7.3.0-24 with MagSafe property must select deep without loading'
+touchid_mac t8112-j415 13.5 7.3.0-24-1-ARCH
+magsafe_node t8112 magsafe
+touch "$settings/no-deep-sleep"
+echo 's2idle [deep]' >"$mode"
+"$helper" >"$work/log" 2>&1 || fail 'J415 off switch with Touch ID must exit cleanly' "$(cat "$work/log")"
+[[ ! -s $root/calls && $(<"$mode") == "s2idle" ]] || fail 'off switch must win on J415 with Touch ID'
+for opt_kr in 7.3.0-23-1-ARCH 7.3.0-23-143-ARCH; do
+  for dt_state in magsafe none; do
+    default_mac t8112-j415 13.5 "$opt_kr"
+    magsafe_node t8112 "$dt_state"
+    echo '[s2idle] deep' >"$mode"
+    if "$helper" --needed; then fail "J415 on $opt_kr ($dt_state) without opt-in must stay opt-in"; fi
+    "$helper" >"$work/log" 2>&1 || fail "J415 on $opt_kr ($dt_state) without opt-in must exit cleanly" "$(cat "$work/log")"
+    [[ ! -s $root/calls && $(<"$mode") == '[s2idle] deep' ]] || fail "J415 on $opt_kr ($dt_state) without opt-in must leave sleep untouched"
+    mac t8112-j415 13.5 "$opt_kr"
+    magsafe_node t8112 "$dt_state"
+    echo '[s2idle] deep' >"$mode"
+    one_load "t8112-j415 opted in on $opt_kr ($dt_state) as shipped"
+    [[ $(<"$mode") == "deep" && ! -e $root/run/omarchy-mac/sep-deep-by-default ]] ||
+      fail "J415 opted in on $opt_kr ($dt_state) must sleep deeply as opt-in"
+    touchid_mac t8112-j415 13.5 "$opt_kr"
+    magsafe_node t8112 "$dt_state"
+    echo '[s2idle] deep' >"$mode"
+    if "$helper" --needed; then fail "J415 with Touch ID on $opt_kr ($dt_state) without opt-in must stay idle in s2idle"; fi
+    echo 's2idle [deep]' >"$mode"
+    "$helper" >"$work/log" 2>&1 || fail "J415 with Touch ID on $opt_kr ($dt_state) without opt-in must exit cleanly" "$(cat "$work/log")"
+    [[ ! -s $root/calls && $(<"$mode") == "s2idle" ]] || fail "J415 with Touch ID on $opt_kr ($dt_state) without opt-in must hold s2idle"
+  done
+done
+default_mac t8112-j415 27.2 7.3.0-24-1-ARCH
+magsafe_node t8112 magsafe
+echo 's2idle [deep]' >"$mode"
+if "$helper" --needed; then fail 'J415 on 27.2/7.3.0-24 without opt-in must stay idle'; fi
+"$helper"
+[[ ! -s $root/calls && $(<"$mode") == 's2idle [deep]' ]] || fail 'J415 on 27.2/7.3.0-24 without opt-in must stay untouched'
+mac t8112-j415 27.2 7.3.0-24-1-ARCH
+magsafe_node t8112 magsafe
+if loads 't8112-j415 on 27.2/7.3.0-24 as shipped'; then fail 'J415 on 27.2/7.3.0-24 with opt-in must refuse'; fi
+grep -q 'read-only enclave has not been tested' "$work/log" ||
+  fail 'J415 on 27.2/7.3.0-24 must report untested firmware' "$(cat "$work/log")"
+mac t8112-j415 13.5 7.3.0-22-1-ARCH
+magsafe_node t8112 magsafe
+if loads 't8112-j415 on 7.3.0-22 as shipped'; then fail 'J415 on 7.3.0-22 must refuse'; fi
+grep -q 'needs linux-aurora 7.3.0-23 or newer' "$work/log" ||
+  fail 'J415 on 7.3.0-22 must report the 7.3.0-23 opt-in floor' "$(cat "$work/log")"
+pass 'J415 stays opt-in on 7.3.0-23 and turns default from 7.3.0-24 only with MagSafe property, and off wins'
 default_mac t6020-j416s 13.5 7.3.0-23-1-ARCH
 one_load 't6020-j416s on 7.3.0-23 as shipped'
 [[ $(<"$mode") == "deep" && -e $root/run/omarchy-mac/sep-deep-by-default ]] ||
