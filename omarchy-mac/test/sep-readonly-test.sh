@@ -114,7 +114,7 @@ if [[ $* == "-c" ]]; then
   if [[ -f $root/policy-gate-once ]] && rm -f "$root/policy-gate-once" 2>/dev/null; then
     touch "$root/policy-entered"
     while [[ -d $root && -f $root/policy-release ]]; do
-      "$REAL_SLEEP" 0.05
+      command -p sleep 0.05
     done
   fi
   if [[ -f $root/turn-off-at-scan ]]; then touch "$root/etc/omarchy-mac/no-deep-sleep"; fi
