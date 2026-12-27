@@ -1183,6 +1183,14 @@ printf 'stale ctxr\n' >"$esp/m1n1/boot-ctxr.bin"
 run_check --boot-chain
 expect_fail "rebuilt image of exactly 16 MiB with stale boot-ctxr.bin" \
   "m1n1/boot-ctxr.bin on the system ESP (/boot/efi) $ctxr_mismatch; run sudo /usr/share/libalpm/scripts/omarchy-mac-boot-ctxr, then omarchy update"
+gzip_without_name
+cp "$esp/m1n1/boot.bin" "$esp/m1n1/boot-ctxr.bin"
+run_check --boot-chain
+expect_pass "the older gzip header still fits at exactly 16 MiB"
+size_m1n1_for_image "$ctxr_over"
+cp "$esp/m1n1/boot.bin" "$esp/m1n1/boot-ctxr.bin"
+run_check --boot-chain
+expect_fail "only the older gzip header puts boot-ctxr.bin over the slot" "m1n1/boot-ctxr.bin on the system ESP"
 pass "stock update-m1n1 enforces aura's 16 MiB slot for m1n1/boot-ctxr.bin before stale advice, without affecting pre-M4 Macs or stand-downs"
 
 # Aurora's update-m1n1 (asahi-scripts 20261023-9, test/fixtures/aurora) builds

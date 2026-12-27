@@ -966,7 +966,7 @@ dtb_order() {
 # device trees in its caller's collation, and one from before an asahi-scripts
 # update the other gzip header: rebuild it in its order, with either header.
 esp_image_matches() {
-  local relative=$1 name=${1##*/} esp_order uboot_gzip
+  local relative=$1 name=${1##*/} esp_order uboot_gzip esp_size
   local -a esp_dtbs=()
   image_matches=0
   if sudo cmp -s "$workdir/boot.bin" "$mountpoint/$relative"; then
@@ -975,6 +975,11 @@ esp_image_matches() {
     # shellcheck disable=SC2024 # the copy is the check's own
     sudo cat "$mountpoint/$relative" >"$workdir/esp-$name" ||
       fail "cannot read $relative on the system ESP ($esp)"
+    # An older gzip header can put the installed image over the slot even when the rebuild fits.
+    if [[ $name == "boot-ctxr.bin" ]]; then
+      esp_size=$(stat -c %s "$workdir/esp-$name")
+      (( esp_size <= ctxr_slot )) || return 0
+    fi
     if esp_order=$(dtb_order "$workdir/esp-$name" "$(stat -L -c %s "$root$M1N1")") && [[ -n $esp_order ]]; then
       mapfile -t esp_dtbs <<<"$esp_order"
       for uboot_gzip in -c -nc; do
@@ -1016,8 +1021,9 @@ fi
 # omarchy-mac-boot-ctxr refuses images over aura's 16 MiB slot; fail on size
 # first so neither mismatch path advises running it in a loop.
 if (( has_ctxr )); then
+  ctxr_slot=$((16 << 20))
   image_size=$(stat -c %s "$workdir/boot.bin")
-  if (( image_size > (16 << 20) )); then
+  if (( image_size > ctxr_slot )); then
     fail "the rebuilt m1n1 image is $image_size bytes, larger than aura's 16 MiB slot for m1n1/boot-ctxr.bin"
   fi
 fi
