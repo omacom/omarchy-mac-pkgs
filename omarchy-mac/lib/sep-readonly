@@ -455,10 +455,11 @@ report() {
   exit 0
 }
 report_status() {
-  local modes="" wanted=1 chosen configured
+  local modes="" wanted=1 chosen configured apple_sleep_deep=0 must_match_row=0
   [[ ! -r $mode ]] || modes=$(<"$mode")
   chosen=$(chosen_mode)
   configured=$(systemd_mode)
+  [[ $(cat "$root/sys/module/apple_sleep/parameters/deep" 2>/dev/null) == "Y" ]] && apple_sleep_deep=1
   # After a failed wake, or with the off switch made by hand, deep can stay
   # selected until the first sleep, where the hook holds it back. So it isn't on,
   # and "on" has to pass the checks below.
@@ -487,18 +488,33 @@ report_status() {
     report unavailable kernel no "this kernel does not offer it here"
   elif [[ -e $settings/touchid-on ]] && touchid_sleep_has_fault; then
     report unavailable kernel no "$sleep_refusal"
-  elif [[ ! -e $settings/touchid-on ]] || touchid_sleep_follows_row || compatible "$tree" t6000 ||
-    [[ $modes != *"[deep]"* && ! -e $held && ! -e $gave_up && ! -s $not_started ]]; then
-    evaluate_model 1
-    if [[ $sleep_decision != "allow" ]]; then
-      report unavailable model no "$sleep_refusal"
-    elif [[ -e $settings/touchid-on ]] && compatible "$tree" t6000; then
-      # Beside Touch ID's driver, lib/m1-pro-sleep needs the owner's own choice.
-      if [[ ! -e $settings/m1-pro-deep-sleep && $chosen != "deep" ]]; then
-        report unavailable model no "an M1 Pro stays in light sleep while Touch ID is on"
+  else
+    if [[ ! -e $settings/touchid-on ]] || touchid_sleep_follows_row || compatible "$tree" t6000 ||
+      [[ $modes != *"[deep]"* && ! -e $held && ! -e $gave_up && ! -s $not_started ]]; then
+      must_match_row=1
+    fi
+    if (( must_match_row )); then
+      evaluate_model 1
+      if [[ $sleep_decision != "allow" ]]; then
+        report unavailable model no "$sleep_refusal"
+      elif [[ -e $settings/touchid-on ]] && compatible "$tree" t6000; then
+        # Beside Touch ID's driver, lib/m1-pro-sleep needs the owner's own choice.
+        if [[ ! -e $settings/m1-pro-deep-sleep && $chosen != "deep" ]]; then
+          report unavailable model no "an M1 Pro stays in light sleep while Touch ID is on"
+        elif (( apple_sleep_deep )) && [[ $model_state != "default" && ! -f $settings/sep-deep-sleep ]]; then
+          wanted=0
+        fi
+      elif [[ $model_state != "default" && ! -f $settings/sep-deep-sleep ]]; then
+        wanted=0
       fi
-    elif [[ $model_state != "default" && ! -f $settings/sep-deep-sleep ]]; then
-      wanted=0
+    elif (( apple_sleep_deep )); then
+      # With Touch ID on and a held deep mode, do not refuse firmware outside
+      # the table, but still require sep-deep-sleep for an allowed opt-in row.
+      evaluate_model 1
+      if [[ $sleep_decision == "allow" && $model_state != "default" && ! -f $settings/sep-deep-sleep ]]; then
+        wanted=0
+      fi
+      model_state=""
     fi
   fi
   if [[ -e $off && $off != "$started" ]]; then

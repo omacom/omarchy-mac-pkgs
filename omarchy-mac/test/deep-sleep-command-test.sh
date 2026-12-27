@@ -285,6 +285,58 @@ echo '[s2idle] deep' >"$mode"
 out=$("$tool" on 2>&1) || fail 'on must undo off on a Touch ID Mac that booted in deep' "$out"
 [[ ! -e $settings/no-deep-sleep && ! -e $settings/sep-deep-sleep ]] ||
   fail 'on must not create sep-deep-sleep when Touch ID booted in deep' "$out"
+# With apple_sleep.deep=1, turning off manual deep leaves sep-held-deep, yet next
+# boot starts in s2idle and still needs sep-deep-sleep on an opt-in Touch ID Mac.
+mac j713 t8132 26.6.2 7.3.0-23-1-ARCH opt-in
+touchid
+mkdir -p "$root/sys/module/apple_sleep/parameters"
+echo Y >"$root/sys/module/apple_sleep/parameters/deep"
+"$tool" off >/dev/null
+: >"$work/sudo"
+echo '[s2idle] deep' >"$mode"
+rm -f "$settings/no-deep-sleep"
+expect 'Touch ID with apple_sleep.deep=1 and sep-held-deep' off not-chosen no 'not turned on'
+touch "$settings/no-deep-sleep"
+out=$("$tool" on 2>&1) || fail 'on must opt in after off on a Touch ID Mac with apple_sleep.deep=1' "$out"
+[[ ! -e $settings/no-deep-sleep && -f $settings/sep-deep-sleep ]] ||
+  fail 'on must create sep-deep-sleep when Touch ID + apple_sleep.deep=1 has sep-held-deep' "$out"
+# 8-core M1 Pro with Touch ID + m1-pro-deep-sleep + apple_sleep.deep=1 also needs sep-deep-sleep.
+mac j314s t6000 13.5 7.3.0-23-1-ARCH opt-in
+touchid
+touch "$settings/m1-pro-deep-sleep"
+echo '[s2idle] deep' >"$mode"
+mkdir -p "$root/sys/module/apple_sleep/parameters"
+echo Y >"$root/sys/module/apple_sleep/parameters/deep"
+expect '8-core M1 Pro with Touch ID, m1-pro-deep-sleep and apple_sleep.deep=1' off not-chosen no 'not turned on'
+out=$("$tool" on 2>&1) || fail 'on must opt in an 8-core M1 Pro with Touch ID and apple_sleep.deep=1' "$out"
+[[ -f $settings/sep-deep-sleep ]] ||
+  fail 'on must create sep-deep-sleep for 8-core M1 Pro + Touch ID + m1-pro-deep-sleep + apple_sleep.deep=1' "$out"
+# Inverse: 8-core M1 Pro with Touch ID + m1-pro-deep-sleep whose kernel booted deep keeps deep without sep-deep-sleep.
+mac j314s t6000 13.5 7.3.0-23-1-ARCH opt-in
+touchid
+touch "$settings/m1-pro-deep-sleep"
+echo 's2idle [deep]' >"$mode"
+"$tool" off >/dev/null
+: >"$work/sudo"
+echo '[s2idle] deep' >"$mode"
+out=$("$tool" on 2>&1) || fail 'on must undo off on an 8-core M1 Pro with Touch ID that booted in deep' "$out"
+[[ ! -e $settings/no-deep-sleep && ! -e $settings/sep-deep-sleep ]] ||
+  fail 'on must not create sep-deep-sleep for 8-core M1 Pro + Touch ID that booted in deep' "$out"
+# Touch ID with leftover apple_sleep.deep=1, deep selected and firmware outside the table:
+# off then on must undo off cleanly instead of refusing as untested.
+for unrow in 'j604 t8132 27.2' 'j415 t8112 27.2' 'j414c t6021 14.5'; do
+  read -r board chip fw <<<"$unrow"
+  mac "$board" "$chip" "$fw" 7.3.0-23-1-ARCH opt-in
+  touchid
+  mkdir -p "$root/sys/module/apple_sleep/parameters"
+  echo Y >"$root/sys/module/apple_sleep/parameters/deep"
+  echo 's2idle [deep]' >"$mode"
+  "$tool" off >/dev/null
+  echo '[s2idle] deep' >"$mode"
+  out=$("$tool" on 2>&1) || fail "on must undo off with Touch ID + apple_sleep.deep=1 on unrowed firmware ($unrow)" "$out"
+  [[ ! -e $settings/no-deep-sleep && ! -e $settings/sep-deep-sleep ]] ||
+    fail "on must clear no-deep-sleep without sep-deep-sleep on unrowed firmware ($unrow)" "$out"
+done
 pass 'status says in one line, or in JSON, whether deep sleep is on and why, and changes nothing'
 
 # A kernel can offer deep sleep without letting this loader select it.
