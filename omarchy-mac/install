@@ -9,7 +9,8 @@ for file in lib/*; do install -Dm755 "$file" "$destination/usr/lib/omarchy-mac/$
 for file in entrypoints/*; do install -Dm755 "$file" "$destination/usr/lib/omarchy/mac/${file##*/}"; done
 while IFS= read -r -d '' file; do
   install -Dm644 "$file" "$destination/usr/lib/${file#vendor/}"
-done < <(find vendor -type f -print0)
+done < <(find vendor -type f -not -path 'vendor/systemd/system-sleep/*' -print0)
+for file in vendor/systemd/system-sleep/*; do install -Dm755 "$file" "$destination/usr/lib/${file#vendor/}"; done
 # Vendor enablement links (a wants link turns a user service on for everyone).
 while IFS= read -r -d '' file; do
   install -d "$destination/usr/lib/$(dirname "${file#vendor/}")"
