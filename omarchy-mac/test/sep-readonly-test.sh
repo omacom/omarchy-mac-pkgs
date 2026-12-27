@@ -99,7 +99,7 @@ if [[ -f $root/agree ]]; then touch "$root/etc/omarchy-mac/touchid-on"; fi
 if [[ -f $root/idle ]]; then echo '[s2idle] deep' >"$root/sys/power/mem_sleep"; fi
 if [[ -f $root/deep-conflict ]]; then
   echo 's2idle [deep]' >"$root/sys/power/mem_sleep"
-  echo 'options apple-sep trusted_keys=1' >"$root/config"
+  echo 'options apple_sep trusted_keys=1' >"$root/config"
 fi
 if [[ -f $root/revoke-mic ]]; then rm "$root/etc/omarchy-mac/m1-microphone"; fi
 if [[ -f $root/preload ]]; then mkdir -p "$root/sys/module/apple_sep"; fi
@@ -448,7 +448,7 @@ for conflict in before-wait during-wait failed-wait supported-kernel; do
     touch "$root/deep-conflict"
     if [[ $conflict == "failed-wait" ]]; then touch "$root/missing"; fi
   else
-    echo 'options apple-sep trusted_keys=1' >"$root/config"
+    echo 'options apple_sep trusted_keys=1' >"$root/config"
   fi
   if "$helper" >"$work/log" 2>&1; then fail "reject custom settings with both opt-ins ($conflict)"; fi
   if [[ $conflict == "during-wait" || $conflict == "failed-wait" ]]; then
@@ -785,9 +785,11 @@ if (( EUID != 0 )); then
 fi
 for board in j313 j700; do
   for rule in 'options apple_sep --' 'options apple_* xart_writes=1' 'options apple_[a-z]ep xart_writes=1' \
-    'install apple-sep /bin/true' 'blacklist apple_sep' 'mask apple_sep' \
+    'install apple_sep /bin/true' 'blacklist apple_sep' 'mask apple_sep' \
     'alias of:N*T*Capple,sep apple_sep' 'alias apple_sep other_sep' \
-    'alias apple_* other_sep' 'alias apple_[a-z]ep other_sep' 'alias apple-[a-z]ep other_sep'; do
+    'alias apple_* other_sep' 'alias apple_[a-z]ep other_sep' 'alias *_sep other_sep' \
+    'alias ?pple_sep other_sep' 'alias [a-c]pple_sep other_sep' \
+    'alias \apple_sep other_sep'; do
     if [[ $board == "j313" ]]; then fixture; else fixture j700 t8140; fi
     touch "$settings/sep-deep-sleep"
     echo "$rule" >"$root/config"
@@ -832,9 +834,11 @@ for mask_kind in devnull empty; do
     : >"$root/etc/systemd/system/aurora-sep.service"
     : >"$root/etc/modules-load.d/sep.conf"
   fi
-  echo 'softdep apple_sep pre: apple_rtkit' >"$root/config"
+  printf '%s\n' 'softdep apple_sep pre: apple_rtkit' 'alias usb:v0421p059[2-9]d* usb_storage' \
+    'alias acpi*:SPT0001:* spidev' 'alias apple_separator other_sep' 'alias *_sep_extra other_sep' \
+    'alias of:N*T*Cother apple_separator' 'options other_sep apple_sep' >"$root/config"
   printf '# apple_sep\napple_separator\n' >"$root/etc/modules-load.d/other.conf"
-  one_load "masked vendor units with a drop-in and backup ($mask_kind), kernel softdep and unrelated modules-load entries"
+  one_load "masked vendor units with a drop-in and backup ($mask_kind), kernel softdep, unrelated aliases and modules-load entries"
 done
 pass 'competing loaders and module policy honor systemd masks and fail before waiting without mutating mem_sleep'
 
@@ -842,7 +846,7 @@ for scenario in disabled custom cmdline terminator config-error loader service m
   pro
   case $scenario in
     disabled) printf 'disabled\0' >"$tree/soc/sep@1/status" ;;
-    custom) echo 'install apple-sep /bin/true' >"$root/config" ;;
+    custom) echo 'install apple_sep /bin/true' >"$root/config" ;;
     cmdline) echo 'quiet apple_sep.xart_guard=0' >"$root/proc/cmdline" ;;
     terminator) echo 'options apple_sep --' >"$root/config" ;;
     config-error) rm "$root/config" ;;

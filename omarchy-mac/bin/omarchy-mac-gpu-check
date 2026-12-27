@@ -102,6 +102,11 @@ RE_GPU_ERROR = re.compile(
     r"([^\r\n]*(?:asahi|aurora|G15:|G16:)[^\r\n]*(?:failed|error|refus|mismatch|not admitted)[^\r\n]*)",
     re.IGNORECASE,
 )
+# G17 capacity refusals are informational counters, and an unsigned module's taint line is not a GPU failure.
+RE_NON_GPU_LOG = re.compile(
+    r"\bG17 capacity refusal [A-Za-z]+ count=\d+ at \S+:\d+\b|"
+    r"\bmodule verification failed: signature and/or required key missing - tainting kernel\b"
+)
 
 
 def is_software_renderer(renderer):
@@ -644,6 +649,8 @@ def parse_kernel_log(log_text):
         if m:
             findings["unsupported_board"] = m.group(1).strip()
 
+        if RE_NON_GPU_LOG.search(line):
+            continue
         m = RE_GPU_ERROR.search(line)
         if m:
             findings["gpu_error"] = m.group(1).strip()
