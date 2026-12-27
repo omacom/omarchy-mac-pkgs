@@ -593,12 +593,34 @@ TEST_INITRD_TREE=$initrd_tree run_check
 expect_fail "a Plymouth image without the XKB symbols" "missing the XKB symbols for dk"
 
 custom_layout() {
+  local stock=$initrd_tree/usr/share/X11/xkb
   system
   encrypt_root
   host_layout KEYMAP=uk XKBLAYOUT="$1"
   initrd_carries KEYMAP=uk XKBLAYOUT="$1"
-  rm "$initrd_tree/usr/share/X11/xkb/symbols/gbmac"
-  cp -a /usr/share/X11/xkb/. "$initrd_tree/usr/share/X11/xkb/"
+  rm "$stock/symbols/gbmac"
+
+  # A one-key keyboard for real xkbcli, independent of the installed layouts.
+  mkdir -p "$stock"/{keycodes,types,compat,rules}
+  cat >"$stock/rules/evdev" <<'RULES'
+! model = keycodes
+  * = test
+! model = types
+  * = test
+! model = compat
+  * = test
+! layout = symbols
+  * = %l
+! layout[1] = symbols
+  * = %l[1]
+! layout[2] = symbols
+  * = +%l[2]:2
+RULES
+  echo 'xkb_keycodes "test" { <AC01> = 38; };' >"$stock/keycodes/test"
+  echo 'xkb_types "test" { };' >"$stock/types/test"
+  echo 'xkb_compatibility "test" { };' >"$stock/compat/test"
+  echo 'xkb_symbols "basic" { key <AC01> { [ a ] }; };' >"$stock/symbols/gb"
+  cp "$stock/symbols/gb" "$stock/symbols/us"
   mkdir -p "$initrd_tree/etc/xkb/symbols"
   echo 'default xkb_symbols "basic" { include "gb(basic)" };' >"$initrd_tree/etc/xkb/symbols/gbmac"
 }
@@ -621,9 +643,12 @@ echo '! include %S/evdev' >"$initrd_tree/etc/xkb/rules/evdev"
 XKB_CONFIG_ROOT="$initrd_tree/usr/share/X11/xkb" TEST_INITRD_TREE=$initrd_tree run_check
 expect_fail "the host cannot supply the image's missing %S/evdev" "the XKB layout XKBLAYOUT=gbmac does not load"
 
-ln -s X11/xkb "$initrd_tree/usr/share/xkeyboard-config-2"
-TEST_INITRD_TREE=$initrd_tree run_check
-expect_pass "the image supplies its own %S/evdev"
+mkdir -p "$initrd_tree/usr/share/xkeyboard-config-2/rules"
+cp "$initrd_tree/usr/share/X11/xkb/rules/evdev" "$initrd_tree/usr/share/xkeyboard-config-2/rules/"
+mv "$initrd_tree/etc/xkb/rules/evdev" "$initrd_tree/etc/xkb/rules/custom"
+echo '! include %E/custom' >"$initrd_tree/etc/xkb/rules/evdev"
+XKB_CONFIG_EXTRA_PATH="$test_tmp/absent" TEST_INITRD_TREE=$initrd_tree run_check
+expect_pass "the image supplies both %E/custom and %S/evdev"
 
 custom_layout gbmac,us
 TEST_INITRD_TREE=$initrd_tree run_check
