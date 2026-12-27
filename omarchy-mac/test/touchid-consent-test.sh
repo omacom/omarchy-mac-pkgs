@@ -194,6 +194,9 @@ archive("j713.tar.gz", [("MSRk-00003356-AA", msrk), ("FSC2-00003356-AA", fsc2), 
                         (named, trust), ("trustobject-current", trust)])
 archive("j713-other-chip.tar.gz", [("MSRk-00003356-AA", msrk), ("FSC2-00003356-AA", fsc2), ("seal-00008140-001E", j713_seal),
                                    (named, trust), ("trustobject-current", trust)])
+# The same records under a T6050 seal name: only the name tells the SoCs apart.
+archive("k116c.tar.gz", [("MSRk-00003356-AA", msrk), ("FSC2-00003356-AA", fsc2), ("seal-00006050-001E", j713_seal),
+                         (named, trust), ("trustobject-current", trust)])
 with open(os.path.join(out, "j713-isc.img"), "wb") as fd:
     fd.write(filler(1 << 20) + msrk + filler(4096) + fsc2 + j713_seal + trust + filler(1 << 20))
 for name, payload in (("j713-key.bin", im4p), ("j713-cal.bin", fsc2_im4p)):
@@ -1553,6 +1556,61 @@ PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >/dev/null 2>&1 &&
   [[ -z $(find "$fixture/firmware" -name '*j713*') && ! -e $fixture/etc/touchid-on ]] ||
   fail "turning it off deletes an M4 Air's sensor key and calibration"
 pass 'the 13-inch M4 MacBook Air rebuilds its calibration and sensor key from its own factory records'
+
+# The 16-inch PROLED M5 Max: its sensor is under /soc, its records sealed for T6050.
+k116c() {
+  machine apple,k116c apple,t6050 apple,arm-platform
+  mv "$tree/soc/spi@39b108000" "$tree/soc/spi@505108000"
+  printf 'apple/mesacal-k116c.bin\0apple/msrk-k116c.bin\0' >"$tree/soc/spi@505108000/fingerprint@0/firmware-name"
+  mkdir -p "$fixture/esp/asahi" "$fixture/firmware/apple"
+  cp "$work/factory/k116c.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+}
+for board in k114c k114s k116s j716c; do
+  machine "apple,$board" apple,t6050 apple,arm-platform
+  [[ $(eligibility) == "unsupported:board" ]] || fail 'a T6050 board not yet tried is unsupported' "$board"
+done
+machine apple,k116c apple,t6041 apple,arm-platform
+[[ $(eligibility) == "unsupported:board" ]] || fail 'the 16-inch PROLED M5 Max is admitted on its own SoC only'
+k116c
+[[ $(eligibility) == "available" ]] || fail 'a 16-inch PROLED M5 Max with its factory records is available' "$(eligibility)"
+rm "$fixture/esp/asahi/all_firmware.tar.gz"
+[[ $(eligibility) == "unsupported:no-calibration" ]] || fail "a 16-inch PROLED M5 Max without its records can't rebuild its calibration"
+cp "$work/factory/j713-cal.bin" "$fixture/firmware/apple/mesacal-k116c.bin"
+[[ $(eligibility) == "unsupported:no-root-key" ]] || fail "a 16-inch PROLED M5 Max without its records can't rebuild its sensor key"
+k116c
+echo ready >"$fixture/activation"
+container=$work/factory/j713-isc.img
+cp "$work/factory/j713.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+! out=$(run touchid-enable 2>&1) && [[ $out == *"is not a T6050 MacBook Pro's"* && ! -e $fixture/etc/touchid-on ]] &&
+  [[ -z $(find "$fixture/firmware" -name '*k116c*') ]] ||
+  fail 'records sealed for another SoC give a 16-inch PROLED M5 Max nothing, and it says why' "$out"
+cp "$work/factory/k116c.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+out=$(run touchid-enable 2>&1) || fail 'a 16-inch PROLED M5 Max turns on' "$out"
+for file in cal:mesacal-k116c.bin key:msrk-k116c.bin; do
+  installed=$fixture/firmware/updates/apple/${file#*:}
+  cmp -s "$installed" "$work/factory/j713-${file%%:*}.bin" && [[ $(stat -c %a "$installed") == 600 && ! -e $installed.new ]] ||
+    fail "the 16-inch PROLED M5 Max's ${file#*:} is rebuilt from its factory records, root-only" "$out"
+  touch "$installed.new"
+done
+! grep -Fxq calibration "$fixture/calls" || fail "the 16-inch PROLED M5 Max's calibration is resealed, never carved"
+PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >/dev/null 2>&1 &&
+  [[ -z $(find "$fixture/firmware" -name '*k116c*') && ! -e $fixture/etc/touchid-on ]] ||
+  fail "turning it off deletes a 16-inch PROLED M5 Max's rebuilt files and their temporary copies"
+# Files already installed outside updates/, as on the reporter's Mac, are used and kept.
+k116c
+echo ready >"$fixture/activation"
+cp "$work/factory/j713-cal.bin" "$fixture/firmware/apple/mesacal-k116c.bin"
+cp "$work/factory/j713-key.bin" "$fixture/firmware/apple/msrk-k116c.bin"
+rm "$fixture/esp/asahi/all_firmware.tar.gz"
+[[ $(eligibility) == "available" ]] || fail 'a 16-inch PROLED M5 Max with both files installed is available' "$(eligibility)"
+out=$(run touchid-enable 2>&1) || fail 'a 16-inch PROLED M5 Max with both files installed turns on' "$out"
+PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >/dev/null 2>&1 && [[ ! -e $fixture/etc/touchid-on ]] &&
+  cmp -s "$fixture/firmware/apple/mesacal-k116c.bin" "$work/factory/j713-cal.bin" &&
+  cmp -s "$fixture/firmware/apple/msrk-k116c.bin" "$work/factory/j713-key.bin" &&
+  [[ -z $(find "$fixture/firmware/updates" -name '*k116c*' 2>/dev/null) ]] ||
+  fail 'a 16-inch PROLED M5 Max keeps the firmware files Touch ID setup did not write'
+unset container
+pass 'the 16-inch PROLED M5 Max rebuilds missing firmware from its own factory records and keeps installed files'
 
 if command -v systemd-analyze >/dev/null; then
   stub_systemd_boot_targets "$work/root"
