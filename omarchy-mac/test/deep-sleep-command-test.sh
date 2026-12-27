@@ -361,6 +361,23 @@ for unrow in 'j604 t8132 27.2' 'j415 t8112 27.2' 'j414c t6021 14.5'; do
 done
 pass 'status says in one line, or in JSON, whether deep sleep is on and why, and changes nothing'
 
+# Shipped table: J614c allows 27.2 as opt-in from 7.3.0-22 like J616c.
+mac j614c t6041 27.2 7.3.0-22-1-ARCH opt-in
+export OMARCHY_MAC_SEP_HELPER=$shipped
+echo 's2idle [deep]' >"$mode"
+expect 'shipped J614c on 27.2/7.3.0-22 is opt-in' off not-chosen no 'not turned on'
+"$tool" on >/dev/null || fail 'shipped J614c on 27.2/7.3.0-22 must allow on'
+[[ -f $settings/sep-deep-sleep ]] || fail 'shipped J614c on 27.2/7.3.0-22 must write sep-deep-sleep'
+"$tool" off >/dev/null
+: >"$work/sudo"
+echo '[s2idle] deep' >"$mode"
+expect 'off wins on shipped J614c on 27.2' off turned-off no 'you turned it off'
+mac j614c t6041 27.2 7.3.0-21-1-ARCH opt-in
+export OMARCHY_MAC_SEP_HELPER=$shipped
+echo 's2idle [deep]' >"$mode"
+expect 'shipped J614c on 27.2/7.3.0-21 needs 7.3.0-22' unavailable model no 'needs linux-aurora 7.3.0-22 or newer'
+pass 'shipped J614c allows 27.2 as opt-in from 7.3.0-22 like J616c'
+
 # A kernel can offer deep sleep without letting this loader select it.
 mac j516s t6030 27.2 7.3.0-22-1-ARCH opt-in
 expect 'deep offered but not selectable' unavailable kernel no 'suspend-to-idle is already selected'
