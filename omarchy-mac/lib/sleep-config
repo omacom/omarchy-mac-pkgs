@@ -26,7 +26,7 @@ _sleep_conf_resolve() {
 # Parse one sleep.conf file into caller's `modes` array, honoring [Sleep]
 # sections and systemd.syntax(7) backslash line continuations.
 _sleep_conf_parse_file() {
-  local file=$1 line="" section="" logical="" value token
+  local file=$1 first=1 line="" section="" logical="" value token
   local -a words=()
   _sleep_conf_apply_line() {
     local l=$1
@@ -54,6 +54,10 @@ _sleep_conf_parse_file() {
     fi
   }
   while IFS= read -r line || [[ -n $line ]]; do
+    if (( first )); then
+      line=${line#$'\xef\xbb\xbf'}
+      first=0
+    fi
     line=${line%$'\r'}
     local stripped=${line#"${line%%[![:space:]]*}"}
     if [[ $stripped == [#\;]* ]]; then
@@ -64,7 +68,7 @@ _sleep_conf_parse_file() {
     else
       logical=$line
     fi
-    if [[ $logical == *\\ ]]; then
+    if [[ $logical =~ (^|[^\\])(\\\\)*\\$ ]]; then
       logical=${logical%\\}
       continue
     fi

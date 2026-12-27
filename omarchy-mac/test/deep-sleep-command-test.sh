@@ -194,6 +194,13 @@ expect 'backslash continuation in sleep.conf joins lines' on default no 'the def
 printf '[Sleep]\nMemorySleepMode=shallow \\\ns2idle\n' >"$root/etc/systemd/sleep.conf.d/10-a.conf"
 expect 'backslash continuation in sleep.conf selects s2idle' off systemd no 'MemorySleepMode=s2idle'
 rm -f "$root/etc/systemd/sleep.conf.d/"*.conf
+printf '\xef\xbb\xbf[Sleep]\nMemorySleepMode=s2idle\n' >"$root/etc/systemd/sleep.conf.d/10-a.conf"
+expect 'a UTF-8 BOM before the first section' off systemd no 'MemorySleepMode=s2idle'
+printf '%s\n' '[Sleep]' 'Unused=\\' 'MemorySleepMode=s2idle' >"$root/etc/systemd/sleep.conf.d/10-a.conf"
+expect 'a pair of backslashes ends the line' off systemd no 'MemorySleepMode=s2idle'
+printf '%s\n' '[Sleep]' 'Unused=\\\' 'MemorySleepMode=s2idle' >"$root/etc/systemd/sleep.conf.d/10-a.conf"
+expect 'an odd backslash continues the line' on default no 'the default on this Mac'
+rm "$root/etc/systemd/sleep.conf.d/10-a.conf"
 # Dangling symlinks are skipped (not treated as masks), matching systemd.
 mkdir -p "$root/usr/lib/systemd/sleep.conf.d"
 printf '[Sleep]\nMemorySleepMode=s2idle\n' >"$root/usr/lib/systemd/sleep.conf.d/10-x.conf"
