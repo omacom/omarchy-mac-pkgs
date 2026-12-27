@@ -1,8 +1,7 @@
 #!/bin/bash
 # Says, without loading the Secure Enclave driver, whether Touch ID can be set
-# up here: "none" (no sensor), "available", or "unsupported:<reason>". With
-# "sensor" it prints the sensor node; with "kernel-ready" it checks whether the
-# booted device tree and running kernel support an already-agreed board.
+# up here: "none" (no sensor), "available", or "unsupported:<reason>". Subcommands:
+# "sensor", "kernel-ready" and "factory-ready".
 
 tree=${OMARCHY_MAC_TOUCHID_TREE:-/proc/device-tree}
 firmware=${OMARCHY_MAC_TOUCHID_FIRMWARE:-/usr/lib/firmware}
@@ -28,10 +27,30 @@ running_dtb_has() {
   LC_ALL=C tr '\0' '\n' <"$dtb" | LC_ALL=C grep -aEq "$2$"
 }
 
-if [[ ${1:-} == "kernel-ready" ]]; then
+# linux-aurora 7.3.0-12 and newer read Touch ID factory records directly
+# from the Mac's iBoot System Container on ENOENT, without ESP copies.
+kernel_reads_factory_records() {
+  local release pkgbase
+  release=$(uname -r 2>/dev/null) || return 1
+  [[ $release =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-[0-9]+(\.[0-9]+)*-ARCH$ ]] || return 1
+  pkgbase=$modules_dir/$release/pkgbase
+  if [[ -e $pkgbase ]]; then
+    grep -Fxq linux-aurora "$pkgbase" || return 1
+  else
+    # An upgrade can remove the running kernel's modules before reboot.
+    grep -Fq '(linux-aurora@' "${OMARCHY_MAC_TOUCHID_PROC_VERSION:-/proc/version}" 2>/dev/null || return 1
+  fi
+  printf '%s\n' 7.3.0-12-1-ARCH "$release" | sort -VC
+}
+
+if [[ ${1:-} == "kernel-ready" || ${1:-} == "factory-ready" ]]; then
   omarchy-hw-apple-silicon || exit 1
 else
   omarchy-hw-apple-silicon || exit 0
+fi
+if [[ ${1:-} == "factory-ready" ]]; then
+  kernel_reads_factory_records
+  exit $?
 fi
 
 installed() {
@@ -69,12 +88,40 @@ r3_t8132_board() {
     running_dtb_has t8132-j604.dtb apple,mesa-r3-fingerprint
 }
 
+# The 14- and 16-inch M4 Pro, the 16-inch M4 Max and the 13-inch M4 MacBook Air (J713): on each,
+# Touch ID has enrolled, matched, and matched again after a restart. Their sensor loads a
+# calibration and a root key that are both rebuilt from sealed factory records.
+sealed_board() {
+  { compatible apple,t6040 && { compatible apple,j616s || compatible apple,j614s; }; } ||
+    { compatible apple,t6041 && compatible apple,j616c; } ||
+    { compatible apple,t8132 && compatible apple,j713; }
+}
+
+# The node's firmware-name lists the calibration, then, where the board names
+# it, the sensor root key.
+calibration=apple/mesa_calibration.bin
+root_key=apple/msrk-j700.bin
+if [[ -n $sensor && -r $sensor/firmware-name ]]; then
+  mapfile -t names < <(tr '\0' '\n' <"$sensor/firmware-name")
+  calibration=${names[0]:-$calibration}
+  root_key=${names[1]:-$root_key}
+fi
+
 if [[ ${1:-} == "kernel-ready" ]]; then
   if compatible apple,t8132 && compatible apple,j604; then
     if [[ -n $sensor ]] && r3_t8132_board; then
       exit 0
     else
       exit 1
+    fi
+  fi
+  if sealed_board || compatible apple,t8140; then
+    [[ -n $sensor ]] || exit 1
+    if ! installed "$calibration" || ! installed "$root_key"; then
+      if ! kernel_reads_factory_records; then
+        echo "touchid-eligibility: Touch ID needs linux-aurora 7.3.0-12 or newer (or installed firmware files) on this Mac" >&2
+        exit 1
+      fi
     fi
   fi
   exit 0
@@ -85,15 +132,6 @@ elif [[ -z $sensor ]]; then
   echo none
   exit 0
 fi
-
-# The 14- and 16-inch M4 Pro, the 16-inch M4 Max and the 13-inch M4 MacBook Air (J713): on each,
-# Touch ID has enrolled, matched, and matched again after a restart. Their sensor loads a
-# calibration and a root key that are both rebuilt from sealed factory records.
-sealed_board() {
-  { compatible apple,t6040 && { compatible apple,j616s || compatible apple,j614s; }; } ||
-    { compatible apple,t6041 && compatible apple,j616c; } ||
-    { compatible apple,t8132 && compatible apple,j713; }
-}
 
 # The boards the aurora driver has a profile for. M1-family Macs cold-boot
 # their enclave behind an xART guard that blocks matching, so they wait.
@@ -115,34 +153,35 @@ if [[ ! -r $tree/chosen/apfs-preboot-uuid ]]; then
   exit 0
 fi
 
-# The node's firmware-name lists the calibration, then, where the board names
-# it, the sensor root key.
-calibration=apple/mesa_calibration.bin
-root_key=apple/msrk-j700.bin
-if [[ -r $sensor/firmware-name ]]; then
-  mapfile -t names < <(tr '\0' '\n' <"$sensor/firmware-name")
-  calibration=${names[0]:-$calibration}
-  root_key=${names[1]:-$root_key}
-fi
-# touchid-root-key (Python) rebuilds sealed factory data once the owner agrees,
-# from the factory records asahi-installer leaves on the ESP.
-can_reseal() {
-  [[ -r $esp/asahi/all_firmware.tar.gz ]] && command -v "$python" >/dev/null
+# A present archive must be checked after consent, even on a kernel that
+# can read missing records itself.
+can_supply_record() {
+  if [[ -e $esp/asahi/all_firmware.tar.gz ]]; then
+    [[ -r $esp/asahi/all_firmware.tar.gz ]] && command -v "$python" >/dev/null
+  else
+    kernel_reads_factory_records
+  fi
 }
-# The Neo's calibration must be the sealed form its installer writes, and the
-# sealed boards' is rebuilt from their factory records like their root key; the
-# other boards' can be carved from the iBoot System Container at enable time.
 if sealed_board; then
-  if ! installed "$calibration" && ! can_reseal; then
+  if installed "$calibration"; then
+    if ! command -v "$python" >/dev/null; then
+      echo unsupported:no-calibration
+      exit 0
+    fi
+  elif ! can_supply_record; then
     echo unsupported:no-calibration
     exit 0
   fi
-elif ! installed "$calibration" && { compatible apple,t8140 || ! can_extract extract-mesa-calibration; }; then
+elif compatible apple,t8140; then
+  if ! installed "$calibration" && ! kernel_reads_factory_records; then
+    echo unsupported:no-calibration
+    exit 0
+  fi
+elif ! installed "$calibration" && ! can_extract extract-mesa-calibration; then
   echo unsupported:no-calibration
   exit 0
 fi
-# The Neo's and the sealed boards' sensor root key is rebuilt the same way.
-if { compatible apple,t8140 || sealed_board; } && ! installed "$root_key" && ! can_reseal; then
+if { compatible apple,t8140 || sealed_board; } && ! installed "$root_key" && ! can_supply_record; then
   echo unsupported:no-root-key
   exit 0
 fi
