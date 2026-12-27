@@ -176,6 +176,175 @@ for browser in chromium chrome microsoft-edge-stable brave-origin; do
 done
 pass 'Chromium-family browsers decode in software on Apple Silicon, once, joining existing lists'
 
+chromium_flags="$HOME/.config/chromium-flags.conf"
+for expected in '--use-angle=vulkan' '--enable-skia-graphite' '--skia-graphite-dawn-backend=vulkan'; do
+  grep -Fxq -- "$expected" "$chromium_flags" || fail "Chromium gets $expected on Apple Silicon" "$(cat "$chromium_flags")"
+done
+for browser in chrome microsoft-edge-stable brave brave-origin; do
+  ! grep -Eq -- '^--(use-angle|enable-skia-graphite|skia-graphite-dawn-backend)' "$HOME/.config/$browser-flags.conf" ||
+    fail "$browser stays off Chromium's Graphite/ANGLE Vulkan defaults" "$(cat "$HOME/.config/$browser-flags.conf")"
+done
+
+# Idempotency, missing final newline, and non-Apple platform isolation.
+before=$(<"$chromium_flags")
+"$setup_user" "$stage"
+[[ $(<"$chromium_flags") == "$before" ]] || fail 'Chromium GPU flags are appended once' "$(cat "$chromium_flags")"
+printf '%s' '--ozone-platform=wayland' >"$chromium_flags"
+PLATFORM=aarch64 "$setup_user" "$stage"
+[[ $(<"$chromium_flags") == '--ozone-platform=wayland' ]] || fail 'other platforms get no Chromium GPU flags' "$(cat "$chromium_flags")"
+"$setup_user" "$stage"
+grep -Fxq -- '--use-angle=vulkan' "$chromium_flags" &&
+  grep -Fxq -- '--enable-skia-graphite' "$chromium_flags" &&
+  grep -Fxq -- '--skia-graphite-dawn-backend=vulkan' "$chromium_flags" ||
+  fail 'Chromium GPU flags go on their own lines without a trailing newline' "$(cat "$chromium_flags")"
+
+# User overrides: ANGLE, Graphite opt-outs, Dawn backend, quoted and single-dash switches.
+printf '%s\n' '--use-angle=gles-egl' >"$chromium_flags"
+"$setup_user" "$stage"
+! grep -Fxq -- '--use-angle=vulkan' "$chromium_flags" &&
+  grep -Fxq -- '--enable-skia-graphite' "$chromium_flags" &&
+  grep -Fxq -- '--skia-graphite-dawn-backend=vulkan' "$chromium_flags" ||
+  fail 'an explicit ANGLE choice stays while Graphite and its backend are still added' "$(cat "$chromium_flags")"
+
+for opt_out in \
+  '--disable-skia-graphite' \
+  '-disable-skia-graphite' \
+  '--disable-features=SkiaGraphite' \
+  '--disable-features=Foo,SkiaGraphite:param/1,Bar' \
+  '--disable-features="SkiaGraphite"' \
+  '--disable-features="Foo, SkiaGraphite"' \
+  '"--disable-features=Foo,SkiaGraphite"' \
+  '--ozone-platform=wayland --disable-features=SkiaGraphite'; do
+  printf '%s\n' "$opt_out" >"$chromium_flags"
+  "$setup_user" "$stage"
+  "$setup_user" "$stage"
+  grep -Fxq -- '--use-angle=vulkan' "$chromium_flags" &&
+    ! grep -Fxq -- '--enable-skia-graphite' "$chromium_flags" &&
+    ! grep -Fxq -- '--skia-graphite-dawn-backend=vulkan' "$chromium_flags" ||
+    fail "Graphite opt-out survives repeated setup runs: $opt_out" "$(cat "$chromium_flags")"
+  parsed_out=$(sed -E '/^[[:space:]]*(#|$)/d' "$chromium_flags" | tr -d '\r' | xargs -r printf '%s\n')
+  grep -qE '^--?disable-features=.*AcceleratedVideoDecoder([,:<]|$)' <<<"$parsed_out" &&
+    grep -qE '^(--?disable-features=.*SkiaGraphite([,:<]|$)|--?disable-skia-graphite$)' <<<"$parsed_out" ||
+    fail "launcher still receives both decoder disable and Graphite opt-out: $opt_out" "$parsed_out"
+done
+
+# Multiple --disable-features switches: effective last switch is merged once without mutating earlier ones.
+printf '%s\n' '--disable-features=Old' '"--disable-features=Foo, SkiaGraphite"' >"$chromium_flags"
+"$setup_user" "$stage"
+before=$(<"$chromium_flags")
+"$setup_user" "$stage"
+[[ $(<"$chromium_flags") == "$before" ]] || fail 'mixed multiple --disable-features lines are idempotent' "$(cat "$chromium_flags")"
+grep -Fxq -- '--disable-features=Old' "$chromium_flags" || fail 'earlier --disable-features line stays intact' "$(cat "$chromium_flags")"
+last_disable=$(sed -E '/^[[:space:]]*(#|$)/d' "$chromium_flags" | tr -d '\r' | xargs -r printf '%s\n' | grep '^--disable-features=' | tail -n1)
+[[ $last_disable == '--disable-features=Foo, SkiaGraphite,AcceleratedVideoDecoder' ]] ||
+  fail 'effective last --disable-features carries both SkiaGraphite and AcceleratedVideoDecoder' "$last_disable"
+! grep -Fxq -- '--enable-skia-graphite' "$chromium_flags" || fail 'Graphite stays disabled with mixed multiple --disable-features' "$(cat "$chromium_flags")"
+
+printf '%s\n' '-use-angle=gl' '"--skia-graphite-dawn-backend=dawn-gl"' >"$chromium_flags"
+"$setup_user" "$stage"
+! grep -Fxq -- '--use-angle=vulkan' "$chromium_flags" &&
+  grep -Fxq -- '--enable-skia-graphite' "$chromium_flags" &&
+  ! grep -Fxq -- '--skia-graphite-dawn-backend=vulkan' "$chromium_flags" ||
+  fail 'single-dash ANGLE and quoted Dawn backend overrides stay' "$(cat "$chromium_flags")"
+
+printf '%s\n' '--skia-graphite-vulkan-backend' >"$chromium_flags"
+"$setup_user" "$stage"
+grep -Fxq -- '--enable-skia-graphite' "$chromium_flags" &&
+  ! grep -Fxq -- '--skia-graphite-dawn-backend=vulkan' "$chromium_flags" ||
+  fail 'an explicit native Vulkan Graphite backend stays' "$(cat "$chromium_flags")"
+
+# Safety guards: read-only file, shared with Chrome (same dir or XDG), quotes, escapes, --.
+printf '%s\n' '--ozone-platform=wayland' >"$chromium_flags"
+chmod 444 "$chromium_flags"
+"$setup_user" "$stage" || fail 'a read-only chromium-flags.conf does not fail setup'
+[[ $(<"$chromium_flags") == '--ozone-platform=wayland' ]] || fail 'a read-only chromium-flags.conf stays untouched' "$(cat "$chromium_flags")"
+chmod 644 "$chromium_flags"
+
+rm -f "$chromium_flags"
+ln -s "$HOME/.config/chrome-flags.conf" "$chromium_flags"
+"$setup_user" "$stage"
+[[ -L $chromium_flags ]] || fail 'setup preserves a symlinked chromium-flags.conf'
+! grep -Eq -- '^--(use-angle|enable-skia-graphite|skia-graphite-dawn-backend)' "$HOME/.config/chrome-flags.conf" ||
+  fail 'a chromium-flags.conf symlinked to chrome-flags.conf gets no Graphite/ANGLE flags'
+rm -f "$chromium_flags"
+
+ln -s "$HOME/.config/brave-flags.conf" "$chromium_flags"
+"$setup_user" "$stage"
+[[ -L $chromium_flags ]] || fail 'setup preserves a symlink to brave-flags.conf'
+! grep -Eq -- '^--(use-angle|enable-skia-graphite|skia-graphite-dawn-backend)' "$HOME/.config/brave-flags.conf" ||
+  fail 'a chromium-flags.conf symlinked to brave-flags.conf gets no Graphite/ANGLE flags'
+rm -f "$chromium_flags"
+
+mkdir -p "$work/xdg-gpu"
+ln "$HOME/.config/chrome-flags.conf" "$work/xdg-gpu/chromium-flags.conf"
+XDG_CONFIG_HOME="$work/xdg-gpu" "$setup_user" "$stage"
+! grep -Eq -- '^--(use-angle|enable-skia-graphite|skia-graphite-dawn-backend)' "$work/xdg-gpu/chromium-flags.conf" ||
+  fail 'a custom XDG chromium-flags.conf hardlinked to ~/.config/chrome-flags.conf gets no Graphite/ANGLE flags'
+rm -f "$work/xdg-gpu/chromium-flags.conf"
+
+ln "$HOME/.config/brave-flags.conf" "$work/xdg-gpu/chromium-flags.conf"
+XDG_CONFIG_HOME="$work/xdg-gpu" "$setup_user" "$stage"
+! grep -Eq -- '^--(use-angle|enable-skia-graphite|skia-graphite-dawn-backend)' "$work/xdg-gpu/chromium-flags.conf" ||
+  fail 'a custom XDG chromium-flags.conf hardlinked to ~/.config/brave-flags.conf gets no Graphite/ANGLE flags'
+rm -f "$work/xdg-gpu/chromium-flags.conf"
+
+# Writable flags file inside a non-writable directory succeeds in place.
+mkdir -p "$work/ro-dir"
+printf '%s\n' '--disable-features=Foo' >"$work/ro-dir/chromium-flags.conf"
+chmod 555 "$work/ro-dir"
+XDG_CONFIG_HOME="$work/ro-dir" "$setup_user" "$stage" || fail 'a writable flags file in a read-only dir succeeds'
+grep -Fxq -- '--disable-features=Foo,AcceleratedVideoDecoder' "$work/ro-dir/chromium-flags.conf" ||
+  fail 'in-place rewrite updates a writable flags file in a read-only dir' "$(cat "$work/ro-dir/chromium-flags.conf")"
+chmod 755 "$work/ro-dir"
+
+printf '%s\n' '--user-agent="unclosed' >"$chromium_flags"
+before=$(<"$chromium_flags")
+"$setup_user" "$stage"
+[[ $(<"$chromium_flags") == "$before" ]] ||
+  fail 'an unmatched quote stops all flag edits' "$(cat "$chromium_flags")"
+
+printf '%s\n' '--ozone-platform=wayland\' '# trailing comment' '' >"$chromium_flags"
+before=$(<"$chromium_flags")
+"$setup_user" "$stage"
+"$setup_user" "$stage"
+[[ $(<"$chromium_flags") == "$before" ]] ||
+  fail 'a trailing escape before comments stops all flag edits across repeated runs' "$(cat "$chromium_flags")"
+
+printf '%s\n' '--ozone-platform=wayland' '--' 'https://example.com' >"$chromium_flags"
+before=$(<"$chromium_flags")
+"$setup_user" "$stage"
+"$setup_user" "$stage"
+[[ $(<"$chromium_flags") == "$before" ]] ||
+  fail 'a -- separator stops all flag edits across repeated runs' "$(cat "$chromium_flags")"
+
+# System-wide /etc/chromium-flags.conf overrides in the staged root and custom XDG_CONFIG_HOME.
+mkdir -p "$stage/etc"
+printf '%s\n' '--use-angle=gles-egl' '--disable-skia-graphite' >"$stage/etc/chromium-flags.conf"
+printf '%s\n' '--ozone-platform=wayland' >"$chromium_flags"
+"$setup_user" "$stage"
+! grep -Eq -- '^--(use-angle|enable-skia-graphite|skia-graphite-dawn-backend)' "$chromium_flags" ||
+  fail 'system-wide /etc/chromium-flags.conf overrides are honored' "$(cat "$chromium_flags")"
+
+printf '%s\n' '--use-angle=gles-egl' '--foo=bar\' >"$stage/etc/chromium-flags.conf"
+printf '%s\n' '--ozone-platform=wayland' >"$chromium_flags"
+"$setup_user" "$stage"
+! grep -Fxq -- '--use-angle=vulkan' "$chromium_flags" &&
+  grep -Fxq -- '--enable-skia-graphite' "$chromium_flags" &&
+  grep -Fxq -- '--skia-graphite-dawn-backend=vulkan' "$chromium_flags" ||
+  fail 'a trailing escape in /etc/chromium-flags.conf does not block appending to the user file' "$(cat "$chromium_flags")"
+rm -f "$stage/etc/chromium-flags.conf"
+
+printf '%s\n' '--ozone-platform=wayland' >"$work/xdg-gpu/chromium-flags.conf"
+printf '%s\n' '--ozone-platform=wayland' >"$chromium_flags"
+XDG_CONFIG_HOME="$work/xdg-gpu" "$setup_user" "$stage"
+for target in "$work/xdg-gpu/chromium-flags.conf" "$chromium_flags"; do
+  grep -Fxq -- '--use-angle=vulkan' "$target" &&
+    grep -Fxq -- '--enable-skia-graphite' "$target" &&
+    grep -Fxq -- '--skia-graphite-dawn-backend=vulkan' "$target" ||
+    fail "custom XDG_CONFIG_HOME configures Chromium GPU flags in $target" "$(cat "$target")"
+done
+pass 'Chromium gets Skia Graphite and ANGLE Vulkan on Apple Silicon, honoring overrides, safety guards and Chrome isolation'
+
 : >"$CALLS"
 OMARCHY_MAC_ROOT=$stage "$stage/usr/lib/omarchy/mac/setup-user" || fail 'the setup-user entrypoint runs user setup'
 [[ -L $HOME/.config/systemd/user/graphical-session.target.wants/omarchy-asahi-mic.service ]] || fail 'the setup-user entrypoint sets up the microphone'
@@ -247,8 +416,10 @@ grep -Fq '"$root/usr/lib/omarchy-mac/steam-launcher"' "$stage/usr/bin/omarchy-ma
 pass 'system setup installs the Steam FEX launcher wherever Steam is, online and only on Apple Silicon'
 
 # User setup's live steps run only without a staging root: a copy reads the
-# staged helpers, and the Electron ones see no installed apps.
-sed 's|"$root/usr/lib/omarchy-mac/|"'"$stage"'/usr/lib/omarchy-mac/|' "$setup_user" >"$work/setup-user-live"
+# staged helpers and staged /etc, and the Electron ones see no installed apps.
+sed -e 's|"$root/usr/lib/omarchy-mac/|"'"$stage"'/usr/lib/omarchy-mac/|' \
+  -e 's|"$root/etc/chromium-flags.conf"|"'"$stage"'/etc/chromium-flags.conf"|' \
+  "$setup_user" >"$work/setup-user-live"
 chmod +x "$work/setup-user-live"
 setup_user=$work/setup-user-live
 export OMARCHY_CHROMIUM_BIN="$work/missing" OMARCHY_1PASSWORD_BIN="$work/missing" OMARCHY_CURSOR_BIN="$work/missing"

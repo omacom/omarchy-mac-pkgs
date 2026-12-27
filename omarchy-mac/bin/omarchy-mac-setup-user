@@ -8,25 +8,199 @@ root=${root%/}
 omarchy-hw-apple-silicon || exit 0
 config=${XDG_CONFIG_HOME:-$HOME/.config}
 
-# Chromium-family browsers built with VA-API, such as Brave, pick up the Apple
-# Video Decoder through libva-v4l2_request-avd and render green frames on some
-# streams, so each browser's flags turn AcceleratedVideoDecoder off: browsers
-# decode in software while mpv, ffmpeg and GStreamer keep the decoder. A
-# second --disable-features would replace the first, so the feature joins an
-# existing list. Runs again after a browser install writes a fresh flags file.
+# Configure Apple Silicon browser flags: disable VA-API decode across
+# Chromium-family browsers, and enable ANGLE Vulkan + Skia Graphite (Dawn
+# Vulkan) for packaged Chromium only while honoring user and /etc overrides.
+configure_browser_flags() {
+  local config_file=$1
+  local browser=$2
+  local other_dir other_browser system_config filtered_input system_input flag
+  local -a parsed_flags=() system_flags=() extra_flags=()
+  local has_decoder_disable=0 disable_features_count=0
+  local last_disabled_features=""
+  local allow_chromium_gpu=0
+  local angle_flag="" graphite_flag="" backend_flag=""
+  local disabled_decode_pattern='(^|,)[[:space:]]*AcceleratedVideoDecoder[[:space:]]*([,:<]|$)'
+  local disabled_graphite_pattern='(^|,)[[:space:]]*SkiaGraphite[[:space:]]*([,:<]|$)'
+
+  [[ -f $config_file && -r $config_file && -w $config_file ]] || return 0
+
+  if [[ $browser == "chromium" ]]; then
+    allow_chromium_gpu=1
+    # Never write Chromium-only GPU flags into a file shared with another browser.
+    for other_dir in "${flag_dirs[@]}"; do
+      for other_browser in chrome microsoft-edge-stable brave brave-origin; do
+        if [[ -e $other_dir/$other_browser-flags.conf && $config_file -ef $other_dir/$other_browser-flags.conf ]]; then
+          allow_chromium_gpu=0
+          break 2
+        fi
+      done
+    done
+  fi
+
+  filtered_input=$(sed -E '/^[[:space:]]*(#|$)/d' "$config_file" | tr -d '\r') || return 0
+  if [[ $filtered_input == *\\ ]]; then
+    return 0
+  fi
+
+  # Check xargs itself because mapfile succeeds even on an unmatched quote.
+  mapfile -d '' parsed_flags < <(xargs -r printf '%s\0' <<<"$filtered_input" 2>/dev/null)
+  wait "$!" || return 0
+
+  for flag in "${parsed_flags[@]}"; do
+    # Chromium accepts a single dash too; after --, switches are URLs or paths.
+    if [[ $flag == -[!-]* ]]; then
+      flag=-$flag
+    fi
+    case $flag in
+      --) return 0 ;;
+      --disable-features=*)
+        (( disable_features_count += 1 ))
+        last_disabled_features=${flag#*=}
+        if [[ $last_disabled_features =~ $disabled_decode_pattern ]]; then
+          has_decoder_disable=1
+        else
+          has_decoder_disable=0
+        fi
+        ;;
+    esac
+  done
+
+  if (( allow_chromium_gpu == 1 )); then
+    angle_flag='--use-angle=vulkan'
+    graphite_flag='--enable-skia-graphite'
+    backend_flag='--skia-graphite-dawn-backend=vulkan'
+
+    system_config="$root/etc/chromium-flags.conf"
+    if [[ -e $system_config ]]; then
+      if [[ ! -f $system_config || ! -r $system_config || $config_file -ef $system_config ]]; then
+        allow_chromium_gpu=0
+      else
+        system_input=$(sed -E '/^[[:space:]]*(#|$)/d' "$system_config" | tr -d '\r') || allow_chromium_gpu=0
+        if (( allow_chromium_gpu == 1 )); then
+          mapfile -d '' system_flags < <(xargs -r printf '%s\0' <<<"$system_input" 2>/dev/null)
+          wait "$!" || allow_chromium_gpu=0
+        fi
+      fi
+    fi
+
+    if (( allow_chromium_gpu == 1 )); then
+      for flag in "${parsed_flags[@]}" "${system_flags[@]}"; do
+        if [[ $flag == -[!-]* ]]; then
+          flag=-$flag
+        fi
+        case $flag in
+          --)
+            allow_chromium_gpu=0
+            break
+            ;;
+          --use-angle=*) angle_flag="" ;;
+          --enable-skia-graphite) graphite_flag="" ;;
+          --skia-graphite-dawn-backend=* | --skia-graphite-vulkan-backend) backend_flag="" ;;
+          --disable-skia-graphite)
+            graphite_flag=""
+            backend_flag=""
+            ;;
+          --disable-features=*)
+            if [[ ${flag#*=} =~ $disabled_graphite_pattern ]]; then
+              graphite_flag=""
+              backend_flag=""
+            fi
+            ;;
+        esac
+      done
+    fi
+  fi
+
+  if (( allow_chromium_gpu == 0 )); then
+    angle_flag=""
+    graphite_flag=""
+    backend_flag=""
+  fi
+
+  # Join AcceleratedVideoDecoder into an existing --disable-features line in
+  # place (preserving symlinks/hardlinks and quotes), or append when absent.
+  if (( has_decoder_disable == 0 )); then
+    if (( disable_features_count > 0 )); then
+      local line trimmed replaced=0 rewritten=""
+      if (( disable_features_count == 1 )); then
+        while IFS= read -r line || [[ -n $line ]]; do
+          trimmed=${line%$'\r'}
+          if [[ $trimmed =~ ^(--?disable-features=)([^[:space:]\"\']*)$ ]]; then
+            if [[ -n ${BASH_REMATCH[2]} ]]; then
+              line="${BASH_REMATCH[1]}${BASH_REMATCH[2]},AcceleratedVideoDecoder"
+            else
+              line="${BASH_REMATCH[1]}AcceleratedVideoDecoder"
+            fi
+            replaced=1
+          elif [[ $trimmed =~ ^(--?disable-features=)(\"[^\"]*\")$ ]]; then
+            local inner=${BASH_REMATCH[2]:1:${#BASH_REMATCH[2]}-2}
+            if [[ -n $inner ]]; then
+              line="${BASH_REMATCH[1]}\"${inner},AcceleratedVideoDecoder\""
+            else
+              line="${BASH_REMATCH[1]}\"AcceleratedVideoDecoder\""
+            fi
+            replaced=1
+          elif [[ $trimmed =~ ^(--?disable-features=)(\'[^\']*\')$ ]]; then
+            local inner=${BASH_REMATCH[2]:1:${#BASH_REMATCH[2]}-2}
+            if [[ -n $inner ]]; then
+              line="${BASH_REMATCH[1]}'${inner},AcceleratedVideoDecoder'"
+            else
+              line="${BASH_REMATCH[1]}'AcceleratedVideoDecoder'"
+            fi
+            replaced=1
+          fi
+          rewritten+="${line}"$'\n'
+        done <"$config_file"
+      fi
+
+      if (( replaced == 1 )); then
+        printf '%s' "$rewritten" >"$config_file"
+      else
+        if [[ -n $last_disabled_features ]]; then
+          if [[ $last_disabled_features == *[[:space:]\"\'\\]* ]]; then
+            if [[ $last_disabled_features != *\'* ]]; then
+              extra_flags+=("--disable-features='${last_disabled_features},AcceleratedVideoDecoder'")
+            elif [[ $last_disabled_features != *\"* ]]; then
+              extra_flags+=("--disable-features=\"${last_disabled_features},AcceleratedVideoDecoder\"")
+            else
+              return 0
+            fi
+          else
+            extra_flags+=("--disable-features=${last_disabled_features},AcceleratedVideoDecoder")
+          fi
+        else
+          extra_flags+=('--disable-features=AcceleratedVideoDecoder')
+        fi
+      fi
+    else
+      extra_flags+=('--disable-features=AcceleratedVideoDecoder')
+    fi
+  fi
+
+  for flag in "$angle_flag" "$graphite_flag" "$backend_flag"; do
+    [[ -n $flag ]] && extra_flags+=("$flag")
+  done
+
+  if (( ${#extra_flags[@]} > 0 )); then
+    {
+      if [[ -n $(tail -c1 "$config_file") ]]; then
+        echo
+      fi
+      for flag in "${extra_flags[@]}"; do
+        printf '%s\n' "$flag"
+      done
+    } >>"$config_file"
+  fi
+}
+
 # Browser installs write the flags in ~/.config; Chromium reads them from
 # XDG_CONFIG_HOME, which may be another directory.
 flag_dirs=("$config")
 [[ $config == "$HOME/.config" ]] || flag_dirs+=("$HOME/.config")
 for flags_dir in "${flag_dirs[@]}"; do
-  for flags in "$flags_dir"/{chromium,chrome,microsoft-edge-stable,brave,brave-origin}-flags.conf; do
-    [[ -f $flags ]] || continue
-    if grep -q -- '^--disable-features=' "$flags"; then
-      sed -i -E '/^--disable-features=/{/[=,]AcceleratedVideoDecoder([,[:space:]]|$)/!s/^(--disable-features=[^[:space:]]*)/\1,AcceleratedVideoDecoder/;s/^--disable-features=,/--disable-features=/}' "$flags"
-    else
-      [[ -z $(tail -c1 "$flags") ]] || echo >>"$flags"
-      echo '--disable-features=AcceleratedVideoDecoder' >>"$flags"
-    fi
+  for browser in chromium chrome microsoft-edge-stable brave brave-origin; do
+    configure_browser_flags "$flags_dir/$browser-flags.conf" "$browser"
   done
 done
 
