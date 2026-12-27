@@ -23,3 +23,33 @@ stub_systemd_boot_targets() {
   mkdir -p "$units"
   printf '[Unit]\nDescription=Fixture system initialization\nDefaultDependencies=no\n' >"$units/sysinit.target"
 }
+
+# verify_staged_unit <stage> <user unit> <helper> <command>...: runs systemd-analyze
+# on a staged session unit, with its /usr/bin commands stubbed, and says whether
+# it could: a container may be unable to verify even the plainest unit.
+verify_staged_unit() {
+  local stage=$1 unit=$2 helper=$3 root command output probe
+  shift 3
+  if ! command -v systemd-analyze >/dev/null 2>&1; then
+    pass "$unit not verified: systemd-analyze is missing"
+    return
+  fi
+  root=$stage-verify
+  stub_systemd_boot_targets "$root"
+  mkdir -p "$root/usr/bin" "$root${helper%/*}"
+  cp "$stage/usr/lib/systemd/user/$unit" "$root/usr/lib/systemd/system/$unit"
+  cp "$stage$helper" "$root$helper"
+  printf '[Unit]\nDescription=Graphical Session\nDefaultDependencies=no\n' >"$root/usr/lib/systemd/system/graphical-session.target"
+  printf '[Service]\nExecStart=%s\n' "$helper" >"$root/usr/lib/systemd/system/probe.service"
+  for command in "$@"; do
+    printf '#!/bin/bash\nexit 0\n' >"$root/usr/bin/$command"
+    chmod +x "$root/usr/bin/$command"
+  done
+  if output=$(systemd-analyze --root="$root" verify --man=no "/usr/lib/systemd/system/$unit" 2>&1) && [[ -z $output ]]; then
+    pass "systemd-analyze verified the staged $unit"
+  elif probe=$(systemd-analyze --root="$root" verify --man=no /usr/lib/systemd/system/probe.service 2>&1) && [[ -z $probe ]]; then
+    fail "systemd-analyze verifies the staged $unit" "$output"
+  else
+    pass "$unit not verified: systemd-analyze cannot verify units here"
+  fi
+}

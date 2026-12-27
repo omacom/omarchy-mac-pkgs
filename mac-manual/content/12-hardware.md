@@ -58,7 +58,7 @@ This is the status on the reference Macs. <span class="status ok">works</span> i
 | Keyboard, backlight, trackpad | <span class="status ok">works</span> | Drivers loaded early, so they work at the passphrase prompt. The backlight follows the ambient light sensor. On the 13-inch M1 MacBook Pro (`MacBookPro17,1`, validated in [omacom/omarchy-mac-pkgs#95](https://github.com/omacom/omarchy-mac-pkgs/issues/95)) and expected on the 13-inch M2 MacBook Pro (`Mac14,7`), `tiny-dfr` (when installed) drives the Touch Bar with media keys first and adaptive brightness. See [Keyboard and trackpad]({{page:keyboard}}). |
 | Wi-Fi, Bluetooth | <span class="status ok">works</span> | NetworkManager with the iwd backend. Wi-Fi on BCM4378, BCM4387 and BCM4388 chips recovers after resume. Wi-Fi 6E Macs join on 2.4 and 5 GHz: a 6 GHz join passes no traffic with the current firmware. On the MacBook Neo's MT7932, NetworkManager rather than iwd reconnects, so a connect the firmware rejects is retried. |
 | Speakers, microphone, headphones | <span class="status ok">works</span> | Asahi's DSP chain with `speakersafetyd` protecting the speakers. On a Mac that neither `speakersafetyd` nor `speakerguardd` has a usable profile for yet, such as the M1 iMacs (`apple,j456`, `apple,j457`) and the M3 iMacs (`apple,j433`, `apple,j434`), `speakersafetyd` is skipped at boot instead of failing, and the speakers stay off. The MacBook Neo's speakers are protected by `speakerguardd` instead. On kernels that expose `macaudio`'s `Speaker Protection Interface` switch, `omarchy-mac` selects `Speaker Volume Unlock` before legacy `speakersafetyd` or `speakerguardd` 0.1 starts (when the legacy daemon is selected) so the daemon can lock the speaker volumes. Plugging into the 3.5 mm headphone jack automatically selects the headphone output at runtime, leaving startup state and manual output changes while plugged in alone; after an upgrade it takes effect on the next login or WirePlumber restart (`systemctl --user restart wireplumber`), and you can opt out with a drop-in under `/etc/wireplumber/wireplumber.conf.d/` or `~/.config/wireplumber/wireplumber.conf.d/` (shadowing `asahi-jack-autoswitch.conf` or setting `custom.asahi-jack-autoswitch = disabled` in `wireplumber.profiles.main`). WirePlumber hosts the microphone array's stereo loopback inside the session manager and hides the underlying mono DSP node from apps so only one built-in microphone appears in PulseAudio and PipeWire device lists (exposing the mono DSP again only if the silent-mapping fallback needs it); saved volume and mute persist across restarts without forcing the default back onto a muted stereo source, and a headset microphone takes priority when plugged in. If the microphone is still missing 30 s after the session starts, or when an update changes its DSP chain or activates the WirePlumber loopback, one restart of the audio session is attempted to bring it back without a reboot. A closed lid switches the built-in microphones off, so that restart, and the notice that the microphone is unavailable, wait until the lid is open again. |
-| Suspend and resume | <span class="status ok">works</span> | Open the lid or press the power button to wake the Mac. A key press or trackpad click does not wake it: the kernel drivers for the built-in keyboard and trackpad do not register as a wakeup source on M1 or M2 MacBooks. Closed in a bag, it stays asleep. |
+| Suspend and resume | <span class="status ok">works</span> | Open the lid or press the power button to wake the Mac. A key press or trackpad click does not wake it: the kernel drivers for the built-in keyboard and trackpad do not register as a wakeup source on M1 or M2 MacBooks. Closed in a bag, it stays asleep. On battery, a MacBook you leave open also suspends by itself. See [Suspend when left alone on battery](#suspend-when-left-alone-on-battery). |
 | Deep sleep on M1 Pro MacBooks | <span class="status wip">known issue</span> | Entering deep sleep can restart the Mac, so these Macs use suspend-to-idle. See [M1 Pro MacBooks: suspend-to-idle](#m1-pro-macbooks-suspend-to-idle). |
 | Battery, lid, power profiles | <span class="status ok">works</span> | On an Omarchy runtime that supports it, the power profile also sets a CPU frequency floor for your programs (none in power-saver, the efficiency cores' capacity in balanced, and maximum in performance), so short bursts of work ramp up quickly instead of waiting for `schedutil` to catch up. It is turned on by setup; on a Mac installed before it, run `sudo omarchy-mac-setup-system` once. `sudo systemctl disable --now omarchy-mac-powerprofiles-floor` turns it off for good. |
 | External displays | <span class="status ok">works</span> | HDMI on models that have it, USB4 and DisplayPort alt-mode through the Aurora kernel. Five displays on the M2 Max. A third and fourth display rely on an aquamarine fix carried until Hyprland releases it. |
@@ -78,6 +78,30 @@ Everything below the desktop is the Asahi Linux project's work, and the authorit
 - [M1 feature support](https://asahilinux.org/docs/platform/feature-support/m1/)
 - [M2 feature support](https://asahilinux.org/docs/platform/feature-support/m2/)
 - [Overview across chips](https://asahilinux.org/docs/platform/feature-support/overview/)
+
+### Suspend when left alone on battery
+
+By default, a MacBook on battery suspends about 15 minutes after its last input. Omarchy only locks an idle machine and cannot hibernate a Mac, so without this it would stay on behind the lock screen until the battery is empty, and then shut down.
+
+To wake it, press the power button: on M1 and M2 MacBooks a key press or trackpad click does nothing. If the lid is closed, opening it wakes the Mac.
+
+These keep the Mac awake, and the count starts over when the last of them ends:
+
+- the charger
+- _Stay awake_ (`Command + Ctrl + I`)
+- a video, or any app that plays sound or uses the microphone, so also music and calls
+- a program that asks the system not to sleep, as an Omarchy update does
+- working in a text console (`Ctrl + Alt + Fn + F3`)
+
+A download, a build in a terminal, someone working over SSH or a program that uses JACK for sound does not keep it awake. Turn on _Stay awake_ for those (over SSH, run `omarchy toggle idle stay-awake`, and `omarchy toggle idle allow-idle` when you are done), or start the program with `systemd-inhibit --what=idle <command>`.
+
+The Mac suspends about 8 minutes after Omarchy counts it as idle. Omarchy does that after the shorter of the `screensaver` and `lock` times in `~/.config/omarchy/shell.json`, leaving out one set to `0`. When it locks, it closes the screensaver and that wait starts over, which is how the default times add up to about 15 minutes. With no screensaver to close, for example because the Mac was already locked, it takes about 10 minutes.
+
+If you change those times, the suspend moves with them. With both set to `0` the Mac never suspends by itself, and with either between 1 and 59 seconds a brief touch can go unnoticed.
+
+To turn this off, run `omarchy toggle idle-suspend-off on`; `omarchy toggle idle-suspend-off off` turns it back on. It is also off while _Suspend_ is hidden from the system menu with `omarchy toggle suspend`. Both apply at once, and closing the lid still suspends.
+
+This works once you are logged in. A Mac left at the login screen stays on.
 
 ### Read-only Secure Enclave startup
 

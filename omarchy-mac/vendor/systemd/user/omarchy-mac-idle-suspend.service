@@ -1,0 +1,15 @@
+[Unit]
+Description=Suspend a MacBook left alone on battery
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecCondition=/usr/bin/omarchy-hw-apple-silicon
+ExecCondition=/usr/bin/omarchy-battery-present
+ExecStart=/usr/lib/omarchy-mac/idle-suspend
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=graphical-session.target

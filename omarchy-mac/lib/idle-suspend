@@ -1,0 +1,57 @@
+#!/bin/bash
+# Suspends a MacBook left alone on battery. Omarchy only locks it, and without
+# hibernation it then runs until the battery is empty and it powers off.
+set -euo pipefail
+
+omarchy-hw-apple-silicon || exit 0
+
+# Checks in a row, a minute apart. By default Omarchy locks after 5 minutes, which
+# closes the screensaver and counts as activity, and reports idle again 2.5 minutes
+# later. So 8 make it about 15 minutes.
+CHECKS=8
+sleep_count_file=${OMARCHY_SYS_ROOT:-/sys}/power/suspend_stats/success
+
+turned_on() {
+  ! omarchy-toggle-enabled idle-suspend-off && ! omarchy-toggle-enabled suspend-off
+}
+
+# On battery, and no program asked logind to hold off sleep or idle.
+unplugged_and_free() {
+  local state
+  state=$(busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager \
+    OnExternalPower BlockInhibited BlockWeakInhibited) || return 1
+  [[ $state == "b false"* && $state != *"sleep"* && $state != *"idle"* ]]
+}
+
+# The desktop does not see someone working in a text console. In the desktop, Stay
+# awake and the apps that keep the screen on for a video end idle.
+left_alone() {
+  [[ $(loginctl show-session auto --property=Active --value) == "yes" ]] &&
+    omarchy-shell idle status | jq -e '.enabled and .idle' >/dev/null
+}
+
+# No app plays or records sound, as music and calls do. Only filters, such as
+# the speakers' own DSP, have a link group. pactl's JSON breaks in some locales.
+silent() {
+  LC_ALL=C timeout 5 pactl --format=json list |
+    jq -e '[.sink_inputs[], .source_outputs[]] | all(.corked or .properties["node.link-group"] != null)' >/dev/null
+}
+
+count=0
+sleep_count=$(<"$sleep_count_file")
+while true; do
+  sleep 60
+  previous_sleep_count=$sleep_count
+  sleep_count=$(<"$sleep_count_file")
+  # A sleep in between starts the count over, for whoever woke the Mac.
+  if [[ $sleep_count == "$previous_sleep_count" ]] && turned_on && unplugged_and_free && left_alone && silent; then
+    (( ++count ))
+  else
+    count=0
+  fi
+  if (( count >= CHECKS )); then
+    count=0
+    echo "This Mac has been idle on battery for $CHECKS checks in a row. Suspending."
+    systemctl --no-ask-password suspend || true
+  fi
+done
