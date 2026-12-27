@@ -1510,6 +1510,28 @@ for release in 21 22; do
   if (( release == 21 )); then expected=s2idle; else expected='s2idle [deep]'; fi
   [[ $(<"$fixture/mode-at-load") == "$expected" ]] || fail "an M4 Air on -$release must load the driver in $expected" "$out"
 done
+# If the sleep guard fails (e.g. unwritable mem_sleep on a known-fault M4 Pro, or
+# missing sleep-config), touchid-enable must fail closed before loading apple-sep.
+j614s
+container=$work/factory/j616s-isc.img
+rm -rf "$fixture/sleep"
+mkdir -p "$fixture/sleep/sys/power" "$fixture/sleep/proc/sys/kernel" "$fixture/sleep/usr/lib/modules/7.3.0-23-1-ARCH"
+mkdir -p "$fixture/sleep/proc/device-tree/chosen"
+cp "$tree/compatible" "$fixture/sleep/proc/device-tree/compatible"
+printf '26.6.2\0' >"$fixture/sleep/proc/device-tree/chosen/asahi,os-fw-version"
+echo "7.3.0-23-1-ARCH" >"$fixture/sleep/proc/sys/kernel/osrelease"
+echo linux-aurora >"$fixture/sleep/usr/lib/modules/7.3.0-23-1-ARCH/pkgbase"
+echo 's2idle [deep]' >"$fixture/sleep/sys/power/mem_sleep"
+if (( EUID != 0 )); then
+  chmod a-w "$fixture/sleep/sys/power/mem_sleep"
+  ! out=$(run touchid-enable 2>&1) && [[ ! -e $fixture/etc/touchid-on ]] && ! grep -q modprobe "$fixture/calls" ||
+    fail 'touchid-enable must fail closed before loading apple-sep when --touchid-sleep cannot select s2idle' "$out; $(cat "$fixture/calls")"
+  chmod u+w "$fixture/sleep/sys/power/mem_sleep"
+fi
+! out=$(OMARCHY_MAC_SLEEP_CONFIG=$fixture/missing-sleep-config run touchid-enable 2>&1) &&
+  [[ ! -e $fixture/etc/touchid-on ]] && ! grep -q modprobe "$fixture/calls" ||
+  fail 'touchid-enable must fail closed before loading apple-sep when sleep-config cannot be read' "$out; $(cat "$fixture/calls")"
+unset container
 rm -r "$fixture/sleep"
 j713
 cp "$work/factory/j713-other-chip.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
