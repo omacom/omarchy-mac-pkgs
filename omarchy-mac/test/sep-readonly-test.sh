@@ -1041,7 +1041,7 @@ declare -A oldest=(
   [t8142-j815/27.2]=7.3.0-22 [t8142-j813/27.2]=7.3.0-22
   [t6040-j614s/26.6.2]=7.3.0-24 [t6040-j616s/26.6.2]=7.3.0-24
   [t6040-j614s/27.2]=7.3.0-24 [t6040-j616s/27.2]=7.3.0-24
-  [t8112-j413/13.5]=7.3.0-23 [t8112-j415/13.5]=7.3.0-23 [t6001-j314c/13.5]=7.3.0-23
+  [t8112-j413/13.5]=7.3.0-23 [t8112-j415/13.5]=7.3.0-23 [t6001-j314c/13.5]=7.3.0-23 [t6001-j316c/13.5]=7.3.0-24
   [t6020-j414s/13.5]=7.3.0-23 [t6020-j416s/13.5]=7.3.0-23 [t6021-j414c/13.5]=7.3.0-23 [t6021-j416c/13.5]=7.3.0-24
   [t8140-j700/13.5]=7.3.0-11 [t8140-j700/14.8.3]=7.3.0-11 [t8140-j700/26.6.2]=7.3.0-11 [t8140-j700/27.2]=7.3.0-11
 )
@@ -1083,7 +1083,7 @@ pass 'each Mac, startup firmware and kernel gets deep sleep only where the model
 for unsafe in 't6000-j314s 13.5 10 restarted' 't6000-j314s 27.2 10 restarted' 't6000-j316s 13.5 10 restarted' \
   't6020-j414s 27.2 12 untested' 't6020-j416s 27.2 12 untested' 't6021-j416c 27.2 12 untested' 't6021-j414c 27.2 12 untested' \
   't8112-j413 27.2 8 read-only' 't8112-j415 27.2 8 read-only' 't8112-j493 13.5 8 untested' 't8112-j493 27.2 8 untested' \
-  't6001-j316c 13.5 10 unfinished' 't6001-j314c 27.2 10 untested' \
+  't6001-j316c 27.2 10 untested' 't6030-j514s 27.2 11 unfinished' 't6001-j314c 27.2 10 untested' \
   't8122-j613 14.8.3 8 untested' 't8132-j773g 26.6.2 10 desktop'; do
   read -r name firmware cpus reason <<<"$unsafe"
   mac "$name" "$firmware" 7.9.0-99-1-ARCH "$cpus"
@@ -1207,13 +1207,13 @@ default_mac() {
   mac "$@"
   rm "$settings/"*
   # The kernel leaves these to the loader.
-  if [[ $1 == @(t8112-j41[35]|t6001-j314c) ]]; then echo '[s2idle] deep' >"$mode"; fi
+  if [[ $1 == @(t8112-j41[35]|t6001-j31[46]c) ]]; then echo '[s2idle] deep' >"$mode"; fi
 }
 # The Macs that sleep deeply by default on their oldest supported kernel.
 # The manual names the same ones. J416s rests on the 14-inch J414s; no 16-inch
 # has run this package yet. J815, J813, J413 and J415 stay opt-in below
 # 7.3.0-24 (and without their live MagSafe property) and are checked below.
-declare -A by_default=([t8132-j604/26.6.2]=1 [t6001-j314c/13.5]=1 [t6020-j414s/13.5]=1 [t6020-j416s/13.5]=1 [t6021-j414c/13.5]=1 [t6021-j416c/13.5]=1 [t6040-j614s/26.6.2]=1 [t6040-j616s/26.6.2]=1)
+declare -A by_default=([t8132-j604/26.6.2]=1 [t6001-j314c/13.5]=1 [t6001-j316c/13.5]=1 [t6020-j414s/13.5]=1 [t6020-j416s/13.5]=1 [t6021-j414c/13.5]=1 [t6021-j416c/13.5]=1 [t6040-j614s/26.6.2]=1 [t6040-j616s/26.6.2]=1)
 helper=$shipped_helper
 for key in "${!oldest[@]}"; do
   default_mac "${key%/*}" "${key#*/}" "${oldest[$key]}-1-ARCH"

@@ -1299,3 +1299,26 @@ touchid
 echo '[s2idle] deep' >"$mode"
 expect 'shipped J416c Touch ID on 7.3.0-21 hits #5619 fault' unavailable kernel no 'linux#5619'
 pass 'shipped J416c defaults to deep sleep from 7.3.0-24, refuses 7.3.0-23, guards Touch ID below 7.3.0-22, and off wins'
+
+# Shipped table: J316c (16-inch M1 Max) is default (may-select) from 7.3.0-24,
+# unavailable on 7.3.0-23 (including Touch ID), and off wins.
+mac j316c t6001 13.5 7.3.0-23-1-ARCH opt-in
+export OMARCHY_MAC_SEP_HELPER=$shipped
+echo '[s2idle] deep' >"$mode"
+expect 'shipped J316c on 13.5/7.3.0-23 is unavailable' unavailable model no 'needs linux-aurora 7.3.0-24 or newer'
+mac j316c t6001 13.5 7.3.0-24-1-ARCH default
+export OMARCHY_MAC_SEP_HELPER=$shipped
+echo '[s2idle] deep' >"$mode"
+expect 'shipped J316c on 13.5/7.3.0-24 is default' off not-running yes 'restart this Mac'
+"$tool" off >/dev/null
+: >"$work/sudo"
+echo '[s2idle] deep' >"$mode"
+expect 'off wins on shipped J316c default' off turned-off no 'you turned it off'
+out=$("$tool" on 2>&1) || fail 'on must re-enable J316c default on 7.3.0-24' "$out"
+[[ ! -e $settings/no-deep-sleep ]] || fail 'on must clear no-deep-sleep on J316c default' "$out"
+mac j316c t6001 13.5 7.3.0-23-1-ARCH opt-in
+export OMARCHY_MAC_SEP_HELPER=$shipped
+touchid
+echo 's2idle [deep]' >"$mode"
+expect 'shipped J316c Touch ID on 7.3.0-23 follows row and is unavailable' unavailable model no 'needs linux-aurora 7.3.0-24 or newer'
+pass 'shipped J316c defaults to deep sleep from 7.3.0-24, refuses 7.3.0-23, follows row with Touch ID, and off wins'
