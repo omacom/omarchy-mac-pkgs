@@ -1650,9 +1650,9 @@ grep -q 'needs linux-aurora 7.3.0-23 or newer' "$work/log" ||
   fail 'J413 on 7.3.0-22 must report the 7.3.0-23 opt-in floor' "$(cat "$work/log")"
 pass 'J413 stays opt-in on 7.3.0-23 and turns default from 7.3.0-24 only with MagSafe property, and off wins'
 
-# J313 as shipped: stays opt-in on 7.3.0-22/7.3.0-23 and turns default from
-# 7.3.0-24 on 13.5 (resting on J293); J293 stays opt-in; off wins (including
-# alongside m1-microphone).
+# J313 and J293 as shipped: stay opt-in on 7.3.0-22/7.3.0-23 and turn default
+# from 7.3.0-24 on 13.5 (J313 resting on J293); off wins (including alongside
+# m1-microphone).
 default_mac t8103-j313 13.5 7.3.0-24-1-ARCH
 one_load 't8103-j313 on 13.5/7.3.0-24 as shipped'
 [[ $(<"$mode") == "deep" && -e $root/run/omarchy-mac/sep-deep-by-default ]] ||
@@ -1702,12 +1702,33 @@ if "$helper" --needed; then fail 'J313 on 27.2/7.3.0-24 without opt-in must stay
 mac t8103-j313 27.2 7.3.0-24-1-ARCH
 if loads 't8103-j313 on 27.2/7.3.0-24 as shipped'; then fail 'J313 on 27.2/7.3.0-24 must refuse'; fi
 default_mac t8103-j293 13.5 7.3.0-24-1-ARCH
-if "$helper" --needed; then fail 'J293 on 13.5/7.3.0-24 without opt-in must stay opt-in'; fi
-mac t8103-j293 13.5 7.3.0-24-1-ARCH
-one_load 't8103-j293 opted in on 13.5/7.3.0-24 as shipped'
-[[ $(<"$mode") == "deep" && ! -e $root/run/omarchy-mac/sep-deep-by-default ]] ||
-  fail 'J293 opted in on 13.5/7.3.0-24 must stay opt-in'
-pass 'J313 stays opt-in on 7.3.0-22/7.3.0-23 and turns default from 7.3.0-24 while J293 stays opt-in, and off wins'
+one_load 't8103-j293 on 13.5/7.3.0-24 as shipped'
+[[ $(<"$mode") == "deep" && -e $root/run/omarchy-mac/sep-deep-by-default ]] ||
+  fail 'J293 on 13.5/7.3.0-24 must sleep deeply by default'
+default_mac t8103-j293 13.5 7.3.0-24-1-ARCH
+printf '26.3\0' >"$tree/chosen/asahi,system-fw-version"
+if "$helper" --needed; then fail 'J293 on 13.5/7.3.0-24 with 26.3 system firmware must not sleep deeply by default'; fi
+default_mac t8103-j293 13.5 7.3.0-24-1-ARCH
+touch "$settings/no-deep-sleep"
+"$helper" >"$work/log" 2>&1 || fail 'J293 off switch on 7.3.0-24 must exit cleanly' "$(cat "$work/log")"
+[[ ! -s $root/calls && $(<"$mode") == "s2idle" ]] || fail 'off switch must win on J293 default'
+for opt_kr in 7.3.0-22-1-ARCH 7.3.0-23-143-ARCH; do
+  default_mac t8103-j293 13.5 "$opt_kr"
+  if "$helper" --needed; then fail "J293 on $opt_kr without opt-in must stay opt-in"; fi
+  mac t8103-j293 13.5 "$opt_kr"
+  one_load "t8103-j293 opted in on $opt_kr as shipped"
+  [[ $(<"$mode") == "deep" && ! -e $root/run/omarchy-mac/sep-deep-by-default ]] ||
+    fail "J293 opted in on $opt_kr must sleep deeply as opt-in"
+done
+mac t8103-j293 13.5 7.3.0-21-1-ARCH
+if loads 't8103-j293 on 7.3.0-21 as shipped'; then fail 'J293 on 7.3.0-21 must refuse'; fi
+grep -q 'needs linux-aurora 7.3.0-22 or newer' "$work/log" ||
+  fail 'J293 on 7.3.0-21 must report the 7.3.0-22 opt-in floor' "$(cat "$work/log")"
+default_mac t8103-j293 27.2 7.3.0-24-1-ARCH
+if "$helper" --needed; then fail 'J293 on 27.2/7.3.0-24 without opt-in must stay idle'; fi
+mac t8103-j293 27.2 7.3.0-24-1-ARCH
+if loads 't8103-j293 on 27.2/7.3.0-24 as shipped'; then fail 'J293 on 27.2/7.3.0-24 must refuse'; fi
+pass 'J313 and J293 stay opt-in on 7.3.0-22/7.3.0-23 and turn default from 7.3.0-24, and off wins'
 helper=$default_helper
 for key in "${!oldest[@]}"; do
   release=${oldest[$key]}

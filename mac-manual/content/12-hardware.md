@@ -92,7 +92,7 @@ If you turned deep sleep on earlier by creating `/etc/omarchy-mac/sep-deep-sleep
 | Mac | OS firmware | Kernel, `uname -r` | Deep sleep |
 | --- | --- | --- | --- |
 | 2020 M1 MacBook Air (`apple,j313`) | 13.5 (system firmware 27.0 or newer) | 7.3.0-22 (opt-in); 7.3.0-24 or newer (default) | **On by default** from 7.3.0-24 (rests on the 13-inch M1 MacBook Pro); off until you turn it on on older kernels |
-| 13-inch M1 MacBook Pro (`apple,j293`) | 13.5 (system firmware 27.0 or newer) | 7.3.0-22 or newer | Off until you turn it on |
+| 13-inch M1 MacBook Pro (`apple,j293`) | 13.5 (system firmware 27.0 or newer) | 7.3.0-22 (opt-in); 7.3.0-24 or newer (default) | **On by default** from 7.3.0-24; off until you turn it on on older kernels |
 | 14-inch 8-core M1 Pro (`apple,j314s`) | 13.5 | 7.3.0-22 or newer | Off until you turn it on |
 | 15-inch M2 MacBook Air (`apple,j415`) | 13.5 | 7.3.0-23 (opt-in); 7.3.0-24 or newer (default) | **On by default** from 7.3.0-24 (light sleep if MagSafe is connected when it sleeps, deep on battery); off until you turn it on on 7.3.0-23 |
 | 13-inch M2 MacBook Air (`apple,j413`) | 13.5 | 7.3.0-23 (opt-in); 7.3.0-24 or newer (default) | **On by default** from 7.3.0-24 (rests on the 15-inch M2 Air and Aurora's own runs; expected light sleep if MagSafe is connected when it sleeps, deep on battery); off until you turn it on on 7.3.0-23 |
