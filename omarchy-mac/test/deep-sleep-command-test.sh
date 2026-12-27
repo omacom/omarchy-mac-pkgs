@@ -1053,3 +1053,43 @@ for board in j313 j293; do
   expect "off wins on $board with mBoot-20457.61.4" off turned-off no 'you turned it off'
 done
 pass 'omarchy-mac-deep-sleep enforces 27.0+ system firmware on J313 and J293, explains how to update macOS, and keeps off winning'
+
+# Shipped table: J313 stays opt-in on 7.3.0-22/7.3.0-23 and defaults from 7.3.0-24 (27.0+ system firmware); J293 stays opt-in.
+for opt_kr in 7.3.0-22-1-ARCH 7.3.0-23-143-ARCH; do
+  mac j313 t8103 13.5 "$opt_kr" opt-in
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  echo 's2idle [deep]' >"$mode"
+  expect "shipped J313 on 13.5/$opt_kr is opt-in" off not-chosen no 'not turned on'
+  out=$("$tool" on 2>&1) || fail "shipped J313 on $opt_kr must allow on" "$out"
+  [[ -f $settings/sep-deep-sleep && $out != *"MagSafe charger fix"* ]] ||
+    fail "shipped J313 on $opt_kr must opt in cleanly" "$out"
+done
+mac j313 t8103 13.5 7.3.0-24-1-ARCH default
+export OMARCHY_MAC_SEP_HELPER=$shipped
+echo 's2idle [deep]' >"$mode"
+expect 'shipped J313 on 13.5/7.3.0-24 is default' off not-running yes 'restart this Mac'
+mkdir -p "$settings"
+touch "$settings/m1-microphone"
+expect 'shipped J313 with only m1-microphone on 13.5/7.3.0-24 is default' off not-running yes 'restart this Mac'
+"$tool" off >/dev/null
+: >"$work/sudo"
+echo '[s2idle] deep' >"$mode"
+expect 'off wins on shipped J313 with m1-microphone' off turned-off no 'you turned it off'
+[[ -f $settings/m1-microphone ]] || fail 'off must keep m1-microphone on J313'
+rm -f "$settings/no-deep-sleep" "$settings/m1-microphone"
+echo 's2idle [deep]' >"$mode"
+printf '26.3\0' >"$root/proc/device-tree/chosen/asahi,system-fw-version"
+expect 'shipped J313 on 13.5/7.3.0-24 with 26.3 system firmware is unavailable' unavailable model no 'older than 27.0; update macOS on this Mac'
+printf '27.2\0' >"$root/proc/device-tree/chosen/asahi,system-fw-version"
+"$tool" off >/dev/null
+: >"$work/sudo"
+echo '[s2idle] deep' >"$mode"
+expect 'off wins on shipped J313 default' off turned-off no 'you turned it off'
+out=$("$tool" on 2>&1) || fail 'on must re-enable J313 default on 7.3.0-24' "$out"
+[[ ! -e $settings/no-deep-sleep && $out != *"MagSafe charger fix"* ]] ||
+  fail 'on must clear no-deep-sleep cleanly on J313 default' "$out"
+mac j293 t8103 13.5 7.3.0-24-1-ARCH opt-in
+export OMARCHY_MAC_SEP_HELPER=$shipped
+echo 's2idle [deep]' >"$mode"
+expect 'shipped J293 on 13.5/7.3.0-24 stays opt-in' off not-chosen no 'not turned on'
+pass 'shipped J313 stays opt-in on 7.3.0-22/7.3.0-23 and defaults from 7.3.0-24 while J293 stays opt-in, and off wins'

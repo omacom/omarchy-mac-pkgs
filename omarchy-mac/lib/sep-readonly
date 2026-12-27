@@ -234,6 +234,8 @@ system_firmware_at_least_27() {
 sleep_models() {
   cat <<TABLE
 # boards chip cores firmware kernel state reason
+# 13-inch M1 Air rests on J293 until a J313 unit passes.
+j313 t8103 - 13.5 7.3.0-24 default sysfw-27
 j313 t8103 - 13.5 7.3.0-22 opt-in sysfw-27
 j293 t8103 - 13.5 7.3.0-22 opt-in sysfw-27
 j314s t6000 8 13.5 7.3.0-22 opt-in
