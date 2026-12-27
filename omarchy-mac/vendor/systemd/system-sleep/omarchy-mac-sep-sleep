@@ -19,6 +19,11 @@ kernel=$(cat "$root/proc/sys/kernel/osrelease" 2>/dev/null) || kernel=""
 held=$root/run/omarchy-mac/sep-held-deep
 # Set during one light sleep that spares an SD card.
 spared=$root/run/omarchy-mac/sep-sleep-spares-sd-card
+# Used by sleep-config's write_deep_mode() so a stale spared marker never
+# restores deep over a failed read-only probe or a deep sleep that gave up.
+# shellcheck disable=SC2034
+probing=$root/run/omarchy-mac/sep-readonly-probing
+gave_up=$root/run/omarchy-mac/sep-sleep-gave-up
 
 # Whatever happens to the note, this sleep goes on.
 hold_s2idle() {
@@ -65,7 +70,7 @@ fi
 sleep_config_loaded=0
 if [[ -r $sleep_config ]] && bash -n "$sleep_config" 2>/dev/null; then
   # shellcheck source=../../../lib/sleep-config
-  if source "$sleep_config" && declare -F systemd_mode >/dev/null && declare -F did_not_wake >/dev/null; then
+  if source "$sleep_config" && declare -F systemd_mode >/dev/null && declare -F did_not_wake >/dev/null && declare -F write_deep_mode >/dev/null; then
     sleep_config_loaded=1
   fi
 fi
@@ -123,8 +128,8 @@ sd_card_in_use() {
 }
 
 # The sleep that spared a card is over, or was cut short before its post: deep
-# sleep is back unless turned off or held back by a failed wake, and that sleep
-# counts neither as failed nor as good.
+# sleep is back unless turned off, held back by a failed wake, or overridden by
+# an explicit light-sleep setting in sleep.conf.
 if [[ -e $spared ]]; then
   rm -f "$spared"
   if [[ -e $off ]] || did_not_wake; then
@@ -136,13 +141,12 @@ if [[ -e $spared ]]; then
         echo "This Mac did not wake from its last deep sleep. Using suspend-to-idle until the next kernel release. On supported Macs you can retry sooner with omarchy-mac-deep-sleep on." >&2
       fi
     fi
-  else
-    printf 'deep\n' >"$mode"
+  elif ! write_deep_mode; then
     if [[ -e $off ]]; then
       if [[ ${1:-} == "pre" ]]; then
         echo "Deep sleep is turned off (${off#"$root"}). Using suspend-to-idle." >&2
       fi
-      hold_s2idle
+      { install -d -m 0755 "${held%/*}" && touch "$held"; } 2>/dev/null || true
     fi
   fi
   [[ ${1:-} != "post" ]] || exit 0
@@ -207,6 +211,6 @@ elif [[ ${1:-} == "post" && -r $record ]]; then
     echo "Deep sleep failed three times in a row. Using suspend-to-idle until the next restart." >&2
     printf 's2idle\n' >"$mode"
     # A repeat start of sep-readonly must not bring deep sleep back.
-    touch "${record%/*}/sep-sleep-gave-up"
+    touch "$gave_up"
   fi
 fi

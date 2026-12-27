@@ -422,6 +422,47 @@ for when in pre post; do
   [[ $when != "pre" ]] || grep -q 'did not wake from its last deep sleep' "$work/log" ||
     fail 'spared restore (pre) under did_not_wake must say why sleep stays light' "$(cat "$work/log")"
 done
+# A stale spared marker must not override explicit MemorySleepMode=s2idle on pre or post.
+for when in pre post; do
+  fixture
+  card
+  touch "$root/sys/block/mmcblk0/holders/dm-1"
+  "$hook" pre suspend 2>/dev/null
+  show_mode
+  rm "$root/sys/block/mmcblk0/holders/dm-1"
+  sleep_conf 10-owner 'MemorySleepMode=s2idle'
+  "$hook" "$when" suspend 2>"$work/log"
+  [[ $(<"$mode") == '[s2idle] deep' && ! -e $root/run/omarchy-mac/sep-sleep-spares-sd-card ]] ||
+    fail "spared restore ($when) must honor MemorySleepMode=s2idle" "$(<"$mode")"
+done
+# A stale spared marker must not restore deep over a failed probe, gave-up marker,
+# or a lower-priority MemorySleepMode=s2idle behind a dangling /etc symlink.
+for marker in sep-readonly-probing sep-sleep-gave-up; do
+  for when in pre post; do
+    fixture
+    card
+    touch "$root/sys/block/mmcblk0/holders/dm-1"
+    "$hook" pre suspend 2>/dev/null
+    show_mode
+    rm "$root/sys/block/mmcblk0/holders/dm-1"
+    : >"$root/run/omarchy-mac/$marker"
+    "$hook" "$when" suspend 2>"$work/log"
+    [[ $(<"$mode") == '[s2idle] deep' && ! -e $root/run/omarchy-mac/sep-sleep-spares-sd-card ]] ||
+      fail "spared restore ($when) must not override $marker" "$(<"$mode")"
+  done
+done
+fixture
+card
+touch "$root/sys/block/mmcblk0/holders/dm-1"
+"$hook" pre suspend 2>/dev/null
+show_mode
+rm "$root/sys/block/mmcblk0/holders/dm-1"
+mkdir -p "$root/usr/lib/systemd/sleep.conf.d" "$root/etc/systemd/sleep.conf.d"
+printf '[Sleep]\nMemorySleepMode=s2idle\n' >"$root/usr/lib/systemd/sleep.conf.d/10-x.conf"
+ln -s /etc/gone "$root/etc/systemd/sleep.conf.d/10-x.conf"
+"$hook" pre suspend 2>"$work/log"
+[[ $(<"$mode") == '[s2idle] deep' && ! -e $root/run/omarchy-mac/sep-sleep-spares-sd-card ]] ||
+  fail 'spared restore must not let a dangling /etc drop-in mask lower MemorySleepMode=s2idle' "$(<"$mode")"
 # Turning deep sleep off while post restores deep from a spared sleep must win.
 fixture
 rm "$mode"
