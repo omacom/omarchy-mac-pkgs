@@ -1039,6 +1039,8 @@ declare -A oldest=(
   [t8132-j604/26.6.2]=7.3.0-22 [t8132-j713/26.6.2]=7.3.0-22 [t8132-j715/26.6.2]=7.3.0-22
   [t6041-j614c/26.6.2]=7.3.0-22 [t6041-j614c/27.2]=7.3.0-22 [t6041-j616c/26.6.2]=7.3.0-22 [t6041-j616c/27.2]=7.3.0-22
   [t8142-j815/27.2]=7.3.0-22 [t8142-j813/27.2]=7.3.0-22
+  [t6040-j614s/26.6.2]=7.3.0-24 [t6040-j616s/26.6.2]=7.3.0-24
+  [t6040-j614s/27.2]=7.3.0-24 [t6040-j616s/27.2]=7.3.0-24
   [t8112-j413/13.5]=7.3.0-23 [t8112-j415/13.5]=7.3.0-23 [t6001-j314c/13.5]=7.3.0-23
   [t6020-j414s/13.5]=7.3.0-23 [t6020-j416s/13.5]=7.3.0-23 [t6021-j414c/13.5]=7.3.0-23
   [t8140-j700/13.5]=7.3.0-11 [t8140-j700/14.8.3]=7.3.0-11 [t8140-j700/26.6.2]=7.3.0-11 [t8140-j700/27.2]=7.3.0-11
@@ -1082,8 +1084,7 @@ for unsafe in 't6000-j314s 13.5 10 restarted' 't6000-j314s 27.2 10 restarted' 't
   't6020-j414s 27.2 12 untested' 't6020-j416s 27.2 12 untested' 't6021-j416c 13.5 12 unfinished' 't6021-j414c 27.2 12 untested' \
   't8112-j413 27.2 8 read-only' 't8112-j415 27.2 8 read-only' 't8112-j493 13.5 8 untested' 't8112-j493 27.2 8 untested' \
   't6001-j316c 13.5 10 unfinished' 't6001-j314c 27.2 10 untested' \
-  't8122-j613 14.8.3 8 untested' 't8132-j773g 26.6.2 10 desktop' \
-  't6040-j614s 26.6.2 14 keyboard.*linux#7901' 't6040-j616s 26.6.2 14 keyboard.*linux#7901'; do
+  't8122-j613 14.8.3 8 untested' 't8132-j773g 26.6.2 10 desktop'; do
   read -r name firmware cpus reason <<<"$unsafe"
   mac "$name" "$firmware" 7.9.0-99-1-ARCH "$cpus"
   if loads "$unsafe"; then fail "$unsafe must stay in s2idle"; fi
@@ -1212,7 +1213,7 @@ default_mac() {
 # The manual names the same ones. J416s rests on the 14-inch J414s; no 16-inch
 # has run this package yet. J815, J813, J413 and J415 stay opt-in below
 # 7.3.0-24 (and without their live MagSafe property) and are checked below.
-declare -A by_default=([t8132-j604/26.6.2]=1 [t6001-j314c/13.5]=1 [t6020-j414s/13.5]=1 [t6020-j416s/13.5]=1)
+declare -A by_default=([t8132-j604/26.6.2]=1 [t6001-j314c/13.5]=1 [t6020-j414s/13.5]=1 [t6020-j416s/13.5]=1 [t6040-j614s/26.6.2]=1 [t6040-j616s/26.6.2]=1)
 helper=$shipped_helper
 for key in "${!oldest[@]}"; do
   default_mac "${key%/*}" "${key#*/}" "${oldest[$key]}-1-ARCH"
@@ -2221,11 +2222,13 @@ for name in t8142-j815 t8142-j813; do
 done
 pass 'M5 Airs with Touch ID on sleep lightly before 7.3.0-24 or without MagSafe property, leaving Touch ID untouched'
 
-# On an M4 Pro no linux-aurora has the fix yet, so there is none to update to:
-# s2idle on each, unless the owner asks for deep by name. The off switch still
-# wins over that, and a kernel that can't be compared is left alone.
+# On an M4 Pro linux-aurora 7.3.0-24 fixes #7901: before 7.3.0-24 Touch ID
+# holds s2idle even with mem_sleep_default=deep; from 7.3.0-24 deep sleep
+# stays on (and 26.6.2 is default without Touch ID while 27.2 is opt-in, with
+# no opt-in below 7.3.0-24). The off switch always wins, and uncomparable
+# kernels are left alone.
 for name in t6040-j614s t6040-j616s; do
-  for release in 7.3.0-15-1-ARCH 7.3.0-21-1-ARCH 7.3.0-22-1-ARCH 7.3.0-23-1-ARCH 7.9.0-99-1-ARCH 7.3.0-1-99-ARCH linux-other; do
+  for release in 7.3.0-15-1-ARCH 7.3.0-21-1-ARCH 7.3.0-22-1-ARCH 7.3.0-23-1-ARCH 7.3.0-24-1-ARCH 7.9.0-99-1-ARCH 7.3.0-1-99-ARCH linux-other; do
     for choice in none file deep last-deep s2idle off off-deep; do
       for how in '' --touchid-sleep; do
         for firmware in 26.6.2 27.2; do
@@ -2239,11 +2242,11 @@ for name in t6040-j614s t6040-j616s; do
             s2idle) echo 'quiet mem_sleep_default=s2idle' >"$root/proc/cmdline"; echo '[s2idle] deep' >"$mode" ;;
           esac
           [[ $choice != off* ]] || touch "$off"
-          expected=s2idle says='keyboard and trackpad can stop working.*linux#7901'
+          expected=s2idle says='before linux-aurora 7\.3\.0-24, .*keyboard and trackpad can stop working.*linux#7901'
           case $choice/$release in
             off*) says='turned off (/etc/omarchy-mac/no-deep-sleep)' ;;
             s2idle/*) expected='[s2idle] deep' says="" ;;
-            *deep/* | */7.3.0-1-* | */linux-other) expected='s2idle [deep]' says="" ;;
+            */7.3.0-24-* | */7.9.0-99-* | */7.3.0-1-* | */linux-other) expected='s2idle [deep]' says="" ;;
           esac
           before=$(snapshot)
           needed=no
@@ -2257,19 +2260,43 @@ for name in t6040-j614s t6040-j616s; do
       done
     done
   done
-  # Touch ID on or off, --status names the same fault, whatever the owner chose.
+  # Below 7.3.0-24, --status reports unavailable (Touch ID names #7901; without
+  # Touch ID it names the 7.3.0-24 kernel floor).
   for touchid in on off; do
     for choice in none file; do
-      if [[ $touchid == "on" ]]; then touchid_mac "$name" 26.6.2 7.3.0-22-1-ARCH; else mac "$name" 26.6.2 7.3.0-22-1-ARCH; fi
+      if [[ $touchid == "on" ]]; then touchid_mac "$name" 26.6.2 7.3.0-23-1-ARCH; else mac "$name" 26.6.2 7.3.0-23-1-ARCH; fi
       rm -f "$settings/sep-deep-sleep" "$settings/m1-pro-deep-sleep"
       [[ $choice == "none" ]] || touch "$settings/sep-deep-sleep"
       "$helper" >"$work/log" 2>&1 || fail "$name must exit cleanly (Touch ID $touchid, $choice)" "$(cat "$work/log")"
       [[ ! -s $root/calls ]] || fail "$name must not load the driver (Touch ID $touchid, $choice)"
       show_mode
-      [[ $("$helper" --status) == $'unavailable\t'@(kernel|model)$'\tno\t'*'keyboard and trackpad'*'linux#7901'* ]] ||
-        fail "$name must say that deep sleep is not available yet (Touch ID $touchid, $choice)" "$("$helper" --status)"
+      if [[ $touchid == "on" ]]; then
+        [[ $("$helper" --status) == $'unavailable\tkernel\tno\t'*'before linux-aurora 7.3.0-24'*'linux#7901'* ]] ||
+          fail "$name with Touch ID on 7.3.0-23 must name #7901 before 7.3.0-24" "$("$helper" --status)"
+      else
+        [[ $("$helper" --status) == $'unavailable\tmodel\tno\t'*'needs linux-aurora 7.3.0-24 or newer'* ]] ||
+          fail "$name without Touch ID on 7.3.0-23 must report 7.3.0-24 floor" "$("$helper" --status)"
+      fi
     done
   done
+  # Shipped table: 26.6.2 is default on 7.3.0-24, 27.2 is opt-in on 7.3.0-24,
+  # and off always wins.
+  helper=$shipped_helper
+  default_mac "$name" 26.6.2 7.3.0-24-1-ARCH
+  one_load "$name on 26.6.2/7.3.0-24 as shipped"
+  [[ $(<"$mode") == "deep" && -e $root/run/omarchy-mac/sep-deep-by-default ]] ||
+    fail "$name on 26.6.2/7.3.0-24 must sleep deeply by default"
+  default_mac "$name" 26.6.2 7.3.0-24-1-ARCH
+  touch "$off"
+  "$helper" >"$work/log" 2>&1 || fail "$name off switch on 7.3.0-24 must exit cleanly" "$(cat "$work/log")"
+  [[ ! -s $root/calls && $(<"$mode") == "s2idle" ]] || fail "off switch must win on $name default"
+  default_mac "$name" 27.2 7.3.0-24-1-ARCH
+  if "$helper" --needed; then fail "$name on 27.2/7.3.0-24 without opt-in must stay opt-in"; fi
+  mac "$name" 27.2 7.3.0-24-1-ARCH
+  one_load "$name opted in on 27.2/7.3.0-24 as shipped"
+  [[ $(<"$mode") == "deep" && ! -e $root/run/omarchy-mac/sep-deep-by-default ]] ||
+    fail "$name opted in on 27.2/7.3.0-24 must sleep deeply as opt-in"
+  helper=$opt_in_helper
 done
 for name in t6040-j614s t8132-j604; do
   touchid_mac "$name" 26.6.2 7.3.0-23-1-ARCH
@@ -2284,7 +2311,7 @@ for name in t6040-j614s t8132-j604; do
     [[ -e $spared ]] || fail 'Touch ID must keep a safe pending SD-card restore'
   fi
 done
-pass 'an M4 Pro sleeps lightly with Touch ID on until a kernel has the fix, unless its owner asks for deep by name'
+pass 'an M4 Pro sleeps lightly with Touch ID on before 7.3.0-24 and defaults on 26.6.2 (opt-in on 27.2) from 7.3.0-24'
 
 # From 7.3.0-23 the kernel can select deep sleep by itself on these Macs. With
 # Touch ID on, its owner gets it only by choosing it, with one file.
