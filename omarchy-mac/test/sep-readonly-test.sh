@@ -1213,7 +1213,7 @@ default_mac() {
 # The manual names the same ones. J416s rests on the 14-inch J414s; no 16-inch
 # has run this package yet. J815, J813, J413 and J415 stay opt-in below
 # 7.3.0-24 (and without their live MagSafe property) and are checked below.
-declare -A by_default=([t8132-j604/26.6.2]=1 [t6001-j314c/13.5]=1 [t6020-j414s/13.5]=1 [t6020-j416s/13.5]=1 [t6040-j614s/26.6.2]=1 [t6040-j616s/26.6.2]=1)
+declare -A by_default=([t8132-j604/26.6.2]=1 [t6001-j314c/13.5]=1 [t6020-j414s/13.5]=1 [t6020-j416s/13.5]=1 [t6021-j414c/13.5]=1 [t6040-j614s/26.6.2]=1 [t6040-j616s/26.6.2]=1)
 helper=$shipped_helper
 for key in "${!oldest[@]}"; do
   default_mac "${key%/*}" "${key#*/}" "${oldest[$key]}-1-ARCH"

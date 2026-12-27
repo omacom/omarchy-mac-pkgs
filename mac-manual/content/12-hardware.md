@@ -98,7 +98,7 @@ If you turned deep sleep on earlier by creating `/etc/omarchy-mac/sep-deep-sleep
 | 13-inch M2 MacBook Air (`apple,j413`) | 13.5 | 7.3.0-23 (opt-in); 7.3.0-24 or newer (default) | **On by default** from 7.3.0-24 (rests on the 15-inch M2 Air and Aurora's own runs; expected light sleep if MagSafe is connected when it sleeps, deep on battery); off until you turn it on on 7.3.0-23 |
 | 14-inch M1 Max (`apple,j314c`) | 13.5 | 7.3.0-23 or newer | **On by default** |
 | 14-inch and 16-inch M2 Pro (`apple,j414s`, `apple,j416s`) | 13.5 | 7.3.0-23 or newer | **On by default** |
-| 14-inch M2 Max (`apple,j414c`) | 13.5 | 7.3.0-23 or newer | Off until you turn it on |
+| 14-inch M2 Max (`apple,j414c`) | 13.5 | 7.3.0-23 or newer | **On by default** |
 | 13-inch and 15-inch M3 MacBook Air (`apple,j613`, `apple,j615`) | 27.2 | 7.3.0-22 or newer | Off until you turn it on |
 | 16-inch M3 Pro and 16-core M3 Max (`apple,j516s`, `apple,j516c`) | 27.2 | 7.3.0-22 or newer | Off until you turn it on |
 | 14-inch and 16-inch M4 Pro (`apple,j614s`, `apple,j616s`) | 26.6.2 (default); 27.2 (opt-in) | 7.3.0-24 or newer | **On by default** on 26.6.2 from 7.3.0-24; off until you turn it on on 27.2 (no opt-in below 7.3.0-24) |

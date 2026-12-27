@@ -1259,3 +1259,20 @@ out=$("$tool" on 2>&1) || fail 'on must re-enable J293 default on 7.3.0-24' "$ou
 [[ ! -e $settings/no-deep-sleep && $out != *"MagSafe charger fix"* ]] ||
   fail 'on must clear no-deep-sleep cleanly on J293 default' "$out"
 pass 'shipped J313 and J293 stay opt-in on 7.3.0-22/7.3.0-23 and default from 7.3.0-24, and off wins'
+
+# Shipped table: J414c (14-inch M2 Max) is default from 7.3.0-23, unavailable before 7.3.0-23, and off wins.
+mac j414c t6021 13.5 7.3.0-22-1-ARCH opt-in
+export OMARCHY_MAC_SEP_HELPER=$shipped
+echo 's2idle [deep]' >"$mode"
+expect 'shipped J414c on 13.5/7.3.0-22 is unavailable' unavailable model no 'needs linux-aurora 7.3.0-23 or newer'
+mac j414c t6021 13.5 7.3.0-23-1-ARCH default
+export OMARCHY_MAC_SEP_HELPER=$shipped
+echo 's2idle [deep]' >"$mode"
+expect 'shipped J414c on 13.5/7.3.0-23 is default' off not-running yes 'restart this Mac'
+"$tool" off >/dev/null
+: >"$work/sudo"
+echo '[s2idle] deep' >"$mode"
+expect 'off wins on shipped J414c default' off turned-off no 'you turned it off'
+out=$("$tool" on 2>&1) || fail 'on must re-enable J414c default on 7.3.0-23' "$out"
+[[ ! -e $settings/no-deep-sleep ]] || fail 'on must clear no-deep-sleep on J414c default' "$out"
+pass 'shipped J414c defaults to deep sleep from 7.3.0-23, refuses older kernels, and off wins'
