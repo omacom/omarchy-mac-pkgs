@@ -10,9 +10,9 @@ Follow this procedure when releasing `omarchy-mac`, `omarchy-mac-boot`, or addin
 ## Release & channel flow
 
 1. Ensure CI passes on `main` (`.github/workflows/tests.yml` and `.github/workflows/mac-manual.yml`). For boot-critical `omarchy-mac-boot` changes, collect cold-boot evidence from real Apple Silicon Macs before promotion (runtime-only `omarchy-mac` moves do not require boot-hardware evidence).
-2. Run `tools/release/mac-release [--dry-run] <OMARCHY_MAC_PKGS_COMMIT>` (requires Bash 4+; on macOS use `/opt/homebrew/bin/bash`) to open the pin PR in `omacom/omarchy-pkgs` moving `_commit`, `pkgver`, `pkgrel`, and source checksums.
+2. Run `tools/release/mac-release [--dry-run] [--package NAME]... <OMARCHY_MAC_PKGS_COMMIT>` (requires Bash 4+; on macOS use `/opt/homebrew/bin/bash`) to open the pin PR in `omacom/omarchy-pkgs` moving `_commit`, `pkgver`, `pkgrel`, and source checksums. Without `--package`, `mac-release` moves both `omarchy-mac` and `omarchy-mac-boot`; pass `--package omarchy-mac` for runtime-only releases so `omarchy-mac-boot` is not moved without boot qualification.
 3. Once merged into `omacom/omarchy-pkgs`, CI publishes signed `aarch64` packages to `edge`.
-4. Channel promotions (`edge -> rc -> stable`) run in `omacom/omarchy-pkgs` via `.github/workflows/promote.yml` (taking `direction`, `packages`, and `dry_run` inputs) after VM acceptance evidence and any required boot-hardware qualification are green. Note that `tools/release/mac-release`'s legacy `--to` advance step predates `promote.yml` and references the retired `bin/repo` helper.
+4. Channel promotions (`edge -> rc -> stable`) run in `omacom/omarchy-pkgs` via `.github/workflows/promote.yml` (taking `direction`, `packages`, and `dry_run` inputs) after VM acceptance evidence and any required boot-hardware qualification are green. A blank `packages` input promotes every eligible package (including boot builds); for scoped releases, always list the exact qualified packages explicitly in `packages`. Note that `tools/release/mac-release`'s legacy `--to` advance step predates `promote.yml` and references the retired `bin/repo` helper.
 
 ## Dependency & invitation ordering
 
