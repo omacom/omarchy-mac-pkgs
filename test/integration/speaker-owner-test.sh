@@ -48,6 +48,8 @@ image() {
     printf '[Service]\nExecStart=/usr/bin/true\n[Install]\nWantedBy=multi-user.target\n' \
       >"$root/usr/lib/systemd/system/$unit.service"
   done
+  printf '[Timer]\nOnCalendar=weekly\n[Install]\nWantedBy=timers.target\n' \
+    >"$root/usr/lib/systemd/system/fstrim.timer"
   printf '[Service]\nExecStart=/usr/bin/true\n[Install]\nAlias=display-manager.service\n' \
     >"$root/usr/lib/systemd/system/$manager.service"
   echo 'disable *' >"$root/usr/lib/systemd/system-preset/99-default.preset"

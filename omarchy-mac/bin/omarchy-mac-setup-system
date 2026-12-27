@@ -116,6 +116,26 @@ if [[ ! -f $floor_marker ]]; then
   fi
 fi
 
+# Weekly TRIM keeps Apple Silicon NVMe free space reclaimed once discards pass
+# through. Apply the vendor preset once so masks, administrator presets and
+# later explicit disables stay the administrator's choice.
+fstrim=fstrim.timer
+fstrim_marker="$root/var/lib/omarchy-mac/fstrim-configured"
+if [[ ! -f $fstrim_marker ]]; then
+  if [[ ! -f $root/usr/lib/systemd/system/$fstrim ]]; then
+    echo "Deferring weekly TRIM: $fstrim is not installed"
+  elif [[ $(systemctl --root="${root:-/}" is-enabled "$fstrim" 2>/dev/null) == masked* ]]; then
+    echo "Preserving masked TRIM timer: $fstrim"
+  else
+    # A failed preset must not stop the rest of setup; no marker, so the next run tries again.
+    if systemctl --root="${root:-/}" preset "$fstrim"; then
+      install -Dm644 /dev/null "$fstrim_marker"
+    else
+      echo "Warning: weekly TRIM ($fstrim) could not be enabled; the next setup run tries again." >&2
+    fi
+  fi
+fi
+
 if [[ -z $root && -d /run/systemd/system ]]; then
   systemctl daemon-reload
   # cat exits nonzero for an intentional mask; report it without failing setup.
@@ -133,6 +153,9 @@ if [[ -z $root && -d /run/systemd/system ]]; then
   # An image's first boot has queued its start jobs already, so start it there too.
   if systemctl is-enabled --quiet "$floor" && ! systemctl is-active --quiet "$floor"; then
     systemctl start --no-block "$floor" || echo "Warning: the CPU frequency floor did not start." >&2
+  fi
+  if systemctl is-enabled --quiet "$fstrim" && ! systemctl is-active --quiet "$fstrim"; then
+    systemctl start --no-block "$fstrim" || echo "Warning: weekly TRIM ($fstrim) did not start." >&2
   fi
 fi
 
