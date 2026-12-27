@@ -6,20 +6,41 @@ set -euo pipefail
 root=${OMARCHY_MAC_SEP_ROOT:-}
 helper=${OMARCHY_MAC_SEP_HELPER:-/usr/lib/omarchy-mac/sep-readonly}
 started=$root/var/lib/omarchy-mac/deep-sleep-started
+# Used by sleep-config's systemd_mode().
+# shellcheck disable=SC2034
+mode=$root/sys/power/mem_sleep
 told=${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/mac-deep-sleep-told
 
 omarchy-hw-apple-silicon || exit 0
 [[ -r $started ]] && note=$(<"$started") && [[ -n $note ]] || exit 0
 [[ ! -r $told || $(<"$told") != "$note" ]] || exit 0
 # Not if its owner turned it off as well, or this kernel gives it a new try.
-IFS=$'\t' read -r state code _ < <("$helper" --status) || true
-[[ ${code:-} == "did-not-wake" ]] || exit 0
+IFS=$'\t' read -r state code _ reason < <("$helper" --status) || true
+case ${code:-} in
+  did-not-wake) ;;
+  systemd | command-line)
+    if [[ -n ${OMARCHY_MAC_SLEEP_CONFIG+x} ]]; then
+      sleep_config=$OMARCHY_MAC_SLEEP_CONFIG
+    else
+      sleep_config=${helper%/*}/sleep-config
+      [[ -r $sleep_config ]] || sleep_config=${BASH_SOURCE[0]%/*}/sleep-config
+      [[ -r $sleep_config ]] || sleep_config=/usr/lib/omarchy-mac/sleep-config
+    fi
+    [[ -r $sleep_config ]] && bash -n "$sleep_config" 2>/dev/null || exit 0
+    # shellcheck source=sleep-config
+    source "$sleep_config" && declare -F did_not_wake >/dev/null || exit 0
+    did_not_wake || exit 0
+    ;;
+  *) exit 0 ;;
+esac
 
 if ! omarchy-notification-wait 15; then
   echo "The notification server did not become ready. The notice about deep sleep waits for the next login." >&2
   exit 0
 fi
-if [[ $state == "unavailable" ]]; then
+if [[ $code == @(systemd|command-line) ]]; then
+  retry="$reason."
+elif [[ $state == "unavailable" ]]; then
   retry="A new kernel release allows another try."
 else
   retry="To try deep sleep again, run omarchy-mac-deep-sleep on."

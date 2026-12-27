@@ -73,6 +73,46 @@ printf '27.2\0' >"$root/proc/device-tree/chosen/asahi,os-fw-version"
 "$notice"
 [[ $(sent) == 1 ]] && grep -q 'kernel release' "$work/sent" && ! grep -q 'omarchy-mac-deep-sleep on' "$work/sent" ||
   fail 'unsupported firmware still needs one notice without a command that would fail' "$(cat "$work/sent")"
+# A light-sleep setting in sleep.conf or on the command line must not hide a failed wake.
+for override in systemd command-line; do
+  for touch_id in no yes; do
+    mac 'first 7.3.0-23-1-ARCH'
+    [[ $touch_id == "no" ]] || touch "$root/etc/omarchy-mac/touchid-on"
+    if [[ $override == "systemd" ]]; then
+      mkdir -p "$root/etc/systemd"
+      printf '[Sleep]\nMemorySleepMode=s2idle\n' >"$root/etc/systemd/sleep.conf"
+      match='MemorySleepMode=s2idle'
+    else
+      echo 'mem_sleep_default=s2idle' >"$root/proc/cmdline"
+      match='mem_sleep_default=s2idle'
+    fi
+    "$notice" || fail "failed wake with $override light-sleep setting must exit cleanly (Touch ID: $touch_id)"
+    "$notice"
+    [[ $(sent) == 1 ]] && grep -q "Deep sleep is off|This Mac restarted or ran out of power while asleep.*$match" "$work/sent" &&
+      ! grep -q 'omarchy-mac-deep-sleep on' "$work/sent" ||
+      fail "failed wake must still notify once when $override light sleep takes precedence (Touch ID: $touch_id)" "$(cat "$work/sent")"
+    echo 'second 7.3.0-23-1-ARCH' >"$started"
+    "$notice"
+    [[ $(sent) == 2 ]] || fail "a second failed wake must notify again under $override light sleep (Touch ID: $touch_id)" "$(cat "$work/sent")"
+  done
+  for quiet_override in turned-off this-start other-kernel; do
+    mac 'first 7.3.0-23-1-ARCH'
+    if [[ $override == "systemd" ]]; then
+      mkdir -p "$root/etc/systemd"
+      printf '[Sleep]\nMemorySleepMode=s2idle\n' >"$root/etc/systemd/sleep.conf"
+    else
+      echo 'mem_sleep_default=s2idle' >"$root/proc/cmdline"
+    fi
+    case $quiet_override in
+      turned-off) touch "$root/etc/omarchy-mac/no-deep-sleep" ;;
+      this-start) echo 'now 7.3.0-23-1-ARCH' >"$started" ;;
+      other-kernel) echo 'first 7.3.0-22-1-ARCH' >"$started" ;;
+    esac
+    "$notice" || fail "quiet $quiet_override under $override light sleep must exit cleanly"
+    [[ $(sent) == 0 && ! -e $work/state ]] ||
+      fail "no notice for $quiet_override under $override light sleep" "$(cat "$work/sent")"
+  done
+done
 for quiet in no-note empty turned-off this-start other-kernel own-setting other-platform; do
   mac 'first 7.3.0-23-1-ARCH'
   case $quiet in
