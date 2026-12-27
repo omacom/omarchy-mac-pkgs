@@ -33,7 +33,7 @@ A pacman hook in `omarchy-settings` refuses a transaction that would install a p
 
 ### SSD trim and Btrfs discard
 
-Trimming tells an SSD which blocks are free. If `fstrim.timer` is enabled, the Mac schedules a trim shortly after boot and once a day instead of once a week. This covers every eligible filesystem, including those on external drives. To restore the weekly schedule, link `/etc/systemd/system/fstrim.timer.d/10-omarchy-mac.conf` to `/dev/null` and reboot. To stop scheduled trims now and on future boots, run `sudo systemctl disable --now fstrim.timer`. A trim already running can finish.
+Trimming tells an SSD which blocks are free. If `fstrim.timer` is enabled, the Mac schedules a trim shortly after boot and once a day instead of once a week. When `/etc/fstab` has entries, the stock service trims only eligible mounted filesystems listed there. A drive mounted from the file manager without an entry is skipped. To restore the weekly schedule, link `/etc/systemd/system/fstrim.timer.d/10-omarchy-mac.conf` to `/dev/null` and reboot. To stop scheduled trims now and on future boots, run `sudo systemctl disable --now fstrim.timer`. A trim already running can finish.
 
 Btrfs also tells the drive about freed blocks in the background. At boot, the Mac removes the rate and size limits on these discards for mounted Btrfs filesystems backed entirely by Apple NVMe drives. To keep the kernel defaults, run `sudo systemctl mask omarchy-mac-btrfs-discard.service` and reboot. On an encrypted volume, both kinds of discard need the encrypted mapping to pass them through.
 
