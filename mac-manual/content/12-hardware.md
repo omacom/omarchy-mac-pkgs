@@ -101,7 +101,7 @@ If you change those times, the suspend moves with them. With both set to `0` the
 
 To turn this off, run `omarchy toggle idle-suspend-off on`; `omarchy toggle idle-suspend-off off` turns it back on. It is also off while _Suspend_ is hidden from the system menu with `omarchy toggle suspend`. Both apply at once, and closing the lid still suspends.
 
-This works once you are logged in. A Mac left at the login screen stays on.
+This works in the full desktop, once you are logged in. A Mac left at the login screen stays on, and so does one running Tiny (`omarchy system tiny on`): only its display turns off, because suspending in Tiny signs you out.
 
 ### Read-only Secure Enclave startup
 

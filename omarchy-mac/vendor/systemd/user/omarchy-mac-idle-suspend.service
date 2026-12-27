@@ -2,6 +2,8 @@
 Description=Suspend a MacBook left alone on battery
 After=graphical-session.target
 PartOf=graphical-session.target
+# Tiny has no shell to say whether the owner is away, and signs out to sleep.
+ConditionEnvironment=!OMARCHY_TINY=1
 
 [Service]
 Type=simple

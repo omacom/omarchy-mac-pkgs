@@ -12,9 +12,10 @@ units=$work/stage/usr/lib/systemd/user
 for gate in omarchy-hw-apple-silicon omarchy-battery-present; do
   grep -qxF "ExecCondition=/usr/bin/$gate" "$units/$unit" || fail "the unit gates on $gate"
 done
+grep -qxF 'ConditionEnvironment=!OMARCHY_TINY=1' "$units/$unit" || fail 'the unit stays off in Tiny'
 grep -qxF 'ExecStart=/usr/lib/omarchy-mac/idle-suspend' "$units/$unit" || fail 'the unit runs the helper'
 verify_staged_unit "$work/stage" "$unit" /usr/lib/omarchy-mac/idle-suspend omarchy-hw-apple-silicon omarchy-battery-present
-pass 'the helper starts with the session, only on a Mac with a battery'
+pass 'the helper starts with the desktop session, only on a Mac with a battery'
 
 # The stubbed sleep is the clock: each call is one minute, which first applies
 # the change a case planned for it, and ends the helper with status 100 when a
