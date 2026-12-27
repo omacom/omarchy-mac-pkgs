@@ -104,7 +104,7 @@ If you turned deep sleep on earlier by creating `/etc/omarchy-mac/sep-deep-sleep
 | 13-inch and 15-inch M3 MacBook Air (`apple,j613`, `apple,j615`) | 27.2 | Any | 7.3.0-22 or newer | Off until you turn it on |
 | 16-inch M3 Pro and 16-core M3 Max (`apple,j516s`, `apple,j516c`) | 27.2 | Any | 7.3.0-22 or newer | Off until you turn it on |
 | 14-inch M4 MacBook Pro (`apple,j604`) | 26.6.2 | Any | 7.3.0-22 or newer | **On by default** |
-| 13-inch and 15-inch M4 MacBook Air (`apple,j713`, `apple,j715`) | 26.6.2 | Any | 7.3.0-22 or newer | Off until you turn it on |
+| 13-inch and 15-inch M4 MacBook Air (`apple,j713`, `apple,j715`) | 26.6.2 | Any | 7.3.0-22 or 7.3.0-23 (opt-in); 7.3.0-24 or newer (default) | **On by default** from 7.3.0-24 (15-inch rests on 13-inch; avoid plugging or unplugging USB-C in the second it falls asleep, [aurora-silicon/linux#7477](https://github.com/aurora-silicon/linux/issues/7477)); off until you turn it on on 7.3.0-22 or 7.3.0-23 |
 | 14-inch M4 Max (`apple,j614c`) | 26.6.2 or 27.2 | Any | 7.3.0-22 or newer | Off until you turn it on |
 | 16-inch M4 Max (`apple,j616c`) | 26.6.2 or 27.2 | Any | 7.3.0-22 or newer | Off until you turn it on |
 | 15-inch M5 MacBook Air (`apple,j815`) | 27.2 | Any | 7.3.0-22 or 7.3.0-23 (opt-in); 7.3.0-24 or newer (default) | **On by default** from 7.3.0-24 (expected light sleep if MagSafe is connected when it sleeps, deep on battery); off until you turn it on on 7.3.0-22 or 7.3.0-23 |
