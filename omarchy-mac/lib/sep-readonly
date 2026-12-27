@@ -162,6 +162,9 @@ j613 t8122 - 27.2 - 7.3.0-22 opt-in
 j615 t8122 - 27.2 - 7.3.0-22 opt-in
 j516s t6030 - 27.2 - 7.3.0-22 opt-in
 j516c t6031 - 27.2 - 7.3.0-22 opt-in
+# 13-inch M5 Air rests on J815 until a J813 unit passes.
+j813 t8142 - 27.2 - $m5_air_default_kernel default magsafe-veto
+j813 t8142 - 27.2 - 7.3.0-22 opt-in
 j604 t8132 - 26.6.2 - 7.3.0-22 default
 j713 t8132 - 26.6.2 - 7.3.0-22 opt-in
 j715 t8132 - 26.6.2 - 7.3.0-22 opt-in
@@ -396,7 +399,7 @@ j414s,j416s t6020 7.3.0-22 a charger change while falling asleep can restart it 
 j414c t6021 7.3.0-22 a charger change while falling asleep can restart it (aurora-silicon/linux#5619)
 j413,j415,j493 t8112 7.3.0-22 a charger change while falling asleep can restart it (aurora-silicon/linux#5619)
 j614s,j616s t6040 - the keyboard and trackpad can stop working after a deep sleep (aurora-silicon/linux#7901)
-j815 t8142 $m5_air_default_kernel,magsafe-veto the charger can drop out in deep sleep on MagSafe and wake the Mac again and again
+j813,j815 t8142 $m5_air_default_kernel,magsafe-veto the charger can drop out in deep sleep on MagSafe and wake the Mac again and again
 TABLE
 }
 
@@ -680,6 +683,8 @@ display_advice() {
     kernel_at_least 7.3.0-23 || echo "Unplug USB-C displays before this Mac sleeps: with one connected, an M2 Air has restarted instead of waking (aurora-silicon/linux#7130)."
   elif compatible "$tree" t6000 || compatible "$tree" t6001 || one_of_boards j313,j414s,j416s,j414c,j416c,j815; then
     echo "Unplug external displays before this Mac sleeps: its deep sleep has been tested only with the built-in one."
+  elif compatible "$tree" t8142 && compatible "$tree" j813; then
+    echo "Unplug external displays before this Mac sleeps: deep sleep on the M5 Air has been tested only on the 15-inch model with its built-in display."
   fi
 }
 

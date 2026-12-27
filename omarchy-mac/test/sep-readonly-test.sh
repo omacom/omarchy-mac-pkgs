@@ -1051,7 +1051,7 @@ declare -A oldest=(
   [t8122-j613/27.2]=7.3.0-22 [t8122-j615/27.2]=7.3.0-22 [t6030-j516s/27.2]=7.3.0-22 [t6031-j516c/27.2]=7.3.0-22
   [t8132-j604/26.6.2]=7.3.0-22 [t8132-j713/26.6.2]=7.3.0-22 [t8132-j715/26.6.2]=7.3.0-22
   [t6041-j614c/26.6.2]=7.3.0-22 [t6041-j616c/26.6.2]=7.3.0-22 [t6041-j616c/27.2]=7.3.0-22
-  [t8142-j815/27.2]=7.3.0-22
+  [t8142-j815/27.2]=7.3.0-22 [t8142-j813/27.2]=7.3.0-22
   [t8112-j413/13.5]=7.3.0-23 [t8112-j415/13.5]=7.3.0-23 [t6001-j314c/13.5]=7.3.0-23
   [t6020-j414s/13.5]=7.3.0-23 [t6020-j416s/13.5]=7.3.0-23 [t6021-j414c/13.5]=7.3.0-23
   [t8140-j700/13.5]=7.3.0-11 [t8140-j700/14.8.3]=7.3.0-11 [t8140-j700/26.6.2]=7.3.0-11 [t8140-j700/27.2]=7.3.0-11
@@ -1081,7 +1081,7 @@ for key in "${!oldest[@]}"; do
   release=${oldest[$key]}
   mac "${key%/*}" "${key#*/}" "$release-1-ARCH"
   loads "$key" || fail "$key must sleep deeply from linux-aurora $release" "$(cat "$work/log")"
-  if [[ $key == @(t60[02]*|t8103-j313/*|t8142-j815/*) ]]; then advice=1; else advice=0; fi
+  if [[ $key == @(t60[02]*|t8103-j313/*|t8142-j81[35]/*) ]]; then advice=1; else advice=0; fi
   [[ $(grep -c '^Unplug external displays before this Mac sleeps' "$work/log") == "$advice" ]] || fail "$key must be told about displays only where deep sleep was tested without one" "$(cat "$work/log")"
   [[ $release != *-11 ]] || continue
   mac "${key%/*}" "${key#*/}" "7.3.0-$((${release##*-} - 1))-9-ARCH"
@@ -1561,6 +1561,85 @@ one_load 't6020-j416s on 7.3.0-23 as shipped'
   fail 'J416s on 7.3.0-23 must sleep deeply by default'
 pass 'as shipped, only the default Macs sleep deeply by default'
 
+# J813 as shipped: rests on J815, allowed as opt-in on 7.3.0-22/7.3.0-23 and
+# default from 7.3.0-24 only with MagSafe apple,charger-lost-in-deep-sleep,
+# with honest display advice; off wins with Touch ID on or off.
+default_mac t8142-j813 27.2 7.3.0-24-1-ARCH
+magsafe_node t8142 magsafe
+one_load 't8142-j813 on 27.2/7.3.0-24 with MagSafe property as shipped'
+[[ $(<"$mode") == "deep" && -e $root/run/omarchy-mac/sep-deep-by-default ]] &&
+  grep -q 'Unplug external displays before this Mac sleeps: deep sleep on the M5 Air has been tested only on the 15-inch model with its built-in display\.' "$work/log" &&
+  ! grep -q 'its deep sleep has been tested' "$work/log" ||
+  fail 'J813 default start on 7.3.0-24 with MagSafe property must select deep and log honest M5 Air display advice' "$(cat "$work/log")"
+for dt_state in none usbc-only; do
+  default_mac t8142-j813 27.2 7.3.0-24-1-ARCH
+  magsafe_node t8142 "$dt_state"
+  if "$helper" --needed; then fail "J813 on 7.3.0-24 without MagSafe property ($dt_state) must stay opt-in"; fi
+  "$helper" >"$work/log" 2>&1 || fail "J813 on 7.3.0-24 ($dt_state) without opt-in must exit cleanly" "$(cat "$work/log")"
+  [[ ! -s $root/calls && $(<"$mode") == 's2idle [deep]' ]] ||
+    fail "J813 on 7.3.0-24 ($dt_state) without opt-in must leave sleep untouched"
+  [[ $("$helper" --status) == $'off\tnot-chosen\tno\t'*'the device tree this Mac started with lacks the MagSafe charger fix'* ]] ||
+    fail "J813 status on 7.3.0-24 ($dt_state) must explain missing MagSafe fix" "$("$helper" --status)"
+  mac t8142-j813 27.2 7.3.0-24-1-ARCH
+  magsafe_node t8142 "$dt_state"
+  one_load "t8142-j813 opted in on 27.2/7.3.0-24 ($dt_state) as shipped"
+  [[ $(<"$mode") == "deep" && ! -e $root/run/omarchy-mac/sep-deep-by-default ]] ||
+    fail "J813 opted in on 27.2/7.3.0-24 ($dt_state) must sleep deeply as opt-in"
+done
+default_mac t8142-j813 27.2 7.3.0-24-1-ARCH
+magsafe_node t8142 magsafe
+touch "$settings/no-deep-sleep"
+"$helper" >"$work/log" 2>&1 || fail 'J813 with no-deep-sleep on 7.3.0-24 must exit cleanly' "$(cat "$work/log")"
+[[ ! -s $root/calls && $(<"$mode") == "s2idle" ]] || fail 'J813 no-deep-sleep must win over 7.3.0-24 default'
+touchid_mac t8142-j813 27.2 7.3.0-24-1-ARCH
+magsafe_node t8142 magsafe
+if "$helper" --needed; then fail 'J813 with Touch ID on 7.3.0-24 with MagSafe property must stay untouched'; fi
+"$helper" >"$work/log" 2>&1 || fail 'J813 with Touch ID on 7.3.0-24 with MagSafe property must exit cleanly' "$(cat "$work/log")"
+[[ ! -s $root/calls && $(<"$mode") == "s2idle [deep]" ]] || fail 'J813 with Touch ID on 7.3.0-24 with MagSafe property must keep deep'
+touch "$settings/sep-deep-sleep"
+"$helper" --needed || fail 'J813 with Touch ID and opt-in on 7.3.0-24 with MagSafe property must run only to log display advice'
+"$helper" >"$work/log" 2>&1 || fail 'J813 with Touch ID and opt-in must exit cleanly' "$(cat "$work/log")"
+grep -q 'Unplug external displays before this Mac sleeps: deep sleep on the M5 Air has been tested only on the 15-inch model with its built-in display\.' "$work/log" ||
+  fail 'J813 with Touch ID and opt-in must log honest display advice' "$(cat "$work/log")"
+[[ ! -s $root/calls && $(<"$mode") == "s2idle [deep]" ]] || fail 'J813 with Touch ID and opt-in must leave driver and deep mode alone'
+touch "$settings/no-deep-sleep"
+"$helper" >"$work/log" 2>&1 || fail 'J813 with Touch ID and no-deep-sleep on 7.3.0-24 must exit cleanly' "$(cat "$work/log")"
+[[ ! -s $root/calls && $(<"$mode") == "s2idle" ]] || fail 'J813 no-deep-sleep must win with Touch ID on 7.3.0-24'
+for opt_kr in 7.3.0-22-1-ARCH 7.3.0-23-1-ARCH 7.3.0-23-143-ARCH; do
+  for dt_state in none magsafe; do
+    for boot_mode in 's2idle [deep]' '[s2idle] deep'; do
+      default_mac t8142-j813 27.2 "$opt_kr"
+      magsafe_node t8142 "$dt_state"
+      echo "$boot_mode" >"$mode"
+      if "$helper" --needed; then fail "J813 on 27.2/$opt_kr ($dt_state) without opt-in must stay idle"; fi
+      "$helper" >"$work/log" 2>&1 || fail "J813 on 27.2/$opt_kr ($dt_state) without opt-in must exit cleanly" "$(cat "$work/log")"
+      [[ ! -s $root/calls && $(<"$mode") == "$boot_mode" ]] || fail "J813 on 27.2/$opt_kr ($dt_state) without opt-in must leave $boot_mode untouched"
+    done
+    mac t8142-j813 27.2 "$opt_kr"
+    magsafe_node t8142 "$dt_state"
+    one_load "t8142-j813 opted in on 27.2/$opt_kr ($dt_state) as shipped"
+    [[ $(<"$mode") == "deep" && ! -e $root/run/omarchy-mac/sep-deep-by-default ]] ||
+      fail "J813 opted in on 27.2/$opt_kr ($dt_state) must sleep deeply as opt-in"
+  done
+done
+for skip in '27.2 7.3.0-21-1-ARCH' '26.6.2 7.3.0-24-1-ARCH'; do
+  read -r fw kr <<<"$skip"
+  for boot_mode in 's2idle [deep]' '[s2idle] deep'; do
+    default_mac t8142-j813 "$fw" "$kr"
+    magsafe_node t8142 magsafe
+    echo "$boot_mode" >"$mode"
+    if "$helper" --needed; then fail "J813 on $fw/$kr ($boot_mode) must be skipped"; fi
+    "$helper" >"$work/log" 2>&1 || fail "J813 on $fw/$kr ($boot_mode) must exit cleanly" "$(cat "$work/log")"
+    [[ ! -s $root/calls && $(<"$mode") == "$boot_mode" ]] || fail "J813 on $fw/$kr must leave $boot_mode untouched"
+  done
+done
+mac t8142-j813 27.2 7.3.0-21-1-ARCH
+magsafe_node t8142 magsafe
+if loads 't8142-j813 on 7.3.0-21 as shipped'; then fail 'J813 on 7.3.0-21 must refuse'; fi
+grep -q 'needs linux-aurora 7.3.0-22 or newer' "$work/log" ||
+  fail 'J813 on 7.3.0-21 must report the 7.3.0-22 opt-in floor' "$(cat "$work/log")"
+pass 'J813 is opt-in on 7.3.0-22/7.3.0-23 and turns default from 7.3.0-24 only with MagSafe property, and off wins'
+
 default_mac t8132-j604 26.6.2 7.3.0-22-1-ARCH
 mkdir -p "$root/etc/systemd"
 printf '[Sleep]\nMemorySleepMode=s2idle\n' >"$root/etc/systemd/sleep.conf"
@@ -2009,7 +2088,7 @@ done
 # Like other versioned fault rows, this holds even with mem_sleep_default=deep
 # and leaves Touch ID and its driver untouched; uncomparable kernels keep deep.
 m5_fault='charger can drop out in deep sleep on MagSafe and wake the Mac again and again'
-for name in t8142-j815; do
+for name in t8142-j815 t8142-j813; do
   for scenario in 21 22 23 23-with-prop 24-no-prop 24-usbc-only 24-no-magsafe 24-disabled-magsafe 24-magsafe aurora-pkg other-pkg; do
     for opt_in in no yes; do
       touchid_mac "$name" 27.2 7.3.0-24-1-ARCH
