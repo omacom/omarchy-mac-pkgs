@@ -1936,6 +1936,26 @@ for name in t8132-j604 t8112-j415 t8132-j713 t8112-j413 t6000-j314s t6040-j614s 
 done
 pass 'what omarchy-mac-deep-sleep on and status promise is what the next start does'
 
+# Run off after selection, just before startup removes its temporary hold.
+default_mac t8132-j604 26.6.2 7.3.0-22-1-ARCH
+mkdir "$work/during-cleanup"
+cat >"$work/during-cleanup/rm" <<'STUB'
+#!/bin/bash
+mode=$OMARCHY_MAC_SEP_ROOT/sys/power/mem_sleep
+if [[ $* == *sep-held-deep* && $(<"$mode") == "deep" ]]; then
+  echo 's2idle [deep]' >"$mode"
+  omarchy-mac-deep-sleep off
+fi
+exec /usr/bin/rm "$@"
+STUB
+chmod +x "$work/during-cleanup/rm"
+PATH="$work/during-cleanup:$ROOT/bin:$PATH" "$helper" >"$work/log" 2>&1 || fail 'off during startup cleanup' "$(cat "$work/log")"
+show_mode
+[[ -e $off && $(<"$mode") == "[s2idle] deep" ]] || fail 'off must win during cleanup'
+"$ROOT/bin/omarchy-mac-deep-sleep" on >"$work/log" 2>&1 && [[ ! -e $off ]] ||
+  fail 'on must undo off even during startup cleanup' "$(cat "$work/log")"
+pass 'off during startup cleanup is reversible'
+
 # A missing, unreadable or half-upgraded sleep-config must still honor the off
 # switch and hold s2idle on start, --touchid-sleep and --needed, never deep.
 for broken in missing unreadable syntax incomplete; do

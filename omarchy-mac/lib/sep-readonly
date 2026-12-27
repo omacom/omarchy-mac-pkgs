@@ -1065,10 +1065,15 @@ for ((attempt = 0; attempt < 200 && SECONDS < deadline; attempt++)); do
     rm -f "$probing"
     if [[ $sleep_decision == "allow" ]] && { sleep_opted_in || sleep_is_default; }; then
       if select_deep; then
-        if ! sleep_opted_in; then : >"$default_on"; fi
         rm -f "$held" "$not_started"
-        echo "Deep sleep is on, $(sleep_reason)."
-        display_advice
+        # A concurrent off may have replaced our temporary hold with its own.
+        if [[ -e $off ]]; then
+          note_held
+        else
+          if ! sleep_opted_in; then : >"$default_on"; fi
+          echo "Deep sleep is on, $(sleep_reason)."
+          display_advice
+        fi
       fi
     fi
     echo "Secure Enclave ready with xART writes disabled."
