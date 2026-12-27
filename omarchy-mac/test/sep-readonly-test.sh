@@ -136,6 +136,10 @@ cat >"$work/bin/sleep" <<'STUB'
 #!/bin/bash
 echo sleep >>"$OMARCHY_MAC_SEP_ROOT/sleeps"
 if [[ -f $OMARCHY_MAC_SEP_ROOT/turn-off-late ]]; then touch "$OMARCHY_MAC_SEP_ROOT/etc/omarchy-mac/no-deep-sleep"; fi
+if [[ -f $OMARCHY_MAC_SEP_ROOT/fifo-mode-on-sleep ]]; then
+  rm -f "$OMARCHY_MAC_SEP_ROOT/fifo-mode-on-sleep" "$OMARCHY_MAC_SEP_ROOT/sys/power/mem_sleep"
+  mkfifo "$OMARCHY_MAC_SEP_ROOT/sys/power/mem_sleep"
+fi
 if [[ -f $OMARCHY_MAC_SEP_ROOT/delay ]]; then
   echo open >"$OMARCHY_MAC_SEP_ROOT/sys/bus/platform/drivers/apple_sep/396400000.sep/diag/keystore"
 fi
@@ -1453,6 +1457,39 @@ for scenario in during late after microphone; do
     if [[ $scenario == "microphone" ]]; then grep -q apple-sep "$root/calls" || fail "the microphone must still start with deep sleep off"; fi
     [[ $scenario != "during" ]] || ! grep -q apple-sep "$root/calls" || fail "deep sleep turned off during a start must not load the driver ($by)"
   done
+done
+# Turned off while select_deep is writing deep: the helper must re-select s2idle
+# and must not record sep-deep-by-default or clear sep-held-deep/sep-not-started.
+for by in file default; do
+  helper=$opt_in_helper
+  mac t8103-j313 13.5 7.3.0-22-1-ARCH
+  if [[ $by == "default" ]]; then rm "$settings/"*; helper=$default_helper; fi
+  mkdir -p "$root/run/omarchy-mac"
+  echo 'earlier start failed' >"$root/run/omarchy-mac/sep-not-started"
+  touch "$root/fifo-mode-on-sleep" "$root/delay"
+  echo closed >"$root/diag/keystore"
+  "$helper" >"$work/log" 2>&1 &
+  helper_pid=$!
+  bg_pids+=("$helper_pid")
+  for ((i = 0; i < 200; i++)); do
+    [[ $(cat "/proc/$helper_pid/wchan" 2>/dev/null || true) == "wait_for_partner" ]] && break
+    "$real_sleep" 0.02
+  done
+  [[ $(cat "/proc/$helper_pid/wchan" 2>/dev/null || true) == "wait_for_partner" ]] ||
+    fail "helper ($by) did not block in select_deep write" "$(cat "$work/log")"
+  touch "$off"
+  exec 3<>"$mode"
+  IFS= read -r -t 2 first <&3 || first=""
+  IFS= read -r -t 2 second <&3 || second=""
+  exec 3<&-
+  wait "$helper_pid" || fail "off racing with select_deep ($by) must exit cleanly" "$(cat "$work/log")"
+  bg_pids=()
+  [[ $first == "deep" && $second == "s2idle" ]] ||
+    fail "off racing with select_deep ($by) must re-select s2idle" "$first/$second"
+  [[ ! -e $root/run/omarchy-mac/sep-deep-by-default && -e $root/run/omarchy-mac/sep-held-deep && -e $root/run/omarchy-mac/sep-not-started ]] ||
+    fail "off racing with select_deep ($by) must not write sep-deep-by-default or clear sep-held-deep/sep-not-started" "$(ls -A "$root/run/omarchy-mac")"
+  ! grep -q 'Deep sleep is on' "$work/log" ||
+    fail "off racing with select_deep ($by) must not say deep sleep is on" "$(cat "$work/log")"
 done
 # While Touch ID's enclave comes up, and just as a conflict is found, which gives
 # a default Mac back the deep sleep this helper had held.
