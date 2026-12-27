@@ -799,6 +799,119 @@ touchid
 echo '[s2idle] deep' >"$mode"
 expect 'Touch ID on shipped J815 on 7.3.0-24 without MagSafe property reports missing MagSafe fix' unavailable kernel no 'the device tree this Mac started with lacks the MagSafe charger fix'
 pass 'shipped J815 is opt-in on 7.3.0-22/7.3.0-23 and defaults from 7.3.0-24 only with MagSafe property, and Touch ID/off behave safely'
+
+# Shipped table: J614s and J616s default on 26.6.2 from 7.3.0-24, allow 27.2 as
+# opt-in from 7.3.0-24, and allow no opt-in below 7.3.0-24 (#7901).
+for m4pro in j614s j616s; do
+  mac "$m4pro" t6040 26.6.2 7.3.0-23-1-ARCH opt-in
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  echo 's2idle [deep]' >"$mode"
+  expect "shipped $m4pro on 26.6.2/7.3.0-23 needs 7.3.0-24" unavailable model no 'needs linux-aurora 7.3.0-24 or newer'
+  mac "$m4pro" t6040 26.6.2 7.3.0-24-1-ARCH default
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  echo 's2idle [deep]' >"$mode"
+  expect "shipped $m4pro on 26.6.2/7.3.0-24 is default" off not-running yes 'restart this Mac'
+  "$tool" off >/dev/null
+  : >"$work/sudo"
+  echo '[s2idle] deep' >"$mode"
+  expect "off wins on shipped $m4pro default" off turned-off no 'you turned it off'
+  mac "$m4pro" t6040 27.2 7.3.0-24-1-ARCH opt-in
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  echo 's2idle [deep]' >"$mode"
+  expect "shipped $m4pro on 27.2/7.3.0-24 is opt-in" off not-chosen no 'not turned on'
+  "$tool" on >/dev/null || fail "shipped $m4pro on 27.2/7.3.0-24 must allow on"
+  [[ -f $settings/sep-deep-sleep ]] || fail "shipped $m4pro on 27.2/7.3.0-24 must write sep-deep-sleep"
+  mac "$m4pro" t6040 26.6.2 7.3.0-23-1-ARCH default
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  touchid
+  echo '[s2idle] deep' >"$mode"
+  expect "Touch ID on shipped $m4pro before 7.3.0-24 reports #7901" unavailable kernel no 'before linux-aurora 7.3.0-24'
+  mac "$m4pro" t6040 26.6.2 7.3.0-24-1-ARCH default
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  touchid
+  expect "Touch ID on shipped $m4pro on 7.3.0-24 keeps deep sleep" on touch-id no "Touch ID's driver"
+  "$tool" off >/dev/null
+  : >"$work/sudo"
+  echo '[s2idle] deep' >"$mode"
+  expect "off wins on shipped $m4pro with Touch ID on" off turned-off no 'you turned it off'
+  # Pre-restart upgrade from 0.2.14-6 (which held s2idle for #7901 without
+  # leaving sep-held-deep) must report restart-needed rather than unavailable,
+  # while never selecting deep mid-session and staying honest when the kernel
+  # or a setting itself chose light sleep.
+  for fw in 26.6.2 27.2; do
+    mac "$m4pro" t6040 "$fw" 7.3.0-24-1-ARCH default
+    export OMARCHY_MAC_SEP_HELPER=$shipped
+    touchid
+    echo '[s2idle] deep' >"$mode"
+    "$shipped" --touchid-sleep >/dev/null 2>&1 || fail "$m4pro ($fw) --touchid-sleep must exit cleanly"
+    [[ $(<"$mode") == '[s2idle] deep' ]] || fail "$m4pro ($fw) --touchid-sleep must never select deep mid-session" "$(<"$mode")"
+    "$shipped" >/dev/null 2>&1 || fail "$m4pro ($fw) start must exit cleanly"
+    [[ $(<"$mode") == '[s2idle] deep' ]] || fail "$m4pro ($fw) start must never select deep mid-session" "$(<"$mode")"
+    expect "Touch ID on shipped $m4pro ($fw) after upgrade off #7901 needs restart" off not-running yes 'restart this Mac'
+    out=$("$tool" on 2>&1) || fail "on must succeed on upgraded $m4pro ($fw) with Touch ID on" "$out"
+    [[ $out == *"Restart this Mac"* && ! -e $settings/sep-deep-sleep && $(<"$mode") == '[s2idle] deep' ]] ||
+      fail "on on upgraded $m4pro ($fw) must ask for restart without writing sep-deep-sleep or deep" "$out / $(<"$mode")"
+    "$tool" off >/dev/null
+    : >"$work/sudo"
+    expect "off still wins on upgraded $m4pro ($fw) with Touch ID on" off turned-off no 'you turned it off'
+    out=$("$tool" on 2>&1) || fail "on must undo off on upgraded $m4pro ($fw) with Touch ID on" "$out"
+    [[ ! -e $settings/no-deep-sleep && ! -e $settings/sep-deep-sleep ]] ||
+      fail "undoing off on upgraded $m4pro ($fw) must not create sep-deep-sleep" "$out"
+  done
+  # Honesty: kernel-chosen light sleep (apple,sleep-default-s2idle, Touch ID off,
+  # deep unoffered, non-Aurora kernel, or explicit settings/did-not-wake) stays honest.
+  mac "$m4pro" t6040 26.6.2 7.3.0-24-1-ARCH default
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  touchid
+  echo '[s2idle] deep' >"$mode"
+  mkdir -p "$root/proc/device-tree/soc/sleep-controller@502888000"
+  printf 'okay\0' >"$root/proc/device-tree/soc/sleep-controller@502888000/status"
+  : >"$root/proc/device-tree/soc/sleep-controller@502888000/apple,sleep-default-s2idle"
+  expect "Touch ID on shipped $m4pro with apple,sleep-default-s2idle stays unavailable" unavailable kernel no 'suspend-to-idle is already selected'
+  if out=$("$tool" on 2>&1); then fail "on must refuse $m4pro when DT selects s2idle" "$out"; fi
+  mac "$m4pro" t6040 26.6.2 7.3.0-24-1-ARCH default
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  echo '[s2idle] deep' >"$mode"
+  expect "Touch ID off on shipped $m4pro with kernel s2idle stays unavailable" unavailable kernel no 'suspend-to-idle is already selected'
+  mac "$m4pro" t6040 26.6.2 7.3.0-24-1-ARCH default
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  touchid
+  echo '[s2idle]' >"$mode"
+  expect "Touch ID on shipped $m4pro without deep offered stays unavailable" unavailable kernel no 'this kernel does not offer it here'
+  mac "$m4pro" t6040 26.6.2 7.3.0-24-1-ARCH default
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  touchid
+  echo '[s2idle] deep' >"$mode"
+  echo 'mem_sleep_default=s2idle' >"$root/proc/cmdline"
+  expect "Touch ID on shipped $m4pro with mem_sleep_default=s2idle stays command-line off" off command-line no 'mem_sleep_default=s2idle'
+  mac "$m4pro" t6040 26.6.2 7.3.0-24-1-ARCH default
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  touchid
+  echo '[s2idle] deep' >"$mode"
+  mkdir -p "$root/etc/systemd"
+  printf '[Sleep]\nMemorySleepMode=s2idle\n' >"$root/etc/systemd/sleep.conf"
+  expect "Touch ID on shipped $m4pro with MemorySleepMode=s2idle stays systemd off" off systemd no 'MemorySleepMode=s2idle'
+  mac "$m4pro" t6040 26.6.2 7.3.0-24-1-ARCH default
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  touchid
+  echo '[s2idle] deep' >"$mode"
+  did_not_wake 7.3.0-24-1-ARCH
+  expect "Touch ID on shipped $m4pro after failed wake stays did-not-wake" off did-not-wake no 'restarted or lost power'
+  mac "$m4pro" t6040 26.6.2 7.3.0-24-1-ARCH default
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  touchid
+  echo '[s2idle] deep' >"$mode"
+  echo linux-other >"$root/usr/lib/modules/7.3.0-24-1-ARCH/pkgbase"
+  expect "Touch ID on shipped $m4pro on non-Aurora kernel with s2idle stays unavailable" unavailable model no 'needs linux-aurora 7.3.0-24 or newer'
+done
+# Honesty on J815: 0.2.14-6 did not hold J815, so kernel-selected s2idle on 7.3.0-24 stays unavailable.
+mac j815 t8142 27.2 7.3.0-24-1-ARCH default
+magsafe_node t8142 magsafe
+export OMARCHY_MAC_SEP_HELPER=$shipped
+touchid
+echo '[s2idle] deep' >"$mode"
+expect 'Touch ID on shipped J815 on 7.3.0-24 with kernel s2idle stays unavailable' unavailable kernel no 'suspend-to-idle is already selected'
+pass 'shipped J614s and J616s default on 26.6.2 (opt-in on 27.2) from 7.3.0-24, with no opt-in below 7.3.0-24'
 # The opt-in withdrawn and asked for again before a restart.
 mac j293 t8103 13.5 7.3.0-22-1-ARCH opt-in
 running
