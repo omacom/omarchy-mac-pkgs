@@ -443,6 +443,20 @@ for selected in 's2idle [deep]' '[s2idle] deep'; do
   out=$("$tool" on) || fail "on must work there ($selected)" "$out"
   [[ $out == "Deep sleep is turned on. Restart this Mac to start it." && ! -e $started ]] || fail "on must remove the note there ($selected)" "$out"
 done
+# On a default may-select Mac (J314c, J415) with [s2idle] deep and another loader
+# running, restarting leaves s2idle because sep-readonly conflicts without selecting deep.
+for board in 'j314c t6001' 'j415 t8112'; do
+  # shellcheck disable=SC2086
+  mac $board 13.5 7.3.0-23-1-ARCH default
+  running foreign
+  echo '[s2idle] deep' >"$mode"
+  expect "default may-select Mac ($board) with another loader and light sleep" unavailable other-loader no 'something else already started'
+  if out=$("$tool" on 2>&1); then
+    fail "on must refuse default may-select Mac ($board) beside another loader in s2idle" "$out"
+  fi
+  [[ ! -e $settings/sep-deep-sleep && ! -s $work/sudo ]] ||
+    fail "refused on must change nothing ($board)" "$out"
+done
 # On must not claim what it can't do.
 for scenario in unavailable command-line systemd; do
   case $scenario in
