@@ -55,6 +55,10 @@ without_blocks() {
 # A wrapper stack (omarchy-login/greetd-greeter -> greetd) must contain only its
 # single target include, optional pam_gnome_keyring unlock (with optional pam_exec
 # guard), and non-auth rules; ambiguous or continuation syntax fails closed.
+# greetd-greeter may instead be the greeter-only stack Omarchy ships, whose single
+# auth line is pam_permit (greetd only calls pam_setcred to start the greeter, so
+# it never runs greetd's system-auth stack there); omarchy-login may not, as its
+# password logins must keep going through greetd.
 wrapper_safe() {
   local wrapper=$pamd/$1 target=$2 tmp bad_bytes rc=0
   [[ -e $wrapper || -L $wrapper ]] || return 0
@@ -68,7 +72,7 @@ wrapper_safe() {
     rm -f "$tmp"
     return 1
   fi
-  LC_ALL=C awk -v target="$target" '
+  LC_ALL=C awk -v target="$target" -v wrapper="$1" '
     function is_include_target(raw,    rest) {
       rest = raw
       sub(/^[[:blank:]]*/, "", rest)
@@ -135,18 +139,37 @@ wrapper_safe() {
       }
       return 0
     }
+    function is_permit(raw,    rest) {
+      rest = raw
+      sub(/^[[:blank:]]*/, "", rest)
+      if (tolower(substr(rest, 1, 4)) != "auth") return 0
+      rest = substr(rest, 5)
+      if (rest !~ /^[[:blank:]]+/) return 0
+      sub(/^[[:blank:]]+/, "", rest)
+      if (tolower(substr(rest, 1, 8)) != "required") return 0
+      rest = substr(rest, 9)
+      if (rest !~ /^[[:blank:]]+/) return 0
+      sub(/^[[:blank:]]+/, "", rest)
+      sub(/^(\/usr\/lib\/security\/|\/lib\/security\/)/, "", rest)
+      return (rest ~ /^pam_permit\.so([[:blank:]]|$)/)
+    }
     /^[[:blank:]]*(#|$)/ { next }
     /\\[[:blank:]]*$/ { bad = 1; next }
     { low = tolower($0) }
     low ~ /^[[:blank:]]*-?(account|password|session)[[:blank:]]/ { next }
     is_include_target($0) { includes++; at = NR; next }
+    is_permit($0) { permits++; next }
     at > 0 && low ~ /^[[:blank:]]*-?auth[[:blank:]]/ { trailing[++n] = $0; next }
     { bad = 1 }
     END {
-      if (bad || includes != 1) exit 1
-      if (n == 0) exit 0
-      if (n == 1 && is_gnome_keyring(trailing[1])) exit 0
-      if (n == 2 && is_keyring_guard(trailing[1]) && is_gnome_keyring(trailing[2])) exit 0
+      if (bad) exit 1
+      if (includes == 1 && permits == 0) {
+        if (n == 0) exit 0
+        if (n == 1 && is_gnome_keyring(trailing[1])) exit 0
+        if (n == 2 && is_keyring_guard(trailing[1]) && is_gnome_keyring(trailing[2])) exit 0
+      }
+      # The greeter-only stack: one pam_permit auth line, nothing else to authenticate.
+      if (wrapper == "greetd-greeter" && includes == 0 && permits == 1 && n == 0) exit 0
       exit 1
     }' "$tmp" || rc=1
   rm -f "$tmp"
