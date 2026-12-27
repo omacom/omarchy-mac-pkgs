@@ -1846,6 +1846,14 @@ for name in t8103-j313 t8140-j700 t8122-j613 t8132-j713 t6041-j614c t6041-j616c;
     fi
   done
 done
+# Under a strict umask, note_not_started must still keep /run/omarchy-mac
+# traversable and sep-not-started world-readable for rootless --status.
+mac t8103-j313 13.5 7.3.0-22-1-ARCH
+touch "$root/load-error"
+if (umask 0077; "$helper" >"$work/log" 2>&1); then fail 'strict umask load failure must fail'; fi
+[[ $(stat -c '%a' "$root/run/omarchy-mac") == "755" && $(stat -c '%a' "$root/run/omarchy-mac/sep-not-started") == "644" ]] ||
+  fail 'strict umask must still leave /run/omarchy-mac 755 and sep-not-started 644' \
+    "$(stat -c '%a' "$root/run/omarchy-mac") $(stat -c '%a' "$root/run/omarchy-mac/sep-not-started")"
 pass 'an enclave that cannot start leaves an opted-in Mac in s2idle'
 
 # What omarchy-mac-deep-sleep says is what the next start does, whatever was asked
