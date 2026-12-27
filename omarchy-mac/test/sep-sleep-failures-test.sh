@@ -547,3 +547,13 @@ for broken in missing unreadable syntax incomplete; do
   [[ $broken != "unreadable" ]] || chmod 644 "$broken_cfg"
 done
 pass 'missing, unreadable or half-upgraded sleep-config still honors off, failed wake and s2idle in the sleep hook'
+
+# Leading zeros in a saved failure record must be parsed as base 10, not octal.
+fixture
+mkdir -p "$root/run/omarchy-mac"
+echo '08 02' >"$root/run/omarchy-mac/sep-sleep-failures"
+echo '09' >"$root/sys/power/suspend_stats/fail"
+"$hook" post suspend 2>"$work/log" || fail 'leading-zero failure counts must not trigger octal parse error' "$(cat "$work/log")"
+[[ $(<"$mode") == "s2idle" && -e $root/run/omarchy-mac/sep-sleep-gave-up ]] ||
+  fail 'leading-zero 3rd failure must select s2idle and record gave-up' "$(<"$mode")"
+pass 'leading-zero failure counts use base-10 arithmetic'

@@ -12,7 +12,27 @@ units=$work/stage/usr/lib/systemd/user
 [[ $(readlink "$units/graphical-session.target.wants/$unit") == "../$unit" ]] || fail 'a vendor link starts the notice at login'
 grep -qx 'ExecStart=/usr/lib/omarchy-mac/deep-sleep-notice' "$units/$unit" || fail 'the user unit runs the notice'
 grep -qx 'ConditionPathExists=/var/lib/omarchy-mac/deep-sleep-started' "$units/$unit" || fail 'a login without a note of a deep sleep starts nothing'
-pass 'the notice about deep sleep runs at login, only on a Mac with a note of one'
+if command -v systemd-analyze >/dev/null 2>&1; then
+  verify_root=$work/verify-root
+  stub_systemd_boot_targets "$verify_root"
+  mkdir -p "$verify_root/usr/lib/systemd/system/graphical-session.target.wants" "$verify_root/usr/lib/omarchy-mac" "$verify_root/usr/bin"
+  cp "$units/$unit" "$verify_root/usr/lib/systemd/system/$unit"
+  ln -sfn "../$unit" "$verify_root/usr/lib/systemd/system/graphical-session.target.wants/$unit"
+  printf '[Unit]\nDescription=Graphical Session\nDefaultDependencies=no\n' >"$verify_root/usr/lib/systemd/system/graphical-session.target"
+  printf '[Service]\nExecStart=/usr/lib/omarchy-mac/deep-sleep-notice\n' >"$verify_root/usr/lib/systemd/system/probe.service"
+  cp "$notice" "$verify_root/usr/lib/omarchy-mac/deep-sleep-notice"
+  printf '#!/bin/bash\nexit 0\n' >"$verify_root/usr/bin/omarchy-hw-apple-silicon"
+  chmod +x "$verify_root/usr/bin/omarchy-hw-apple-silicon"
+  if verify_out=$(systemd-analyze --root="$verify_root" verify --man=no "/usr/lib/systemd/system/$unit" 2>&1) && [[ -z $verify_out ]]; then
+    pass 'the notice about deep sleep runs at login, only on a Mac with a note of one, and systemd-analyze verified the staged unit'
+  elif probe_out=$(systemd-analyze --root="$verify_root" verify --man=no /usr/lib/systemd/system/probe.service 2>&1) && [[ -z $probe_out ]]; then
+    fail "systemd-analyze verifies staged $unit" "$verify_out"
+  else
+    pass 'the notice about deep sleep runs at login, only on a Mac with a note of one'
+  fi
+else
+  pass 'the notice about deep sleep runs at login, only on a Mac with a note of one'
+fi
 
 mkdir "$work/bin"
 stub_apple_predicate "$work/bin"
@@ -137,4 +157,11 @@ for trouble in not-ready refused; do
   "$notice"
   [[ $(sent) == 1 ]] || fail "a notice that was not shown must come at the next login ($trouble)" "$(cat "$work/sent")"
 done
+# Existing private state directory permissions must be preserved.
+mac 'first 7.3.0-23-1-ARCH'
+mkdir -p "$work/state/omarchy"
+chmod 0700 "$work/state/omarchy"
+"$notice" || fail 'notice with private state dir must exit cleanly'
+[[ $(stat -c %a "$work/state/omarchy") == 700 ]] ||
+  fail 'notice must preserve existing state directory mode' "$(stat -c %a "$work/state/omarchy")"
 pass 'the owner is told once for each restart in deep sleep, and only while that keeps it off'

@@ -47,5 +47,5 @@ else
 fi
 omarchy-notification-send --app-name "Deep sleep" -g $'\U000f0904' -u normal -t 30000 "Deep sleep is off" \
   "This Mac restarted or ran out of power while asleep, so it uses light sleep now. $retry"
-install -d "${told%/*}"
+mkdir -p "${told%/*}"
 echo "$note" >"$told"

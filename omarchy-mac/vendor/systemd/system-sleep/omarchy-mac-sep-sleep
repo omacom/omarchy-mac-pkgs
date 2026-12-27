@@ -192,10 +192,10 @@ if [[ -r $record && $(<"$record") =~ ^([0-9]+)\ ([0-9]+)$ ]]; then
 fi
 if [[ ${1:-} == "pre" ]]; then
   install -d -m 0755 "${record%/*}"
-  echo "$now $streak" >"$record"
+  echo "$((10#$now)) $((10#$streak))" >"$record"
 elif [[ ${1:-} == "post" && -r $record ]]; then
-  if (( now > before )); then
-    streak=$((streak + 1))
+  if (( 10#$now > 10#$before )); then
+    streak=$((10#$streak + 1))
   else
     streak=0
   fi
