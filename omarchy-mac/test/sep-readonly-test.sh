@@ -1228,7 +1228,7 @@ default_mac() {
 }
 # The Macs that sleep deeply by default. J416s rests on J414s; J815, J813,
 # J413 and J415 turn default from 7.3.0-24 with their live MagSafe property.
-declare -A by_default=([t8103-j313/13.5]=7.3.0-24 [t8132-j604/26.6.2]=7.3.0-22 [t6001-j314c/13.5]=7.3.0-23 [t6020-j414s/13.5]=7.3.0-23 [t6020-j416s/13.5]=7.3.0-23 [t6040-j614s/26.6.2]=7.3.0-24 [t6040-j616s/26.6.2]=7.3.0-24)
+declare -A by_default=([t8103-j313/13.5]=7.3.0-24 [t8132-j604/26.6.2]=7.3.0-22 [t6001-j314c/13.5]=7.3.0-23 [t6020-j414s/13.5]=7.3.0-23 [t6020-j416s/13.5]=7.3.0-23 [t6021-j414c/13.5]=7.3.0-23 [t6040-j614s/26.6.2]=7.3.0-24 [t6040-j616s/26.6.2]=7.3.0-24)
 helper=$shipped_helper
 for key in "${!oldest[@]}"; do
   release=${by_default[$key]:-${oldest[$key]}}
