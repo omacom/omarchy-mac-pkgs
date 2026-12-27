@@ -262,7 +262,7 @@ if "$tool" on >"$work/out" 2>&1; then fail 'a failed wake must not make unsuppor
 j604 default; did_not_wake 7.3.0-21-1-ARCH; expect 'a restart on another kernel' off not-running yes 'restart this Mac'
 j604 opt-in; touchid; expect 'Touch ID on' on touch-id no "Touch ID's driver"
 j604 opt-in 21; touchid; echo '[s2idle] deep' >"$mode"; expect 'Touch ID on a kernel with a known fault' unavailable kernel no 'linux#6746'
-mac j416c t6021 13.5 7.3.0-22-1-ARCH opt-in; touchid; expect 'Touch ID on a model outside the table' on touch-id no "Touch ID's driver"
+mac j514s t6030 27.2 7.3.0-22-1-ARCH opt-in; touchid; expect 'Touch ID on a model outside the table' on touch-id no "Touch ID's driver"
 mac j415 t8112 13.5 7.3.0-23-1-ARCH opt-in; touchid; echo '[s2idle] deep' >"$mode"; expect 'Touch ID where its owner has to choose' off not-chosen no 'not turned on'
 mac j493 t8112 13.5 7.3.0-23-1-ARCH opt-in; touchid; echo '[s2idle] deep' >"$mode"; expect 'Touch ID on an untested model' unavailable model no 'untested'
 for board in j413 j415; do
@@ -1352,3 +1352,26 @@ expect 'off wins on shipped J414c default' off turned-off no 'you turned it off'
 out=$("$tool" on 2>&1) || fail 'on must re-enable J414c default on 7.3.0-23' "$out"
 [[ ! -e $settings/no-deep-sleep ]] || fail 'on must clear no-deep-sleep on J414c default' "$out"
 pass 'shipped J414c defaults to deep sleep from 7.3.0-23, refuses older kernels, and off wins'
+
+# Shipped table: J416c (16-inch M2 Max) is default from 7.3.0-24 (first kernel with #8642),
+# unavailable on 7.3.0-23, Touch ID fault below 7.3.0-22, and off wins.
+mac j416c t6021 13.5 7.3.0-23-1-ARCH opt-in
+export OMARCHY_MAC_SEP_HELPER=$shipped
+echo 's2idle [deep]' >"$mode"
+expect 'shipped J416c on 13.5/7.3.0-23 is unavailable' unavailable model no 'needs linux-aurora 7.3.0-24 or newer'
+mac j416c t6021 13.5 7.3.0-24-1-ARCH default
+export OMARCHY_MAC_SEP_HELPER=$shipped
+echo 's2idle [deep]' >"$mode"
+expect 'shipped J416c on 13.5/7.3.0-24 is default' off not-running yes 'restart this Mac'
+"$tool" off >/dev/null
+: >"$work/sudo"
+echo '[s2idle] deep' >"$mode"
+expect 'off wins on shipped J416c default' off turned-off no 'you turned it off'
+out=$("$tool" on 2>&1) || fail 'on must re-enable J416c default on 7.3.0-24' "$out"
+[[ ! -e $settings/no-deep-sleep ]] || fail 'on must clear no-deep-sleep on J416c default' "$out"
+mac j416c t6021 13.5 7.3.0-21-1-ARCH opt-in
+export OMARCHY_MAC_SEP_HELPER=$shipped
+touchid
+echo '[s2idle] deep' >"$mode"
+expect 'shipped J416c Touch ID on 7.3.0-21 hits #5619 fault' unavailable kernel no 'linux#5619'
+pass 'shipped J416c defaults to deep sleep from 7.3.0-24, refuses 7.3.0-23, guards Touch ID below 7.3.0-22, and off wins'

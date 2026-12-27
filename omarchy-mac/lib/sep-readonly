@@ -202,7 +202,9 @@ j493 t8112 - - - - not-yet the kernel still marks deep sleep on this model as un
 j414s t6020 - 13.5 - 7.3.0-23 default
 j416s t6020 - 13.5 - 7.3.0-23 default
 j414c t6021 - 13.5 - 7.3.0-23 default
-j316c,j416c,j504,j514s,j514c,j514m,j516m - - - - - not-yet the kernel's deep sleep is unfinished on this model
+# 16-inch M2 Max rests on J414c and J416s; first kernel with aurora-silicon/linux#8642.
+j416c t6021 - 13.5 - 7.3.0-24 default
+j316c,j504,j514s,j514c,j514m,j516m - - - - - not-yet the kernel's deep sleep is unfinished on this model
 j314s t6000 10 - - - never 10-core M1 Pro Macs have restarted entering deep sleep
 j316s t6000 - - - - never 10-core M1 Pro Macs have restarted entering deep sleep
 j274,j375c,j375d,j433,j434,j456,j457,j473,j474s,j475c,j475d,j180d - - - - - never desktop Macs use suspend-to-idle
@@ -435,7 +437,7 @@ touchid_sleep_faults() {
 j313,j293 t8103 20457.1.29 - deep sleep can fail to wake before system firmware 27.0 (aurora-silicon/linux#8329)
 j604,j713,j715 t8132 - 7.3.0-22 the keyboard and trackpad can stop working after a deep sleep (aurora-silicon/linux#6746)
 j414s,j416s t6020 - 7.3.0-22 a charger change while falling asleep can restart it (aurora-silicon/linux#5619)
-j414c t6021 - 7.3.0-22 a charger change while falling asleep can restart it (aurora-silicon/linux#5619)
+j414c,j416c t6021 - 7.3.0-22 a charger change while falling asleep can restart it (aurora-silicon/linux#5619)
 j413,j415,j493 t8112 - 7.3.0-22 a charger change while falling asleep can restart it (aurora-silicon/linux#5619)
 j614s,j616s t6040 - 7.3.0-24 the keyboard and trackpad can stop working after a deep sleep (aurora-silicon/linux#7901)
 j813,j815 t8142 - $m5_air_default_kernel,magsafe-veto the charger can drop out in deep sleep on MagSafe and wake the Mac again and again
