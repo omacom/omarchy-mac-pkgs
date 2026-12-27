@@ -783,18 +783,16 @@ echo 's2idle [deep]' >"$mode"
 expect 'shipped J293 on 7.3.0-22 is opt-in' off not-chosen no 'not turned on'
 out=$("$tool" on 2>&1) || fail 'shipped J293 on 7.3.0-22 must allow on' "$out"
 [[ -f $settings/sep-deep-sleep ]] || fail 'shipped J293 on 7.3.0-22 must opt in with sep-deep-sleep' "$out"
-# Shipped table: J415 and J416s are opt-in on 7.3.0-23.
+# Shipped table on 7.3.0-23: J415 is opt-in, J416s is on by default.
 mac j415 t8112 13.5 7.3.0-23-1-ARCH opt-in
 export OMARCHY_MAC_SEP_HELPER=$shipped
 expect 'shipped J415 on 7.3.0-23 is opt-in' off not-chosen no 'not turned on'
 out=$("$tool" on 2>&1) || fail 'shipped J415 on 7.3.0-23 must allow on' "$out"
 [[ -f $settings/sep-deep-sleep ]] || fail 'shipped J415 on 7.3.0-23 must opt in with sep-deep-sleep' "$out"
-mac j416s t6020 13.5 7.3.0-23-1-ARCH opt-in
+mac j416s t6020 13.5 7.3.0-23-1-ARCH default
 export OMARCHY_MAC_SEP_HELPER=$shipped
 echo 's2idle [deep]' >"$mode"
-expect 'shipped J416s on 7.3.0-23 is opt-in' off not-chosen no 'not turned on'
-out=$("$tool" on 2>&1) || fail 'shipped J416s on 7.3.0-23 must allow on' "$out"
-[[ -f $settings/sep-deep-sleep ]] || fail 'shipped J416s on 7.3.0-23 must opt in with sep-deep-sleep' "$out"
+expect 'shipped J416s on 7.3.0-23 is default' off not-running yes 'restart this Mac'
 pass 'on and off change one file, say whether a restart is needed, and on admits what it cannot do'
 
 for arguments in --help -h; do
