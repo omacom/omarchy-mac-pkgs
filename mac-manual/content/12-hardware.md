@@ -104,8 +104,8 @@ If you turned deep sleep on earlier by creating `/etc/omarchy-mac/sep-deep-sleep
 | 14-inch and 16-inch M4 Pro (`apple,j614s`, `apple,j616s`) | 26.6.2 (default); 27.2 (opt-in) | 7.3.0-24 or newer | **On by default** on 26.6.2 from 7.3.0-24; off until you turn it on on 27.2 (no opt-in below 7.3.0-24) |
 | 14-inch M4 MacBook Pro (`apple,j604`) | 26.6.2 | 7.3.0-22 or newer | **On by default** |
 | 13-inch and 15-inch M4 MacBook Air (`apple,j713`, `apple,j715`) | 26.6.2 | 7.3.0-22 (opt-in); 7.3.0-24 or newer (default) | **On by default** from 7.3.0-24 (15-inch rests on 13-inch; avoid plugging or unplugging USB-C in the second it falls asleep, [aurora-silicon/linux#7477](https://github.com/aurora-silicon/linux/issues/7477)); off until you turn it on on older kernels |
-| 14-inch M4 Max (`apple,j614c`) | 26.6.2 or 27.2 | 7.3.0-22 or newer | Off until you turn it on |
-| 16-inch M4 Max (`apple,j616c`) | 26.6.2 or 27.2 | 7.3.0-22 or newer | Off until you turn it on |
+| 14-inch M4 Max (`apple,j614c`) | 26.6.2 (opt-in); 27.2 (default from 7.3.0-24) | 7.3.0-22 (opt-in); 7.3.0-24 or newer (default on 27.2) | **On by default** on 27.2 from 7.3.0-24 (rests on the 16-inch M4 Max); off until you turn it on on 26.6.2 or older kernels |
+| 16-inch M4 Max (`apple,j616c`) | 26.6.2 (opt-in); 27.2 (default from 7.3.0-24) | 7.3.0-22 (opt-in); 7.3.0-24 or newer (default on 27.2) | **On by default** on 27.2 from 7.3.0-24; off until you turn it on on 26.6.2 or older kernels |
 | 15-inch M5 MacBook Air (`apple,j815`) | 27.2 | 7.3.0-22 (opt-in); 7.3.0-24 or newer (default) | **On by default** from 7.3.0-24 (expected light sleep if MagSafe is connected when it sleeps, deep on battery); off until you turn it on on older kernels |
 | 13-inch M5 MacBook Air (`apple,j813`) | 27.2 | 7.3.0-22 (opt-in); 7.3.0-24 or newer (default) | **On by default** from 7.3.0-24 (rests on 15-inch M5 Air; expected light sleep if MagSafe is connected when it sleeps, deep on battery); off until you turn it on on older kernels |
 | MacBook Neo (`apple,j700`) | Any | Any | Off until you turn it on |

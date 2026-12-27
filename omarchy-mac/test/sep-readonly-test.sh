@@ -1332,6 +1332,43 @@ if loads 't8142-j815 on 7.3.0-21 as shipped'; then fail 'J815 on 7.3.0-21 must r
 grep -q 'needs linux-aurora 7.3.0-22 or newer' "$work/log" ||
   fail 'J815 on 7.3.0-21 must report the 7.3.0-22 opt-in floor' "$(cat "$work/log")"
 pass 'J815 is opt-in on 7.3.0-22/7.3.0-23 and turns default from 7.3.0-24 only with MagSafe property, and off wins'
+
+# J616c and J614c as shipped: default on 27.2 from 7.3.0-24 (opt-in below 24),
+# while 26.6.2 stays opt-in on 7.3.0-24 too; off wins with Touch ID on or off.
+for m4max in t6041-j616c t6041-j614c; do
+  default_mac "$m4max" 27.2 7.3.0-24-1-ARCH
+  one_load "$m4max on 27.2/7.3.0-24 as shipped"
+  [[ $(<"$mode") == "deep" && -e $root/run/omarchy-mac/sep-deep-by-default ]] ||
+    fail "$m4max on 27.2/7.3.0-24 must sleep deeply by default"
+  default_mac "$m4max" 27.2 7.3.0-24-1-ARCH
+  touch "$settings/no-deep-sleep"
+  "$helper" >"$work/log" 2>&1 || fail "$m4max off switch on 27.2/7.3.0-24 must exit cleanly" "$(cat "$work/log")"
+  [[ ! -s $root/calls && $(<"$mode") == "s2idle" ]] || fail "off switch must win on $m4max default"
+  touchid_mac "$m4max" 27.2 7.3.0-24-1-ARCH
+  if "$helper" --needed; then fail "$m4max with Touch ID on 27.2/7.3.0-24 needs no sleep change"; fi
+  touch "$settings/no-deep-sleep"
+  "$helper" >"$work/log" 2>&1 || fail "$m4max off switch with Touch ID must exit cleanly" "$(cat "$work/log")"
+  [[ ! -s $root/calls && $(<"$mode") == "s2idle" ]] || fail "off switch must win on $m4max with Touch ID"
+  for opt_kr in 7.3.0-22-1-ARCH 7.3.0-23-143-ARCH; do
+    default_mac "$m4max" 27.2 "$opt_kr"
+    if "$helper" --needed; then fail "$m4max on 27.2/$opt_kr without opt-in must stay opt-in"; fi
+    mac "$m4max" 27.2 "$opt_kr"
+    one_load "$m4max opted in on 27.2/$opt_kr as shipped"
+    [[ $(<"$mode") == "deep" && ! -e $root/run/omarchy-mac/sep-deep-by-default ]] ||
+      fail "$m4max opted in on 27.2/$opt_kr must sleep deeply as opt-in"
+  done
+  default_mac "$m4max" 26.6.2 7.3.0-24-1-ARCH
+  if "$helper" --needed; then fail "$m4max on 26.6.2/7.3.0-24 without opt-in must stay opt-in"; fi
+  mac "$m4max" 26.6.2 7.3.0-24-1-ARCH
+  one_load "$m4max opted in on 26.6.2/7.3.0-24 as shipped"
+  [[ $(<"$mode") == "deep" && ! -e $root/run/omarchy-mac/sep-deep-by-default ]] ||
+    fail "$m4max opted in on 26.6.2/7.3.0-24 must stay opt-in"
+  mac "$m4max" 27.2 7.3.0-21-1-ARCH
+  if loads "$m4max on 27.2/7.3.0-21 as shipped"; then fail "$m4max on 27.2/7.3.0-21 must refuse"; fi
+  grep -q 'needs linux-aurora 7.3.0-22 or newer' "$work/log" ||
+    fail "$m4max on 27.2/7.3.0-21 must report the 7.3.0-22 opt-in floor" "$(cat "$work/log")"
+done
+pass 'J616c and J614c default on 27.2 from 7.3.0-24 while 26.6.2 and older kernels stay opt-in, and off wins'
 # J415 as shipped: stays opt-in on 7.3.0-23 and turns default from 7.3.0-24
 # (j415_default_kernel) ONLY when the live device tree carries
 # apple,charger-lost-in-deep-sleep on its MagSafe port (hpm5). Without that
