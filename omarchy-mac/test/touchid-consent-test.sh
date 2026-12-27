@@ -1531,6 +1531,11 @@ fi
 ! out=$(OMARCHY_MAC_SLEEP_CONFIG=$fixture/missing-sleep-config run touchid-enable 2>&1) &&
   [[ ! -e $fixture/etc/touchid-on ]] && ! grep -q modprobe "$fixture/calls" ||
   fail 'touchid-enable must fail closed before loading apple-sep when sleep-config cannot be read' "$out; $(cat "$fixture/calls")"
+mkdir -p "$fixture/module/parameters"
+echo 1 >"$fixture/module/parameters/keystore_only"
+! out=$(OMARCHY_MAC_SLEEP_CONFIG=$fixture/missing-sleep-config run touchid-enable 2>&1) &&
+  [[ $out == *"sleep mode could not be checked"* && ! -e $fixture/etc/touchid-on ]] ||
+  fail 'a failed sleep check must not enable Touch ID for the next boot' "$out"
 unset container
 rm -r "$fixture/sleep"
 j713
