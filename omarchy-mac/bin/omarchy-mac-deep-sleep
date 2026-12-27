@@ -123,4 +123,8 @@ else
   else
     echo "Deep sleep is turned on. Restart this Mac to start it."
   fi
+  warning=$("$helper" --sleep-warning 2>/dev/null || true)
+  if [[ -n $warning ]]; then
+    echo "$warning"
+  fi
 fi
