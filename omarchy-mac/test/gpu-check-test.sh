@@ -292,6 +292,25 @@ no_render = make_fixture("no-render", renders=())
 res = run_tool(["--root", str(no_render), "--dmesg", str(empty_dmesg)], {"PROBE_RC": "2"})
 check(res.returncode == 1 and "NO APPLE GPU ACTIVE" in res.stdout and "SOFTWARE RENDERING" not in res.stdout, res.stdout)
 
+# Informational capacity refusals and module taint lines are not GPU errors; a real error still surfaces beside them.
+cap_refusal_log = work / "capacity-refusal.log"
+informational_lines = (
+    "aurora: G17 capacity refusal LowerVa count=1 at g17/object.rs:570\n"
+    "aurora: module verification failed: signature and/or required key missing - tainting kernel\n"
+)
+probe_error = "aurora 28a600000.gpu: probe with driver aurora failed with error -22"
+for log_text, expected in (
+    (informational_lines, None),
+    (informational_lines + probe_error + "\n", probe_error),
+    (probe_error + "\n" + informational_lines, probe_error),
+):
+    cap_refusal_log.write_text(log_text)
+    res = run_tool(["--json", "--root", str(healthy), "--dmesg", str(cap_refusal_log), "--renderer", "Apple M3 Max (G15C B2)"])
+    data = json.loads(res.stdout)
+    check(res.returncode == 0 and data["status"] == "ok", data)
+    check(data["kernel_findings"]["gpu_error"] == expected, data)
+    check(("kernel_gpu_error" in data["report_snippet"]) == (expected is not None), data)
+
 # 3. cmdline_disabled edge cases.
 cmd_nomodeset0 = make_fixture("cmd-nomodeset0", cmdline="quiet nomodeset=0 splash", renders=())
 res = run_tool(["--json", "--root", str(cmd_nomodeset0), "--dmesg", str(empty_dmesg), "--renderer", "llvmpipe"])

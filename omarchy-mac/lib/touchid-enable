@@ -167,6 +167,10 @@ if [[ -n $chip ]] && ! root_key_installed; then
     --container "$container" -o "$firmware/updates/$root_key" || fail "this Mac's sensor key could not be read"
 fi
 
+# A keystore-only driver defers activation to the next boot, so check sleep
+# before recording permission to load the driver then or now.
+"$helpers/sep-readonly" --touchid-sleep || fail "the sleep mode could not be checked for this Mac"
+
 # The record is the agreement: omarchy-mac-touchid-load.service loads the
 # driver at every boot while it exists, and disable-fingerprint removes it.
 [[ -e $agreed ]] || recorded=1

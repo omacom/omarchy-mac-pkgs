@@ -1,0 +1,15 @@
+[Unit]
+Description=Say that deep sleep was turned off after a restart in it
+# Left by the omarchy-mac-sep-sleep hook, so most logins start nothing.
+ConditionPathExists=/var/lib/omarchy-mac/deep-sleep-started
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/bin/omarchy-hw-apple-silicon
+ExecStart=/usr/lib/omarchy-mac/deep-sleep-notice
+TimeoutStartSec=60s
+
+[Install]
+WantedBy=graphical-session.target
