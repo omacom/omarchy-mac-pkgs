@@ -67,29 +67,34 @@ installed() {
   return 1
 }
 
-# A sensor key counts only once it checks out whole. A broken one in the updates
-# directory is rebuilt, and goes if that fails; one anywhere else would shadow
-# or outlive a rebuild there.
-root_key_installed() {
-  local directory key found=1 checked
-  for directory in "$firmware" "$firmware/vendor" "$firmware/updates"; do
-    key=$directory/$root_key
-    if [[ ! -e $key ]]; then
+# A sealed calibration or sensor key counts only once it checks out whole. A
+# broken one in the updates directory is removed before choosing the rebuild or
+# kernel path so neither the driver nor a failed setup keeps it; one anywhere
+# else would shadow or outlive a rebuild there.
+sealed_record_installed() {
+  local kind=$1 relpath=$2 label=$3 directory file found=1 checked
+  shift 3
+  local dirs=("$@")
+  (( ${#dirs[@]} )) || dirs=("$firmware" "$firmware/vendor" "$firmware/updates")
+  for directory in "${dirs[@]}"; do
+    file=$directory/$relpath
+    if [[ ! -e $file ]]; then
       continue
     elif ! command -v "$python" >/dev/null; then
-      fail "this Mac's sensor key at $key can't be checked without Python"
+      fail "this Mac's $label at $file can't be checked without Python"
     fi
     checked=0
-    "$python" -I "$helpers/touchid-root-key" --check "$key" >/dev/null 2>&1 || checked=$?
+    "$python" -I "$helpers/touchid-root-key" --record "$kind" --check "$file" >/dev/null 2>&1 || checked=$?
     if (( checked == 0 )); then
       found=0
     elif (( checked != 3 )); then
-      fail "this Mac's sensor key at $key could not be checked"
+      fail "this Mac's $label at $file could not be checked"
     elif [[ $directory == "$firmware/updates" ]]; then
-      echo "The sensor key at $key is not whole, so it is read again."
-      return 1
+      echo "The $label at $file is not whole, so it is removed."
+      rm -f "$file" "$file.new" || fail "the broken $label at $file could not be removed"
+      return $found
     else
-      fail "the sensor key at $key is not whole; remove it, then turn Touch ID on again"
+      fail "the $label at $file is not whole; remove it, then turn Touch ID on again"
     fi
   done
   return $found
@@ -135,36 +140,62 @@ elif tr '\0' '\n' <"$tree/compatible" | grep -Fxq apple,j616c; then
 elif tr '\0' '\n' <"$tree/compatible" | grep -Fxq apple,j713; then
   chip=00008132
 fi
-if [[ $chip == 00006040 || $chip == 00006041 || $chip == 00008132 ]] && ! installed "$calibration"; then
-  # Rebuilt from the factory records asahi-installer leaves on the ESP and
-  # checked against this Mac's iBoot System Container, like the root key.
-  echo "Reading this Mac's Touch ID calibration..."
-  mkdir -p -m 0755 "$firmware/updates/${calibration%/*}"
-  rebuilt_calibration=1
-  "$python" -I "$helpers/touchid-root-key" --record FSC2 --chip "$chip" --archive "$esp/asahi/all_firmware.tar.gz" \
-    --container "$container" -o "$firmware/updates/$calibration" || fail "this Mac's calibration could not be read"
-elif ! installed "$calibration"; then
-  echo "Copying this Mac's Touch ID calibration..."
-  mkdir -p -m 0755 "$firmware/updates/${calibration%/*}"
-  # A partial carve never takes the calibration's name, which a retry would
-  # take for an installed one.
-  carved=$firmware/updates/$calibration
-  "$extractors/extract-mesa-calibration" -o "$carved.new" >/dev/null ||
-    { rm -f "$carved.new"; fail "this Mac's calibration could not be read"; }
-  chmod 0644 "$carved.new" && mv -f "$carved.new" "$carved" || { rm -f "$carved.new"; fail "this Mac's calibration could not be installed"; }
+kernel_factory_ready=0
+if "$helpers/touchid-eligibility" factory-ready >/dev/null 2>&1; then
+  kernel_factory_ready=1
 fi
-if [[ -n $chip ]] && ! root_key_installed; then
-  # Rebuilt only now, from the factory records asahi-installer leaves on the
-  # ESP and checked against this Mac's iBoot System Container; root-only, and
-  # it takes its name only once whole. Turning Touch ID off deletes it.
-  echo "Reading this Mac's Touch ID sensor key..."
-  mkdir -p -m 0755 "$firmware/updates/apple"
-  # No whole key was installed, so whatever takes its name from here is this run's:
-  # a failure, even one the extractor reports after its rename, takes it back
-  # with the agreement.
-  rebuilt=1
-  "$python" -I "$helpers/touchid-root-key" --chip "$chip" --archive "$esp/asahi/all_firmware.tar.gz" \
-    --container "$container" -o "$firmware/updates/$root_key" || fail "this Mac's sensor key could not be read"
+# True when the ESP archive is absent or cleanly omits Touch ID factory records
+# (as on native Swift installs); corrupt or tampered archives still fail below.
+archive_omits_records() {
+  local rc=0
+  [[ -e $esp/asahi/all_firmware.tar.gz ]] || return 0
+  command -v "$python" >/dev/null || return 1
+  "$python" -I "$helpers/touchid-root-key" --record "$1" --archive "$esp/asahi/all_firmware.tar.gz" --has-records >/dev/null 2>&1 || rc=$?
+  (( rc == 4 ))
+}
+if [[ $chip == 00006040 || $chip == 00006041 || $chip == 00008132 ]] && ! sealed_record_installed FSC2 "$calibration" "calibration"; then
+  if (( ! kernel_factory_ready )) || ! archive_omits_records FSC2; then
+    # Rebuilt from the factory records asahi-installer leaves on the ESP and
+    # checked against this Mac's iBoot System Container, like the root key.
+    echo "Reading this Mac's Touch ID calibration..."
+    mkdir -p -m 0755 "$firmware/updates/${calibration%/*}"
+    rebuilt_calibration=1
+    "$python" -I "$helpers/touchid-root-key" --record FSC2 --chip "$chip" --archive "$esp/asahi/all_firmware.tar.gz" \
+      --container "$container" -o "$firmware/updates/$calibration" || fail "this Mac's calibration could not be read"
+  fi
+elif [[ $chip == 00008140 ]]; then
+  sealed_record_installed FSC2 "$calibration" "calibration" "$firmware/updates" || true
+  if ! installed "$calibration"; then
+    (( kernel_factory_ready )) || fail "this Mac's calibration could not be read"
+  fi
+elif [[ $chip != 00006040 && $chip != 00006041 && $chip != 00008132 && $chip != 00008140 ]] && ! installed "$calibration"; then
+  if [[ -x $extractors/extract-mesa-calibration ]] && command -v "$python" >/dev/null; then
+    echo "Copying this Mac's Touch ID calibration..."
+    mkdir -p -m 0755 "$firmware/updates/${calibration%/*}"
+    # A partial carve never takes the calibration's name, which a retry would
+    # take for an installed one.
+    carved=$firmware/updates/$calibration
+    "$extractors/extract-mesa-calibration" -o "$carved.new" >/dev/null ||
+      { rm -f "$carved.new"; fail "this Mac's calibration could not be read"; }
+    chmod 0644 "$carved.new" && mv -f "$carved.new" "$carved" || { rm -f "$carved.new"; fail "this Mac's calibration could not be installed"; }
+  elif (( ! kernel_factory_ready )); then
+    fail "this Mac's calibration could not be read"
+  fi
+fi
+if [[ -n $chip ]] && ! sealed_record_installed MSRk "$root_key" "sensor key"; then
+  if (( ! kernel_factory_ready )) || ! archive_omits_records MSRk; then
+    # Rebuilt only now, from the factory records asahi-installer leaves on the
+    # ESP and checked against this Mac's iBoot System Container; root-only, and
+    # it takes its name only once whole. Turning Touch ID off deletes it.
+    echo "Reading this Mac's Touch ID sensor key..."
+    mkdir -p -m 0755 "$firmware/updates/apple"
+    # No whole key was installed, so whatever takes its name from here is this run's:
+    # a failure, even one the extractor reports after its rename, takes it back
+    # with the agreement.
+    rebuilt=1
+    "$python" -I "$helpers/touchid-root-key" --chip "$chip" --archive "$esp/asahi/all_firmware.tar.gz" \
+      --container "$container" -o "$firmware/updates/$root_key" || fail "this Mac's sensor key could not be read"
+  fi
 fi
 
 # The record is the agreement: omarchy-mac-touchid-load.service loads the
@@ -231,6 +262,8 @@ if (( ! admin_options )); then
     runtime_opts=""
   fi
 fi
+had_keybag=0
+[[ -e $keybag ]] && had_keybag=1
 mkdir -p -m 0755 "${loaded%/*}"
 if (( use_runtime_conf )); then
   if [[ -e $options && ! -f $options && ! -L $options ]]; then
@@ -286,8 +319,12 @@ if [[ -n $missing || -z $reason || $reason == "available" ]]; then
   mkdir -p -m 0755 "${status_file%/*}" && printf '%s\n' failed >"$status_file.new" &&
     chmod 0644 "$status_file.new" && mv -f "$status_file.new" "$status_file"
 fi
+keybag_note=""
+if (( ! had_keybag )) && [[ -e $keybag ]]; then
+  keybag_note=" The Linux key store ($keybag) was already created and stays on this Mac."
+fi
 if [[ -n $missing ]]; then
-  fail "the Secure Enclave driver loaded but $missing never appeared; see journalctl -k for apple_sep. The driver stays loaded until this Mac restarts; restart before trying again"
+  fail "the Secure Enclave driver loaded but $missing never appeared; see journalctl -k for apple_sep.$keybag_note The driver stays loaded until this Mac restarts; restart before trying again"
 fi
 [[ -n $reason && $reason != "available" ]] || reason="the activation recorded nothing"
-fail "it did not become ready ($reason); see journalctl -u omarchy-mac-touchid-activate. The driver stays loaded until this Mac restarts; restart before trying again"
+fail "it did not become ready ($reason); see journalctl -u omarchy-mac-touchid-activate and journalctl -k for apple_sep.$keybag_note The driver stays loaded until this Mac restarts; restart before trying again"

@@ -18,9 +18,13 @@ that it is the active or an authentic one. The logic follows
 omarchy-mac-installer's factory_root_key().
 
 With --check FILE it only says whether FILE is a whole sealed record of that
-kind: it exits 3 when FILE is not one, and 1 when it could not tell."""
+kind: it exits 3 when FILE is not one, and 1 when it could not tell. With
+--has-records it inspects only archive member names under com.apple.factorydata
+and exits 0 when the needed records are named, 4 when the archive omits all
+Touch ID factory records, and 1 when it is unreadable or incomplete."""
 
 import argparse
+import gzip
 import hashlib
 import os
 import subprocess
@@ -292,6 +296,94 @@ def apple_silicon():
 
 
 NOT_WHOLE = 3
+ABSENT = 4
+
+
+class _TailTracker:
+    """Wraps a streaming reader and retains the last 2*RECORDSIZE bytes so
+    tar end-of-archive blocks already buffered by tarfile can still be
+    inspected starting at tar.offset without rewinding the gzip stream."""
+
+    def __init__(self, stream):
+        self._stream = stream
+        self.pos = 0
+        self._buf_pos = 0
+        self._buf = b""
+
+    def read(self, size=-1):
+        data = self._stream.read(size)
+        if data:
+            keep = 2 * tarfile.RECORDSIZE
+            combined = self._buf + data
+            if len(combined) > keep:
+                drop = len(combined) - keep
+                self._buf_pos += drop
+                combined = combined[drop:]
+            self._buf = combined
+            self.pos += len(data)
+        return data
+
+    def tail_from(self, offset):
+        if offset < self._buf_pos or offset > self.pos:
+            return None
+        return self._buf[offset - self._buf_pos:]
+
+
+def has_records(archive, kind):
+    """Check member names only under com.apple.factorydata/ without reading
+    any file payload. Returns 0 when kind, seal and trustobject are named,
+    ABSENT (4) when none of RECORDS appear in a valid archive, or 1 otherwise."""
+    any_touchid = found_record = found_seal = found_trust = False
+    members = 0
+    try:
+        with open(archive, "rb") as raw:
+            with gzip.GzipFile(fileobj=raw, mode="rb") as gz:
+                tracked = _TailTracker(gz)
+                with tarfile.open(fileobj=tracked, mode="r|") as tar:
+                    for member in tar:
+                        members += 1
+                        if members > MEMBER_MAXIMUM:
+                            return 1
+                        path = member.name.rstrip("/")
+                        while path.startswith("./"):
+                            path = path[2:]
+                        directory, _, name = path.rpartition("/")
+                        if directory != "com.apple.factorydata" or not name.startswith(RECORDS):
+                            continue
+                        if not member.isreg():
+                            return 1
+                        any_touchid = True
+                        if name.startswith(f"{kind}-") and not name.endswith("-current"):
+                            found_record = True
+                        elif name.startswith("seal-") and not name.endswith("-current"):
+                            found_seal = True
+                        elif name.startswith("trustobject-") and name != "trustobject-current":
+                            found_trust = True
+                    end_offset = tar.offset
+                # tarfile.TarFile.next() silently treats a bad, empty, or
+                # truncated header after offset 0 as EOF. Verify that every
+                # byte from end_offset to the true end of the gzip stream is
+                # zero tar EOF padding (at least two 512-byte zero blocks, a
+                # whole multiple of 512) and that the gzip trailer and end of
+                # file are intact.
+                already = tracked.tail_from(end_offset)
+                if already is None or any(already):
+                    return 1
+                eof_bytes = len(already)
+                while True:
+                    chunk = gz.read(65536)
+                    if not chunk:
+                        break
+                    if any(chunk):
+                        return 1
+                    eof_bytes += len(chunk)
+                if eof_bytes < 2 * tarfile.BLOCKSIZE or eof_bytes % tarfile.BLOCKSIZE != 0:
+                    return 1
+    except (OSError, tarfile.TarError, EOFError, zlib.error, gzip.BadGzipFile):
+        return 1
+    if not any_touchid:
+        return ABSENT
+    return 0 if (found_record and found_seal and found_trust) else 1
 
 
 def check(path, kind):
@@ -323,9 +415,12 @@ def main():
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("-o", "--output")
     action.add_argument("--check", metavar="FILE")
+    action.add_argument("--has-records", action="store_true")
     arguments = parser.parse_args()
     if arguments.check:
         return check(arguments.check, arguments.record)
+    if arguments.has_records:
+        return has_records(arguments.archive, arguments.record)
     try:
         records = factory_records(arguments.archive)
         _, record = one(records, f"{arguments.record}-")
