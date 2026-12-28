@@ -140,13 +140,16 @@ grep -Fq 'ok    aarch64: omarchy 1.0-1: -Su keeps equal and newer installs; -S r
   fail "equal-version and locally-newer transitions are checked" "$output"
 pass "equal-version and locally-newer transitions are checked"
 
-platform aarch64-apple "asahi-alarm core omarchy" "omarchy omarchy-mac linux-aurora uboot-asahi" 'kernel=linux-aurora' \
+platform aarch64-apple "asahi-alarm core omarchy" "omarchy omarchy-mac linux-aurora uboot-asahi omarchy-boot-secure" 'kernel=linux-aurora' \
   'transitions=(omarchy-mac linux-aurora uboot-asahi)'
 expect_pass aarch64-apple "the Apple set resolves with the Asahi repositories" \
   'ok    aarch64-apple: linux resolves to asahi-alarm/linux-asahi'
 grep -Fq 'note  aarch64-apple: with linux-aurora installed, linux resolves to omarchy/linux-aurora' <<<"$output" ||
   fail "the linux provider is reported with the Apple kernel installed" "$output"
 pass "the linux provider is reported with the Apple kernel installed"
+
+platform aarch64 "core" "tool omarchy-boot-secure"
+expect_fail aarch64 "only Apple Silicon omits the secure boot package" 'aarch64: omarchy-boot-secure is in no configured repository'
 
 platform leak "core omarchy leaky" "omarchy leaky" "$aarch64"
 expect_fail leak "a Mac package in an aarch64 closure fails" 'leak: forbidden packages in the closure: omarchy/omarchy-mac'
