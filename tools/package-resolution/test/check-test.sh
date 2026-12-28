@@ -210,3 +210,11 @@ platform snapshot "core stale" "tool stale"
 expect_fail snapshot "a files database from another snapshot fails" 'snapshot: the files databases lack the closure versions of'
 grep -Fq 'stale/stale 2.0-1' <<<"$output" || fail "the package without file metadata is named" "$output"
 pass "the package without file metadata is named"
+
+# A mirror can serve an error page with HTTP 200 in place of a files database.
+mkdir -p "$scratch/bad-mirror"
+cp "$scratch/repos/core/core.db" "$scratch/bad-mirror/core.db"
+echo "unavailable" >"$scratch/bad-mirror/core.files"
+platform mirrors "core" "tool"
+sed -i "/^Server/i Server = file://$scratch/bad-mirror" "$scratch/platforms/mirrors/pacman.conf"
+expect_pass mirrors "an unreadable files database falls through to the next mirror" 'ok    mirrors: every file in the closure has one owner'
