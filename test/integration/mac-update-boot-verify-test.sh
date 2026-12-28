@@ -107,6 +107,13 @@ rm "$mac_esp/EFI/Linux/omarchy_linux-aurora.efi"
 blocked "a missing UKI" "/boot/efi/EFI/Linux/omarchy_linux-aurora.efi (the Limine UKI) is missing"
 pass "apple: a wrong device tree, a stale m1n1 or a missing UKI fails the update, explained, with no reboot offered"
 
+limine_mac
+limine_mac_luks
+mkdir -p "$mac_root/etc/mkinitcpio.conf.d"
+printf 'MODULES+=(usbhid)\n' >"$mac_root/etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf"
+blocked "a UKI missing a requested keyboard driver" "omarchy_linux-aurora.efi does not contain usbhid"
+pass "apple: a missing driver at the passphrase prompt stops the update before it offers a reboot"
+
 # The owner marker lets the update finish with a reboot even if the check fails.
 owner_update() {
   local expected="Skipping boot verification: /etc/omarchy-mac-boot/owner-boot-chain is present; the owner manages this boot chain."
