@@ -96,11 +96,19 @@ source_sync() {
 
 # What master says about each package in the set.
 read_recipes() {
-  local package
+  local package name base
+  local -A source_base=()
   declare -gA present=() version=() channels=() ring=() pinned=() arches=() pkgbase=()
+  channel_set "$from" "$work/from.set" "${packages[@]}"
+  while IFS=$'\t' read -r name base _; do
+    source_base[$name]=$base
+  done <"$work/from.set"
   for package in "${packages[@]}"; do
-    recipe_exists "$package" || continue
-    recipe_dir "$package"
+    # A split output uses its base recipe's release policy. Keep the
+    # requested output name for qualification and the build host.
+    base=${source_base[$package]:-$package}
+    recipe_exists "$base" || continue
+    recipe_dir "$base"
     present[$package]=$recipe
     version[$package]=$(pkgbuild_var "$recipe" version)
     channels[$package]=$(recipe_channels "$recipe")
@@ -108,7 +116,7 @@ read_recipes() {
     pinned[$package]=$(metadata "$recipe" .pinned false)
     arches[$package]=$(pkgbuild_var "$recipe" arch)
     pkgbase[$package]=$(pkgbuild_var "$recipe" pkgbase)
-    [[ -n ${pkgbase[$package]} ]] || pkgbase[$package]=$package
+    [[ -n ${pkgbase[$package]} ]] || pkgbase[$package]=$base
   done
 }
 
@@ -191,8 +199,7 @@ plan_pins() {
 # The set on the source and target channels, and what advancing moves.
 plan_promotion() {
   local package name base ver file sum tver
-  local -A target_version=() target_file=() base_moves=()
-  channel_set "$from" "$work/from.set" "${packages[@]}"
+  local -A target_version=() target_file=() moving=()
   channel_set "$to" "$work/to.set" "${packages[@]}"
   while IFS=$'\t' read -r name base ver file sum; do
     target_version[$name]=$ver
@@ -217,7 +224,8 @@ plan_promotion() {
     else
       continue
     fi
-    base_moves[$base]=1
+    moving[$base]=1
+    moving[$name]=1
     move_files+=("$file")
     [[ ! $name =~ $boot_package_pattern ]] || boot_moves+=("$name $ver")
   done <"$work/from.set"
@@ -243,7 +251,10 @@ plan_promotion() {
   # A package moves now, or once its pending pin is published: either way
   # its recipe must let bin/repo advance carry it.
   for package in "${packages[@]}"; do
-    if [[ -n ${base_moves[${pkgbase[$package]:-$package}]:-} ]]; then
+    if [[ -n ${moving[$package]:-} ]]; then
+      # Selecting the base already includes all of its outputs.
+      base=${pkgbase[$package]:-$package}
+      [[ $base == "$package" || " ${packages[*]} " != *" $base "* ]] || continue
       advance_packages+=("$package")
     elif [[ " ${pin_moves[*]} " != *" $package "* ]]; then
       continue
@@ -256,7 +267,8 @@ plan_promotion() {
       blocked+=("$package: $([[ ${pinned[$package]} == true ]] && echo "pinned" || echo "release_ring=fast") builds natively for $to (helpers/package-metadata.sh), so bin/repo advance never copies it and widening would publish master's build there on merge")
       continue
     fi
-    [[ " ${channels[$package]} " == *" $to "* ]] || widen+=("$package")
+    base=${present[$package]##*/}
+    [[ " ${channels[$package]} " == *" $to "* || " ${widen[*]} " == *" $base "* ]] || widen+=("$base")
     [[ ${arches[$package]} == "$mac_arch" ]] ||
       notes+=("$package: arch=(${arches[$package]}), not aarch64 only")
   done

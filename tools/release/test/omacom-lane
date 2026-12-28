@@ -268,6 +268,22 @@ run "$release" --dry-run --package linux-aurora-headers || fail "a published spl
 has "1 packages on edge" "the split package"
 echo "ok - a release refuses an unknown package but recognizes published split packages"
 
+# Select only the headers, even though both outputs have newer builds.
+db rc aarch64 'omarchy-mac|omarchy-mac|1.0-1' 'omarchy-mac-boot|omarchy-mac-boot|20261008-1' \
+  'linux-aurora|linux-aurora|7.1.12.aurora2-8' 'linux-aurora-headers|linux-aurora|7.1.12.aurora2-8'
+run "$release" --dry-run --package linux-aurora-headers || fail "planning a split package move failed"
+has "--package linux-aurora-headers --skip-prod-check" "only the requested output advances"
+digest=$(sed -n 's/.*set digest:      \([0-9a-f]\{64\}\).*/\1/p' "$tmp/out")
+printf 'format=1\nset_sha256=%s\nstatus=accepted\n' "$digest" >"$tmp/vm-headers"
+printf 'set_sha256=%s\nboot=linux-aurora-headers 7.1.12.aurora2-9\n' "$digest" >"$tmp/hw-headers"
+OMARCHY_REPO_HOST=build-host run "$release" --package linux-aurora-headers \
+  --vm-evidence "$tmp/vm-headers" --hardware-evidence "$tmp/hw-headers" || fail "promoting just the headers failed"
+has "promoted linux-aurora-headers to rc/aarch64" "the split package promotion"
+rm -f "$tmp/world/advance.log"
+db rc aarch64 'omarchy-mac|omarchy-mac|1.0-1' 'omarchy-mac-boot|omarchy-mac-boot|20261008-1' \
+  'linux-aurora|linux-aurora|7.1.12.aurora2-9' 'linux-aurora-headers|linux-aurora|7.1.12.aurora2-9'
+echo "ok - a split package advances without its siblings"
+
 # ── the pin ─────────────────────────────────────────────────────────────────
 run "$release" --dry-run "$mac2" || fail "the dry run of a release failed"
 has "pin:             omarchy-mac 1.0-1 -> 1.0-2 (_commit -> ${mac2:0:12}, sha256sums[0] -> $(gsum "$mac2");" "the runtime pin"
@@ -416,6 +432,8 @@ db rc aarch64 'linux-aurora|linux-aurora|7.1.12.aurora2-8' 'linux-aurora-headers
 run "$release" --dry-run --to rc --package linux-aurora || fail "the dry run of a fast-ring kernel failed"
 has "blocked:         linux-aurora: release_ring=fast builds natively for rc" "a fast-ring package"
 has "advance:         blocked until the above is fixed" "a blocked advance"
+run "$release" --dry-run --package linux-aurora-headers || fail "planning a fast-ring split package failed"
+has "blocked:         linux-aurora-headers: release_ring=fast builds natively for rc" "the base recipe's policy"
 db edge aarch64 'omarchy-mac|omarchy-mac|1.0-3' 'linux-aurora|linux-aurora|7.1.12.aurora2-9' 'linux-aurora-headers|linux-aurora|7.1.12.aurora2-9'
 db rc aarch64 'omarchy-mac|omarchy-mac|1.0-2' 'linux-aurora|linux-aurora|7.1.12.aurora2-8' 'linux-aurora-headers|linux-aurora|7.1.12.aurora2-8'
 recipe omarchy-mac 1.0-3 "$mac2" '["edge"]'
