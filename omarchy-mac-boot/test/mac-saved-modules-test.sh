@@ -212,11 +212,12 @@ chmod +x "$tmp/dtc"/*
 # Arguments are configuration lines ahead of the packaged ones.
 overlay_mac() {
   downgraded
+  install -Dm644 "$ROOT/lib/dtb-overlays.sh" "$mac_root/usr/lib/omarchy-mac/boot/dtb-overlays.sh"
   mkdir -p "$mac_root/usr/lib/omarchy-mac-boot/dtb-overlays/t6000"
   printf 'overlay\n' >"$mac_root/usr/lib/omarchy-mac-boot/dtb-overlays/t6000/omarchy-ane.dtbo"
   {
     printf '%s\n' "PATH=$tmp/dtc:\$PATH" "OMARCHY_DTB_OVERLAYS_ROOT=$mac_root" "$@"
-    sed "s|/usr/lib/omarchy-mac/boot/dtb-overlays.sh|$ROOT/lib/dtb-overlays.sh|" "$ROOT/files/etc/default/update-m1n1"
+    cat "$ROOT/files/etc/default/update-m1n1"
   } >"$mac_root/etc/default/update-m1n1"
 }
 overlay_mac

@@ -313,6 +313,8 @@ system() {
   mkdir -p "$modules/dtbs" "$root/boot/grub" "$root/usr/lib/asahi-boot" "$root/etc/default" "$root/run" "$esp/m1n1" "$test_tmp/files"
   : >"$mounts"
   ln -s usr/lib "$root/lib"
+  staged_lib="$root/usr/lib/omarchy-mac/boot/dtb-overlays.sh"
+  install -Dm644 "$ROOT/lib/dtb-overlays.sh" "$staged_lib"
   printf '%s kernel %s\n' "$kernel" "$kver" >"$modules/vmlinuz"
   cp "$modules/vmlinuz" "$root/boot/vmlinuz-$kernel"
   printf 'initramfs\n' >"$root/boot/initramfs-$kernel.img"
@@ -350,11 +352,7 @@ system() {
 }
 
 run_check() {
-  local config_file="$root/etc/default/update-m1n1" tool
-  if [[ -f $config_file ]]; then
-    cp "$config_file" "$test_tmp/original-config"
-    sed -E "s@(/usr)?/+lib/+omarchy-mac/+boot/+dtb-overlays\\.sh@$ROOT/lib/dtb-overlays.sh@g" "$test_tmp/original-config" >"$config_file"
-  fi
+  local tool
   for tool in dtc fdtget fdtoverlay; do
     if [[ -x $stub_bin/$tool ]]; then
       cp "$stub_bin/$tool" "$root/usr/bin/$tool"
@@ -380,9 +378,6 @@ run_check() {
     bash "$check" "$@" >"$test_tmp/out" 2>"$test_tmp/err"
   status=$?
   set -e
-  if [[ -f $test_tmp/original-config ]]; then
-    mv "$test_tmp/original-config" "$config_file"
-  fi
 }
 
 # Every mount is read-only from the start, or a bind remounted read-only before
@@ -609,6 +604,13 @@ cp "$ROOT/files/etc/default/update-m1n1" "$root/etc/default/update-m1n1"
 mkdir -p "$root/usr/lib/omarchy-mac-boot/dtb-overlays/t8103"
 printf 'overlay\n' >"$root/usr/lib/omarchy-mac-boot/dtb-overlays/t8103/omarchy-ane.dtbo"
 printf '/usr/lib/omarchy-mac-boot/dtb-overlays/t8103/omarchy-ane.dtbo omarchy-ane\n' >"$test_tmp/files/owners"
+# The packaged defaults must use the staged helper even on a host with its own copy.
+mv "$staged_lib" "$test_tmp/staged-helper"
+run_check --boot-chain
+expect_pass "without a staged helper, the updater leaves the device trees alone"
+grep -Fq "does not apply the device tree overlays" "$test_tmp/err" ||
+  fail "a missing staged overlay helper warns" "$(cat "$test_tmp/err")"
+mv "$test_tmp/staged-helper" "$staged_lib"
 run_check --boot-chain
 expect_fail "an overlay update-m1n1 has not applied yet" "m1n1/boot.bin on the system ESP (/boot/efi) is not m1n1"
 overlaid="$test_tmp/t8103-j274.dtb"
@@ -745,14 +747,14 @@ for lib_path in \
   "/usr/lib/omarchy-mac/boot/dtb-overlays.sh" \
   "/lib/omarchy-mac/boot/dtb-overlays.sh" \
   "/usr/lib//omarchy-mac/boot/dtb-overlays.sh"; do
-  printf 'if [ -r %s ]; then . %s && dtb_overlays_update_m1n1; fi\n' "$lib_path" "$lib_path" >"$root/etc/default/update-m1n1"
+  printf 'if [ -r "%s" ]; then . "%s" && dtb_overlays_update_m1n1; fi\n' "$root$lib_path" "$root$lib_path" >"$root/etc/default/update-m1n1"
   rm -rf "$root/run/omarchy-dtb-overlays"
   run_check --boot-chain
   expect_pass "a chained && dtb_overlays_update_m1n1 call via $lib_path applies overlays"
   [[ ! -e $root/run/omarchy-dtb-overlays ]] ||
     fail "inspecting $lib_path must not write /run/omarchy-dtb-overlays"
 done
-printf 'if [ -r /usr/lib/omarchy-mac/boot/dtb-overlays.sh ]; then . /usr/lib/omarchy-mac/boot/dtb-overlays.sh && dtb_overlays_update_m1n1; fi\n' >"$root/etc/default/update-m1n1"
+printf 'if [ -r "%s" ]; then . "%s" && dtb_overlays_update_m1n1; fi\n' "$staged_lib" "$staged_lib" >"$root/etc/default/update-m1n1"
 write_boot_bin "${dtbs[@]}"
 run_check --boot-chain
 expect_fail "a chained && dtb_overlays_update_m1n1 call rejects un-overlaid boot.bin" "m1n1/boot.bin on the system ESP (/boot/efi) is not m1n1"
@@ -782,7 +784,7 @@ for override in \
   "$(printf 'dtb_overlays_update_m1n1\nDTBS=$(printf "%%s " %s | cat)' "${dtbs[*]}")" \
   "$(printf 'dtb_overlays_update_m1n1\nif true; then DTBS="%s"; fi' "${dtbs[*]}")" \
   "$(printf 'dtb_overlays_update_m1n1\nunset DTBS')"; do
-  printf '. /usr/lib/omarchy-mac/boot/dtb-overlays.sh\n%s\n' "$override" >"$root/etc/default/update-m1n1"
+  printf '. "%s"\n%s\n' "$staged_lib" "$override" >"$root/etc/default/update-m1n1"
   run_check --boot-chain
   expect_pass "override after call ($override) warns and leaves overlays out"
   grep -Fq "DTBS is set in /etc/default/update-m1n1" "$test_tmp/err" ||
@@ -790,7 +792,7 @@ for override in \
 done
 # Post-call unset DTBS does not use dtb-overlays's dtbs/-less fallback.
 mkdir -p "$root/usr/lib/modules/9.9.9-headers-ARCH"
-printf '. /usr/lib/omarchy-mac/boot/dtb-overlays.sh\ndtb_overlays_update_m1n1\nunset DTBS\n' >"$root/etc/default/update-m1n1"
+printf '. "%s"\ndtb_overlays_update_m1n1\nunset DTBS\n' "$staged_lib" >"$root/etc/default/update-m1n1"
 run_check --boot-chain
 expect_fail "unset DTBS after call does not take the dtbs/-less fallback" "9.9.9-headers-ARCH/dtbs/*.dtb does not exist"
 rm -rf "$root/usr/lib/modules/9.9.9-headers-ARCH"
@@ -1054,7 +1056,7 @@ for optout in \
     fail "OMARCHY_DTB_OVERLAYS=0 opt-out warns" "$(cat "$test_tmp/err")"
 done
 # Calling dtb_overlays_update_m1n1 in a subshell does not export DTBS to update-m1n1.
-printf '. /usr/lib/omarchy-mac/boot/dtb-overlays.sh\n(dtb_overlays_update_m1n1)\n' >"$root/etc/default/update-m1n1"
+printf '. "%s"\n(dtb_overlays_update_m1n1)\n' "$staged_lib" >"$root/etc/default/update-m1n1"
 write_boot_bin "${dtbs[@]}"
 run_check --boot-chain
 expect_pass "a subshell dtb_overlays_update_m1n1 call leaves overlays out"

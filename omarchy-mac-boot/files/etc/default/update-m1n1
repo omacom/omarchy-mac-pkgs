@@ -8,7 +8,15 @@ export LC_ALL=C
 
 # Package-owned device tree overlays under /usr/lib/omarchy-mac-boot/dtb-overlays
 # (dtb-overlays.sh). With none installed, DTBS keeps update-m1n1's default.
-if [ -r /usr/lib/omarchy-mac/boot/dtb-overlays.sh ]; then
-  . /usr/lib/omarchy-mac/boot/dtb-overlays.sh
+# Only the staged Bash reader sources the defaults under another root.
+# A leftover root in the updater's environment must not redirect the include.
+_omarchy_dtb_helper=/usr/lib/omarchy-mac/boot/dtb-overlays.sh
+if [ -n "${OMARCHY_DTB_OVERLAYS_ROOT:-}" ] &&
+   [ "${BASH_SOURCE:-}" = "$OMARCHY_DTB_OVERLAYS_ROOT/etc/default/update-m1n1" ]; then
+  _omarchy_dtb_helper=$OMARCHY_DTB_OVERLAYS_ROOT$_omarchy_dtb_helper
+fi
+if [ -r "$_omarchy_dtb_helper" ]; then
+  . "$_omarchy_dtb_helper"
   dtb_overlays_update_m1n1 || :
 fi
+unset _omarchy_dtb_helper
