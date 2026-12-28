@@ -1,0 +1,12 @@
+# Keyboard layouts a Mac has its own version of. Omarchy's setup offers the first
+# keymap and sets the rest: <setup's keymap> <Mac keymap> <XKB layout> <XKB variant>.
+# After a change here, run python3 test/keymaps.py write. The README says what is left out.
+uk apple-uk gb mac
+nl apple-nl nl mac
+fr-latin1 apple-fr-latin1 fr mac
+pt-latin1 apple-pt-latin1 pt mac
+de-latin1 apple-de-latin1 de mac
+dk-latin1 apple-dk-latin1 dk mac
+is-latin1 apple-is-latin1 is mac
+de_CH-latin1 apple-de_CH-latin1 ch de_mac
+fr_CH-latin1 apple-fr_CH-latin1 ch fr_mac

@@ -57,6 +57,7 @@ Each top-level package directory (`omarchy-mac/`, `omarchy-mac-boot/`) meets the
 | `displays.conf` | Line-oriented directives (`backlight-skip`, `backlight-prefer`, `ddc-require-connector-ddc`) steering panel backlight selection and skipping DCP SMBus DDC probes. |
 | `fingerprint-readers` | Line-oriented status probe pairs (`<path> <state>`, e.g. `/run/omarchy-mac/touchid ready` and `/run/omarchy-mac/touchid available`) read by `omarchy-hw-fingerprint`. |
 | `key-names` | Line-oriented `<keysym> <label>` pairs mapping Apple function keys for UI hints (e.g. `XF86MonBrightnessUp F2`). |
+| `keymaps` | Line-oriented `<setup's console keymap> <Mac console keymap> <XKB layout> <XKB variant>` rows (e.g. `uk apple-uk gb mac`), read by Omarchy's setup form so a layout picked there becomes the Mac one. The `apple-*` console keymaps ship in `/usr/share/kbd/keymaps/i386/`. |
 
 ## Lifecycle dispatch & hook invariants
 
