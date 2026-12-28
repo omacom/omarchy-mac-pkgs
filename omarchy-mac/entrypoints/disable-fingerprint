@@ -23,7 +23,17 @@ rebuilt=(/usr/lib/firmware/updates/apple/msrk-j700.bin /usr/lib/firmware/updates
   /usr/lib/firmware/updates/apple/mesacal-j616c.bin /usr/lib/firmware/updates/apple/msrk-j713.bin
   /usr/lib/firmware/updates/apple/mesacal-j713.bin /usr/lib/firmware/updates/apple/msrk-j614s.bin
   /usr/lib/firmware/updates/apple/mesacal-j614s.bin /usr/lib/firmware/updates/apple/msrk-j815.bin
-  /usr/lib/firmware/updates/apple/mesacal-j815.bin)
+  /usr/lib/firmware/updates/apple/mesacal-j815.bin /usr/lib/firmware/updates/apple/msrk-j813.bin
+  /usr/lib/firmware/updates/apple/mesacal-j813.bin /usr/lib/firmware/updates/apple/msrk-j704.bin
+  /usr/lib/firmware/updates/apple/mesacal-j704.bin /usr/lib/firmware/updates/apple/msrk-j714s.bin
+  /usr/lib/firmware/updates/apple/mesacal-j714s.bin /usr/lib/firmware/updates/apple/msrk-j716s.bin
+  /usr/lib/firmware/updates/apple/mesacal-j716s.bin /usr/lib/firmware/updates/apple/msrk-j714c.bin
+  /usr/lib/firmware/updates/apple/mesacal-j714c.bin /usr/lib/firmware/updates/apple/msrk-j716c.bin
+  /usr/lib/firmware/updates/apple/mesacal-j716c.bin /usr/lib/firmware/updates/apple/msrk-k114s.bin
+  /usr/lib/firmware/updates/apple/mesacal-k114s.bin /usr/lib/firmware/updates/apple/msrk-k116s.bin
+  /usr/lib/firmware/updates/apple/mesacal-k116s.bin /usr/lib/firmware/updates/apple/msrk-k114c.bin
+  /usr/lib/firmware/updates/apple/mesacal-k114c.bin /usr/lib/firmware/updates/apple/msrk-k116c.bin
+  /usr/lib/firmware/updates/apple/mesacal-k116c.bin)
 options=/etc/modprobe.d/omarchy-mac-touchid.conf
 records=(/etc/omarchy-mac/touchid-on)
 kept_owner_options=0

@@ -246,6 +246,21 @@ for name, payload in (("j815-key.bin", im4p), ("j815-cal.bin", fsc2_im4p)):
     with open(os.path.join(out, name), "wb") as fd:
         fd.write(der(0x30, der(0x16, b"comb") + der(0x30, der(0x16, b"fdrd") + der(0x04, image))
                            + der(0x30, der(0x16, b"secb") + der(0x04, trust))))
+# T6050 (M5 Pro / M5 Max, regular and OLED): same records, sealed for 00006050.
+t6050_seal = der(0x30, der(0x16, b"IM4M") + der(0x02, b"\x00") + der(0x04, b"p" * 900))
+archive("t6050.tar.gz", [("MSRk-00003356-BB", msrk), ("FSC2-00003356-BB", fsc2), ("seal-00006050-0026", t6050_seal),
+                         (named, trust), ("trustobject-current", trust)])
+archive("t6050-other-chip.tar.gz", [("MSRk-00003356-BB", msrk), ("FSC2-00003356-BB", fsc2), ("seal-00008142-0026", t6050_seal),
+                                    (named, trust), ("trustobject-current", trust)])
+with open(os.path.join(out, "t6050-isc.img"), "wb") as fd:
+    fd.write(filler(1 << 20) + msrk + filler(4096) + fsc2 + t6050_seal + trust + filler(1 << 20))
+with open(os.path.join(out, "t6050-no-key-isc.img"), "wb") as fd:
+    fd.write(filler(1 << 20) + fsc2 + t6050_seal + trust + filler(1 << 20))
+for name, payload in (("t6050-key.bin", im4p), ("t6050-cal.bin", fsc2_im4p)):
+    image = der(0x30, der(0x16, b"IMG4") + payload + der(0xA0, t6050_seal))
+    with open(os.path.join(out, name), "wb") as fd:
+        fd.write(der(0x30, der(0x16, b"comb") + der(0x30, der(0x16, b"fdrd") + der(0x04, image))
+                           + der(0x30, der(0x16, b"secb") + der(0x04, trust))))
 PY
 python3 -I "$work/factory.py" "$work/factory"
 # Any copy of the sensor key under the fixture other than the one named.
@@ -1624,11 +1639,14 @@ cp "$work/factory/j815-cal.bin" "$fixture/firmware/updates/apple/mesacal-j815.bi
 cp "$work/factory/j815-key.bin" "$fixture/firmware/updates/apple/msrk-j815.bin"
 [[ $(eligibility) == "available" ]] || fail 'an M5 Air whose calibration and key are installed needs nothing else'
 j815
-printf '%s\0' apple,j704 apple,t8142 apple,arm-platform >"$tree/compatible"
-[[ $(eligibility) == "unsupported:board" ]] || fail 'a T8142 board the driver has not been tried on is unsupported' "$(eligibility)"
+printf '%s\0' apple,j814 apple,t8142 apple,arm-platform >"$tree/compatible"
+[[ $(eligibility) == "unsupported:board" ]] || fail 'an unknown T8142 board stays unsupported' "$(eligibility)"
 j815
-printf '%s\0' apple,j813 apple,t8142 apple,arm-platform >"$tree/compatible"
-[[ $(eligibility) == "unsupported:board" ]] || fail 'the 13-inch M5 Air, with a sensor node, stays unsupported until tried' "$(eligibility)"
+printf '%s\0' apple,j873s apple,t6050 apple,arm-platform >"$tree/compatible"
+[[ $(eligibility) == "unsupported:board" ]] || fail 'an unknown or desktop T6050 board stays unsupported' "$(eligibility)"
+j815
+printf '%s\0' apple,j804 apple,t8152 apple,arm-platform >"$tree/compatible"
+[[ $(eligibility) == "unsupported:board" ]] || fail 'the 14-inch M6 MacBook Pro stays unsupported until reboot persistence is confirmed' "$(eligibility)"
 machine apple,j815 apple,t8132 apple,arm-platform
 [[ $(eligibility) == "unsupported:board" ]] || fail 'the 15-inch M5 Air is admitted on its own SoC only' "$(eligibility)"
 j815
@@ -1664,6 +1682,96 @@ PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >/dev/null 2>&1 &&
   [[ -z $(find "$fixture/firmware" -name '*j815*') && ! -e $fixture/etc/touchid-on ]] ||
   fail "turning it off deletes an M5 Air's sensor key and the calibration rebuilt with it"
 pass 'the 15-inch M5 MacBook Air rebuilds its calibration and sensor key from its own factory records'
+
+# All remaining M5 laptops: T8142 (13-inch M5 Air J813, 14-inch M5 MacBook Pro
+# J704) and T6050 (M5 Pro/Max J714s/J716s/J714c/J716c and OLED K114s/K116s/
+# K114c/K116c). Each uses the same sealed FSC2/MSRk path and rebuild cleanup.
+m5_board() {
+  local board=$1 soc=$2 spi=$3 tar_prefix=$4
+  machine "apple,$board" "apple,$soc" apple,arm-platform
+  rm -rf "$tree/soc" "$tree/spi@429108000" "$fixture/firmware/updates" "$fixture/firmware/vendor/apple/"* "$fixture/etc/touchid-on"
+  mkdir -p "$tree/soc/$spi/fingerprint@0" "$fixture/esp/asahi"
+  printf 'apple,mesa-fingerprint\0' >"$tree/soc/$spi/fingerprint@0/compatible"
+  printf 'okay\0' >"$tree/soc/$spi/fingerprint@0/status"
+  printf 'apple/mesacal-%s.bin\0apple/msrk-%s.bin\0' "$board" "$board" >"$tree/soc/$spi/fingerprint@0/firmware-name"
+  cp "$work/factory/$tar_prefix.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+}
+for spec in \
+  'j813 t8142 spi@3a5108000 j815' \
+  'j704 t8142 spi@3a5108000 j815' \
+  'j714s t6050 spi@505108000 t6050' \
+  'j716s t6050 spi@505108000 t6050' \
+  'j714c t6050 spi@505108000 t6050' \
+  'j716c t6050 spi@505108000 t6050' \
+  'k114s t6050 spi@505108000 t6050' \
+  'k116s t6050 spi@505108000 t6050' \
+  'k114c t6050 spi@505108000 t6050' \
+  'k116c t6050 spi@505108000 t6050'; do
+  read -r board soc spi prefix <<<"$spec"
+  m5_board "$board" "$soc" "$spi" "$prefix"
+  [[ $(eligibility) == "available" ]] || fail "$board ($soc) with its factory records is available" "$(eligibility)"
+  [[ $(run touchid-eligibility sensor) == "$tree/soc/$spi/fingerprint@0" ]] || fail "$board sensor is found on $spi"
+  # Wrong SoC pairing is refused.
+  wrong_soc=t6050; [[ $soc == t6050 ]] && wrong_soc=t8142
+  machine "apple,$board" "apple,$wrong_soc" apple,arm-platform
+  [[ $(eligibility) == "unsupported:board" ]] || fail "$board on wrong SoC ($wrong_soc) is refused" "$(eligibility)"
+  # Full rebuild from sealed factory records, then clean removal.
+  m5_board "$board" "$soc" "$spi" "$prefix"
+  echo ready >"$fixture/activation"
+  container=$work/factory/$prefix-isc.img
+  out=$(run touchid-enable 2>&1) || fail "$board ($soc) turns on from factory records" "$out"
+  for kind in "cal:mesacal-$board.bin" "key:msrk-$board.bin"; do
+    installed=$fixture/firmware/updates/apple/${kind#*:}
+    cmp -s "$installed" "$work/factory/$prefix-${kind%%:*}.bin" && [[ $(stat -c %a "$installed") == 600 && ! -e $installed.new ]] ||
+      fail "$board ${kind#*:} is rebuilt root-only" "$out"
+  done
+  ! grep -Fxq calibration "$fixture/calls" || fail "$board calibration is resealed, never carved"
+  grep -Fxq 'options apple_sep xart_writes=1 provision_keybag=1' "$fixture/options-at-load" ||
+    fail "$board loads apple_sep without forcing xart_guard" "$(cat "$fixture/options-at-load" 2>&1)"
+  touch "$fixture/firmware/updates/apple/mesacal-$board.bin.new" "$fixture/firmware/updates/apple/msrk-$board.bin.new"
+  PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >/dev/null 2>&1 &&
+    [[ -z $(find "$fixture/firmware" -name "*$board*") && ! -e $fixture/etc/touchid-on ]] ||
+    fail "turning off Touch ID deletes $board rebuilt and temporary .new files"
+done
+# J716c puts spi2 under die 0 instead of the unnumbered soc node.
+m5_board j716c t6050 spi@505108000 t6050
+mv "$tree/soc" "$tree/soc@200000000"
+[[ $(eligibility) == "available" ]] || fail 'J716c finds its sensor under soc@200000000' "$(eligibility)"
+# Missing-record eligibility, wrong-SoC seal refusal, calibration rollback on key
+# failure, and preinstalled file preservation on T6050 (K116c, folded #398).
+m5_board k116c t6050 spi@505108000 t6050
+rm "$fixture/esp/asahi/all_firmware.tar.gz"
+[[ $(eligibility) == "unsupported:no-calibration" ]] ||
+  fail 'a T6050 board without calibration or factory records is unsupported:no-calibration' "$(eligibility)"
+mkdir -p "$fixture/firmware/updates/apple"
+cp "$work/factory/t6050-cal.bin" "$fixture/firmware/updates/apple/mesacal-k116c.bin"
+[[ $(eligibility) == "unsupported:no-root-key" ]] ||
+  fail 'a T6050 board with calibration only and no factory records is unsupported:no-root-key' "$(eligibility)"
+m5_board k116c t6050 spi@505108000 t6050
+cp "$work/factory/t6050-other-chip.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+container=$work/factory/t6050-isc.img
+! out=$(run touchid-enable 2>&1) && [[ $out == *"is not a T6050 MacBook Pro's"* && ! -e $fixture/etc/touchid-on ]] &&
+  [[ -z $(find "$fixture/firmware" -name '*k116c*') ]] ||
+  fail "records sealed for another SoC give K116c nothing, and it says why" "$out"
+m5_board k116c t6050 spi@505108000 t6050
+container=$work/factory/t6050-no-key-isc.img
+! out=$(run touchid-enable 2>&1) && [[ $out == *"sensor key could not be read"* && ! -e $fixture/etc/touchid-on ]] &&
+  [[ -z $(find "$fixture/firmware" -name '*k116c*') ]] && ! grep -q modprobe "$fixture/calls" ||
+  fail "a T6050 board whose key can't be read rolls back its rebuilt calibration before modprobe" "$out$(find "$fixture/firmware" -name '*k116c*')"
+m5_board k116c t6050 spi@505108000 t6050
+mkdir -p "$fixture/firmware/vendor/apple"
+cp "$work/factory/t6050-cal.bin" "$fixture/firmware/vendor/apple/mesacal-k116c.bin"
+cp "$work/factory/t6050-key.bin" "$fixture/firmware/vendor/apple/msrk-k116c.bin"
+rm "$fixture/esp/asahi/all_firmware.tar.gz"
+[[ $(eligibility) == "available" ]] || fail 'K116c with preinstalled firmware is available without an archive' "$(eligibility)"
+run touchid-enable >/dev/null 2>&1 || fail 'K116c turns on with preinstalled firmware'
+PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >/dev/null 2>&1 &&
+  cmp -s "$fixture/firmware/vendor/apple/mesacal-k116c.bin" "$work/factory/t6050-cal.bin" &&
+  cmp -s "$fixture/firmware/vendor/apple/msrk-k116c.bin" "$work/factory/t6050-key.bin" ||
+  fail 'K116c keeps preinstalled firmware files on disable'
+rm -f "$fixture/firmware/vendor/apple/"*k116c*
+unset container
+pass 'all other M5 laptops (J813, J704, and T6050 J714/J716/K114/K116) rebuild and clean up sealed records'
 
 # Native Swift installs omit Touch ID factory records from all_firmware.tar.gz;
 # linux-aurora >= 7.3.0-12 reads them read-only from iBootSystemContainer itself.
@@ -2000,6 +2108,18 @@ set_kernel 7.3.0-11-1-ARCH linux-aurora
   fail 'kernel-ready exits 1 with a clear message on 7.3.0-11 when J815 has no on-disk firmware files' "$out"
 set_kernel 7.3.0-22-1-ARCH linux-aurora
 run touchid-eligibility kernel-ready || fail 'J815 kernel-ready passes again when booting back into 7.3.0-22'
+for spec in 'j813 t8142 spi@3a5108000 j815' 'k116c t6050 spi@505108000 t6050'; do
+  read -r board soc spi prefix <<<"$spec"
+  m5_board "$board" "$soc" "$spi" "$prefix"
+  cp "$work/factory/native-swift.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+  set_kernel 7.3.0-22-1-ARCH linux-aurora
+  run touchid-enable >/dev/null 2>&1 || fail "$board enables via in-kernel factory path on 7.3.0-22"
+  [[ -z $(find "$fixture/firmware" -name "*$board*") ]] || fail "$board writes no files on the in-kernel path"
+  set_kernel 7.3.0-11-1-ARCH linux-aurora
+  ! out=$(run touchid-eligibility kernel-ready 2>&1) && [[ $out == *"7.3.0-12"* ]] ||
+    fail "$board kernel-ready exits 1 on 7.3.0-11 without on-disk firmware files" "$out"
+done
+set_kernel 7.3.0-22-1-ARCH linux-aurora
 for board_fn in neo j713 j815; do
   "$board_fn"
   sensor=$(run touchid-eligibility sensor)
