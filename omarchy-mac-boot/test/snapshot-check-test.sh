@@ -656,3 +656,25 @@ expect_undo "a rollback that cannot put the kernel back" "could not be put back"
 [[ -e $mac_root/boot/.omarchy-mac-rolled-back ]] || fail "an incomplete recovery keeps the marker"
 pass "a recovery that cannot put the kernel back still restores the initramfs, and keeps the marker"
 
+# File syncs succeed, but the boot partition rejects the renamed pair.
+mkdir -p "$tmp/failing-sync"
+cat >"$tmp/failing-sync/sync" <<'SH'
+#!/bin/bash
+[[ ${!#} == "$OMARCHY_BOOT_DIR" ]] || exit 0
+[[ $1 == "-f" && -e $OMARCHY_BOOT_DIR/.flush-failed && -z ${TEST_FAIL_RECOVERY:-} ]] && exit 0
+: >"$OMARCHY_BOOT_DIR/.flush-failed"
+exit 1
+SH
+chmod +x "$tmp/failing-sync/sync"
+
+rollback_mac
+TEST_PATH_FIRST=$tmp/failing-sync TEST_BOOT_WRITES=1 run_post "--restore --no-mutex" "$snapshot_cmdline"
+expect_undo "a rollback that cannot flush the new boot files" "Cannot flush"
+boot_unchanged "a rollback that cannot flush the new boot files"
+pass "a failed flush restores both previous boot files and arms the undo"
+
+rollback_mac
+TEST_FAIL_RECOVERY=1 TEST_PATH_FIRST=$tmp/failing-sync TEST_BOOT_WRITES=1 run_post "--restore --no-mutex" "$snapshot_cmdline"
+expect_undo "a recovery that cannot be flushed" "Cannot flush the previous"
+[[ -e $mac_root/boot/.omarchy-mac-rolled-back ]] || fail "an unconfirmed recovery keeps the marker"
+pass "a second flush failure reports the incomplete recovery and keeps the marker"

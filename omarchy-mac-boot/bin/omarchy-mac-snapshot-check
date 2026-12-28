@@ -494,9 +494,10 @@ sync_boot_files() {
     reason="Cannot put the restored kernel and initramfs on the boot partition."
   elif ! reason=$(OMARCHY_BOOT_CHECK_ROLLBACK_ESP=1 omarchy-apple-silicon-boot-check --boot-chain 2>&1 >/dev/null); then
     reason=${reason:-omarchy-apple-silicon-boot-check failed}
+  elif ! sync -f "$boot_dir"; then
+    reason="Cannot flush the restored kernel and initramfs to the boot partition."
   else
     rm -f "$image.previous" "$initramfs.previous"
-    sync "$boot_dir" 2>/dev/null
     return 0
   fi
   # Each one is tried, and the marker stays unless both came back.
@@ -505,8 +506,11 @@ sync_boot_files() {
   (( put_back )) ||
     reason+=$'\n'"The previous kernel and initramfs could not be put back: see $image.previous and $initramfs.previous."
   rm -f "$new_image" "$new_initramfs"
+  if ! sync -f "$boot_dir"; then
+    reason+=$'\n'"Cannot flush the previous kernel and initramfs to the boot partition."
+    put_back=0
+  fi
   (( had_marker || ! put_back )) || rm -f "$rollback_marker"
-  sync "$boot_dir" 2>/dev/null
   printf '%s\n' "$reason"
   return 1
 }
