@@ -201,13 +201,6 @@ pass "a healthy Mac passes every check and prints its boot-file hashes"
 [[ $(fixture_state) == "$before" ]] || fail "the check changes nothing on the Mac"
 pass "the check changes nothing on the Mac"
 
-if TEST_MONITORS='[{"name":"FALLBACK","width":1920,"height":1080,"refreshRate":60}]' run_check; then
-  fail "the fallback output alone is not an active display" "$(cat "$test_tmp/out")"
-fi
-grep -Fxq "FAIL  displays         Hyprland reports no active display" "$test_tmp/out" ||
-  fail "the display check fails with only a fallback output" "$(cat "$test_tmp/out")"
-pass "the display check ignores Hyprland's fallback output"
-
 : >"$test_tmp/calls.log"
 if TEST_FAILED_UNITS=$'foo.service loaded failed failed Foo\n' TEST_FAILED_USER_UNITS=$'bar.service loaded failed failed Bar\n' \
   TEST_WIFI_STATE=disconnected TEST_BOOT_CHECK_STATUS=1 TEST_KERNEL_REPO=none run_check; then
@@ -337,6 +330,13 @@ for id in boot-check boot-file snapshots; do
 done
 ! grep -q boot-check "$test_tmp/calls.log" || fail "the boot check does not run without sudo"
 pass "root checks are skipped without passwordless sudo"
+
+if TEST_MONITORS='[{"name":"FALLBACK","width":1920,"height":1080,"refreshRate":60}]' run_check; then
+  fail "the fallback output alone is not an active display" "$(cat "$test_tmp/out")"
+fi
+grep -Fxq "FAIL  displays         Hyprland reports no active display" "$test_tmp/out" ||
+  fail "the display check fails with only a fallback output" "$(cat "$test_tmp/out")"
+pass "the display check ignores Hyprland's fallback output"
 
 rm -rf "$fixture/run/user/$uid"
 run_check || fail "no session is not a failure" "$(cat "$test_tmp/out")"
