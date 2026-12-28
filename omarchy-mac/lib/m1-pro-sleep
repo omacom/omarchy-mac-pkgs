@@ -25,8 +25,14 @@ warn() {
 }
 
 opted_in() {
+  local chosen
   [[ ! -e $off ]] || return 1
-  [[ -e $opt_in ]] || [[ -f $sep_started && ( -f $sep_opt_in || -f $sep_default ) ]] || { [[ -r $cmdline ]] && grep -Eq '(^|[[:space:]])mem_sleep_default=deep([[:space:]]|$)' "$cmdline"; }
+  [[ -e $opt_in ]] && return 0
+  [[ -f $sep_started && ( -f $sep_opt_in || -f $sep_default ) ]] && return 0
+
+  # As in sep-readonly, the last mem_sleep_default wins.
+  chosen=$(grep -oE '(^|[[:space:]])mem_sleep_default=[^[:space:]]*' "$cmdline" 2>/dev/null | tail -n 1) || return 1
+  [[ ${chosen#*=} == "deep" ]]
 }
 
 enclave_bound() {

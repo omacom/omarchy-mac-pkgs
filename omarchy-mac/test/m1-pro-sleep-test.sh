@@ -226,6 +226,15 @@ echo 'root=UUID=1 rw mem_sleep_default=deep quiet' >"$root/proc/cmdline"
 check_opt_in 'mem_sleep_default on the command line' 'stub'
 pass "with a bound Secure Enclave, the opt-in file or mem_sleep_default=deep keeps deep sleep, warning on 10-core Macs"
 
+echo 'mem_sleep_default=deep mem_sleep_default=s2idle' >"$root/proc/cmdline"
+run 'light sleep last'
+[[ $(<"$mode") == "s2idle" ]] || fail 'a later s2idle cancels an earlier deep opt-in' "$(<"$mode")"
+fixture j316s t6000 10 13.5
+mkdir "$driver/396400000.sep"
+echo 'mem_sleep_default=s2idle mem_sleep_default=deep' >"$root/proc/cmdline"
+check_opt_in 'deep sleep last' 'stub'
+pass 'the last mem_sleep_default selects the sleep mode'
+
 # An opt-in without a bound Secure Enclave is refused: that resets every M1 Pro.
 for scenario in file cmdline loaded touchid; do
   fixture j314s t6000 8 13.5
