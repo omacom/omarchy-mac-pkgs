@@ -23,7 +23,13 @@ export HOME
 if [[ $1 == "steam" ]] && omarchy-hw-apple-silicon; then
   omarchy-pkg-drop omarchy-steam-fex
   desktop=$HOME/.local/share/applications/steam.desktop
-  if [[ -f $desktop && ! -L $desktop ]] && grep -q 'omarchy-launch-steam' "$desktop"; then
+  # Only the main Exec line identifies the launcher. A comment or a separate
+  # desktop action can still mention FEX after the user changed the command.
+  if [[ -f $desktop && ! -L $desktop ]] && awk '
+    /^\[/ { entry = ($0 == "[Desktop Entry]") }
+    entry && /^Exec=/ { managed = ($0 == "Exec=omarchy-launch-steam %U") }
+    END { exit !managed }
+  ' "$desktop"; then
     rm -f -- "$desktop"
   fi
   rm -rf -- "$HOME/.local/share/fex-steam"
