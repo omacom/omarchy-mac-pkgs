@@ -17,12 +17,12 @@ esp="$test_tmp/esp"
 etc="$test_tmp/etc"
 mkdir -p "$stub_bin" "$esp/EFI/BOOT" "$etc" "$test_tmp/share/limine" "$test_tmp/boot/grub"
 
-printf '#!/bin/bash\nexec "$@"\n' >"$stub_bin/sudo"
+printf '#!/bin/bash\nunset OMARCHY_ESP\nexec "$@"\n' >"$stub_bin/sudo"
 printf '#!/bin/bash\nexit 0\n' >"$stub_bin/omarchy-hw-apple-silicon"
 printf '#!/bin/bash\necho linux-aurora\n' >"$stub_bin/omarchy-mac-kernel"
 cat >"$stub_bin/omarchy-mac-esp" <<'SH'
 #!/bin/bash
-[[ -z ${TEST_NO_ESP:-} ]] || exit 1
+[[ $1 == "--limine" && -z ${TEST_NO_ESP:-} ]] || exit 1
 echo "$TEST_ESP"
 SH
 printf '#!/bin/bash\necho "systemctl $*" >>"$TEST_CALLS"\n' >"$stub_bin/systemctl"
@@ -194,7 +194,7 @@ pass "Limine is activated the way x86 boots"
 { cat "$esp/limine.conf"; printf '\n/GRUB (recovery)\n    protocol: efi_chainload\n    path: boot():/EFI/BOOT/grub-aa64.efi\n'; } >"$test_tmp/conf"
 cp "$test_tmp/conf" "$esp/limine.conf"
 mkdir -p "$etc/systemd/system" && : >"$etc/systemd/system/omarchy-mac-boot-sync.service"
-run || fail "a second run succeeds"
+TEST_NO_ESP=1 run || fail "deployment keeps the explicit ESP across sudo even when detection fails"
 ! grep -q '^/GRUB' "$esp/limine.conf" || fail "a leftover GRUB recovery entry is removed" "$(cat "$esp/limine.conf")"
 grep -q '^/+Omarchy$' "$esp/limine.conf" || fail "the Omarchy block survives the cleanup"
 [[ ! -e $etc/systemd/system/omarchy-mac-boot-sync.service ]] || fail "the experiment's resync unit is removed"

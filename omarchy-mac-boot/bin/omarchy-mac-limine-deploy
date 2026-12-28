@@ -13,7 +13,7 @@ set -uo pipefail
 
 omarchy-mac-limine-active || exit 0
 
-esp=${OMARCHY_ESP:-$(omarchy-mac-esp)} || exit 1
+esp=${OMARCHY_ESP:-$(omarchy-mac-esp --limine)} || exit 1
 limine_efi=${OMARCHY_LIMINE_EFI:-/usr/share/limine/BOOTAA64.EFI}
 target=$esp/EFI/BOOT/BOOTAA64.EFI
 
