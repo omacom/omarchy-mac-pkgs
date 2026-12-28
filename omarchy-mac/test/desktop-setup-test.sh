@@ -134,7 +134,8 @@ pass 'user setup points desktop entries at ready wrappers only'
 setup_user="$stage/usr/bin/omarchy-mac-setup-user"
 input="$HOME/.config/hypr/input.lua"
 : >"$CALLS"
-"$setup_user" "$stage"
+output=$("$setup_user" "$stage" 2>&1)
+[[ $output != *"Preserving "*"-flags.conf"* ]] || fail 'missing browser files stay quiet' "$output"
 [[ ! -e $input ]] || fail 'a user without a Hyprland input file gets none'
 ! grep -q '^wrap\|^repair' "$CALLS" || fail 'a staging root skips the Electron desktop entries'
 # User setup never edits the user's Hyprland files, and leaves alone a block
@@ -257,7 +258,8 @@ grep -Fxq -- '--enable-skia-graphite' "$chromium_flags" &&
 # Safety guards: read-only file, shared with Chrome (same dir or XDG), quotes, escapes, --.
 printf '%s\n' '--ozone-platform=wayland' >"$chromium_flags"
 chmod 444 "$chromium_flags"
-"$setup_user" "$stage" || fail 'a read-only chromium-flags.conf does not fail setup'
+output=$("$setup_user" "$stage" 2>&1) || fail 'a read-only chromium-flags.conf does not fail setup'
+[[ $output == *"Preserving $chromium_flags "* ]] || fail 'setup names the read-only file' "$output"
 [[ $(<"$chromium_flags") == '--ozone-platform=wayland' ]] || fail 'a read-only chromium-flags.conf stays untouched' "$(cat "$chromium_flags")"
 chmod 644 "$chromium_flags"
 
@@ -322,26 +324,38 @@ chmod 755 "$work/ro-dir"
 
 printf '%s\n' '--user-agent="unclosed' >"$chromium_flags"
 before=$(<"$chromium_flags")
-"$setup_user" "$stage"
+output=$("$setup_user" "$stage" 2>&1)
+[[ $output == *"Preserving $chromium_flags "* && $output != *"unclosed"* ]] ||
+  fail 'a parse failure names the file without printing its contents' "$output"
 [[ $(<"$chromium_flags") == "$before" ]] ||
   fail 'an unmatched quote stops all flag edits' "$(cat "$chromium_flags")"
 
 printf '%s\n' '--ozone-platform=wayland\' '# trailing comment' '' >"$chromium_flags"
 before=$(<"$chromium_flags")
-"$setup_user" "$stage"
-"$setup_user" "$stage"
+output=$("$setup_user" "$stage" 2>&1)
+[[ $output == *"Preserving $chromium_flags (trailing escape)"* ]] || fail 'setup reports a trailing escape' "$output"
+"$setup_user" "$stage" 2>/dev/null
 [[ $(<"$chromium_flags") == "$before" ]] ||
   fail 'a trailing escape before comments stops all flag edits across repeated runs' "$(cat "$chromium_flags")"
 
 printf '%s\n' '--ozone-platform=wayland' '--' 'https://example.com' >"$chromium_flags"
 before=$(<"$chromium_flags")
-"$setup_user" "$stage"
-"$setup_user" "$stage"
+output=$("$setup_user" "$stage" 2>&1)
+[[ $output == *"Preserving $chromium_flags (flags end at --)"* ]] || fail 'setup reports the separator' "$output"
+"$setup_user" "$stage" 2>/dev/null
 [[ $(<"$chromium_flags") == "$before" ]] ||
   fail 'a -- separator stops all flag edits across repeated runs' "$(cat "$chromium_flags")"
 
 # System-wide /etc/chromium-flags.conf overrides in the staged root and custom XDG_CONFIG_HOME.
 mkdir -p "$stage/etc"
+printf '%s\n' '--ozone-platform=wayland' >"$work/host-flags"
+ln -s "$work/host-flags" "$stage/etc/chromium-flags.conf"
+printf '%s\n' '--ozone-platform=wayland' >"$chromium_flags"
+"$setup_user" "$stage"
+[[ $(<"$chromium_flags") == $'--ozone-platform=wayland\n--disable-features=AcceleratedVideoDecoder' ]] ||
+  fail 'a staged system symlink never takes GPU defaults from the host or prevents the decoder workaround'
+rm "$stage/etc/chromium-flags.conf"
+
 printf '%s\n' '--use-angle=gles-egl' '--disable-skia-graphite' >"$stage/etc/chromium-flags.conf"
 printf '%s\n' '--ozone-platform=wayland' >"$chromium_flags"
 "$setup_user" "$stage"

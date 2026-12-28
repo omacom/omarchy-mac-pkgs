@@ -8,6 +8,10 @@ root=${root%/}
 omarchy-hw-apple-silicon || exit 0
 config=${XDG_CONFIG_HOME:-$HOME/.config}
 
+preserve_browser_flags() {
+  printf 'Preserving %s (%s)\n' "$1" "$2" >&2
+}
+
 # Configure Apple Silicon browser flags: disable VA-API decode across
 # Chromium-family browsers, and enable ANGLE Vulkan + Skia Graphite (Dawn
 # Vulkan) for packaged Chromium only while honoring user and /etc overrides.
@@ -23,7 +27,11 @@ configure_browser_flags() {
   local disabled_decode_pattern='(^|,)[[:space:]]*AcceleratedVideoDecoder[[:space:]]*([,:<]|$)'
   local disabled_graphite_pattern='(^|,)[[:space:]]*SkiaGraphite[[:space:]]*([,:<]|$)'
 
-  [[ -f $config_file && -r $config_file && -w $config_file ]] || return 0
+  [[ -e $config_file || -L $config_file ]] || return 0
+  if [[ ! -f $config_file || ! -r $config_file || ! -w $config_file ]]; then
+    preserve_browser_flags "$config_file" "expected a readable, writable file"
+    return 0
+  fi
 
   if [[ $browser == "chromium" ]]; then
     allow_chromium_gpu=1
@@ -38,14 +46,21 @@ configure_browser_flags() {
     done
   fi
 
-  filtered_input=$(sed -E '/^[[:space:]]*(#|$)/d' "$config_file" | tr -d '\r') || return 0
+  if ! filtered_input=$(sed -E '/^[[:space:]]*(#|$)/d' "$config_file" | tr -d '\r'); then
+    preserve_browser_flags "$config_file" "could not read flags"
+    return 0
+  fi
   if [[ $filtered_input == *\\ ]]; then
+    preserve_browser_flags "$config_file" "trailing escape"
     return 0
   fi
 
   # Check xargs itself because mapfile succeeds even on an unmatched quote.
   mapfile -d '' parsed_flags < <(xargs -r printf '%s\0' <<<"$filtered_input" 2>/dev/null)
-  wait "$!" || return 0
+  if ! wait "$!"; then
+    preserve_browser_flags "$config_file" "could not parse flags with xargs"
+    return 0
+  fi
 
   for flag in "${parsed_flags[@]}"; do
     # Chromium accepts a single dash too; after --, switches are URLs or paths.
@@ -53,7 +68,10 @@ configure_browser_flags() {
       flag=-$flag
     fi
     case $flag in
-      --) return 0 ;;
+      --)
+        preserve_browser_flags "$config_file" "flags end at --"
+        return 0
+        ;;
       --disable-features=*)
         (( disable_features_count += 1 ))
         last_disabled_features=${flag#*=}
@@ -67,7 +85,11 @@ configure_browser_flags() {
     backend_flag='--skia-graphite-dawn-backend=vulkan'
 
     system_config="$root/etc/chromium-flags.conf"
-    if [[ -e $system_config ]]; then
+    # A staged symlink can resolve against the host. Leave GPU choices to
+    # live setup when we cannot safely read the staged overrides.
+    if [[ -n $root && ( -L $root/etc || -L $system_config ) ]]; then
+      allow_chromium_gpu=0
+    elif [[ -e $system_config ]]; then
       if [[ ! -f $system_config || ! -r $system_config || $config_file -ef $system_config ]]; then
         allow_chromium_gpu=0
       else
@@ -151,6 +173,7 @@ configure_browser_flags() {
         elif [[ $value != *\"* ]]; then
           value="\"$value\""
         else
+          preserve_browser_flags "$config_file" "cannot quote the decoder list safely"
           return 0
         fi
       fi
