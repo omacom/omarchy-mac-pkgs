@@ -22,14 +22,18 @@ esp_uuid=""
 [[ ! -r $esp_node ]] || esp_uuid=$(tr -d '\0' <"$esp_node" | tr '[:upper:]' '[:lower:]')
 
 for candidate in /boot/efi /boot; do
-  [[ -d $candidate && ! -L $candidate ]] || continue
-  [[ ${1:-} == "--limine" && $candidate == "/boot" && -z $esp_uuid ]] && continue
+  mount_filter=()
+  if [[ ${1:-} == "--limine" ]]; then
+    [[ $candidate == "/boot" && -z $esp_uuid ]] && continue
+    [[ -d $candidate && ! -L $candidate ]] || continue
 
-  # A mountpoint can have several records, including an automount or a
-  # covered ESP. Match the mount the kernel actually opened at this path.
-  mount_id=$(awk '/^mnt_id:/ { print $2 }' /proc/self/fdinfo/0 2>/dev/null <"$candidate") || continue
-  [[ $mount_id =~ ^[0-9]+$ ]] || continue
-  findmnt -n -r -o FSTYPE,FSROOT,PARTUUID --mountpoint "$candidate" --id "$mount_id" 2>/dev/null |
+    # Limine must write to the visible mount, never one covering the ESP.
+    # Only its privileged lookup can open a root-only EFI directory.
+    mount_id=$(awk '/^mnt_id:/ { print $2 }' /proc/self/fdinfo/0 2>/dev/null <"$candidate") || continue
+    [[ $mount_id =~ ^[0-9]+$ ]] || continue
+    mount_filter=(--id "$mount_id")
+  fi
+  findmnt -n -r -o FSTYPE,FSROOT,PARTUUID --mountpoint "$candidate" "${mount_filter[@]}" 2>/dev/null |
     awk -v uuid="$esp_uuid" '$1 == "vfat" && $2 == "/" && (uuid == "" || tolower($3) == uuid) { found = 1 } END { exit !found }' ||
     continue
   printf '%s\n' "$candidate"
