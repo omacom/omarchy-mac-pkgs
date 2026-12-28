@@ -287,12 +287,13 @@ neo() {
   printf sealed >"$fixture/firmware/vendor/apple/mesacal-j700.bin"
   cp "$work/factory/all_firmware.tar.gz" "$fixture/esp/asahi/"
 }
+helpers=""
 run() {
   PATH="$fixture/bin:$PATH" OMARCHY_MAC_TOUCHID_TREE=$tree OMARCHY_MAC_TOUCHID_PROC_VERSION=$fixture/version OMARCHY_MAC_TOUCHID_FIRMWARE=$fixture/firmware \
     OMARCHY_MAC_TOUCHID_EXTRACTORS=$fixture/extractors OMARCHY_MAC_TOUCHID_AGREED=$fixture/etc/touchid-on \
     OMARCHY_MAC_TOUCHID_OPTIONS=$fixture/etc/modprobe.conf OMARCHY_MAC_TOUCHID_MODULE=$fixture/module \
     OMARCHY_MAC_TOUCHID_MODULES_DIR=${OMARCHY_MAC_TOUCHID_MODULES_DIR:-$fixture/modules} OMARCHY_MAC_TOUCHID_PACMAN_DB=$fixture/pacman-local \
-    OMARCHY_MAC_TOUCHID_STATUS=$fixture/run/touchid OMARCHY_MAC_TOUCHID_HELPERS=$ROOT/lib OMARCHY_MAC_SEP_ROOT=$fixture/sleep \
+    OMARCHY_MAC_TOUCHID_STATUS=$fixture/run/touchid OMARCHY_MAC_TOUCHID_HELPERS=${helpers:-$ROOT/lib} OMARCHY_MAC_SEP_ROOT=$fixture/sleep \
     OMARCHY_MAC_TOUCHID_NODE=$fixture/sep-bio OMARCHY_MAC_TOUCHID_KEYBAG=$fixture/keybag \
     OMARCHY_MAC_TOUCHID_ESP=$fixture/esp OMARCHY_MAC_TOUCHID_CONTAINER=${container:-$work/factory/isc.img} \
     OMARCHY_MAC_TOUCHID_PYTHON=${python:-python3} OMARCHY_MAC_PAMD=$fixture/pam.d \
@@ -577,8 +578,21 @@ printf 'not a key' >"$fixture/firmware/vendor/apple/msrk-j700.bin"
   ! grep -q modprobe "$fixture/calls" || fail "a broken sensor key outside the updates directory stops the setup and is left alone" "$out"
 neo
 cp "$work/factory/key.bin" "$fixture/firmware/vendor/apple/msrk-j700.bin"
-! out=$(python=no-such-python run touchid-enable 2>&1) && [[ $out == *"can't be checked without Python"* && ! -e $fixture/etc/touchid-on ]] ||
+[[ $(python=no-such-python eligibility) == "unsupported:no-root-key" ]] ||
+  fail "a Neo with an installed sensor key and no Python is unsupported" "$(python=no-such-python eligibility)"
+mkdir -p "$work/bypass-helpers"
+ln -s "$ROOT/lib"/* "$work/bypass-helpers/"
+rm "$work/bypass-helpers/touchid-eligibility"
+cat >"$work/bypass-helpers/touchid-eligibility" <<STUB
+#!/bin/sh
+if [ "\${1:-}" = sensor ]; then exec "$ROOT/lib/touchid-eligibility" sensor; fi
+echo available
+STUB
+chmod +x "$work/bypass-helpers/touchid-eligibility"
+! out=$(helpers=$work/bypass-helpers python=no-such-python run touchid-enable 2>&1) &&
+  [[ $out == *"msrk-j700.bin"*"can't be checked without Python"* && ! -e $fixture/etc/touchid-on ]] ||
   fail "a sensor key that can't be checked is not trusted" "$out"
+rm -rf "$work/bypass-helpers"
 # A check that fails to run is no verdict: the key stays, and nothing turns on.
 neo
 mkdir -p "${installed_key%/*}"
@@ -1655,7 +1669,7 @@ container=$work/factory/j815-isc.img
 out=$(run touchid-enable 2>&1) || fail 'an M5 Air turns on' "$out"
 for file in cal:mesacal-j815.bin key:msrk-j815.bin; do
   installed=$fixture/firmware/updates/apple/${file#*:}
-  cmp -s "$installed" "$work/factory/j815-${file%%:*}.bin" && [[ $(stat -c %a "$installed") == 600 && ! -e $installed.new ]] ||
+  cmp -s "$installed" "$work/factory/j815-${file%%:*}.bin" && [[ $(stat -c %a "$installed") == "600" && ! -e $installed.new ]] ||
     fail "the M5 Air's ${file#*:} is rebuilt from its factory records, root-only" "$out"
 done
 ! grep -Fxq calibration "$fixture/calls" || fail "the M5 Air's calibration is resealed, never carved"
@@ -1712,7 +1726,7 @@ for spec in \
   [[ $(eligibility) == "available" ]] || fail "$board ($soc) with its factory records is available" "$(eligibility)"
   [[ $(run touchid-eligibility sensor) == "$tree/soc/$spi/fingerprint@0" ]] || fail "$board sensor is found on $spi"
   # Wrong SoC pairing is refused.
-  wrong_soc=t6050; [[ $soc == t6050 ]] && wrong_soc=t8142
+  wrong_soc=t6050; [[ $soc == "t6050" ]] && wrong_soc=t8142
   machine "apple,$board" "apple,$wrong_soc" apple,arm-platform
   [[ $(eligibility) == "unsupported:board" ]] || fail "$board on wrong SoC ($wrong_soc) is refused" "$(eligibility)"
   # Full rebuild from sealed factory records, then clean removal.
@@ -1722,7 +1736,7 @@ for spec in \
   out=$(run touchid-enable 2>&1) || fail "$board ($soc) turns on from factory records" "$out"
   for kind in "cal:mesacal-$board.bin" "key:msrk-$board.bin"; do
     installed=$fixture/firmware/updates/apple/${kind#*:}
-    cmp -s "$installed" "$work/factory/$prefix-${kind%%:*}.bin" && [[ $(stat -c %a "$installed") == 600 && ! -e $installed.new ]] ||
+    cmp -s "$installed" "$work/factory/$prefix-${kind%%:*}.bin" && [[ $(stat -c %a "$installed") == "600" && ! -e $installed.new ]] ||
       fail "$board ${kind#*:} is rebuilt root-only" "$out"
   done
   ! grep -Fxq calibration "$fixture/calls" || fail "$board calibration is resealed, never carved"
@@ -1733,10 +1747,32 @@ for spec in \
     [[ -z $(find "$fixture/firmware" -name "*$board*") && ! -e $fixture/etc/touchid-on ]] ||
     fail "turning off Touch ID deletes $board rebuilt and temporary .new files"
 done
-# J716c puts spi2 under die 0 instead of the unnumbered soc node.
+# J716c puts spi2 under die 0 instead of the unnumbered soc node: exercise the
+# full lifecycle there, and ensure an unusable soc@* node never hides another.
 m5_board j716c t6050 spi@505108000 t6050
 mv "$tree/soc" "$tree/soc@200000000"
 [[ $(eligibility) == "available" ]] || fail 'J716c finds its sensor under soc@200000000' "$(eligibility)"
+[[ $(run touchid-eligibility sensor) == "$tree/soc@200000000/spi@505108000/fingerprint@0" ]] ||
+  fail 'J716c sensor path resolves under soc@200000000' "$(run touchid-eligibility sensor)"
+echo ready >"$fixture/activation"
+container=$work/factory/t6050-isc.img
+out=$(run touchid-enable 2>&1) || fail 'J716c under soc@200000000 turns on from factory records' "$out"
+for kind in "cal:mesacal-j716c.bin" "key:msrk-j716c.bin"; do
+  installed=$fixture/firmware/updates/apple/${kind#*:}
+  cmp -s "$installed" "$work/factory/t6050-${kind%%:*}.bin" && [[ $(stat -c %a "$installed") == "600" && ! -e $installed.new ]] ||
+    fail "J716c under soc@200000000 rebuilds ${kind#*:} root-only" "$out"
+done
+PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >/dev/null 2>&1 &&
+  [[ -z $(find "$fixture/firmware" -name '*j716c*') && ! -e $fixture/etc/touchid-on ]] ||
+  fail 'J716c under soc@200000000 cleans up rebuilt files on disable'
+j616c
+mkdir -p "$tree/soc@200000000/spi@505108000/fingerprint@0" "$tree/soc@200000000/spi@505110000/fingerprint@0"
+printf 'apple,mesa-fingerprint\0' >"$tree/soc@200000000/spi@505108000/fingerprint@0/compatible"
+printf 'disabled\0' >"$tree/soc@200000000/spi@505108000/fingerprint@0/status"
+printf 'apple,other-sensor\0' >"$tree/soc@200000000/spi@505110000/fingerprint@0/compatible"
+printf 'okay\0' >"$tree/soc@200000000/spi@505110000/fingerprint@0/status"
+[[ $(run touchid-eligibility sensor) == "$tree/spi@429108000/fingerprint@0" && $(eligibility) == "available" ]] ||
+  fail 'unusable sensors under soc@200000000 never hide a root sensor' "$(run touchid-eligibility sensor); $(eligibility)"
 # Missing-record eligibility, wrong-SoC seal refusal, calibration rollback on key
 # failure, and preinstalled file preservation on T6050 (K116c, folded #398).
 m5_board k116c t6050 spi@505108000 t6050
@@ -1858,6 +1894,26 @@ mkdir -p "$fixture/firmware/updates/apple"
 cp "$work/factory/j713-cal.bin" "$fixture/firmware/updates/apple/mesacal-j713.bin"
 [[ $(python=no-such-python eligibility) == "unsupported:no-calibration" ]] ||
   fail 'checking an installed M4 calibration still needs Python without an archive'
+rm "$fixture/firmware/updates/apple/mesacal-j713.bin"
+cp "$work/factory/j713-key.bin" "$fixture/firmware/updates/apple/msrk-j713.bin"
+[[ $(python=no-such-python eligibility) == "unsupported:no-root-key" ]] ||
+  fail 'checking an installed M4 sensor key still needs Python without an archive'
+neo
+rm -f "$fixture/esp/asahi/all_firmware.tar.gz"
+[[ $(python=no-such-python eligibility) == "available" ]] ||
+  fail 'a Neo with vendor calibration and no archive or key needs no Python on 7.3.0-22'
+mkdir -p "$fixture/firmware/updates/apple"
+cp "$work/factory/j713-cal.bin" "$fixture/firmware/updates/apple/mesacal-j700.bin"
+[[ $(python=no-such-python eligibility) == "unsupported:no-calibration" ]] ||
+  fail 'checking an updates/ calibration on Neo still needs Python without an archive'
+rm "$fixture/firmware/updates/apple/mesacal-j700.bin"
+cp "$work/factory/key.bin" "$fixture/firmware/updates/apple/msrk-j700.bin"
+[[ $(python=no-such-python eligibility) == "unsupported:no-root-key" ]] ||
+  fail 'checking an installed Neo updates/ sensor key still needs Python without an archive'
+rm "$fixture/firmware/updates/apple/msrk-j700.bin"
+cp "$work/factory/key.bin" "$fixture/firmware/vendor/apple/msrk-j700.bin"
+[[ $(python=no-such-python eligibility) == "unsupported:no-root-key" ]] ||
+  fail 'checking an installed Neo vendor/ sensor key still needs Python without an archive'
 container=$work/factory/j713-isc.img
 for version in 11 22; do
   set_kernel "7.3.0-$version-1-ARCH" linux-aurora
@@ -2081,10 +2137,16 @@ container=$work/factory/j815-isc.img
 out=$(run touchid-enable 2>&1) || fail 'a J815 on 7.3.0-22 with a complete archive rebuilds and turns on' "$out"
 for file in cal:mesacal-j815.bin key:msrk-j815.bin; do
   installed=$fixture/firmware/updates/apple/${file#*:}
-  cmp -s "$installed" "$work/factory/j815-${file%%:*}.bin" && [[ $(stat -c %a "$installed") == 600 && ! -e $installed.new ]] ||
+  cmp -s "$installed" "$work/factory/j815-${file%%:*}.bin" && [[ $(stat -c %a "$installed") == "600" && ! -e $installed.new ]] ||
     fail "a J815 on 7.3.0-22 with a complete archive rebuilds ${file#*:}, root-only" "$out"
 done
 unset container
+j815
+rm "$fixture/esp/asahi/all_firmware.tar.gz"
+mkdir -p "$fixture/firmware/updates/apple"
+cp "$work/factory/j815-key.bin" "$fixture/firmware/updates/apple/msrk-j815.bin"
+[[ $(python=no-such-python eligibility) == "unsupported:no-root-key" ]] ||
+  fail 'a J815 on 7.3.0-22 with an installed sensor key and no archive still needs Python' "$(python=no-such-python eligibility)"
 # Damaged, partial, and unreadable archives are refused on J815 even on 7.3.0-22.
 for bad in partial-seal-only partial-no-trust partial-msrk-only partial-fscl-only native-trailing-gz native-truncated native-trailing-tar native-corrupt-header native-corrupt-after-zero native-truncated-eof native-two-gz; do
   j815

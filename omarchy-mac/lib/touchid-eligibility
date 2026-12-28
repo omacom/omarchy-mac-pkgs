@@ -63,6 +63,16 @@ installed() {
   return 1
 }
 
+present() {
+  local directory
+  for directory in "$firmware" "$firmware/vendor" "$firmware/updates"; do
+    if [[ -e $directory/$1 ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 # The extractors are Python, which linux-aurora only suggests.
 can_extract() {
   [[ -x $extractors/$1 ]] && command -v "$python" >/dev/null
@@ -164,17 +174,14 @@ can_supply_record() {
   fi
 }
 if sealed_board; then
-  if installed "$calibration"; then
-    if ! command -v "$python" >/dev/null; then
-      echo unsupported:no-calibration
-      exit 0
-    fi
-  elif ! can_supply_record; then
+  if { present "$calibration" && ! command -v "$python" >/dev/null; } ||
+    { ! installed "$calibration" && ! can_supply_record; }; then
     echo unsupported:no-calibration
     exit 0
   fi
 elif compatible apple,t8140; then
-  if ! installed "$calibration" && ! kernel_reads_factory_records; then
+  if { [[ -e $firmware/updates/$calibration ]] && ! command -v "$python" >/dev/null; } ||
+    { ! installed "$calibration" && ! kernel_reads_factory_records; }; then
     echo unsupported:no-calibration
     exit 0
   fi
@@ -182,8 +189,11 @@ elif ! installed "$calibration" && ! can_extract extract-mesa-calibration; then
   echo unsupported:no-calibration
   exit 0
 fi
-if { compatible apple,t8140 || sealed_board; } && ! installed "$root_key" && ! can_supply_record; then
-  echo unsupported:no-root-key
-  exit 0
+if compatible apple,t8140 || sealed_board; then
+  if { present "$root_key" && ! command -v "$python" >/dev/null; } ||
+    { ! installed "$root_key" && ! can_supply_record; }; then
+    echo unsupported:no-root-key
+    exit 0
+  fi
 fi
 echo available
