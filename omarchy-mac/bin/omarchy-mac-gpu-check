@@ -432,6 +432,7 @@ def run_cmd(args, timeout=10, env=None):
             args,
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=timeout,
             env=env,
             stdin=subprocess.DEVNULL,
