@@ -190,6 +190,11 @@ done
 before=$(<"$chromium_flags")
 "$setup_user" "$stage"
 [[ $(<"$chromium_flags") == "$before" ]] || fail 'Chromium GPU flags are appended once' "$(cat "$chromium_flags")"
+chmod 444 "$chromium_flags"
+output=$("$setup_user" "$stage" 2>&1) || fail 'setup accepts a configured read-only file'
+[[ $output != *"$chromium_flags"* ]] || fail 'setup stays quiet when no edit is needed' "$output"
+[[ $(<"$chromium_flags") == "$before" ]] || fail 'setup keeps the configured read-only flags'
+chmod 644 "$chromium_flags"
 printf '%s' '--ozone-platform=wayland' >"$chromium_flags"
 PLATFORM=aarch64 "$setup_user" "$stage"
 [[ $(<"$chromium_flags") == '--ozone-platform=wayland' ]] || fail 'other platforms get no Chromium GPU flags' "$(cat "$chromium_flags")"
@@ -261,6 +266,13 @@ chmod 444 "$chromium_flags"
 output=$("$setup_user" "$stage" 2>&1) || fail 'a read-only chromium-flags.conf does not fail setup'
 [[ $output == *"Preserving $chromium_flags "* ]] || fail 'setup names the read-only file' "$output"
 [[ $(<"$chromium_flags") == '--ozone-platform=wayland' ]] || fail 'a read-only chromium-flags.conf stays untouched' "$(cat "$chromium_flags")"
+chmod 644 "$chromium_flags"
+
+printf '%s\n' '--disable-features=AcceleratedVideoDecoder' >"$chromium_flags"
+chmod 444 "$chromium_flags"
+output=$("$setup_user" "$stage" 2>&1) || fail 'missing GPU flags on a read-only file do not fail setup'
+[[ $output == *"Preserving $chromium_flags "* ]] || fail 'setup reports a blocked GPU edit' "$output"
+[[ $(<"$chromium_flags") == '--disable-features=AcceleratedVideoDecoder' ]] || fail 'setup leaves the decoder list alone'
 chmod 644 "$chromium_flags"
 
 rm -f "$chromium_flags"

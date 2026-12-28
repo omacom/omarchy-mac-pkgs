@@ -28,8 +28,8 @@ configure_browser_flags() {
   local disabled_graphite_pattern='(^|,)[[:space:]]*SkiaGraphite[[:space:]]*([,:<]|$)'
 
   [[ -e $config_file || -L $config_file ]] || return 0
-  if [[ ! -f $config_file || ! -r $config_file || ! -w $config_file ]]; then
-    preserve_browser_flags "$config_file" "expected a readable, writable file"
+  if [[ ! -f $config_file || ! -r $config_file ]]; then
+    preserve_browser_flags "$config_file" "expected a readable file"
     return 0
   fi
 
@@ -135,9 +135,19 @@ configure_browser_flags() {
     backend_flag=""
   fi
 
+  local needs_decoder_edit=1
+  if [[ $last_disabled_features =~ $disabled_decode_pattern ]]; then
+    needs_decoder_edit=0
+    [[ -n $angle_flag || -n $graphite_flag || -n $backend_flag ]] || return 0
+  fi
+  if [[ ! -w $config_file ]]; then
+    preserve_browser_flags "$config_file" "file is not writable"
+    return 0
+  fi
+
   # Replace ordinary files atomically. For links and read-only directories,
   # append the effective list so we never truncate the original or break a link.
-  if [[ ! $last_disabled_features =~ $disabled_decode_pattern ]]; then
+  if (( needs_decoder_edit )); then
     local line trimmed value quote rewritten="" replaced=0
     if (( disable_features_count == 1 )) && [[ ! -L $config_file && -w ${config_file%/*} && $(stat -c %h -- "$config_file") == "1" ]]; then
       while IFS= read -r line || [[ -n $line ]]; do
