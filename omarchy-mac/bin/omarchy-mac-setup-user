@@ -84,55 +84,59 @@ configure_browser_flags() {
     graphite_flag='--enable-skia-graphite'
     backend_flag='--skia-graphite-dawn-backend=vulkan'
 
+    local system_error=""
     system_config="$root/etc/chromium-flags.conf"
     # A staged symlink can resolve against the host. Leave GPU choices to
     # live setup when we cannot safely read the staged overrides.
     if [[ -n $root && ( -L $root/etc || -L $system_config ) ]]; then
-      allow_chromium_gpu=0
+      system_error="staged symlink"
     elif [[ -e $system_config ]]; then
-      if [[ ! -f $system_config || ! -r $system_config || $config_file -ef $system_config ]]; then
-        allow_chromium_gpu=0
+      if [[ $config_file -ef $system_config ]]; then
+        system_error="shared with user flags"
+      elif [[ ! -f $system_config || ! -r $system_config ]]; then
+        system_error="expected a readable file"
+      elif ! system_input=$(sed -E '/^[[:space:]]*(#|$)/d' "$system_config" | tr -d '\r'); then
+        system_error="could not read flags"
       else
-        system_input=$(sed -E '/^[[:space:]]*(#|$)/d' "$system_config" | tr -d '\r') || allow_chromium_gpu=0
-        if (( allow_chromium_gpu == 1 )); then
-          mapfile -d '' system_flags < <(xargs -r printf '%s\0' <<<"$system_input" 2>/dev/null)
-          wait "$!" || allow_chromium_gpu=0
+        mapfile -d '' system_flags < <(xargs -r printf '%s\0' <<<"$system_input" 2>/dev/null)
+        if ! wait "$!"; then
+          system_error="could not parse flags with xargs"
+          system_flags=()
         fi
       fi
     fi
 
-    if (( allow_chromium_gpu == 1 )); then
-      for flag in "${parsed_flags[@]}" "${system_flags[@]}"; do
-        if [[ $flag == -[!-]* ]]; then
-          flag=-$flag
-        fi
-        case $flag in
-          --)
-            allow_chromium_gpu=0
-            break
-            ;;
-          --use-angle=*) angle_flag="" ;;
-          --enable-skia-graphite) graphite_flag="" ;;
-          --skia-graphite-dawn-backend=* | --skia-graphite-vulkan-backend) backend_flag="" ;;
-          --disable-skia-graphite)
+    for flag in "${parsed_flags[@]}" "${system_flags[@]}"; do
+      if [[ $flag == -[!-]* ]]; then
+        flag=-$flag
+      fi
+      case $flag in
+        --)
+          system_error="flags end at --"
+          break
+          ;;
+        --use-angle=*) angle_flag="" ;;
+        --enable-skia-graphite) graphite_flag="" ;;
+        --skia-graphite-dawn-backend=* | --skia-graphite-vulkan-backend) backend_flag="" ;;
+        --disable-skia-graphite)
+          graphite_flag=""
+          backend_flag=""
+          ;;
+        --disable-features=*)
+          if [[ ${flag#*=} =~ $disabled_graphite_pattern ]]; then
             graphite_flag=""
             backend_flag=""
-            ;;
-          --disable-features=*)
-            if [[ ${flag#*=} =~ $disabled_graphite_pattern ]]; then
-              graphite_flag=""
-              backend_flag=""
-            fi
-            ;;
-        esac
-      done
-    fi
-  fi
+          fi
+          ;;
+      esac
+    done
 
-  if (( allow_chromium_gpu == 0 )); then
-    angle_flag=""
-    graphite_flag=""
-    backend_flag=""
+    if [[ -n $system_error && ( -n $angle_flag || -n $graphite_flag || -n $backend_flag ) ]]; then
+      preserve_browser_flags "$system_config" "$system_error, skipping GPU defaults"
+      angle_flag=""
+      graphite_flag=""
+      backend_flag=""
+    fi
   fi
 
   local needs_decoder_edit=1

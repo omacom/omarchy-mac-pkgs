@@ -368,6 +368,17 @@ printf '%s\n' '--ozone-platform=wayland' >"$chromium_flags"
   fail 'a staged system symlink never takes GPU defaults from the host or prevents the decoder workaround'
 rm "$stage/etc/chromium-flags.conf"
 
+printf '%s\n' '--user-agent="unfinished' >"$stage/etc/chromium-flags.conf"
+printf '%s\n' '--disable-features=AcceleratedVideoDecoder' >"$chromium_flags"
+output=$("$setup_user" "$stage" 2>&1)
+[[ $output == *"Preserving $stage/etc/chromium-flags.conf (could not parse flags with xargs, skipping GPU defaults)"* && $output != *"unfinished"* ]] ||
+  fail 'a malformed system file explains missing GPU defaults without printing its contents' "$output"
+[[ $(<"$chromium_flags") == '--disable-features=AcceleratedVideoDecoder' ]] ||
+  fail 'a malformed system file keeps GPU defaults out of the user file'
+printf '%s\n' '--use-angle=gles-egl' '--disable-skia-graphite' >>"$chromium_flags"
+output=$("$setup_user" "$stage" 2>&1)
+[[ $output != *"chromium-flags.conf"* ]] || fail 'system flags need no warning when the user already chose every setting' "$output"
+
 printf '%s\n' '--use-angle=gles-egl' '--disable-skia-graphite' >"$stage/etc/chromium-flags.conf"
 printf '%s\n' '--ozone-platform=wayland' >"$chromium_flags"
 "$setup_user" "$stage"
