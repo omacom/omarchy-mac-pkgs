@@ -1,0 +1,4 @@
+#!/bin/bash
+# The boot-check fixtures have a separate /boot unless a test names a subvolume.
+[[ $1 == */boot ]] || exit 1
+echo "${TEST_GRUB_BOOT_PATH:-/}"

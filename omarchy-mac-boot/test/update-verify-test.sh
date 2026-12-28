@@ -32,7 +32,7 @@ verify() {
   tree_state >"$tmp/before"
   set +e
   (
-    eval "$(limine_mac_env "$ROOT/bin" "${1:-}")"
+    eval "$(limine_mac_env "${TEST_BOOT_BIN:-$ROOT/bin}" "${1:-}")"
     [[ -z ${TEST_REBUILDS:-} ]] || export PATH="$TEST_REBUILDS:$PATH"
     export OMARCHY_MAC_BOOT_CTXR=$tmp/ctxr-stub
     bash "$entrypoint"
@@ -356,6 +356,36 @@ sed -i 's/UUID=0422663f/UUID=1111663f/' "$mac_root/boot/grub/grub.cfg"
 verify
 expect_refused "a busybox encrypt Mac whose cryptdevice= names another partition" "cryptdevice= does not name the LUKS partition of the root"
 pass "update-verify passes a busybox encrypt Mac and refuses one whose GRUB entry cannot unlock or mount its root"
+
+# An unencrypted GRUB Mac can also have another installation with the same kernel.
+limine_mac
+rm "$mac_root/var/lib/omarchy/limine.enabled" "$mac_root/etc/default/limine"
+mkdir -p "$mac_root/boot/grub" "$mac_root/var/lib/omarchy-mac-boot"
+menu=$mac_root/boot/grub/grub.cfg
+cat >"$menu" <<'CFG'
+### BEGIN /etc/grub.d/10_linux ###
+linux /vmlinuz-linux-aurora-wip root=UUID=r
+initrd /initramfs-linux-aurora-wip.img
+### END /etc/grub.d/10_linux ###
+### BEGIN /etc/grub.d/30_os-prober ###
+linux /vmlinuz-linux-aurora root=UUID=other
+initrd /initramfs-linux-aurora.img
+### END /etc/grub.d/30_os-prober ###
+CFG
+echo "missing local kernel" >"$mac_root/var/lib/omarchy-mac-boot/grub-refresh-failed"
+verify
+expect_refused "a test kernel alongside a foreign GRUB entry" "The GRUB configuration refresh failed during the update: missing local kernel"
+rm "$mac_root/var/lib/omarchy-mac-boot/grub-refresh-failed"
+sed -i 's|^linux /vmlinuz-linux-aurora-wip |linuxefi /vmlinuz-linux-aurora |' "$menu"
+verify
+expect_refused "an initramfs only in os-prober" "does not boot vmlinuz-linux-aurora with initramfs-linux-aurora.img"
+sed -i 's|^initrd /initramfs-linux-aurora-wip.img|initrdefi /initramfs-linux-aurora.img|' "$menu"
+TEST_BOOT_BIN="$tmp/stage/usr/bin" verify
+expect_verified "the staged checker with matching local EFI commands alongside another installation"
+sed -i 's|efi /|efi /@old/boot/|' "$menu"
+TEST_GRUB_BOOT_PATH=/@/boot verify
+expect_refused "a kernel on another subvolume" "vmlinuz-linux-aurora"
+pass "the reboot check requires this installation's GRUB kernel and initramfs"
 
 # When the GRUB pacman hook failed during the update, update-verify surfaces its recorded cause.
 limine_mac

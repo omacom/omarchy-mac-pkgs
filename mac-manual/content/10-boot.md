@@ -55,7 +55,7 @@ Conversion stages, command exit status and non-progress diagnostics are retained
 
 ## Boot verification
 
-On Macs that still have a generated GRUB menu, an update keeps the previous menu if the new one leaves out an installed `linux-aurora` or `linux-asahi` kernel. An entry for a separate test kernel does not count.
+When a kernel package changes or `omarchy-mac-boot` repairs a stale GRUB menu, the package hook keeps the previous generated menu if the replacement omits an installed `linux-aurora` or `linux-asahi` kernel or its initramfs. The same check applies to `omarchy-mac-boot-update --grub` and `--grub-if-drifted`. A full boot rebuild after a snapshot restore runs `update-grub` directly. Before offering a reboot, Omarchy checks that this installation’s menu points to the kernel and initramfs on its own boot filesystem.
 
 After an update that touches the boot path, `omarchy-mac-boot` checks the kernel, the initramfs hooks, the device trees, the m1n1 payload and the Limine entries against what the installed packages say they should be. A mismatch stops the update before it offers a reboot. Hand-editing any of those files makes the next check fail, which is the point.
 

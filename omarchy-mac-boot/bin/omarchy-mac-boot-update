@@ -57,43 +57,22 @@ is_apple_silicon() {
   return 1
 }
 
-# Resolve a GRUB linux/initrd path against $grub_root: root-fs /boot writes
-# /boot/..., separate /boot writes /..., and btrfs subvolumes write /@/boot/...
+# GRUB paths are relative to the filesystem containing /boot. Keep the
+# subvolume prefix when matching, even if another subvolume has the same files.
 grub_path_exists() {
   local entry=$1
-  if [[ -f $grub_root$entry ]]; then
-    return 0
-  elif [[ $entry == /* && -f $grub_root/boot$entry ]]; then
-    return 0
-  elif [[ $entry == /*/boot/* && -f $grub_root/boot/${entry#*/boot/} ]]; then
-    return 0
-  else
-    return 1
-  fi
-}
-
-# grub-mkconfig puts this installation's entries inside 10_linux; os-prober
-# and custom sections can reference kernels on other partitions. When section
-# markers are present, scope local path and drift checks to 10_linux.
-grub_cfg_local_entries() {
-  awk '
-    /^### BEGIN \/etc\/grub\.d\/10_linux ###$/ { sections = 1; inside = 1; next }
-    /^### END \/etc\/grub\.d\/10_linux ###$/ { inside = 0; next }
-    /^### BEGIN / { sections = 1; inside = 0; next }
-    { line[++n] = $0; linux[n] = inside }
-    END { for (i = 1; i <= n; i++) if (!sections || linux[i]) print line[i] }
-  ' "$1"
+  [[ $entry == "$boot_path/"* && $entry != */../* && -f $grub_root/boot/${entry#"$boot_path/"} ]]
 }
 
 # Parse linux/linuxefi/initrd/initrdefi paths from this installation's grub.cfg
 # entries and verify each referenced image exists. Requires at least one linux
 # and one initrd entry, and a linux entry for each installed Apple kernel.
 grub_cfg_paths_valid() {
-  local cfg=$1 line token name
-  local -A kernels=()
+  local cfg=$1 line token name entries
   local -a tokens=()
-  local initrd_count=0
+  local linux_count=0 initrd_count=0
 
+  entries=$(grub_cfg_local_entries <"$cfg") || return 1
   while IFS= read -r line; do
     line=${line#"${line%%[![:space:]]*}"}
     [[ -n $line && $line != \#* ]] || continue
@@ -106,7 +85,7 @@ grub_cfg_paths_valid() {
           echo "missing kernel referenced in grub.cfg: $token" >&2
           return 1
         }
-        kernels[${token##*/}]=1
+        linux_count=$(( linux_count + 1 ))
         ;;
       initrd | initrdefi)
         for token in "${tokens[@]:1}"; do
@@ -120,9 +99,9 @@ grub_cfg_paths_valid() {
         done
         ;;
     esac
-  done < <(grub_cfg_local_entries "$cfg")
+  done <<<"$entries"
 
-  if (( ${#kernels[@]} == 0 )); then
+  if (( linux_count == 0 )); then
     echo "no linux entries found in generated grub.cfg" >&2
     return 1
   elif (( initrd_count == 0 )); then
@@ -130,8 +109,8 @@ grub_cfg_paths_valid() {
     return 1
   fi
   for name in vmlinuz-linux-aurora vmlinuz-linux-asahi; do
-    if [[ -f $grub_root/boot/$name && -z ${kernels[$name]:-} ]]; then
-      echo "no linux entry for $name in grub.cfg" >&2
+    if [[ -f $grub_root/boot/$name ]] && ! grub_menu_boots "$boot_path" "${name#vmlinuz-}" <<<"$entries"; then
+      echo "no linux entry for $name with its initramfs in grub.cfg" >&2
       return 1
     fi
   done
@@ -139,7 +118,7 @@ grub_cfg_paths_valid() {
 }
 
 refresh_grub() {
-  local only_if_drifted=$1
+  local only_if_drifted=$1 grub_lib boot_path
   local -a kernels=()
   local image name initramfs tmp_cfg grub_dir check_err
 
@@ -160,6 +139,16 @@ refresh_grub() {
     echo "omarchy-mac-boot-update: leaving hand-edited $grub_cfg untouched" >&2
     return 0
   fi
+
+  grub_lib=$(dirname -- "$(realpath -- "$0")")/../lib
+  [[ ! -r $grub_lib/omarchy-mac/boot/grub.sh ]] || grub_lib=$grub_lib/omarchy-mac/boot
+  # shellcheck source=../lib/grub.sh
+  source "$grub_lib/grub.sh" || exit 1
+  if ! boot_path=$(grub-mkrelpath "$grub_root/boot"); then
+    record_grub_failure "cannot determine GRUB's path to /boot; leaving $grub_cfg untouched"
+    return 1
+  fi
+  boot_path=${boot_path%/}
 
   if (( only_if_drifted )); then
     if grub_cfg_paths_valid "$grub_cfg" 2>/dev/null; then
