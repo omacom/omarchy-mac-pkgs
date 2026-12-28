@@ -829,7 +829,10 @@ if [[ -e $config_file ]]; then
       __previous=$DTBS
     }
 
+    # Older helpers redefine this function and rebuild the updater output in /run.
+    # Reject that include before it can replace our private staging function.
     set -e
+    readonly -f dtb_overlays_update_m1n1
     . "$__config" >/dev/null 2>&1
     if (( __called )) && [[ ${DTBS-} != "$__previous" ]]; then
       __kept=0 __added=0

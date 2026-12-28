@@ -610,6 +610,20 @@ run_check --boot-chain
 expect_pass "without a staged helper, the updater leaves the device trees alone"
 grep -Fq "does not apply the device tree overlays" "$test_tmp/err" ||
   fail "a missing staged overlay helper warns" "$(cat "$test_tmp/err")"
+# A helper from an older package defines the updater unconditionally. It must
+# never run in place of the private preparation, even with DTBS unset.
+cat >"$staged_lib" <<'SH'
+dtb_overlays_update_m1n1() {
+  printf 'changed\n' >"$OMARCHY_DTB_OVERLAYS_ROOT/run/omarchy-dtb-overlays/keep.dtb"
+}
+SH
+mkdir -p "$root/run/omarchy-dtb-overlays"
+printf 'original\n' >"$root/run/omarchy-dtb-overlays/keep.dtb"
+run_check --boot-chain
+grep -Fxq original "$root/run/omarchy-dtb-overlays/keep.dtb" || fail "the check overwrote an existing updater file"
+rm "$root/run/omarchy-dtb-overlays/keep.dtb"
+rmdir "$root/run/omarchy-dtb-overlays"
+expect_fail "an older helper that replaces the staging function" "/etc/default/update-m1n1 cannot be read"
 mv "$test_tmp/staged-helper" "$staged_lib"
 run_check --boot-chain
 expect_fail "an overlay update-m1n1 has not applied yet" "m1n1/boot.bin on the system ESP (/boot/efi) is not m1n1"
