@@ -7,6 +7,10 @@ destination=${1:?Usage: ./install DESTDIR}
 for file in bin/*; do install -Dm755 "$file" "$destination/usr/bin/${file##*/}"; done
 for file in lib/*; do install -Dm755 "$file" "$destination/usr/lib/omarchy-mac/${file##*/}"; done
 for file in entrypoints/*; do install -Dm755 "$file" "$destination/usr/lib/omarchy/mac/${file##*/}"; done
+# Built by the recipe. Without it, omarchy-audio-watchdog watches in Python.
+if [[ -x audio-watch/target/release/audio-watch ]]; then
+  install -Dm755 audio-watch/target/release/audio-watch "$destination/usr/lib/omarchy-mac/audio-watch"
+fi
 while IFS= read -r -d '' file; do
   install -Dm644 "$file" "$destination/usr/lib/${file#vendor/}"
 done < <(find vendor -type f -not -path 'vendor/systemd/system-sleep/*' -print0)

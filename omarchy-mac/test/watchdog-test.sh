@@ -331,6 +331,24 @@ with mock.patch.dict(os.environ, {'XDG_SESSION_ID': '7'}), \
     assert system.session_active() and not system.session_active() and not system.session_active()
 print('ok - system seams read /proc, logind and the lock state safely')
 
+# The watch becomes the Rust program where there is one, and only the watch.
+class Replaced(Exception): pass
+def main(*arguments, execv):
+    ok = subprocess.CompletedProcess([], 0)
+    with mock.patch.object(sys, 'argv', ['omarchy-audio-watchdog', *arguments]), mock.patch.object(w.os, 'execv', side_effect=execv) as replace, \
+            mock.patch.dict(os.environ, {'OMARCHY_PATH': '/usr/share/omarchy'}), mock.patch.object(w.subprocess, 'run', return_value=ok), \
+            mock.patch.object(w, 'repair', return_value=0) as repair, mock.patch.object(w.Watch, 'run') as watch:
+        try:
+            w.main()
+        except Replaced:
+            pass
+    return replace.call_args_list, watch.called, repair.called
+exec_watcher = [mock.call(w.WATCHER, [w.WATCHER])]
+assert main('--watch', execv=Replaced) == (exec_watcher, False, False)
+assert main('--watch', execv=FileNotFoundError) == (exec_watcher, True, False), 'without the program the script watches'
+assert main('--repair', 'stack', execv=Replaced) == ([], False, True)
+print('ok - the watch runs in Rust where the package has it')
+
 unit = (root / 'vendor/systemd/user/omarchy-audio-watchdog.service').read_text()
 assert 'ExecStart=/usr/bin/omarchy-audio-watchdog --watch' in unit and 'PartOf=graphical-session.target' in unit
 assert 'Wants=' not in unit and 'Requires=' not in unit, 'the watchdog never starts audio by itself'

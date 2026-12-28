@@ -4,15 +4,15 @@
 # omarchy:args=[--watch|--repair stack|wireplumber [--manual]]
 # omarchy:hidden=true
 
+import argparse
 import contextlib
+import fcntl
+import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import time
-
-# The watch runs for as long as the session, so what only a repair or the
-# command line needs is imported there.
 
 # WirePlumber 0.5.17 tears down asahi-audio's DSP filter chains when the cards
 # go away, as they do at every logout (logind hands /dev/snd to the greeter).
@@ -46,6 +46,8 @@ EXHAUSTED = 76
 # The notice's click runs from the shell, which the repair stops: run it as a
 # unit of its own.
 MANUAL = ('systemd-run', '--user', '--quiet', '--collect', 'omarchy-audio-watchdog', '--repair', 'stack', '--manual')
+# The watch below without Python, where the package was built with Rust.
+WATCHER = '/usr/lib/omarchy-mac/audio-watch'
 last_said = dict(message=None)
 
 
@@ -54,11 +56,6 @@ def say(message):
     if message != last_said['message']:
         print(message, file=sys.stderr, flush=True)
         last_said['message'] = message
-
-
-def parse_json(text):
-    import json
-    return json.loads(text)
 
 
 class System:
@@ -143,7 +140,7 @@ class System:
             # the shell is gone or hung, and there is no locker to lose.
             return None
         try:
-            lock = parse_json(status)
+            lock = json.loads(status)
         except ValueError:
             return 'the lock state is unknown'
         if not isinstance(lock, dict) or lock.get('secure') or lock.get('requested'):
@@ -157,7 +154,7 @@ class System:
         if output is not None and output.startswith('No running instances'):
             return 0
         try:
-            instances = parse_json(output) if output is not None else None
+            instances = json.loads(output) if output is not None else None
         except ValueError:
             return None
         return len(instances) if isinstance(instances, list) else None
@@ -188,7 +185,7 @@ class System:
         while self.monotonic() < deadline:
             status = self.output('omarchy-shell', 'lock', 'status', timeout=3)
             try:
-                lock = parse_json(status or '')
+                lock = json.loads(status or '')
             except ValueError:
                 lock = None
             if isinstance(lock, dict) and (lock.get('secure') or lock.get('requested')):
@@ -223,7 +220,6 @@ class System:
 
 @contextlib.contextmanager
 def repair_lock(system):
-    import fcntl
     system.runtime.mkdir(parents=True, exist_ok=True)
     with (system.runtime / 'omarchy-audio-repair.lock').open('a') as lock:
         try:
@@ -441,27 +437,24 @@ class Watch:
             self.system.sleep(TICK)
 
 
-def arguments():
-    import argparse
+def main():
+    if subprocess.run(['omarchy-hw-apple-silicon']).returncode:
+        return 0
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--watch', action='store_true')
     mode.add_argument('--repair', choices=('stack', 'wireplumber'))
     parser.add_argument('--manual', action='store_true')
     parser.add_argument('--reason', default='asked by the microphone mapper')
-    return parser.parse_args()
-
-
-def main():
-    if subprocess.run(['omarchy-hw-apple-silicon']).returncode:
-        return 0
-    args = None if sys.argv[1:] == ['--watch'] else arguments()
+    args = parser.parse_args()
     if not os.environ.get('OMARCHY_PATH'):
         print('OMARCHY_PATH is not set; the Omarchy session environment is missing', file=sys.stderr)
-        return DEFERRED if args and args.repair else 0
+        return DEFERRED if args.repair else 0
     system = System()
-    if args and args.repair:
+    if args.repair:
         return repair(system, args.repair, 'restart requested by the user' if args.manual else args.reason, args.manual)
+    with contextlib.suppress(OSError):
+        os.execv(WATCHER, [WATCHER])
     Watch(system).run()
     return 0
 
