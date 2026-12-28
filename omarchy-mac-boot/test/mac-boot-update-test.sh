@@ -193,6 +193,24 @@ grep -Fq 'vmlinuz-linux-aurora' "$grub_root/boot/grub/grub.cfg" ||
   fail "package trigger replaces stale linux-asahi entries with linux-aurora"
 pass "package trigger skips healthy GRUB configs and heals drifted ones"
 
+# An extra test kernel is bootable, but must not replace the packaged kernel.
+setup_grub_root
+cp "$grub_root/boot/vmlinuz-linux-aurora" "$grub_root/boot/vmlinuz-linux-aurora-wip"
+cp "$grub_root/boot/initramfs-linux-aurora.img" "$grub_root/boot/initramfs-linux-aurora-wip.img"
+cp "$test_tmp/new-grub.cfg" "$test_tmp/current.cfg"
+sed 's/linux-aurora/linux-aurora-wip/g' "$test_tmp/current.cfg" >"$test_tmp/new-grub.cfg"
+echo '# Found /boot/vmlinuz-linux-aurora' >>"$test_tmp/new-grub.cfg"
+cp "$test_tmp/current.cfg" "$grub_root/boot/grub/grub.cfg"
+run_grub --grub 2>/dev/null && fail "a menu with only the test kernel must not replace the working menu"
+cmp -s "$test_tmp/current.cfg" "$grub_root/boot/grub/grub.cfg" &&
+  grep -Fq 'vmlinuz-linux-aurora' "$grub_root/var/lib/omarchy-mac-boot/grub-refresh-failed" ||
+  fail "an omitted Apple kernel is reported without replacing grub.cfg"
+cp "$test_tmp/new-grub.cfg" "$grub_root/boot/grub/grub.cfg"
+cp "$test_tmp/current.cfg" "$test_tmp/new-grub.cfg"
+run_grub --grub-if-drifted || fail "an omitted kernel can be put back"
+cmp -s "$test_tmp/current.cfg" "$grub_root/boot/grub/grub.cfg" || fail "a comment cannot stand in for a kernel entry"
+pass "the installed Apple kernel needs its own linux entry before and after a refresh"
+
 # Hand-edited grub.cfg without the generated header is left untouched.
 setup_grub_root
 printf '# custom grub\nmenuentry custom { linux /boot/vmlinuz-linux-asahi }\n' >"$grub_root/boot/grub/grub.cfg"

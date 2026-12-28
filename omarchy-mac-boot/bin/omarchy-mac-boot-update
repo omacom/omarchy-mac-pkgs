@@ -87,11 +87,12 @@ grub_cfg_local_entries() {
 
 # Parse linux/linuxefi/initrd/initrdefi paths from this installation's grub.cfg
 # entries and verify each referenced image exists. Requires at least one linux
-# and one initrd entry.
+# and one initrd entry, and a linux entry for each installed Apple kernel.
 grub_cfg_paths_valid() {
-  local cfg=$1 line token
+  local cfg=$1 line token name
+  local -A kernels=()
   local -a tokens=()
-  local linux_count=0 initrd_count=0
+  local initrd_count=0
 
   while IFS= read -r line; do
     line=${line#"${line%%[![:space:]]*}"}
@@ -101,11 +102,11 @@ grub_cfg_paths_valid() {
       linux | linuxefi)
         token=${tokens[1]:-}
         [[ -n $token && $token != \$* ]] || continue
-        linux_count=$(( linux_count + 1 ))
         grub_path_exists "$token" || {
           echo "missing kernel referenced in grub.cfg: $token" >&2
           return 1
         }
+        kernels[${token##*/}]=1
         ;;
       initrd | initrdefi)
         for token in "${tokens[@]:1}"; do
@@ -121,30 +122,20 @@ grub_cfg_paths_valid() {
     esac
   done < <(grub_cfg_local_entries "$cfg")
 
-  if (( linux_count == 0 )); then
+  if (( ${#kernels[@]} == 0 )); then
     echo "no linux entries found in generated grub.cfg" >&2
     return 1
   elif (( initrd_count == 0 )); then
     echo "no initrd entries found in generated grub.cfg" >&2
     return 1
   fi
-  return 0
-}
-
-grub_cfg_is_drifted() {
-  local cfg=$1 image name local_entries
-  if ! grub_cfg_paths_valid "$cfg" 2>/dev/null; then
-    return 0
-  fi
-  local_entries=$(grub_cfg_local_entries "$cfg")
-  for image in "$grub_root"/boot/vmlinuz-linux-aurora "$grub_root"/boot/vmlinuz-linux-asahi; do
-    [[ -f $image ]] || continue
-    name=${image##*/}
-    if ! grep -Eq "(^|[[:space:]/])$name([[:space:]]|$)" <<<"$local_entries"; then
-      return 0
+  for name in vmlinuz-linux-aurora vmlinuz-linux-asahi; do
+    if [[ -f $grub_root/boot/$name && -z ${kernels[$name]:-} ]]; then
+      echo "no linux entry for $name in grub.cfg" >&2
+      return 1
     fi
   done
-  return 1
+  return 0
 }
 
 refresh_grub() {
@@ -171,7 +162,7 @@ refresh_grub() {
   fi
 
   if (( only_if_drifted )); then
-    if ! grub_cfg_is_drifted "$grub_cfg"; then
+    if grub_cfg_paths_valid "$grub_cfg" 2>/dev/null; then
       clear_grub_failure
       return 0
     fi
