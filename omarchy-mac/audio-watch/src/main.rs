@@ -1,7 +1,7 @@
-//! The part of `omarchy-audio-watchdog` that runs for the whole session, without Python.
+//! Watches audio for the whole session, as `omarchy-audio-watchdog.service`.
 //!
-//! `omarchy-audio-watchdog --watch` becomes this program where the package has it. A
-//! repair is rare and stays with that command, so that all share one lock and budget.
+//! `omarchy-audio-watchdog --repair` does the rare restart, for this and for the
+//! microphone mapper, so that both share one lock and budget.
 
 mod watch;
 
@@ -222,6 +222,10 @@ impl System for Computer {
 
 fn main() {
     let variable = |name| env::var(name).unwrap_or_default();
+    if variable("OMARCHY_PATH").is_empty() {
+        eprintln!("OMARCHY_PATH is not set; the Omarchy session environment is missing");
+        return;
+    }
     let mut watch = Watch::new(Computer {
         started: Instant::now(),
         pulse: format!("unix:{}/pulse/native", variable("XDG_RUNTIME_DIR")),

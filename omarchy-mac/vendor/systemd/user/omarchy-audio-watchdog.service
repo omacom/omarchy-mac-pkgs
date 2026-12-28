@@ -8,7 +8,7 @@ PartOf=graphical-session.target
 [Service]
 Type=simple
 ExecCondition=/usr/bin/omarchy-hw-apple-silicon
-ExecStart=/usr/bin/omarchy-audio-watchdog --watch
+ExecStart=/usr/lib/omarchy-mac/audio-watch
 Restart=on-failure
 RestartSec=10
 

@@ -1,4 +1,4 @@
-//! When audio is restarted: the `Watch` of `bin/omarchy-audio-watchdog`, rule for rule.
+//! When audio is restarted.
 
 pub const TICK: f64 = 10.0;
 const PROBE_INTERVAL: f64 = 30.0;
