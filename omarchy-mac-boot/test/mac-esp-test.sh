@@ -12,7 +12,8 @@ stub_bin=$test_tmp/bin
 esp_node=$test_tmp/esp-partuuid
 mounts=$test_tmp/mounts
 mkdir -p "$stub_bin" "$test_tmp/boot/efi"
-sed "s|/boot|$test_tmp/boot|g" "$ROOT/bin/omarchy-mac-esp" >"$stub_bin/omarchy-mac-esp"
+# Root ignores the environment override. Stage its device tree node too.
+sed -e "s|/boot|$test_tmp/boot|g" -e "s|/proc/device-tree/chosen/asahi,efi-system-partition|$esp_node|" "$ROOT/bin/omarchy-mac-esp" >"$stub_bin/omarchy-mac-esp"
 
 cat >"$stub_bin/findmnt" <<'SH'
 #!/bin/bash
@@ -49,10 +50,12 @@ deploy() {
 printf '5F2B0C3E-0002\0' >"$esp_node"
 printf '/boot/efi vfat / 5f2b0c3e-0002\n/boot btrfs /@/boot x\n' >"$mounts"
 [[ $(find_esp) == /boot/efi ]] || fail "the device tree's ESP at /boot/efi is found"
-chmod 000 "$test_tmp/boot/efi"
-[[ $(find_esp) == /boot/efi ]] || fail "an unprivileged lookup finds the root-only EFI mount"
-! find_esp --limine >/dev/null || fail "a loader update requires access to the visible mount"
-chmod 700 "$test_tmp/boot/efi"
+if (( EUID != 0 )); then
+  chmod 000 "$test_tmp/boot/efi"
+  [[ $(find_esp) == /boot/efi ]] || fail "an unprivileged lookup finds the root-only EFI mount"
+  ! find_esp --limine >/dev/null || fail "a loader update requires access to the visible mount"
+  chmod 700 "$test_tmp/boot/efi"
+fi
 printf '/boot vfat / 5f2b0c3e-0002\n' >"$mounts"
 [[ $(find_esp) == /boot ]] || fail "the device tree's ESP at /boot is found (an older install)"
 deploy && cmp -s "$loader" "$test_tmp/limine" || fail "Limine updates the identified ESP at /boot"
