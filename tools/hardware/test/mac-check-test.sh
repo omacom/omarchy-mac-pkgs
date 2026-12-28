@@ -119,7 +119,11 @@ SH
 stub hyprctl <<'SH'
 #!/bin/bash
 [[ $HYPRLAND_INSTANCE_SIGNATURE == instance1 ]] || exit 1
-echo '[{"name":"eDP-1","width":3456,"height":2160,"refreshRate":120.0},{"name":"USB-1","width":3440,"height":1440,"refreshRate":59.973}]'
+if [[ -n ${TEST_MONITORS:-} ]]; then
+  echo "$TEST_MONITORS"
+else
+  echo '[{"name":"eDP-1","width":3456,"height":2160,"refreshRate":120.0},{"name":"USB-1","width":3440,"height":1440,"refreshRate":59.973}]'
+fi
 SH
 stub wpctl <<'SH'
 #!/bin/bash
@@ -196,6 +200,13 @@ done
 pass "a healthy Mac passes every check and prints its boot-file hashes"
 [[ $(fixture_state) == "$before" ]] || fail "the check changes nothing on the Mac"
 pass "the check changes nothing on the Mac"
+
+if TEST_MONITORS='[{"name":"FALLBACK","width":1920,"height":1080,"refreshRate":60}]' run_check; then
+  fail "the fallback output alone is not an active display" "$(cat "$test_tmp/out")"
+fi
+grep -Fxq "FAIL  displays         Hyprland reports no active display" "$test_tmp/out" ||
+  fail "the display check fails with only a fallback output" "$(cat "$test_tmp/out")"
+pass "the display check ignores Hyprland's fallback output"
 
 : >"$test_tmp/calls.log"
 if TEST_FAILED_UNITS=$'foo.service loaded failed failed Foo\n' TEST_FAILED_USER_UNITS=$'bar.service loaded failed failed Bar\n' \
