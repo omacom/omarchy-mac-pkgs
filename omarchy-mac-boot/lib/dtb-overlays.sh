@@ -16,12 +16,9 @@
 # dtc cannot read the result, that device tree stays as the kernel shipped it.
 # With no overlays, nothing changes.
 #
-# /etc/default/update-m1n1 calls dtb_overlays_update_m1n1 to set DTBS, and
-# omarchy-apple-silicon-boot-check calls dtb_overlays_apply to rebuild the same
-# image. OMARCHY_DTB_OVERLAYS=0 turns the update-m1n1 side off, so the boot
-# check can read the configuration without building anything.
-# OMARCHY_DTB_OVERLAYS_ROOT prefixes every path read or written (tests, and the
-# boot check's root).
+# The boot check prepares the same files under its private working directory.
+# OMARCHY_DTB_OVERLAYS=0 leaves DTBS alone. OMARCHY_DTB_OVERLAYS_ROOT prefixes
+# input paths when testing against a staged root.
 
 dtb_overlays_root() {
   local root="${OMARCHY_DTB_OVERLAYS_ROOT:-}"
@@ -116,11 +113,12 @@ dtb_overlays_has_compatible() {
 }
 
 # Writes OUT: DTB with every overlay in OVERLAYS (newline-separated) that
-# applies to it. Returns 1, and writes nothing, when none applies or one fails.
+# applies to it. Return 1 for no applicable or invalid overlay, 2 for a
+# staging failure that prevents the boot check from reproducing the image.
 dtb_overlays_build() {
   local dtb="$1" out="$2" overlays="$3" name="${1##*/}" applied=0 overlay prefix skip compatible key opt_in
   opt_in="$(dtb_overlays_root)/etc/omarchy-mac-boot/dtb-overlays.opt-in"
-  cp -- "$dtb" "$out.base" || return 1
+  cp -- "$dtb" "$out.base" || return 2
   for overlay in $overlays; do
     prefix=${overlay%/*}
     prefix=${prefix##*/}
@@ -140,7 +138,7 @@ dtb_overlays_build() {
     [ "$skip" = 0 ] || continue
     if fdtoverlay -i "$out.base" -o "$out.next" "$overlay" 2>/dev/null &&
       dtc -q -I dtb -O dtb -o /dev/null "$out.next" 2>/dev/null; then
-      mv -f -- "$out.next" "$out.base"
+      mv -f -- "$out.next" "$out.base" || return 2
       applied=1
     else
       echo "dtb-overlays: $overlay does not apply to $name; $name stays as the kernel shipped it" >&2
@@ -152,7 +150,7 @@ dtb_overlays_build() {
     rm -f -- "$out.base"
     return 1
   fi
-  mv -f -- "$out.base" "$out"
+  mv -f -- "$out.base" "$out" || return 2
 }
 
 # Prints each DTB, or its overlaid copy in OUTDIR, one per line in order.
@@ -186,11 +184,10 @@ dtb_overlays_apply_with_preserve() {
     if [ -n "$preserve_dir" ] && [ -f "$dtb" ]; then
       case "$dtb" in
         "$preserve_dir"/*)
-          if cp -f -- "$dtb" "$out"; then
-            seen="${seen}${base}${nl}"
-            printf '%s\n' "$out"
-            continue
-          fi
+          cp -f -- "$dtb" "$out" || return 2
+          seen="${seen}${base}${nl}"
+          printf '%s\n' "$out"
+          continue
           ;;
       esac
     fi
@@ -198,6 +195,7 @@ dtb_overlays_apply_with_preserve() {
       seen="${seen}${base}${nl}"
       printf '%s\n' "$out"
     else
+      [ "$?" != 2 ] || return 2
       printf '%s\n' "$dtb"
     fi
   done
@@ -213,10 +211,18 @@ dtb_overlays_apply() {
 
 # Sets DTBS for update-m1n1 when an overlay applies to one of the configured
 # or newest kernel's device trees; otherwise leaves DTBS as it was.
-dtb_overlays_update_m1n1() {
-  local root outdir stage list="" path raw_dtbs="" noglob=0 built=0
+if ! command -v dtb_overlays_update_m1n1 >/dev/null 2>&1; then
+  dtb_overlays_update_m1n1() {
+    dtb_overlays_prepare "$(dtb_overlays_root)/run" || :
+  }
+fi
+
+# The boot check supplies its own wrapper and asks for the corresponding
+# input paths so it can check kernel ownership even after a filter or reorder.
+dtb_overlays_prepare() {
+  local root outdir stage prepared list="" path raw_dtbs="" noglob=0 built=0
   root=$(dtb_overlays_root)
-  outdir=$root/run/omarchy-dtb-overlays
+  outdir=$1/omarchy-dtb-overlays
   [ "${OMARCHY_DTB_OVERLAYS:-1}" != 0 ] || return 0
   [ -n "$(dtb_overlays_list)" ] || return 0
   if dtb_overlays_aurora "$root/usr/bin/update-m1n1"; then
@@ -245,7 +251,7 @@ dtb_overlays_update_m1n1() {
       set +f
       for word in "$@"; do
         case "$word" in
-          "$root" | "$root"/*) pattern=$word ;;
+          "$outdir"/* | "$root" | "$root"/*) pattern=$word ;;
           /*) pattern=$root$word ;;
           *) pattern=$word ;;
         esac
@@ -298,14 +304,20 @@ dtb_overlays_update_m1n1() {
     )
   fi
   [ -n "$raw_dtbs" ] || return 0
-  mkdir -p -- "${outdir%/*}" || return 0
-  stage=$(mktemp -d "${outdir}.tmp.XXXXXX") || return 0
+  mkdir -p -- "${outdir%/*}" || return 1
+  stage=$(mktemp -d "${outdir}.tmp.XXXXXX") || return 1
   case $- in
     *f*) noglob=1 ;;
   esac
   set -f
   # shellcheck disable=SC2086 # raw_dtbs is newline-separated paths
-  for path in $(dtb_overlays_apply_with_preserve "$stage" "$outdir" $raw_dtbs); do
+  if ! prepared=$(dtb_overlays_apply_with_preserve "$stage" "$outdir" $raw_dtbs); then
+    [ "$noglob" = 1 ] || set +f
+    rm -rf -- "$stage"
+    return 1
+  fi
+  # shellcheck disable=SC2086 # one path per line, globbing still disabled
+  for path in $prepared; do
     case "$path" in
       "$stage"/*)
         built=1
@@ -318,11 +330,14 @@ dtb_overlays_update_m1n1() {
   done
   [ "$noglob" = 1 ] || set +f
   if [ "$built" = 1 ]; then
-    rm -rf -- "$outdir"
-    if mv -- "$stage" "$outdir"; then
+    if rm -rf -- "$outdir" && mv -- "$stage" "$outdir"; then
       DTBS=${list# }
+      if [ "$#" -gt 1 ]; then
+        printf '%s\n' "$raw_dtbs" >"$2" || return 1
+      fi
     else
       rm -rf -- "$stage"
+      return 1
     fi
   else
     rm -rf -- "$stage"

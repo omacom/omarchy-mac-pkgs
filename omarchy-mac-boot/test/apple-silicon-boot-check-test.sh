@@ -350,6 +350,16 @@ system() {
 }
 
 run_check() {
+  local config_file="$root/etc/default/update-m1n1" tool
+  if [[ -f $config_file ]]; then
+    cp "$config_file" "$test_tmp/original-config"
+    sed -E "s@(/usr)?/+lib/+omarchy-mac/+boot/+dtb-overlays\\.sh@$ROOT/lib/dtb-overlays.sh@g" "$test_tmp/original-config" >"$config_file"
+  fi
+  for tool in dtc fdtget fdtoverlay; do
+    if [[ -x $stub_bin/$tool ]]; then
+      cp "$stub_bin/$tool" "$root/usr/bin/$tool"
+    fi
+  done
   : >"$calls"
   set +e
   env -u LC_ALL -u LC_COLLATE LANG="${TEST_LANG:-C}" \
@@ -370,6 +380,9 @@ run_check() {
     bash "$check" "$@" >"$test_tmp/out" 2>"$test_tmp/err"
   status=$?
   set -e
+  if [[ -f $test_tmp/original-config ]]; then
+    mv "$test_tmp/original-config" "$config_file"
+  fi
 }
 
 # Every mount is read-only from the start, or a bind remounted read-only before
@@ -616,6 +629,17 @@ expect_pass "an m1n1 image update-m1n1 built with the overlaid device tree"
 run_check
 expect_pass "an m1n1 image with the overlaid device tree, in the full check"
 [[ -z $(ls -A "$root/run") ]] || fail "the rebuild writes the overlaid device tree only to its own work directory"
+# Relative inputs follow the updater's working directory, including the
+# entries it leaves raw when another entry takes an overlay.
+(
+  cd "$root"
+  {
+    printf 'DTBS="%s"\n' "${dtbs[*]#/}"
+    cat "$ROOT/files/etc/default/update-m1n1"
+  } >"$root/etc/default/update-m1n1"
+  run_check --boot-chain
+  expect_pass "relative raw and generated device trees"
+)
 # A DTBS set before dtb_overlays_update_m1n1 gets overlaid byte-for-byte the
 # same way update-m1n1 overlays it; a DTBS set after the call overrides it.
 {
@@ -864,6 +888,73 @@ expect_fail "post-call grep filter on preset DTBS rejects unfiltered boot.bin" "
 } >"$esp/m1n1/boot.bin"
 run_check --boot-chain
 expect_pass "post-call multi-match grep filter keeps newline-separated overlaid trees"
+# The configuration can inspect the generated file or read a preset from
+# another file with the calling function's arguments or its own arguments.
+printf 'DTBS=$1\n' >"$test_tmp/settings"
+for condition in file contents dot-inherited dot-explicit source-inherited source-explicit; do
+  {
+    case "$condition" in
+      dot-* | source-*)
+        method=source
+        [[ $condition != dot-* ]] || method=.
+        if [[ $condition == *-explicit ]]; then
+          printf 'settings() { %s "%s" "%s"; }\nsettings ignored\n' "$method" "$test_tmp/settings" "${dtbs[2]}"
+        else
+          printf 'settings() { %s "%s"; }\nsettings "%s"\n' "$method" "$test_tmp/settings" "${dtbs[2]}"
+        fi
+        ;;
+      *) printf 'DTBS="%s"\n' "${dtbs[2]}" ;;
+    esac
+    cat "$ROOT/files/etc/default/update-m1n1"
+    case "$condition" in
+      file) printf 'if [ ! -f "$DTBS" ]; then DTBS="%s"; fi\n' "${dtbs[2]}" ;;
+      contents) printf 'if ! grep -aq "overlay omarchy-ane.dtbo" "$DTBS"; then DTBS="%s"; fi\n' "${dtbs[2]}" ;;
+    esac
+  } >"$root/etc/default/update-m1n1"
+  {
+    cat "$root/usr/lib/asahi-boot/m1n1.bin" "$overlaid"
+    gzip -c "$root/usr/lib/asahi-boot/u-boot-nodtb.bin"
+    printf 'chosen.asahi,efi-system-partition=1234\ndisplay=2560x1600\nmitigations=off\n'
+  } >"$esp/m1n1/boot.bin"
+  run_check --boot-chain
+  expect_pass "$condition selects the overlaid device tree"
+  write_boot_bin "${dtbs[2]}"
+  run_check --boot-chain
+  expect_fail "$condition rejects the original device tree" "m1n1/boot.bin on the system ESP (/boot/efi) is not m1n1"
+done
+# The updater stops at a failed filter, even with a successful command after it.
+{
+  cat "$ROOT/files/etc/default/update-m1n1"
+  printf 'DTBS=$(echo "$DTBS" | grep no-such-board)\nexport LC_ALL=C\n'
+} >"$root/etc/default/update-m1n1"
+write_boot_bin "${dtbs[@]}"
+run_check --boot-chain
+expect_fail "a failed filter cannot fall back to the raw image" "/etc/default/update-m1n1 cannot be read"
+# A failed private build must not make the original tree look current.
+for failure in mktemp cp mv preserve; do
+  {
+    printf 'DTBS="%s"\n' "${dtbs[2]}"
+    if [[ $failure == "preserve" ]]; then
+      cat "$ROOT/files/etc/default/update-m1n1"
+      printf 'cp() { return 1; }\n'
+    else
+      printf '%s() { return 1; }\n' "$failure"
+    fi
+    cat "$ROOT/files/etc/default/update-m1n1"
+  } >"$root/etc/default/update-m1n1"
+  write_boot_bin "${dtbs[2]}"
+  run_check --boot-chain
+  expect_fail "the checker cannot stage its own trees ($failure)" "/etc/default/update-m1n1 cannot be read"
+done
+# Check ownership against the input even when its overlaid copy is readable.
+cp "$root${dtbs[2]}" "$root/usr/lib/modules/$kver/dtbs/t8103-stray.dtb"
+{
+  printf 'DTBS="/usr/lib/modules/%s/dtbs/t8103-stray.dtb"\n' "$kver"
+  cat "$ROOT/files/etc/default/update-m1n1"
+} >"$root/etc/default/update-m1n1"
+run_check --boot-chain
+expect_fail "an overlaid tree the kernel does not own" "t8103-stray.dtb is not owned by linux-aurora"
+rm "$root/usr/lib/modules/$kver/dtbs/t8103-stray.dtb"
 # Post-call grep filter on unset default DTBS (including with set -e).
 for prefix in "" $'set -e\n'; do
   {

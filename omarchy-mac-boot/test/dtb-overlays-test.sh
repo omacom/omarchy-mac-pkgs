@@ -253,6 +253,18 @@ set +f
 [[ ! -s $tmp/err ]] || fail "unmatched literal emits no stderr noise: $(cat "$tmp/err")"
 has_ane "$out/t8103-j293.dtb" apple,t8103-ane || fail "preset glob DTBS carries the overlay"
 
+# The updater still keeps its input if a copy fails. The check uses the
+# preparation result to refuse a comparison instead.
+(
+  DTBS="$dtbs/t8103-j293.dtb"
+  cp() { return 1; }
+  dtb_overlays_update_m1n1
+  [[ $DTBS == "$dtbs/t8103-j293.dtb" && $- != *f* ]] || fail "a failed copy preserves DTBS and globbing"
+  set -f
+  dtb_overlays_update_m1n1
+  [[ $- == *f* ]] || fail "a failed copy preserves disabled globbing"
+)
+
 # Mixed missing explicit path + valid path also preserves the missing path.
 DTBS="$dtbs/t8103-j293.dtb $dtbs/missing.dtb"
 rm -rf "$out"
