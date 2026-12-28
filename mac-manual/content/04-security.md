@@ -39,7 +39,7 @@ If a bug ever writes that shared state wrongly, the enclave stops accepting it a
 - With FileVault on, macOS can't unlock its disk and won't start, and the startup picker may not open. Getting the Mac back takes a DFU restore, which erases it.
 - With FileVault off, macOS resets its keychain and Touch ID fingerprints and shows a warning.
 
-On a MacBook Neo, a 14- or 16-inch MacBook Pro with M4 Pro, a 16-inch MacBook Pro with M4 Max, or a 13-inch MacBook Air with M4, setup also reads the sensor's key (and on the M4s its calibration) from the factory records the installer left on the boot partition, into firmware files only root can read. Turning Touch ID off deletes those files, and turning it on again rebuilds them.
+On a MacBook Neo, a 14- or 16-inch MacBook Pro with M4 Pro, a 16-inch MacBook Pro with M4 Max, a 13-inch MacBook Air with M4, or an M5 MacBook Air or MacBook Pro, setup also reads the sensor's key and calibration. The Neo can use the calibration installed with its firmware. Setup rebuilds missing keys and M4 or M5 calibration from the installer's factory records into files only root can read. On newer installs without these records, `linux-aurora` 7.3.0-12 or later reads them directly from this Mac's iBoot System Container in memory, including a missing Neo calibration. If setup asks you to update, run `omarchy update`, restart, then reopen _Setup > Security > Fingerprint_. The first-run invitation only appears once. Turning Touch ID off deletes any files setup rebuilt, and turning it on again rebuilds them where needed.
 
 After five fingerprints that don't match, Touch ID locks, and it stays locked after a restart, as on macOS. Your password at the login screen, a console login, a `sudo` prompt or an administrator dialog unlocks it again. The lock screen's password doesn't yet, so use one of those once if Touch ID keeps refusing your finger.
 
@@ -47,7 +47,7 @@ Turning Touch ID off later removes your fingerprints and stops the Touch ID driv
 
 ## Read-only Secure Enclave startup
 
-You can separately [start the Secure Enclave for sleep or the microphone]({{page:hardware}}#read-only-secure-enclave-startup) on a few MacBooks. This experimental option checks at startup that writes to the shared anti-replay records (xART), the trusted key service and the FileVault interface are disabled. It gives no permission to set up Touch ID. Back up macOS before testing.
+You can separately [start the Secure Enclave for sleep or the microphone]({{page:hardware}}#read-only-secure-enclave-startup) on some MacBooks. On three models Omarchy does this by default, for [deep sleep]({{page:hardware}}#read-only-secure-enclave-startup); `omarchy-mac-deep-sleep off` turns it off. It checks at startup that writes to the shared anti-replay records (xART), the trusted key service and the FileVault interface are disabled. It gives no permission to set up Touch ID. Back up macOS first.
 
 Avoid combining this option with other Secure Enclave tools. If another tool has already loaded the driver, Omarchy refuses read-only startup because it cannot verify which protections that tool requested. Disable any other loader and restart the Mac. A tool that completes the driver setup later can enable writes after the startup checks have passed.
 

@@ -41,6 +41,7 @@ printf '#!/bin/sh\nexit 0\n' >"$fixture/bin/omarchy-hw-apple-silicon"
 cat >"$fixture/bin/modprobe" <<STUB
 #!/bin/sh
 echo modprobe "\$@" >>"$fixture/calls"
+[ ! -d "$fixture/firmware/updates" ] || find "$fixture/firmware/updates" -name '*.bin' >"$fixture/at-load"
 cp "$fixture/etc/modprobe.conf" "$fixture/etc-options-at-load" 2>/dev/null || rm -f "$fixture/etc-options-at-load"
 if [ "\$1" = -C ]; then
   if [ -s "\$2/modprobe.conf" ]; then
@@ -56,6 +57,7 @@ fi
 if [ -e "$fixture/owner-edit-at-load" ]; then
   printf 'options apple_sep xart_writes=0\n' >"$fixture/etc/modprobe.conf"
 fi
+cat "$fixture/sleep/sys/power/mem_sleep" >"$fixture/mode-at-load" 2>/dev/null
 [ -e "$fixture/modprobe-fails" ] && exit 1
 mkdir -p "$fixture/module"
 [ -e "$fixture/no-node" ] || touch "$fixture/sep-bio"
@@ -193,10 +195,69 @@ archive("j713.tar.gz", [("MSRk-00003356-AA", msrk), ("FSC2-00003356-AA", fsc2), 
                         (named, trust), ("trustobject-current", trust)])
 archive("j713-other-chip.tar.gz", [("MSRk-00003356-AA", msrk), ("FSC2-00003356-AA", fsc2), ("seal-00008140-001E", j713_seal),
                                    (named, trust), ("trustobject-current", trust)])
+# Native Swift installer fallback archive: keeps only ALS HmCA* records and
+# omits FSC2-*, MSRk-*, seal-* and trustobject-* by design.
+archive("native-swift.tar.gz", [("HmCA-0001", b"als-cal")])
+# Partial and damaged fallback archives that must NEVER count as clean omission.
+archive("partial-seal-only.tar.gz", [("HmCA-0001", b"als-cal"), ("seal-00008132-001E", j713_seal)])
+archive("partial-no-trust.tar.gz", [("FSC2-00003356-AA", fsc2), ("seal-00008132-001E", j713_seal)])
+archive("partial-fscl-only.tar.gz", [("FSCl-00003356-AA", b"partial")])
+archive("partial-msrk-only.tar.gz", [("MSRk-00003356-AA", msrk)])
+with open(os.path.join(out, "native-swift.tar.gz"), "rb") as fd:
+    native_bytes = fd.read()
+with open(os.path.join(out, "native-trailing-gz.tar.gz"), "wb") as fd:
+    fd.write(native_bytes + b"TRAILING-GARBAGE")
+with open(os.path.join(out, "native-truncated.tar.gz"), "wb") as fd:
+    fd.write(native_bytes[:-10])
+import gzip as _gzip
+raw_native_tar = _gzip.decompress(native_bytes)
+end_pos = len(raw_native_tar)
+while end_pos >= 512 and raw_native_tar[end_pos - 512:end_pos] == b"\x00" * 512:
+    end_pos -= 512
+with open(os.path.join(out, "native-trailing-tar.tar.gz"), "wb") as fd:
+    fd.write(_gzip.compress(raw_native_tar + (b"X" * 512)))
+with open(os.path.join(out, "native-corrupt-header.tar.gz"), "wb") as fd:
+    fd.write(_gzip.compress(raw_native_tar[:end_pos] + (b"B" * 512) + (b"\x00" * 1024)))
+with open(os.path.join(out, "native-corrupt-after-zero.tar.gz"), "wb") as fd:
+    fd.write(_gzip.compress(raw_native_tar[:end_pos] + (b"\x00" * 512) + (b"B" * 512) + (b"\x00" * 1024)))
+with open(os.path.join(out, "native-truncated-eof.tar.gz"), "wb") as fd:
+    fd.write(_gzip.compress(raw_native_tar[:end_pos]))
+with open(os.path.join(out, "native-two-gz.tar.gz"), "wb") as fd:
+    fd.write(native_bytes + _gzip.compress(b"hidden-second-stream"))
 with open(os.path.join(out, "j713-isc.img"), "wb") as fd:
     fd.write(filler(1 << 20) + msrk + filler(4096) + fsc2 + j713_seal + trust + filler(1 << 20))
 for name, payload in (("j713-key.bin", im4p), ("j713-cal.bin", fsc2_im4p)):
     image = der(0x30, der(0x16, b"IMG4") + payload + der(0xA0, j713_seal))
+    with open(os.path.join(out, name), "wb") as fd:
+        fd.write(der(0x30, der(0x16, b"comb") + der(0x30, der(0x16, b"fdrd") + der(0x04, image))
+                           + der(0x30, der(0x16, b"secb") + der(0x04, trust))))
+# A 15-inch M5 MacBook Air's: the same records, sealed for its own SoC (T8142).
+j815_seal = der(0x30, der(0x16, b"IM4M") + der(0x02, b"\x00") + der(0x04, b"n" * 900))
+archive("j815.tar.gz", [("MSRk-00003356-BB", msrk), ("FSC2-00003356-BB", fsc2), ("seal-00008142-0026", j815_seal),
+                        (named, trust), ("trustobject-current", trust)])
+with open(os.path.join(out, "j815-no-key-isc.img"), "wb") as fd:
+    fd.write(filler(1 << 20) + fsc2 + j815_seal + trust + filler(1 << 20))
+archive("j815-other-chip.tar.gz", [("MSRk-00003356-BB", msrk), ("FSC2-00003356-BB", fsc2), ("seal-00006040-0026", j815_seal),
+                                   (named, trust), ("trustobject-current", trust)])
+with open(os.path.join(out, "j815-isc.img"), "wb") as fd:
+    fd.write(filler(1 << 20) + msrk + filler(4096) + fsc2 + j815_seal + trust + filler(1 << 20))
+for name, payload in (("j815-key.bin", im4p), ("j815-cal.bin", fsc2_im4p)):
+    image = der(0x30, der(0x16, b"IMG4") + payload + der(0xA0, j815_seal))
+    with open(os.path.join(out, name), "wb") as fd:
+        fd.write(der(0x30, der(0x16, b"comb") + der(0x30, der(0x16, b"fdrd") + der(0x04, image))
+                           + der(0x30, der(0x16, b"secb") + der(0x04, trust))))
+# T6050 (M5 Pro / M5 Max, regular and OLED): same records, sealed for 00006050.
+t6050_seal = der(0x30, der(0x16, b"IM4M") + der(0x02, b"\x00") + der(0x04, b"p" * 900))
+archive("t6050.tar.gz", [("MSRk-00003356-BB", msrk), ("FSC2-00003356-BB", fsc2), ("seal-00006050-0026", t6050_seal),
+                         (named, trust), ("trustobject-current", trust)])
+archive("t6050-other-chip.tar.gz", [("MSRk-00003356-BB", msrk), ("FSC2-00003356-BB", fsc2), ("seal-00008142-0026", t6050_seal),
+                                    (named, trust), ("trustobject-current", trust)])
+with open(os.path.join(out, "t6050-isc.img"), "wb") as fd:
+    fd.write(filler(1 << 20) + msrk + filler(4096) + fsc2 + t6050_seal + trust + filler(1 << 20))
+with open(os.path.join(out, "t6050-no-key-isc.img"), "wb") as fd:
+    fd.write(filler(1 << 20) + fsc2 + t6050_seal + trust + filler(1 << 20))
+for name, payload in (("t6050-key.bin", im4p), ("t6050-cal.bin", fsc2_im4p)):
+    image = der(0x30, der(0x16, b"IMG4") + payload + der(0xA0, t6050_seal))
     with open(os.path.join(out, name), "wb") as fd:
         fd.write(der(0x30, der(0x16, b"comb") + der(0x30, der(0x16, b"fdrd") + der(0x04, image))
                            + der(0x30, der(0x16, b"secb") + der(0x04, trust))))
@@ -216,6 +277,7 @@ machine() {
   printf 'apple,mesa-fingerprint\0' >"$tree/soc/spi@39b108000/fingerprint@0/compatible"
   printf 'okay\0' >"$tree/soc/spi@39b108000/fingerprint@0/status"
   printf 'uuid' >"$tree/chosen/apfs-preboot-uuid"
+  rm -f "$fixture/at-load"
   touch "$fixture/calls"
 }
 neo() {
@@ -226,11 +288,11 @@ neo() {
   cp "$work/factory/all_firmware.tar.gz" "$fixture/esp/asahi/"
 }
 run() {
-  PATH="$fixture/bin:$PATH" OMARCHY_MAC_TOUCHID_TREE=$tree OMARCHY_MAC_TOUCHID_FIRMWARE=$fixture/firmware \
+  PATH="$fixture/bin:$PATH" OMARCHY_MAC_TOUCHID_TREE=$tree OMARCHY_MAC_TOUCHID_PROC_VERSION=$fixture/version OMARCHY_MAC_TOUCHID_FIRMWARE=$fixture/firmware \
     OMARCHY_MAC_TOUCHID_EXTRACTORS=$fixture/extractors OMARCHY_MAC_TOUCHID_AGREED=$fixture/etc/touchid-on \
     OMARCHY_MAC_TOUCHID_OPTIONS=$fixture/etc/modprobe.conf OMARCHY_MAC_TOUCHID_MODULE=$fixture/module \
     OMARCHY_MAC_TOUCHID_MODULES_DIR=${OMARCHY_MAC_TOUCHID_MODULES_DIR:-$fixture/modules} OMARCHY_MAC_TOUCHID_PACMAN_DB=$fixture/pacman-local \
-    OMARCHY_MAC_TOUCHID_STATUS=$fixture/run/touchid OMARCHY_MAC_TOUCHID_HELPERS=$ROOT/lib \
+    OMARCHY_MAC_TOUCHID_STATUS=$fixture/run/touchid OMARCHY_MAC_TOUCHID_HELPERS=$ROOT/lib OMARCHY_MAC_SEP_ROOT=$fixture/sleep \
     OMARCHY_MAC_TOUCHID_NODE=$fixture/sep-bio OMARCHY_MAC_TOUCHID_KEYBAG=$fixture/keybag \
     OMARCHY_MAC_TOUCHID_ESP=$fixture/esp OMARCHY_MAC_TOUCHID_CONTAINER=${container:-$work/factory/isc.img} \
     OMARCHY_MAC_TOUCHID_PYTHON=${python:-python3} OMARCHY_MAC_PAMD=$fixture/pam.d \
@@ -1428,7 +1490,8 @@ echo not-ready >"$fixture/activation"
 container=$work/factory/j616c-isc.img
 printf '#!/bin/sh\nif [ "$1" = -d ]; then exec /usr/bin/mktemp "$@"; fi\nexit 1\n' >"$fixture/bin/mktemp"
 chmod +x "$fixture/bin/mktemp"
-! RUNNING_PARMS_FILE="$work/running-old" PACMAN_OWNED="7.3.0-post2591" run touchid-enable 2>/dev/null &&
+! out=$(RUNNING_PARMS_FILE="$work/running-old" PACMAN_OWNED="7.3.0-post2591" run touchid-enable 2>&1) &&
+  [[ -e $fixture/keybag && $out == *"key store"*"stays"* ]] &&
   grep -Eq '^modprobe -C .+ -C /etc/modprobe\.d ' "$fixture/calls" &&
   [[ ! -e $fixture/run/touchid-loaded && ! -e $fixture/etc/touchid-on ]] ||
   fail 'deferred options write failure with preloaded driver leaves touchid-loaded absent'
@@ -1494,6 +1557,49 @@ for file in cal:mesacal-j713.bin key:msrk-j713.bin; do
     fail "the M4 Air's ${file#*:} is rebuilt from its factory records, root-only" "$out"
 done
 ! grep -Fxq calibration "$fixture/calls" || fail "the M4 Air's calibration is resealed, never carved"
+# The driver makes deep sleep work at once, so a kernel too old for it is put
+# in s2idle before the driver loads.
+for release in 21 22; do
+  j713
+  mkdir -p "$fixture/sleep/sys/power" "$fixture/sleep/proc/sys/kernel" "$fixture/sleep/usr/lib/modules/7.3.0-$release-1-ARCH"
+  mkdir -p "$fixture/sleep/proc/device-tree/chosen"
+  cp "$tree/compatible" "$fixture/sleep/proc/device-tree/compatible"
+  printf '26.6.2\0' >"$fixture/sleep/proc/device-tree/chosen/asahi,os-fw-version"
+  echo "7.3.0-$release-1-ARCH" >"$fixture/sleep/proc/sys/kernel/osrelease"
+  echo linux-aurora >"$fixture/sleep/usr/lib/modules/7.3.0-$release-1-ARCH/pkgbase"
+  echo 's2idle [deep]' >"$fixture/sleep/sys/power/mem_sleep"
+  out=$(run touchid-enable 2>&1) || fail "an M4 Air on -$release turns on" "$out"
+  if (( release == 21 )); then expected=s2idle; else expected='s2idle [deep]'; fi
+  [[ $(<"$fixture/mode-at-load") == "$expected" ]] || fail "an M4 Air on -$release must load the driver in $expected" "$out"
+done
+# If the sleep guard fails (e.g. unwritable mem_sleep on a known-fault M4 Pro, or
+# missing sleep-config), touchid-enable must fail closed before loading apple-sep.
+j614s
+container=$work/factory/j616s-isc.img
+rm -rf "$fixture/sleep"
+mkdir -p "$fixture/sleep/sys/power" "$fixture/sleep/proc/sys/kernel" "$fixture/sleep/usr/lib/modules/7.3.0-23-1-ARCH"
+mkdir -p "$fixture/sleep/proc/device-tree/chosen"
+cp "$tree/compatible" "$fixture/sleep/proc/device-tree/compatible"
+printf '26.6.2\0' >"$fixture/sleep/proc/device-tree/chosen/asahi,os-fw-version"
+echo "7.3.0-23-1-ARCH" >"$fixture/sleep/proc/sys/kernel/osrelease"
+echo linux-aurora >"$fixture/sleep/usr/lib/modules/7.3.0-23-1-ARCH/pkgbase"
+echo 's2idle [deep]' >"$fixture/sleep/sys/power/mem_sleep"
+if (( EUID != 0 )); then
+  chmod a-w "$fixture/sleep/sys/power/mem_sleep"
+  ! out=$(run touchid-enable 2>&1) && [[ ! -e $fixture/etc/touchid-on ]] && ! grep -q modprobe "$fixture/calls" ||
+    fail 'touchid-enable must fail closed before loading apple-sep when --touchid-sleep cannot select s2idle' "$out; $(cat "$fixture/calls")"
+  chmod u+w "$fixture/sleep/sys/power/mem_sleep"
+fi
+! out=$(OMARCHY_MAC_SLEEP_CONFIG=$fixture/missing-sleep-config run touchid-enable 2>&1) &&
+  [[ ! -e $fixture/etc/touchid-on ]] && ! grep -q modprobe "$fixture/calls" ||
+  fail 'touchid-enable must fail closed before loading apple-sep when sleep-config cannot be read' "$out; $(cat "$fixture/calls")"
+mkdir -p "$fixture/module/parameters"
+echo 1 >"$fixture/module/parameters/keystore_only"
+! out=$(OMARCHY_MAC_SLEEP_CONFIG=$fixture/missing-sleep-config run touchid-enable 2>&1) &&
+  [[ $out == *"sleep mode could not be checked"* && ! -e $fixture/etc/touchid-on ]] ||
+  fail 'a failed sleep check must not enable Touch ID for the next boot' "$out"
+unset container
+rm -r "$fixture/sleep"
 j713
 cp "$work/factory/j713-other-chip.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
 container=$work/factory/j713-isc.img
@@ -1509,6 +1615,523 @@ PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >/dev/null 2>&1 &&
   [[ -z $(find "$fixture/firmware" -name '*j713*') && ! -e $fixture/etc/touchid-on ]] ||
   fail "turning it off deletes an M4 Air's sensor key and calibration"
 pass 'the 13-inch M4 MacBook Air rebuilds its calibration and sensor key from its own factory records'
+
+# The 15-inch M5 MacBook Air: its sensor sits on an SPI controller under /soc,
+# and its node names a sealed calibration and a sensor root key, both rebuilt
+# from its factory records once the owner agrees, as on the M4 Pro.
+j815() {
+  machine apple,j815 apple,t8142 apple,arm-platform
+  rm -rf "$tree/soc" "$tree/spi@429108000" "$fixture/firmware/updates" "$fixture/etc/touchid-on"
+  mkdir -p "$tree/soc/spi@3a5108000/fingerprint@0" "$fixture/esp/asahi"
+  printf 'apple,mesa-fingerprint\0' >"$tree/soc/spi@3a5108000/fingerprint@0/compatible"
+  printf 'okay\0' >"$tree/soc/spi@3a5108000/fingerprint@0/status"
+  printf 'apple/mesacal-j815.bin\0apple/msrk-j815.bin\0' >"$tree/soc/spi@3a5108000/fingerprint@0/firmware-name"
+  cp "$work/factory/j815.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+}
+j815
+[[ $(eligibility) == "available" ]] || fail 'an M5 Air with its factory records on the ESP is available' "$(eligibility)"
+[[ $(run touchid-eligibility sensor) == "$tree/soc/spi@3a5108000/fingerprint@0" ]] || fail 'its sensor is found on spi2 under /soc'
+rm "$fixture/esp/asahi/all_firmware.tar.gz"
+[[ $(eligibility) == "unsupported:no-calibration" ]] || fail "an M5 Air without its factory records can't rebuild its calibration"
+mkdir -p "$fixture/firmware/updates/apple"
+cp "$work/factory/j815-cal.bin" "$fixture/firmware/updates/apple/mesacal-j815.bin"
+[[ $(eligibility) == "unsupported:no-root-key" ]] || fail "an M5 Air with a calibration but no records can't rebuild its sensor key"
+cp "$work/factory/j815-key.bin" "$fixture/firmware/updates/apple/msrk-j815.bin"
+[[ $(eligibility) == "available" ]] || fail 'an M5 Air whose calibration and key are installed needs nothing else'
+j815
+printf '%s\0' apple,j814 apple,t8142 apple,arm-platform >"$tree/compatible"
+[[ $(eligibility) == "unsupported:board" ]] || fail 'an unknown T8142 board stays unsupported' "$(eligibility)"
+j815
+printf '%s\0' apple,j873s apple,t6050 apple,arm-platform >"$tree/compatible"
+[[ $(eligibility) == "unsupported:board" ]] || fail 'an unknown or desktop T6050 board stays unsupported' "$(eligibility)"
+j815
+printf '%s\0' apple,j804 apple,t8152 apple,arm-platform >"$tree/compatible"
+[[ $(eligibility) == "unsupported:board" ]] || fail 'the 14-inch M6 MacBook Pro stays unsupported until reboot persistence is confirmed' "$(eligibility)"
+machine apple,j815 apple,t8132 apple,arm-platform
+[[ $(eligibility) == "unsupported:board" ]] || fail 'the 15-inch M5 Air is admitted on its own SoC only' "$(eligibility)"
+j815
+echo ready >"$fixture/activation"
+container=$work/factory/j815-isc.img
+out=$(run touchid-enable 2>&1) || fail 'an M5 Air turns on' "$out"
+for file in cal:mesacal-j815.bin key:msrk-j815.bin; do
+  installed=$fixture/firmware/updates/apple/${file#*:}
+  cmp -s "$installed" "$work/factory/j815-${file%%:*}.bin" && [[ $(stat -c %a "$installed") == 600 && ! -e $installed.new ]] ||
+    fail "the M5 Air's ${file#*:} is rebuilt from its factory records, root-only" "$out"
+done
+! grep -Fxq calibration "$fixture/calls" || fail "the M5 Air's calibration is resealed, never carved"
+grep -Fxq 'options apple_sep xart_writes=1 provision_keybag=1' "$fixture/options-at-load" ||
+  fail "the M5 Air's driver loads without forcing xart_guard, keeping its profile's level-1 default" "$(cat "$fixture/options-at-load" 2>&1)"
+j815
+cp "$work/factory/j815-other-chip.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+container=$work/factory/j815-isc.img
+! out=$(run touchid-enable 2>&1) && [[ $out == *"is not an M5 Mac's"* && ! -e $fixture/etc/touchid-on ]] &&
+  [[ -z $(find "$fixture/firmware" -name '*j815*') ]] ||
+  fail "records sealed for another SoC give an M5 Air nothing, and it says why" "$out"
+# A calibration rebuilt by a run whose key then can't be read goes with it.
+j815
+container=$work/factory/j815-no-key-isc.img
+! out=$(run touchid-enable 2>&1) && [[ $out == *"sensor key could not be read"* && ! -e $fixture/etc/touchid-on ]] &&
+  [[ -z $(find "$fixture/firmware" -name '*j815*') ]] ||
+  fail "an M5 Air whose key can't be read keeps no calibration rebuilt for it" "$out$(find "$fixture/firmware" -name '*j815*')"
+unset container
+mkdir -p "$fixture/firmware/updates/apple" "$fixture/etc"
+cp "$work/factory/j815-key.bin" "$fixture/firmware/updates/apple/msrk-j815.bin"
+cp "$work/factory/j815-cal.bin" "$fixture/firmware/updates/apple/mesacal-j815.bin"
+touch "$fixture/etc/touchid-on"
+PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >/dev/null 2>&1 &&
+  [[ -z $(find "$fixture/firmware" -name '*j815*') && ! -e $fixture/etc/touchid-on ]] ||
+  fail "turning it off deletes an M5 Air's sensor key and the calibration rebuilt with it"
+pass 'the 15-inch M5 MacBook Air rebuilds its calibration and sensor key from its own factory records'
+
+# All remaining M5 laptops: T8142 (13-inch M5 Air J813, 14-inch M5 MacBook Pro
+# J704) and T6050 (M5 Pro/Max J714s/J716s/J714c/J716c and OLED K114s/K116s/
+# K114c/K116c). Each uses the same sealed FSC2/MSRk path and rebuild cleanup.
+m5_board() {
+  local board=$1 soc=$2 spi=$3 tar_prefix=$4
+  machine "apple,$board" "apple,$soc" apple,arm-platform
+  rm -rf "$tree/soc" "$tree/spi@429108000" "$fixture/firmware/updates" "$fixture/firmware/vendor/apple/"* "$fixture/etc/touchid-on"
+  mkdir -p "$tree/soc/$spi/fingerprint@0" "$fixture/esp/asahi"
+  printf 'apple,mesa-fingerprint\0' >"$tree/soc/$spi/fingerprint@0/compatible"
+  printf 'okay\0' >"$tree/soc/$spi/fingerprint@0/status"
+  printf 'apple/mesacal-%s.bin\0apple/msrk-%s.bin\0' "$board" "$board" >"$tree/soc/$spi/fingerprint@0/firmware-name"
+  cp "$work/factory/$tar_prefix.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+}
+for spec in \
+  'j813 t8142 spi@3a5108000 j815' \
+  'j704 t8142 spi@3a5108000 j815' \
+  'j714s t6050 spi@505108000 t6050' \
+  'j716s t6050 spi@505108000 t6050' \
+  'j714c t6050 spi@505108000 t6050' \
+  'j716c t6050 spi@505108000 t6050' \
+  'k114s t6050 spi@505108000 t6050' \
+  'k116s t6050 spi@505108000 t6050' \
+  'k114c t6050 spi@505108000 t6050' \
+  'k116c t6050 spi@505108000 t6050'; do
+  read -r board soc spi prefix <<<"$spec"
+  m5_board "$board" "$soc" "$spi" "$prefix"
+  [[ $(eligibility) == "available" ]] || fail "$board ($soc) with its factory records is available" "$(eligibility)"
+  [[ $(run touchid-eligibility sensor) == "$tree/soc/$spi/fingerprint@0" ]] || fail "$board sensor is found on $spi"
+  # Wrong SoC pairing is refused.
+  wrong_soc=t6050; [[ $soc == t6050 ]] && wrong_soc=t8142
+  machine "apple,$board" "apple,$wrong_soc" apple,arm-platform
+  [[ $(eligibility) == "unsupported:board" ]] || fail "$board on wrong SoC ($wrong_soc) is refused" "$(eligibility)"
+  # Full rebuild from sealed factory records, then clean removal.
+  m5_board "$board" "$soc" "$spi" "$prefix"
+  echo ready >"$fixture/activation"
+  container=$work/factory/$prefix-isc.img
+  out=$(run touchid-enable 2>&1) || fail "$board ($soc) turns on from factory records" "$out"
+  for kind in "cal:mesacal-$board.bin" "key:msrk-$board.bin"; do
+    installed=$fixture/firmware/updates/apple/${kind#*:}
+    cmp -s "$installed" "$work/factory/$prefix-${kind%%:*}.bin" && [[ $(stat -c %a "$installed") == 600 && ! -e $installed.new ]] ||
+      fail "$board ${kind#*:} is rebuilt root-only" "$out"
+  done
+  ! grep -Fxq calibration "$fixture/calls" || fail "$board calibration is resealed, never carved"
+  grep -Fxq 'options apple_sep xart_writes=1 provision_keybag=1' "$fixture/options-at-load" ||
+    fail "$board loads apple_sep without forcing xart_guard" "$(cat "$fixture/options-at-load" 2>&1)"
+  touch "$fixture/firmware/updates/apple/mesacal-$board.bin.new" "$fixture/firmware/updates/apple/msrk-$board.bin.new"
+  PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >/dev/null 2>&1 &&
+    [[ -z $(find "$fixture/firmware" -name "*$board*") && ! -e $fixture/etc/touchid-on ]] ||
+    fail "turning off Touch ID deletes $board rebuilt and temporary .new files"
+done
+# J716c puts spi2 under die 0 instead of the unnumbered soc node.
+m5_board j716c t6050 spi@505108000 t6050
+mv "$tree/soc" "$tree/soc@200000000"
+[[ $(eligibility) == "available" ]] || fail 'J716c finds its sensor under soc@200000000' "$(eligibility)"
+# Missing-record eligibility, wrong-SoC seal refusal, calibration rollback on key
+# failure, and preinstalled file preservation on T6050 (K116c, folded #398).
+m5_board k116c t6050 spi@505108000 t6050
+rm "$fixture/esp/asahi/all_firmware.tar.gz"
+[[ $(eligibility) == "unsupported:no-calibration" ]] ||
+  fail 'a T6050 board without calibration or factory records is unsupported:no-calibration' "$(eligibility)"
+mkdir -p "$fixture/firmware/updates/apple"
+cp "$work/factory/t6050-cal.bin" "$fixture/firmware/updates/apple/mesacal-k116c.bin"
+[[ $(eligibility) == "unsupported:no-root-key" ]] ||
+  fail 'a T6050 board with calibration only and no factory records is unsupported:no-root-key' "$(eligibility)"
+m5_board k116c t6050 spi@505108000 t6050
+cp "$work/factory/t6050-other-chip.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+container=$work/factory/t6050-isc.img
+! out=$(run touchid-enable 2>&1) && [[ $out == *"is not a T6050 MacBook Pro's"* && ! -e $fixture/etc/touchid-on ]] &&
+  [[ -z $(find "$fixture/firmware" -name '*k116c*') ]] ||
+  fail "records sealed for another SoC give K116c nothing, and it says why" "$out"
+m5_board k116c t6050 spi@505108000 t6050
+container=$work/factory/t6050-no-key-isc.img
+! out=$(run touchid-enable 2>&1) && [[ $out == *"sensor key could not be read"* && ! -e $fixture/etc/touchid-on ]] &&
+  [[ -z $(find "$fixture/firmware" -name '*k116c*') ]] && ! grep -q modprobe "$fixture/calls" ||
+  fail "a T6050 board whose key can't be read rolls back its rebuilt calibration before modprobe" "$out$(find "$fixture/firmware" -name '*k116c*')"
+m5_board k116c t6050 spi@505108000 t6050
+mkdir -p "$fixture/firmware/vendor/apple"
+cp "$work/factory/t6050-cal.bin" "$fixture/firmware/vendor/apple/mesacal-k116c.bin"
+cp "$work/factory/t6050-key.bin" "$fixture/firmware/vendor/apple/msrk-k116c.bin"
+rm "$fixture/esp/asahi/all_firmware.tar.gz"
+[[ $(eligibility) == "available" ]] || fail 'K116c with preinstalled firmware is available without an archive' "$(eligibility)"
+run touchid-enable >/dev/null 2>&1 || fail 'K116c turns on with preinstalled firmware'
+PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >/dev/null 2>&1 &&
+  cmp -s "$fixture/firmware/vendor/apple/mesacal-k116c.bin" "$work/factory/t6050-cal.bin" &&
+  cmp -s "$fixture/firmware/vendor/apple/msrk-k116c.bin" "$work/factory/t6050-key.bin" ||
+  fail 'K116c keeps preinstalled firmware files on disable'
+rm -f "$fixture/firmware/vendor/apple/"*k116c*
+unset container
+pass 'all other M5 laptops (J813, J704, and T6050 J714/J716/K114/K116) rebuild and clean up sealed records'
+
+# Native Swift installs omit Touch ID factory records from all_firmware.tar.gz;
+# linux-aurora >= 7.3.0-12 reads them read-only from iBootSystemContainer itself.
+cat >"$fixture/bin/uname" <<'STUB'
+#!/bin/sh
+if [ "$1" = -r ] && [ -n "${TEST_KERNEL_RELEASE:-}" ]; then
+  printf '%s\n' "$TEST_KERNEL_RELEASE"
+  exit 0
+fi
+exec /usr/bin/uname "$@"
+STUB
+chmod +x "$fixture/bin/uname"
+set_kernel() {
+  TEST_KERNEL_RELEASE=$1
+  export TEST_KERNEL_RELEASE
+  mkdir -p "$fixture/modules/$1"
+  printf '%s\n' "$2" >"$fixture/modules/$1/pkgbase"
+}
+# Pre-aurora12 kernels lack sensor_factory.rs: factory-ready is false, missing
+# archive reports unsupported, and a native-Swift archive fails cleanly before
+# loading apple-sep.
+set_kernel 7.3.0-11-1-ARCH linux-aurora
+! run touchid-eligibility factory-ready || fail '7.3.0-11-1-ARCH lacks in-kernel factory record support'
+j713
+rm "$fixture/esp/asahi/all_firmware.tar.gz"
+[[ $(eligibility) == "unsupported:no-calibration" ]] ||
+  fail 'an M4 Air on 7.3.0-11 without an archive is unsupported:no-calibration' "$(eligibility)"
+cp "$work/factory/native-swift.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+! out=$(run touchid-enable 2>&1) &&
+  [[ $out == *"linux-aurora 7.3.0-12 or newer"* && $out == *"omarchy update"* && $out == *"restart"* && ! -e $fixture/etc/touchid-on ]] &&
+  ! grep -q modprobe "$fixture/calls" ||
+  fail 'an M4 Air on 7.3.0-11 with a native-Swift archive stops before modprobe with an update-and-restart message' "$out"
+for bad in partial-seal-only native-corrupt-header native-truncated-eof; do
+  cp "$work/factory/$bad.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+  ! out=$(run touchid-enable 2>&1) &&
+    [[ $out == *"calibration could not be read"* && $out != *"7.3.0-12"* && ! -e $fixture/etc/touchid-on ]] &&
+    ! grep -q modprobe "$fixture/calls" ||
+    fail "an M4 Air on 7.3.0-11 with $bad still reports unreadable calibration, not a kernel update" "$out"
+done
+neo
+rm "$fixture/esp/asahi/all_firmware.tar.gz"
+[[ $(eligibility) == "unsupported:no-root-key" ]] ||
+  fail 'a Neo on 7.3.0-11 without an archive is unsupported:no-root-key' "$(eligibility)"
+cp "$work/factory/native-swift.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+! out=$(run touchid-enable 2>&1) &&
+  [[ $out == *"linux-aurora 7.3.0-12 or newer"* && $out == *"omarchy update"* && $out == *"restart"* && ! -e $fixture/etc/touchid-on ]] &&
+  ! grep -q modprobe "$fixture/calls" ||
+  fail 'a Neo on 7.3.0-11 with a native-Swift archive stops before modprobe with an update-and-restart message' "$out"
+neo
+rm "$fixture/firmware/vendor/apple/mesacal-j700.bin"
+mkdir -p "$fixture/firmware/updates/apple"
+sed 's/FSC2/FSCl/' "$work/factory/j713-cal.bin" >"$work/neo-cal.bin"
+cp "$work/neo-cal.bin" "$fixture/firmware/updates/apple/mesacal-j700.bin"
+echo ready >"$fixture/activation"
+run touchid-enable >/dev/null 2>&1 && cmp -s "$work/neo-cal.bin" "$fixture/firmware/updates/apple/mesacal-j700.bin" ||
+  fail 'a Neo keeps a whole FSCl calibration on an older kernel without a vendor copy'
+# Non-aurora kernels of the same version do not qualify.
+echo 'Linux version 7.3.0-22-1-ARCH (linux-aurora@builder)' >"$fixture/version"
+set_kernel 7.3.0-22-1-ARCH linux-asahi
+! run touchid-eligibility factory-ready || fail 'non-aurora kernels do not qualify for in-kernel factory records'
+j713
+rm "$fixture/modules/$TEST_KERNEL_RELEASE/pkgbase"
+run touchid-eligibility factory-ready && run touchid-eligibility kernel-ready ||
+  fail 'the running Aurora kernel still qualifies after an upgrade removes its modules'
+echo 'Linux version 7.3.0-22-1-ARCH (linux-asahi@builder)' >"$fixture/version"
+! run touchid-eligibility factory-ready || fail 'a different build without pkgbase cannot supply records'
+# Boundary: linux-aurora 7.3.0-12-1-ARCH qualifies.
+set_kernel 7.3.0-12-1-ARCH linux-aurora
+run touchid-eligibility factory-ready || fail 'linux-aurora 7.3.0-12-1-ARCH qualifies for in-kernel factory records'
+# linux-aurora 7.3.0-22-1-ARCH with native-Swift archive (or no archive): Neo and
+# sealed M4 boards enable without writing rebuilt firmware files to disk.
+set_kernel 7.3.0-22-1-ARCH linux-aurora
+machine apple,j414c apple,t6021 apple,arm-platform
+[[ $(python=no-such-python eligibility) == "unsupported:no-calibration" ]] ||
+  fail 'an M2 still needs its calibration extractor on aurora12 and later'
+j713
+cp "$work/factory/native-swift.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+[[ $(python=no-such-python eligibility) == "unsupported:no-calibration" ]] ||
+  fail 'a present archive needs Python to check it before using the kernel'
+rm "$fixture/esp/asahi/all_firmware.tar.gz"
+[[ $(python=no-such-python eligibility) == "available" ]] ||
+  fail 'the kernel needs no Python when there is no archive'
+mkdir -p "$fixture/firmware/updates/apple"
+cp "$work/factory/j713-cal.bin" "$fixture/firmware/updates/apple/mesacal-j713.bin"
+[[ $(python=no-such-python eligibility) == "unsupported:no-calibration" ]] ||
+  fail 'checking an installed M4 calibration still needs Python without an archive'
+container=$work/factory/j713-isc.img
+for version in 11 22; do
+  set_kernel "7.3.0-$version-1-ARCH" linux-aurora
+  j713
+  truncate -s -8 "$fixture/esp/asahi/all_firmware.tar.gz"
+  ! out=$(run touchid-enable 2>&1) && [[ $out == *"incomplete or unreadable"* && ! -e $fixture/etc/touchid-on ]] &&
+    ! grep -q modprobe "$fixture/calls" ||
+    fail "a missing gzip trailer stops setup even with all records on 7.3.0-$version" "$out"
+done
+j713
+echo ready >"$fixture/activation"
+run touchid-enable >/dev/null 2>&1 &&
+  cmp -s "$work/factory/j713-cal.bin" "$fixture/firmware/updates/apple/mesacal-j713.bin" &&
+  cmp -s "$work/factory/j713-key.bin" "$fixture/firmware/updates/apple/msrk-j713.bin" ||
+  fail 'a complete legacy archive still rebuilds both records on 7.3.0-22'
+neo
+rm "$fixture/firmware/vendor/apple/mesacal-j700.bin"
+cp "$work/factory/key.bin" "$fixture/firmware/vendor/apple/msrk-j700.bin"
+truncate -s -8 "$fixture/esp/asahi/all_firmware.tar.gz"
+! run touchid-enable >/dev/null 2>&1 && ! grep -q modprobe "$fixture/calls" ||
+  fail 'a Neo with an installed key checks the archive before using kernel calibration'
+unset container
+echo ready >"$fixture/activation"
+for board_fn in j713 j614s j616s j616c; do
+  "$board_fn"
+  cp "$work/factory/native-swift.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+  [[ $(eligibility) == "available" ]] || fail "$board_fn on 7.3.0-22 with native-Swift archive is available" "$(eligibility)"
+  out=$(run touchid-enable 2>&1) || fail "$board_fn turns on via in-kernel factory records" "$out"
+  [[ -e $fixture/etc/touchid-on && -z $(find "$fixture/firmware" -name "*${board_fn}*") ]] &&
+    grep -q '^modprobe apple-sep$' "$fixture/calls" ||
+    fail "$board_fn loads apple-sep without writing rebuilt files when archive omits Touch ID records" "$out"
+done
+neo
+cp "$work/factory/native-swift.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+[[ $(eligibility) == "available" ]] || fail 'a Neo on 7.3.0-22 with native-Swift archive is available' "$(eligibility)"
+out=$(run touchid-enable 2>&1) || fail 'a Neo turns on via in-kernel factory root key' "$out"
+[[ -e $fixture/etc/touchid-on && -z $(key_copies) ]] && grep -q '^modprobe apple-sep$' "$fixture/calls" ||
+  fail 'a Neo loads apple-sep without writing msrk-j700.bin when archive omits Touch ID records' "$out"
+neo
+rm -f "$fixture/firmware/vendor/apple/mesacal-j700.bin" "$fixture/esp/asahi/all_firmware.tar.gz"
+[[ $(eligibility) == "available" ]] || fail 'a Neo on 7.3.0-22 without mesacal-j700.bin or archive is available' "$(eligibility)"
+out=$(run touchid-enable 2>&1) || fail 'a Neo turns on without mesacal-j700.bin or archive on 7.3.0-22' "$out"
+! grep -Fxq calibration "$fixture/calls" && [[ -z $(key_copies) ]] ||
+  fail 'a Neo on 7.3.0-22 never invokes extract-mesa-calibration' "$out"
+# Tampered archives that DO carry Touch ID records are still refused on 7.3.0-22.
+j713
+cp "$work/factory/j713-other-chip.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+container=$work/factory/j713-isc.img
+! out=$(run touchid-enable 2>&1) && [[ $out == *"is not an M4 MacBook Air's"* && ! -e $fixture/etc/touchid-on ]] &&
+  ! grep -q modprobe "$fixture/calls" ||
+  fail 'a tampered archive with wrong-SoC records is still refused even on 7.3.0-22' "$out"
+# Point 1: broken updates/ calibration or sensor key is removed BEFORE choosing
+# the kernel path, and stays gone on failure so a retry succeeds.
+j713
+cp "$work/factory/native-swift.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+mkdir -p "$fixture/firmware/updates/apple"
+printf 'broken cal' >"$fixture/firmware/updates/apple/mesacal-j713.bin"
+printf 'broken key' >"$fixture/firmware/updates/apple/msrk-j713.bin"
+touch "$fixture/modprobe-fails"
+! run touchid-enable >/dev/null 2>&1 &&
+  [[ -f $fixture/at-load && ! -s $fixture/at-load && ! -e $fixture/firmware/updates/apple/mesacal-j713.bin &&
+    ! -e $fixture/firmware/updates/apple/msrk-j713.bin && ! -e $fixture/etc/touchid-on ]] ||
+  fail 'broken updates/ calibration and sensor key are removed before loading the driver even when setup fails'
+rm -f "$fixture/modprobe-fails"
+out=$(run touchid-enable 2>&1) || fail 'retry succeeds after broken updates/ files were removed' "$out"
+[[ -e $fixture/etc/touchid-on && -z $(find "$fixture/firmware" -name '*j713*') ]] ||
+  fail 'retry on the kernel path succeeds with no stale broken files left' "$out"
+# Neo: a broken updates/apple/mesacal-j700.bin is checked and removed before
+# modprobe, just like the M4s', while a whole sealed copy is kept.
+neo
+rm -f "$fixture/firmware/vendor/apple/mesacal-j700.bin"
+cp "$work/factory/native-swift.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+mkdir -p "$fixture/firmware/updates/apple"
+printf 'broken neo cal' >"$fixture/firmware/updates/apple/mesacal-j700.bin"
+touch "$fixture/modprobe-fails"
+! run touchid-enable >/dev/null 2>&1 &&
+  [[ ! -e $fixture/firmware/updates/apple/mesacal-j700.bin && ! -e $fixture/etc/touchid-on ]] ||
+  fail 'a broken Neo updates/ calibration is removed before loading the driver even when setup fails'
+rm -f "$fixture/modprobe-fails"
+out=$(run touchid-enable 2>&1) || fail 'Neo retry succeeds after broken updates/ calibration was removed' "$out"
+[[ -e $fixture/etc/touchid-on && ! -e $fixture/firmware/updates/apple/mesacal-j700.bin ]] ||
+  fail 'Neo retry on the kernel path succeeds with no stale broken calibration left' "$out"
+neo
+cp "$work/factory/native-swift.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+mkdir -p "$fixture/firmware/updates/apple"
+printf 'broken neo cal' >"$fixture/firmware/updates/apple/mesacal-j700.bin"
+out=$(run touchid-enable 2>&1) || fail 'Neo removes broken updates/ calibration and falls back to vendor copy' "$out"
+[[ -e $fixture/etc/touchid-on && ! -e $fixture/firmware/updates/apple/mesacal-j700.bin && -e $fixture/firmware/vendor/apple/mesacal-j700.bin ]] ||
+  fail 'Neo removes broken updates/ calibration without touching vendor copy' "$out"
+neo
+rm -f "$fixture/firmware/vendor/apple/mesacal-j700.bin"
+cp "$work/factory/native-swift.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+mkdir -p "$fixture/firmware/updates/apple"
+cp "$work/factory/j713-cal.bin" "$fixture/firmware/updates/apple/mesacal-j700.bin"
+out=$(run touchid-enable 2>&1) || fail 'Neo keeps a whole sealed updates/ calibration' "$out"
+cmp -s "$fixture/firmware/updates/apple/mesacal-j700.bin" "$work/factory/j713-cal.bin" ||
+  fail 'a whole sealed Neo updates/ calibration stays intact' "$out"
+# Point 2: if setup fails after modprobe already created the Linux keybag
+# (either /dev/sep-bio never appeared or activation failed), the error says
+# honestly that the key store stays and points to journalctl -k.
+j713
+cp "$work/factory/native-swift.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+touch "$fixture/no-node"
+echo available >"$fixture/activation"
+! out=$(run touchid-enable 2>&1) && [[ ! -e $fixture/etc/touchid-on && -e $fixture/keybag ]] &&
+  [[ $out == *"never appeared"* && $out == *"key store"* && $out == *"stays"* && $out == *"journalctl -k"* ]] ||
+  fail 'missing /dev/sep-bio after keybag creation keeps the keybag and states honestly what stayed' "$out"
+rm -f "$fixture/no-node"
+j713
+cp "$work/factory/native-swift.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+echo failed >"$fixture/activation"
+! out=$(run touchid-enable 2>&1) && [[ ! -e $fixture/etc/touchid-on && -e $fixture/keybag ]] &&
+  [[ $out == *"key store"* && $out == *"stays"* && $out == *"journalctl -k"* ]] ||
+  fail 'post-modprobe activation failure keeps the new keybag and states honestly what stayed and where to look' "$out"
+# The "already created" key store note is omitted when the keybag was never
+# created or already existed before this run.
+j713
+cp "$work/factory/native-swift.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+touch "$fixture/no-keybag"
+! out=$(run touchid-enable 2>&1) && [[ ! -e $fixture/etc/touchid-on && ! -e $fixture/keybag ]] &&
+  [[ $out == *"never appeared"* && $out != *"was already created"* ]] ||
+  fail 'missing keybag omits the "key store was already created" note' "$out"
+rm -f "$fixture/no-keybag"
+j713
+cp "$work/factory/native-swift.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+printf 'existing' >"$fixture/keybag"
+touch "$fixture/no-node"
+echo available >"$fixture/activation"
+! out=$(run touchid-enable 2>&1) && [[ ! -e $fixture/etc/touchid-on && -e $fixture/keybag ]] &&
+  [[ $out == *"never appeared"* && $out != *"was already created"* ]] ||
+  fail 'pre-existing keybag omits the "key store was already created" note when /dev/sep-bio never appears' "$out"
+rm -f "$fixture/no-node"
+j713
+cp "$work/factory/native-swift.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+printf 'existing' >"$fixture/keybag"
+echo failed >"$fixture/activation"
+! out=$(run touchid-enable 2>&1) && [[ ! -e $fixture/etc/touchid-on && -e $fixture/keybag ]] &&
+  [[ $out == *"did not become ready (failed)"* && $out != *"was already created"* ]] ||
+  fail 'pre-existing keybag omits the "key store was already created" note when activation fails' "$out"
+echo ready >"$fixture/activation"
+# Points 3 & 4: partial, truncated, corrupt-header, multi-stream, trailing-garbage,
+# and unreadable archives exit 1 (never 4/absent) from --has-records and are
+# refused on 7.3.0-22 (also fails if archive_omits_records accepts any nonzero exit).
+rc=0
+PATH="$fixture/bin:$PATH" python3 -I "$ROOT/lib/touchid-root-key" --record FSC2 --archive "$work/factory/j713.tar.gz" --has-records >/dev/null 2>&1 || rc=$?
+(( rc == 0 )) || fail "--has-records must exit 0 (not $rc) for a full j713 archive"
+rc=0
+PATH="$fixture/bin:$PATH" python3 -I "$ROOT/lib/touchid-root-key" --record FSC2 --archive "$work/factory/native-swift.tar.gz" --has-records >/dev/null 2>&1 || rc=$?
+(( rc == 4 )) || fail "--has-records must exit 4 (not $rc) for a clean native-Swift archive"
+for bad in partial-seal-only partial-no-trust partial-msrk-only partial-fscl-only native-trailing-gz native-truncated native-trailing-tar native-corrupt-header native-corrupt-after-zero native-truncated-eof native-two-gz; do
+  rc=0
+  PATH="$fixture/bin:$PATH" python3 -I "$ROOT/lib/touchid-root-key" --record FSC2 --archive "$work/factory/$bad.tar.gz" --has-records >/dev/null 2>&1 || rc=$?
+  (( rc == 1 )) || fail "--has-records must exit 1 (not $rc) for $bad"
+  j713
+  cp "$work/factory/$bad.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+  ! out=$(run touchid-enable 2>&1) && [[ ! -e $fixture/etc/touchid-on ]] && ! grep -q modprobe "$fixture/calls" ||
+    fail "touchid-enable on 7.3.0-22 refuses $bad instead of taking the kernel path" "$out"
+done
+# Unreadable archive path (directory fails open() with OSError even as root).
+j713
+rm -f "$fixture/esp/asahi/all_firmware.tar.gz"
+mkdir "$fixture/esp/asahi/all_firmware.tar.gz"
+rc=0
+PATH="$fixture/bin:$PATH" python3 -I "$ROOT/lib/touchid-root-key" --record FSC2 --archive "$fixture/esp/asahi/all_firmware.tar.gz" --has-records >/dev/null 2>&1 || rc=$?
+(( rc == 1 )) || fail "--has-records must exit 1 (not $rc) for an unreadable archive"
+! out=$(run touchid-enable 2>&1) && [[ ! -e $fixture/etc/touchid-on ]] && ! grep -q modprobe "$fixture/calls" ||
+  fail 'touchid-enable on 7.3.0-22 refuses an unreadable archive instead of taking the kernel path' "$out"
+rmdir "$fixture/esp/asahi/all_firmware.tar.gz"
+# Point 5: kernel-path setup on 7.3.0-22 then booting 7.3.0-11 reports kernel
+# unready (skipping load/activate clearly) and comes right back on 7.3.0-22.
+j713
+cp "$work/factory/native-swift.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+run touchid-enable >/dev/null 2>&1 || fail 'j713 enables via kernel path on 7.3.0-22'
+set_kernel 7.3.0-11-1-ARCH linux-aurora
+! out=$(run touchid-eligibility kernel-ready 2>&1) && [[ $out == *"7.3.0-12"* ]] ||
+  fail 'kernel-ready exits 1 with a clear message on 7.3.0-11 when sealed board has no on-disk firmware files' "$out"
+set_kernel 7.3.0-22-1-ARCH linux-aurora
+run touchid-eligibility kernel-ready || fail 'kernel-ready passes again when booting back into 7.3.0-22'
+neo
+cp "$work/factory/native-swift.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+run touchid-enable >/dev/null 2>&1 || fail 'neo enables via kernel path on 7.3.0-22'
+set_kernel 7.3.0-11-1-ARCH linux-aurora
+! out=$(run touchid-eligibility kernel-ready 2>&1) && [[ $out == *"7.3.0-12"* ]] ||
+  fail 'kernel-ready exits 1 with a clear message on 7.3.0-11 when Neo has no on-disk msrk-j700.bin' "$out"
+set_kernel 7.3.0-22-1-ARCH linux-aurora
+run touchid-eligibility kernel-ready || fail 'Neo kernel-ready passes again when booting back into 7.3.0-22'
+# J815 native Swift / in-kernel factory reading checks across 7.3.0-11, 7.3.0-12+,
+# complete archives, and damaged/partial archives.
+set_kernel 7.3.0-11-1-ARCH linux-aurora
+j815
+rm "$fixture/esp/asahi/all_firmware.tar.gz"
+[[ $(eligibility) == "unsupported:no-calibration" ]] ||
+  fail 'a J815 on 7.3.0-11 without an archive is unsupported:no-calibration' "$(eligibility)"
+cp "$work/factory/native-swift.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+! out=$(run touchid-enable 2>&1) &&
+  [[ $out == *"linux-aurora 7.3.0-12 or newer"* && $out == *"omarchy update"* && $out == *"restart"* && ! -e $fixture/etc/touchid-on ]] &&
+  ! grep -q modprobe "$fixture/calls" ||
+  fail 'a J815 on 7.3.0-11 with a native-Swift archive stops before modprobe with an update-and-restart message' "$out"
+for rel in 7.3.0-12-1-ARCH 7.3.0-22-1-ARCH; do
+  set_kernel "$rel" linux-aurora
+  j815
+  cp "$work/factory/native-swift.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+  [[ $(eligibility) == "available" ]] || fail "a J815 on $rel with native-Swift archive is available" "$(eligibility)"
+  out=$(run touchid-enable 2>&1) || fail "a J815 on $rel with native-Swift archive reaches the driver" "$out"
+  [[ -e $fixture/etc/touchid-on && -z $(find "$fixture/firmware" -name '*j815*') ]] &&
+    grep -Fxq 'modprobe apple-sep' "$fixture/calls" &&
+    grep -Fxq 'options apple_sep xart_writes=1 provision_keybag=1' "$fixture/options-at-load" ||
+    fail "a J815 on $rel loads apple-sep without writing firmware files when archive omits records" "$out"
+  j815
+  rm "$fixture/esp/asahi/all_firmware.tar.gz"
+  [[ $(eligibility) == "available" ]] || fail "a J815 on $rel without an archive is available" "$(eligibility)"
+  out=$(run touchid-enable 2>&1) || fail "a J815 on $rel without an archive reaches the driver" "$out"
+  [[ -e $fixture/etc/touchid-on && -z $(find "$fixture/firmware" -name '*j815*') ]] &&
+    grep -Fxq 'modprobe apple-sep' "$fixture/calls" ||
+    fail "a J815 on $rel without an archive loads apple-sep without writing firmware files" "$out"
+done
+# Complete archive on 7.3.0-22 still rebuilds both files from the archive.
+set_kernel 7.3.0-22-1-ARCH linux-aurora
+j815
+container=$work/factory/j815-isc.img
+out=$(run touchid-enable 2>&1) || fail 'a J815 on 7.3.0-22 with a complete archive rebuilds and turns on' "$out"
+for file in cal:mesacal-j815.bin key:msrk-j815.bin; do
+  installed=$fixture/firmware/updates/apple/${file#*:}
+  cmp -s "$installed" "$work/factory/j815-${file%%:*}.bin" && [[ $(stat -c %a "$installed") == 600 && ! -e $installed.new ]] ||
+    fail "a J815 on 7.3.0-22 with a complete archive rebuilds ${file#*:}, root-only" "$out"
+done
+unset container
+# Damaged, partial, and unreadable archives are refused on J815 even on 7.3.0-22.
+for bad in partial-seal-only partial-no-trust partial-msrk-only partial-fscl-only native-trailing-gz native-truncated native-trailing-tar native-corrupt-header native-corrupt-after-zero native-truncated-eof native-two-gz; do
+  j815
+  cp "$work/factory/$bad.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+  ! out=$(run touchid-enable 2>&1) && [[ ! -e $fixture/etc/touchid-on && -z $(find "$fixture/firmware" -name '*j815*') ]] &&
+    ! grep -q modprobe "$fixture/calls" ||
+    fail "a J815 on 7.3.0-22 refuses $bad instead of taking the kernel path" "$out"
+done
+j815
+rm -f "$fixture/esp/asahi/all_firmware.tar.gz"
+mkdir "$fixture/esp/asahi/all_firmware.tar.gz"
+! out=$(run touchid-enable 2>&1) && [[ ! -e $fixture/etc/touchid-on ]] && ! grep -q modprobe "$fixture/calls" ||
+  fail 'a J815 on 7.3.0-22 refuses an unreadable archive instead of taking the kernel path' "$out"
+rmdir "$fixture/esp/asahi/all_firmware.tar.gz"
+# Kernel-path setup on 7.3.0-22 then booting 7.3.0-11 fails kernel-ready cleanly.
+j815
+cp "$work/factory/native-swift.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+run touchid-enable >/dev/null 2>&1 || fail 'j815 enables via kernel path on 7.3.0-22'
+set_kernel 7.3.0-11-1-ARCH linux-aurora
+! out=$(run touchid-eligibility kernel-ready 2>&1) && [[ $out == *"7.3.0-12"* ]] ||
+  fail 'kernel-ready exits 1 with a clear message on 7.3.0-11 when J815 has no on-disk firmware files' "$out"
+set_kernel 7.3.0-22-1-ARCH linux-aurora
+run touchid-eligibility kernel-ready || fail 'J815 kernel-ready passes again when booting back into 7.3.0-22'
+for spec in 'j813 t8142 spi@3a5108000 j815' 'k116c t6050 spi@505108000 t6050'; do
+  read -r board soc spi prefix <<<"$spec"
+  m5_board "$board" "$soc" "$spi" "$prefix"
+  cp "$work/factory/native-swift.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+  set_kernel 7.3.0-22-1-ARCH linux-aurora
+  run touchid-enable >/dev/null 2>&1 || fail "$board enables via in-kernel factory path on 7.3.0-22"
+  [[ -z $(find "$fixture/firmware" -name "*$board*") ]] || fail "$board writes no files on the in-kernel path"
+  set_kernel 7.3.0-11-1-ARCH linux-aurora
+  ! out=$(run touchid-eligibility kernel-ready 2>&1) && [[ $out == *"7.3.0-12"* ]] ||
+    fail "$board kernel-ready exits 1 on 7.3.0-11 without on-disk firmware files" "$out"
+done
+set_kernel 7.3.0-22-1-ARCH linux-aurora
+for board_fn in neo j713 j815; do
+  "$board_fn"
+  sensor=$(run touchid-eligibility sensor)
+  echo disabled >"$sensor/status"
+  ! run touchid-eligibility kernel-ready || fail "$board_fn skips loading with a disabled sensor"
+  rm -r "$sensor"
+  ! run touchid-eligibility kernel-ready || fail "$board_fn skips loading without a sensor"
+done
+unset container TEST_KERNEL_RELEASE
+rm -f "$fixture/bin/uname"
+rm -rf "$fixture/modules/7.3.0-11-1-ARCH" "$fixture/modules/7.3.0-12-1-ARCH" "$fixture/modules/7.3.0-22-1-ARCH"
+pass 'native Swift installs without Touch ID records in all_firmware.tar.gz use in-kernel factory reading on linux-aurora 7.3.0-12+'
 
 if command -v systemd-analyze >/dev/null; then
   stub_systemd_boot_targets "$work/root"
