@@ -113,11 +113,11 @@ configure_browser_flags() {
     backend_flag=""
   fi
 
-  # Join AcceleratedVideoDecoder into an existing --disable-features line in
-  # place (preserving symlinks/hardlinks and quotes), or append when absent.
+  # Replace ordinary files atomically. For links and read-only directories,
+  # append the effective list so we never truncate the original or break a link.
   if [[ ! $last_disabled_features =~ $disabled_decode_pattern ]]; then
     local line trimmed value quote rewritten="" replaced=0
-    if (( disable_features_count == 1 )); then
+    if (( disable_features_count == 1 )) && [[ ! -L $config_file && -w ${config_file%/*} && $(stat -c %h -- "$config_file") == "1" ]]; then
       while IFS= read -r line || [[ -n $line ]]; do
         trimmed=${line%$'\r'}
         if [[ $trimmed =~ ^(--?disable-features=)([^[:space:]\"\']*|\"[^\"]*\"|\'[^\']*\')$ ]]; then
@@ -135,7 +135,13 @@ configure_browser_flags() {
     fi
 
     if (( replaced )); then
-      printf '%s' "$rewritten" >"$config_file"
+      (
+        temporary=$(mktemp "$config_file.XXXXXX")
+        trap 'rm -f -- "$temporary"' EXIT
+        printf '%s' "$rewritten" >"$temporary"
+        chmod --reference="$config_file" "$temporary"
+        mv -fT -- "$temporary" "$config_file"
+      )
     else
       # For a switch sharing a line or repeated switches, extend the last list the launcher sees.
       value="${last_disabled_features:+$last_disabled_features,}AcceleratedVideoDecoder"

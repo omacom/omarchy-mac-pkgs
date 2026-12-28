@@ -289,6 +289,28 @@ XDG_CONFIG_HOME="$work/xdg-gpu" "$setup_user" "$stage"
   fail 'a custom XDG chromium-flags.conf hardlinked to ~/.config/brave-flags.conf gets no Graphite/ANGLE flags'
 rm -f "$work/xdg-gpu/chromium-flags.conf"
 
+# Force a short write before the replacement can be installed.
+printf '%s\n# %02048d\n' '--disable-features=Foo' 1 >"$chromium_flags"
+chmod 600 "$chromium_flags"
+cp "$chromium_flags" "$work/original"
+if (trap '' XFSZ; ulimit -f 1; "$setup_user" "$stage") 2>/dev/null; then
+  fail 'setup reports a failed flags rewrite'
+fi
+cmp "$work/original" "$chromium_flags" || fail 'a failed decoder edit keeps the original flags'
+"$setup_user" "$stage"
+[[ $(stat -c %a "$chromium_flags") == "600" ]] &&
+  grep -Fxq -- '--disable-features=Foo,AcceleratedVideoDecoder' "$chromium_flags" ||
+  fail 'a successful decoder edit keeps private flags private'
+
+printf '%s\n' '--disable-features=Foo' >"$chromium_flags"
+ln "$chromium_flags" "$work/linked"
+"$setup_user" "$stage"
+[[ $chromium_flags -ef $work/linked ]] &&
+  grep -Fxq -- '--disable-features=Foo,AcceleratedVideoDecoder' "$work/linked" ||
+  fail 'the decoder edit reaches every hardlink without replacing it'
+rm "$work/linked"
+pass 'failed decoder writes preserve user flags and successful writes preserve permissions and links'
+
 # Writable flags file inside a non-writable directory succeeds in place.
 mkdir -p "$work/ro-dir"
 printf '%s\n' '--disable-features=Foo' >"$work/ro-dir/chromium-flags.conf"
