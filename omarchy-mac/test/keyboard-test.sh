@@ -24,6 +24,7 @@ cat >"$work/bin/omarchy-mac-limine-active" <<'STUB'
 STUB
 cat >"$work/bin/modprobe" <<'STUB'
 #!/bin/bash
+[[ ${MODPROBE_FAIL:-0} == 0 ]] || exit 1
 [[ $* == -c ]] && printf '%s\n' 'options appledrm show_notch=1' "${MODPROBE_CONFIG:-}"
 STUB
 chmod +x "$work/bin/"*
@@ -141,10 +142,14 @@ pass "rebuilds owed by the forks' keyboard migrations run once"
 
 reset
 printf 'options hid_apple fnmode=2\n' >"$conf"
+if MODPROBE_FAIL=1 "$setup" 2 >/dev/null 2>&1; then fail 'a failed modprobe query is reported'; fi
+[[ $(<"$param") == x && -f $state/keyboard-rebuild-pending ]] ||
+  fail 'a failed query leaves the live keyboard alone and the switch pending'
 MODPROBE_CONFIG='options hid_apple fnmode=1 swap_opt_cmd=1
 options hid_apple iso_layout=0 fnmode=0x2' "$setup" 2 >/dev/null
 [[ $(<"$param") == 0x2 ]] || fail 'the live switch writes the last configured fnmode as written'
-pass 'the live switch follows the configuration the rebuilt image loads'
+[[ ! -e $state/keyboard-rebuild-pending ]] || fail 'the successful retry clears the marker'
+pass 'the live switch follows the configuration the rebuilt image loads on retry'
 
 reset
 printf 'options hid_apple fnmode=2\n' >"$conf"
