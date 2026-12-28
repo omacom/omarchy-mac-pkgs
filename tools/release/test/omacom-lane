@@ -261,6 +261,13 @@ has "nothing to promote" "nothing to promote"
 [[ ! -e $tmp/world/advance.log ]] || fail "nothing to move still advanced"
 echo "ok - with edge and rc serving one set there is nothing to promote"
 
+run "$release" --package omarchy-mac --package omarchy-mac-bot &&
+  fail "an unknown --package was silently dropped from the release"
+has "unknown package omarchy-mac-bot" "the unknown package"
+run "$release" --dry-run --package linux-aurora-headers || fail "a published split package was rejected"
+has "1 packages on edge" "the split package"
+echo "ok - a release refuses an unknown package but recognizes published split packages"
+
 # ── the pin ─────────────────────────────────────────────────────────────────
 run "$release" --dry-run "$mac2" || fail "the dry run of a release failed"
 has "pin:             omarchy-mac 1.0-1 -> 1.0-2 (_commit -> ${mac2:0:12}, sha256sums[0] -> $(gsum "$mac2");" "the runtime pin"

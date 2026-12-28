@@ -224,7 +224,13 @@ plan_promotion() {
   # Master's version of a package that is not on the source channel yet is
   # still being published (or waits for a pin to merge).
   for package in "${packages[@]}"; do
-    [[ -n ${present[$package]:-} ]] || continue
+    if [[ -z ${present[$package]:-} ]]; then
+      # A default package can precede its recipe, and a split package can have a different recipe name.
+      [[ " ${default_packages[*]} " == *" $package "* ]] ||
+        awk -F'\t' -v name="$package" '$1 == name || $2 == name { found = 1 } END { exit !found }' "$work/from.set" "$work/to.set" ||
+        die "unknown package $package"
+      continue
+    fi
     if [[ " ${pin_moves[*]} " == *" $package "* ]]; then
       unpublished+=("$package $(pin_new "$package") (after the pin merges)")
     elif ! awk -F'\t' -v base="${pkgbase[$package]}" -v ver="${version[$package]}" '$2 == base && $3 == ver { found = 1 } END { exit !found }' "$work/from.set"; then
