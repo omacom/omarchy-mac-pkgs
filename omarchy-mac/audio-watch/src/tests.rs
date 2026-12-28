@@ -223,7 +223,8 @@ fn a_busy_wireplumber_only_brings_the_next_probe_forward() {
     until_next(&mut watch);
     assert!((until_next(&mut watch) - 30.0).abs() < 0.1);
     watch.system.load = 1.0;
-    until_next(&mut watch);
+    // The load shows only once this one is due anyway. The next one comes early.
+    assert!((until_next(&mut watch) - 30.0).abs() < 0.1);
     assert!(until_next(&mut watch) < 25.0);
     assert_eq!(repairs(&watch), 0);
     watch.system.wireplumber = Some((50, 99));
