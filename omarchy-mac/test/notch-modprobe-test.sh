@@ -142,6 +142,7 @@ touch "$old_ko" "$new_ko"
 cat >"$work/bin/modinfo" <<'STUB'
 #!/bin/bash
 mod="${!#}"
+[[ $mod != "${UNREADABLE_MODULE:-}" ]] || exit 1
 case "$mod" in
   *6.19.0-old*) printf 'hdmi_audio:bool\nshow_notch:bool\n' ;;
   *7.3.0-new*) printf 'hdmi_audio:bool\n' ;;
@@ -160,6 +161,12 @@ chmod +x "$work/bin/modinfo" "$work/bin/pacman"
 PACMAN_OWNED="6.19.0-old" run_sync "$stage"
 grep -Fxq 'options appledrm show_notch=1' "$conf" ||
   fail 'owned old kernel with show_notch writes managed asahi-notch.conf'
+
+# Both kernels are installed but modinfo can only read the newer one.
+PACMAN_OWNED="appledrm.ko" UNREADABLE_MODULE="$old_ko" run_sync "$stage"
+[[ -f $conf ]] || fail 'a partial module inspection keeps the managed option'
+pass 'a failed modinfo query leaves the managed notch option in place'
+
 PACMAN_OWNED="7.3.0-new" run_sync "$stage"
 [[ ! -e $conf ]] ||
   fail 'unowned kernel-modules-hook saved tree does not keep stale show_notch=1 after upgrade'

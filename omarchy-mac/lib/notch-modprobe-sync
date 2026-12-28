@@ -53,7 +53,7 @@ inspected=0
 supports_show_notch=0
 inspect_appledrm() {
   local -a modules=() owned=()
-  local mod parms
+  local mod parms incomplete=0
   shopt -s nullglob
   modules=("$root"/usr/lib/modules/*/kernel/drivers/gpu/drm/apple/appledrm.ko*)
   shopt -u nullglob
@@ -79,6 +79,8 @@ inspect_appledrm() {
         if grep -Eq '^show_notch(:|$)' <<<"$parms"; then
           supports_show_notch=1
         fi
+      else
+        incomplete=1
       fi
     done
   elif [[ -z $root ]]; then
@@ -95,6 +97,12 @@ inspect_appledrm() {
     if [[ -e $root/sys/module/appledrm/parameters/show_notch ]]; then
       supports_show_notch=1
     fi
+  fi
+
+  # One match is enough to enable the option, but retiring it requires
+  # ruling it out on every installed module.
+  if (( incomplete && ! supports_show_notch )); then
+    inspected=0
   fi
 }
 
