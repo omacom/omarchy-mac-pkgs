@@ -69,9 +69,9 @@ can_extract() {
 }
 
 sensor=""
-# The sensor sits on an SPI controller under /soc, or at the root on the M4 Pro
-# and M4 Max.
-for node in "$tree"/soc/*/fingerprint@* "$tree"/*/fingerprint@*; do
+# The sensor's SPI controller sits under /soc, under die 0 on J716c,
+# or at the root on the M4 Pro and M4 Max.
+for node in "$tree"/{soc/,soc@*/,}*/fingerprint@*; do
   if [[ -r $node/compatible ]] && tr '\0' '\n' <"$node/compatible" | grep -Fxq apple,mesa-fingerprint &&
     [[ ! -r $node/status || $(tr -d '\0' <"$node/status") == "okay" ]]; then
     sensor=$node
@@ -88,13 +88,15 @@ r3_t8132_board() {
     running_dtb_has t8132-j604.dtb apple,mesa-r3-fingerprint
 }
 
-# The 14- and 16-inch M4 Pro, the 16-inch M4 Max and the 13-inch M4 MacBook Air (J713): on each,
-# Touch ID has enrolled, matched, and matched again after a restart. Their sensor loads a
-# calibration and a root key that are both rebuilt from sealed factory records.
+# M4 Pro/Max/Air (J614s, J616s, J616c, J713) and M5 laptops (J813, J815, J704,
+# J714s/c, J716s/c, K114s/c, K116s/c): calibration and root key come from sealed
+# factory records, or from the kernel on 7.3.0-12 and newer.
 sealed_board() {
   { compatible apple,t6040 && { compatible apple,j616s || compatible apple,j614s; }; } ||
     { compatible apple,t6041 && compatible apple,j616c; } ||
-    { compatible apple,t8132 && compatible apple,j713; }
+    { compatible apple,t8132 && compatible apple,j713; } ||
+    { compatible apple,t8142 && { compatible apple,j813 || compatible apple,j815 || compatible apple,j704; }; } ||
+    { compatible apple,t6050 && { compatible apple,j714s || compatible apple,j716s || compatible apple,j714c || compatible apple,j716c || compatible apple,k114s || compatible apple,k116s || compatible apple,k114c || compatible apple,k116c; }; }
 }
 
 # The node's firmware-name lists the calibration, then, where the board names

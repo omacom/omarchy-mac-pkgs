@@ -207,11 +207,13 @@ The 14-inch M3 Max J514C is admitted but untested. On a J514C/T6031 install whos
 
 ### M5 Pro MacBook Pro 16-inch (bring-up)
 
-The 16-inch MacBook Pro with the M5 Pro (`apple,j716s`, `Mac17,8`, SoC T6050) is not admitted: the installer refuses it. This is one owner's bring-up on a kernel and root outside Omarchy, and neither `omarchy-mac` nor `omarchy-mac-boot` has been installed or run on it, so none of what follows is verified with these packages.
+The installer does not admit the 16-inch MacBook Pro with the M5 Pro (`apple,j716s`, `Mac17,8`, SoC T6050). The audio, display, backlight and Wi-Fi notes below come from one owner's bring-up outside Omarchy, without `omarchy-mac` or `omarchy-mac-boot`.
 
 The speaker no-suspend rule keeps the jack and speakers on `AppleJ716` open and leaves the separate microphone card alone. The microphone card is `AppleJ716Mic` from aurora12, `AppleJ716HPAI` on earlier kernels and `AppleJ716AOP` on the bring-up driver. The microphone mapper counts it as the array when asahi-audio's rules name it.
 
-The 16-inch notch entry is its panel's size (3456×2234) and applies while the kernel names the panel's connector eDP, which depends on the device tree. The passphrase-prompt backlight rule matches its `kbd_backlight` LED, which is bound to `leds_pwm` there as the rule requires (the rule itself has not run there). Wi-Fi resume recovery stays off on its N1, and Touch ID reads `unsupported:board`: it works on the bring-up stack's own Secure Enclave driver, not through these packages.
+The 16-inch notch entry is its panel's size (3456×2234) and applies while the kernel names the panel's connector eDP, which depends on the device tree. The passphrase-prompt backlight rule matches its `kbd_backlight` LED, which is bound to `leds_pwm` there as the rule requires (the rule itself has not run there). Wi-Fi resume recovery stays off on its N1.
+
+On a J716s already running Omarchy, `omarchy-mac` offers experimental Touch ID setup with the owner's consent. A [separate J716s test](https://github.com/omacom/omarchy-mac-pkgs/pull/375) reported enrollment, matching, restored enrollment after a restart and lock-screen unlock. Setup rebuilds missing `apple/mesacal-j716s.bin` and `apple/msrk-j716s.bin` files from this Mac's `00006050` factory records. When the installer leaves those records out, `linux-aurora` 7.3.0-12 or newer reads them directly.
 
 ## Reporting a problem
 
