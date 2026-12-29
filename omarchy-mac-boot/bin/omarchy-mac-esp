@@ -21,6 +21,10 @@ esp_node=/proc/device-tree/chosen/asahi,efi-system-partition
 esp_uuid=""
 [[ ! -r $esp_node ]] || esp_uuid=$(tr -d '\0' <"$esp_node" | tr '[:upper:]' '[:lower:]')
 
+visible_mount_id() {
+  awk '/^mnt_id:/ { print $2 }' /proc/self/fdinfo/0 2>/dev/null <"$1"
+}
+
 for candidate in /boot/efi /boot; do
   mount_filter=()
   if [[ ${1:-} == "--limine" ]]; then
@@ -29,8 +33,12 @@ for candidate in /boot/efi /boot; do
 
     # Limine must write to the visible mount, never one covering the ESP.
     # Only its privileged lookup can open a root-only EFI directory.
-    mount_id=$(awk '/^mnt_id:/ { print $2 }' /proc/self/fdinfo/0 2>/dev/null <"$candidate") || continue
+    mount_id=$(visible_mount_id "$candidate") || continue
     [[ $mount_id =~ ^[0-9]+$ ]] || continue
+    # On FAT, a mount at /boot/efi also covers /boot/EFI on a legacy ESP.
+    for directory in "$candidate/EFI" "$candidate/EFI/BOOT" "$candidate/EFI/Linux"; do
+      [[ ! -d $directory || $(visible_mount_id "$directory") == "$mount_id" ]] || continue 2
+    done
     mount_filter=(--id "$mount_id")
   fi
   findmnt -n -r -o FSTYPE,FSROOT,PARTUUID --mountpoint "$candidate" "${mount_filter[@]}" 2>/dev/null |

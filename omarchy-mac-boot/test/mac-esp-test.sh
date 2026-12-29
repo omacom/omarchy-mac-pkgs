@@ -62,6 +62,12 @@ deploy && cmp -s "$loader" "$test_tmp/limine" || fail "Limine updates the identi
 printf 'other loader\n' >"$loader"
 printf '/boot/efi vfat / 11111111-0001\n/boot vfat / 5f2b0c3e-0002\n' >"$mounts"
 [[ $(find_esp) == /boot ]] || fail "another FAT filesystem at /boot/efi is not the system ESP"
+# Model an overmounted EFI directory with a path on another mount.
+mv "$test_tmp/boot/EFI" "$test_tmp/saved"
+ln -s /proc "$test_tmp/boot/EFI"
+! find_esp --limine >/dev/null || fail "Limine refuses a loader directory outside the system ESP"
+unlink "$test_tmp/boot/EFI"
+mv "$test_tmp/saved" "$test_tmp/boot/EFI"
 printf '/boot/efi vfat /EFI 5f2b0c3e-0002\n' >"$mounts"
 ! find_esp >/dev/null || fail "a bind of part of the ESP is not the ESP"
 grep -Fq 'PARTUUID=5f2b0c3e-0002' "$test_tmp/err" || fail "the missing ESP is named"
