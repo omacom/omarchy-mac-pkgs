@@ -691,6 +691,22 @@ with tempfile.TemporaryDirectory() as temporary:
     start = time.monotonic(); result = sub.wait(); elapsed = time.monotonic() - start
     assert result is False and elapsed < 0.5 and sub.process is not None, ('a new subscription is followed by a pass', result, elapsed)
     sub.stop()
+    # pactl can miss a device between the immediate pass and registration.
+    # With no events, confirm once after subscribing, then use the backstop.
+    clock = [100.0]
+    waits = []
+    def silence(read, write, errors, timeout):
+        waits.append(timeout)
+        clock[0] += timeout
+        return [], [], []
+    with (mock.patch.object(m.subprocess, 'Popen'),
+          mock.patch.object(m.time, 'monotonic', lambda: clock[0]),
+          mock.patch.object(m.select, 'select', silence)):
+        sub = m.Subscription()
+        assert sub.wait() is False and not waits
+        assert sub.wait() is False and sub.wait() is False
+        assert waits == [1.0, sub.backstop], waits
+        sub.stop()
     order = []
     class Recorded:
         def __init__(self, **options): order.append(('subscription', options.get('stale')))
