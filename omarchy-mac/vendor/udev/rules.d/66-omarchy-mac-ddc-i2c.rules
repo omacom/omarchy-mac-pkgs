@@ -1,0 +1,3 @@
+# Grant the active local seat access to external display DDC/CI i2c-dev buses
+# exposed by apple-drm (which sits on the platform bus rather than PCI class 0x03).
+SUBSYSTEM=="i2c-dev", KERNEL=="i2c-[0-9]*", SUBSYSTEMS=="platform", DRIVERS=="apple-drm", TAG+="uaccess"

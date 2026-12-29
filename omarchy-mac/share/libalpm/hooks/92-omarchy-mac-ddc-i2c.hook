@@ -1,0 +1,14 @@
+# Re-evaluate existing i2c-dev devices when an install or upgrade brings
+# 66-omarchy-mac-ddc-i2c.rules (after 35-systemd-udev-reload.hook reloads
+# udev) so active seats receive uaccess on apple-drm DDC buses without a reboot.
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Target = usr/lib/udev/rules.d/66-omarchy-mac-ddc-i2c.rules
+
+[Action]
+Description = Updating Apple display DDC/CI device permissions...
+When = PostTransaction
+# Skipped in a chroot or an unbooted root; never fails the transaction.
+Exec = /usr/bin/sh -c 'systemd-detect-virt --quiet --chroot || ! systemd-notify --booted || udevadm trigger --action=change --subsystem-match=i2c-dev || true'
