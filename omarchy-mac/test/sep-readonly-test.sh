@@ -148,6 +148,7 @@ sleep() {
   fi
   if [[ -f $OMARCHY_MAC_SEP_ROOT/delay ]]; then
     ((SECONDS += 36))
+    echo '11.00 4.00' >"$OMARCHY_MAC_SEP_ROOT/proc/uptime"
     echo open >"$OMARCHY_MAC_SEP_ROOT/sys/bus/platform/drivers/apple_sep/396400000.sep/diag/keystore"
   fi
 }
@@ -182,6 +183,7 @@ fixture() {
   printf '13.5\0' >"$tree/chosen/asahi,os-fw-version"
   echo 0-7 >"$root/sys/devices/system/cpu/present"
   touch "$tree/chosen/aurora,s2r-mailbox" "$root/config" "$root/calls" "$root/sleeps" "$root/proc/cmdline"
+  echo '10.00 3.00' >"$root/proc/uptime"
   printf '%s\n' keystore_only:byte trusted_keys:u8 filevault_api:u8 xart_guard:i8 >"$root/parameters"
   echo 1 >"$root/keystore_only"
   mkdir "$root/diag"
@@ -242,6 +244,13 @@ for release in 7.3.0-11-1-ARCH 7.3.0-14-1-ARCH 7.3.0-15-1-ARCH; do
   [[ $(<"$mode") == "deep" ]] || fail "the Neo restores deep on $release"
 done
 pass 'two independent Air opt-ins share one idempotent load and the Neo works on Aurora 11+'
+
+fixture
+touch "$settings/sep-deep-sleep" "$root/delay"
+echo closed >"$root/diag/keystore"
+if OMARCHY_MAC_SEP_READY_TIMEOUT=1 "$helper" >"$work/log" 2>&1; then fail 'the keystore opened at the deadline'; fi
+[[ $(<"$root/sleeps") == "sleep" ]] && grep -q 'did not become ready' "$work/log" || fail 'expected a timeout after one second' "$(cat "$work/log")"
+pass 'the readiness timeout follows elapsed uptime'
 
 fixture
 touch "$settings/sep-deep-sleep"

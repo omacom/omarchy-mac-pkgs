@@ -363,11 +363,20 @@ touchid_may_select_deep() {
   [[ $sleep_decision == "allow" ]] && may_select_deep "$sleep_note"
 }
 
+# The wall clock can jump forward while the Mac gets the time at boot.
+within_ready_timeout() {
+  local uptime
+  IFS=. read -r uptime _ <"$root/proc/uptime" || return 1
+  if (( $1 == 0 )); then ready_deadline=$((uptime + ready_timeout)); fi
+  (( uptime < ready_deadline ))
+}
+
 # Touch ID's driver binds before the enclave is up, and stays bound if it never
 # comes up. Only reads the driver's own report, as a read-only start does.
 touchid_enclave_ready() {
-  local attempt deadline=$((BASH_MONOSECONDS + ready_timeout)) diag
-  for ((attempt = 0; attempt < 200 && BASH_MONOSECONDS < deadline; attempt++)); do
+  local attempt diag
+  for ((attempt = 0; attempt < 200; attempt++)); do
+    within_ready_timeout "$attempt" || return 1
     for diag in "$driver"/*.sep/diag; do
       if [[ -r $diag/attach && $(<"$diag/attach") == "failed" ]]; then
         return 1
@@ -1108,8 +1117,8 @@ loaded_module=$(module_identity) || fail "cannot identify the loaded driver"
 [[ -r $module/parameters/keystore_only && $(<"$module/parameters/keystore_only") == "1" ]] ||
   fail "the driver is not in keystore-only mode"
 
-deadline=$((BASH_MONOSECONDS + ready_timeout))
-for ((attempt = 0; attempt < 200 && BASH_MONOSECONDS < deadline; attempt++)); do
+for ((attempt = 0; attempt < 200; attempt++)); do
+  within_ready_timeout "$attempt" || break
   for diag in "$driver"/*.sep/diag; do
     if [[ -r $diag/attach && $(<"$diag/attach") == "failed" ]]; then
       fail "the Secure Enclave attach failed"
