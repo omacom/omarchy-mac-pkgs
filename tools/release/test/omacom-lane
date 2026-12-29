@@ -442,6 +442,16 @@ db edge aarch64 'yaru-icon-theme|yaru|1.0-2'
 db rc aarch64 'yaru-icon-theme|yaru|1.0-1'
 run "$release" --dry-run --package yaru-icon-theme || fail "planning an output-named recipe failed"
 has "blocked:         yaru-icon-theme: release_ring=fast builds natively for rc" "the output recipe's policy"
+run "$release" --dry-run --package yaru || fail "planning the base of an output-named recipe failed"
+has "blocked:         yaru: release_ring=fast builds natively for rc" "the whole base uses the output recipe's policy"
+recipe yaru-icon-theme 1.0-2 "$mac1" '["edge", "rc"]'
+echo pkgbase=yaru >>"$tmp/pkgs-work/pkgbuilds/yaru-icon-theme/PKGBUILD"
+git -C "$tmp/pkgs-work" commit --quiet -am "allow advancing the whole base"
+git -C "$tmp/pkgs-work" push --quiet origin master
+run "$release" --dry-run --package yaru-icon-theme || fail "planning a single Yaru output failed"
+has "select --package yaru to qualify all outputs" "a single output requires the full base"
+run "$release" --dry-run --package yaru || fail "planning the complete Yaru base failed"
+has "--package yaru --skip-prod-check" "the build host receives the complete Yaru base"
 db edge aarch64 'omarchy-mac|omarchy-mac|1.0-3' 'linux-aurora|linux-aurora|7.1.12.aurora2-9' 'linux-aurora-headers|linux-aurora|7.1.12.aurora2-9'
 db rc aarch64 'omarchy-mac|omarchy-mac|1.0-2' 'linux-aurora|linux-aurora|7.1.12.aurora2-8' 'linux-aurora-headers|linux-aurora|7.1.12.aurora2-8'
 recipe omarchy-mac 1.0-3 "$mac2" '["edge"]'

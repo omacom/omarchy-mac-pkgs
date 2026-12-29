@@ -96,7 +96,7 @@ source_sync() {
 
 # What master says about each package in the set.
 read_recipes() {
-  local package name base
+  local package name base candidate
   local -A source_base=()
   declare -gA present=() version=() channels=() ring=() pinned=() arches=() pkgbase=()
   channel_set "$from" "$work/from.set" "${packages[@]}"
@@ -109,7 +109,19 @@ read_recipes() {
     base=$package
     if ! recipe_exists "$base"; then
       base=${source_base[$package]:-$package}
-      recipe_exists "$base" || continue
+      if ! recipe_exists "$base"; then
+        # A request for the entire base includes its published outputs.
+        # Confirm the recipe still belongs to that base on master.
+        for candidate in "${!source_base[@]}"; do
+          [[ ${source_base[$candidate]} == "$base" ]] || continue
+          recipe_exists "$candidate" || continue
+          recipe_dir "$candidate"
+          [[ $(pkgbuild_var "$recipe" pkgbase) == "$base" ]] || continue
+          base=$candidate
+          break
+        done
+        recipe_exists "$base" || continue
+      fi
     fi
     recipe_dir "$base"
     present[$package]=$recipe
