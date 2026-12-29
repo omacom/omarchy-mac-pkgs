@@ -1,6 +1,6 @@
 #!/bin/bash
-# 91-omarchy-mac-boot-initramfs.hook: rebuild initramfs images only when the
-# watched drop-ins, hooks, or initcpio payload files actually changed.
+# 92-omarchy-mac-boot-settings-initramfs.hook: rebuild initramfs images only
+# when watched inputs or configured /boot preset outputs changed or are missing.
 
 set -euo pipefail
 
@@ -15,13 +15,6 @@ else
   state=${OMARCHY_MAC_BOOT_INITRAMFS_STATE:-$root/var/lib/omarchy-mac-boot/initramfs.sha256}
 fi
 
-# Always drain pacman's NeedsTargets pipe before any early exit so pacman does
-# not see a broken pipe when a rebuild is skipped.
-targets=""
-if [[ ! -t 0 ]]; then
-  targets=$(cat)
-fi
-
 has_presets() {
   local preset
   for preset in "$root/etc/mkinitcpio.d/"*.preset; do
@@ -32,9 +25,20 @@ has_presets() {
   return 1
 }
 
+normalize_output_path() {
+  local out=$1
+  if [[ -n $root && $out == "$root/"* ]]; then
+    out=${out#"$root"}
+  fi
+  if [[ $out == /* ]]; then
+    out=$(realpath -ms -- "$out" 2>/dev/null || printf '%s' "$out")
+  fi
+  printf '%s\n' "$out"
+}
+
 compute_hash() {
   local -a paths=()
-  local pattern path rel digest content_digest
+  local pattern dir path rel mode digest content_digest
   local shopt_nullglob
   shopt_nullglob=$(shopt -p nullglob || true)
   shopt -s nullglob
@@ -43,6 +47,7 @@ compute_hash() {
     "$root/etc/mkinitcpio.conf.d/"*.conf \
     "$root/etc/initcpio/install/"* \
     "$root/etc/initcpio/hooks/"* \
+    "$root/etc/plymouth/plymouthd.conf" \
     "$root/usr/lib/udev/rules.d/90-omarchy-mac-kbd-backlight.rules"; do
     [[ -f $pattern || -L $pattern ]] || continue
     case $pattern in
@@ -51,14 +56,18 @@ compute_hash() {
     paths+=("$pattern")
   done
 
-  if [[ -d $root/usr/lib/omarchy/initcpio ]]; then
+  for dir in \
+    "$root/usr/lib/omarchy/initcpio" \
+    "$root/usr/share/plymouth/themes/omarchy" \
+    "$root/usr/share/omarchy/default/splash"; do
+    [[ -d $dir ]] || continue
     while IFS= read -r -d '' path; do
       case $path in
         *.pacnew | *.pacsave | *.pacorig) continue ;;
       esac
       paths+=("$path")
-    done < <(find "$root/usr/lib/omarchy/initcpio" \( -type f -o -type l \) -print0)
-  fi
+    done < <(find "$dir" \( -type f -o -type l \) -print0)
+  done
 
   eval "$shopt_nullglob"
 
@@ -68,47 +77,189 @@ compute_hash() {
         rel=${path#"$root/"}
         if [[ -L $path ]]; then
           if [[ -f $path ]]; then
+            mode=$(stat -L -c '%a' "$path")
             content_digest=$(sha256sum <"$path")
             content_digest=${content_digest%% *}
           else
+            mode="000"
             content_digest="dangling"
           fi
-          digest=$(printf 'link\0%s\0%s' "$(readlink "$path")" "$content_digest" | sha256sum)
+          digest=$(printf 'link\0%s\0%s\0%s' "$(readlink "$path")" "$mode" "$content_digest" | sha256sum)
+          printf 'link %s  %s\n' "${digest%% *}" "$rel"
         else
+          mode=$(stat -c '%a' "$path")
           digest=$(sha256sum <"$path")
+          printf 'file %s %s  %s\n' "$mode" "${digest%% *}" "$rel"
         fi
-        printf '%s  %s\n' "${digest%% *}" "$rel"
       done < <(printf '%s\0' "${paths[@]}" | LC_ALL=C sort -zu)
     fi
   } | sha256sum | awk '{print $1}'
 }
 
-write_state() {
-  local hash=$1 dir tmp
+# Enumerate configured output paths across /etc/mkinitcpio.d/*.preset.
+# Returns non-zero if any preset fails to parse or defines no outputs.
+collect_preset_outputs() {
+  local preset parsed out
+  local -a outputs=()
+  local shopt_nullglob
+  shopt_nullglob=$(shopt -p nullglob || true)
+  shopt -s nullglob
+
+  for preset in "$root/etc/mkinitcpio.d/"*.preset; do
+    [[ -f $preset ]] || continue
+    if ! parsed=$(
+      pkgbase=${preset##*/}
+      pkgbase=${pkgbase%.preset}
+      PRESETS=()
+      set +u
+      # shellcheck disable=SC1090
+      source "$preset" >/dev/null 2>&1 || exit 1
+      set -u
+      (( ${#PRESETS[@]} > 0 )) || exit 1
+      for p in "${PRESETS[@]}"; do
+        img_var="${p}_image"
+        uki_var="${p}_uki"
+        if [[ ! -v "${p}_uki" && -v "${p}_efi_image" ]]; then
+          uki_var="${p}_efi_image"
+        fi
+        img=${!img_var:-}
+        uki=${!uki_var:-}
+        if [[ -z $img && -z $uki ]]; then
+          exit 1
+        fi
+        if [[ -n $img ]]; then printf '%s\n' "$img"; fi
+        if [[ -n $uki ]]; then printf '%s\n' "$uki"; fi
+      done
+    ); then
+      eval "$shopt_nullglob"
+      return 1
+    fi
+    while IFS= read -r out; do
+      [[ -n $out ]] && outputs+=("$out")
+    done <<<"$parsed"
+  done
+
+  eval "$shopt_nullglob"
+
+  (( ${#outputs[@]} > 0 )) || return 1
+  printf '%s\n' "${outputs[@]}" | LC_ALL=C sort -u
+}
+
+# Atomically update per-output state rows while preserving other preset rows.
+record_outputs() {
+  local input_hash=$1
+  shift
+  local out norm_out full_path stamp dir tmp tmpdir
+  local row_hash row_stamp row_path
+  local -A new_rows=() merged_rows=()
+
+  tmpdir=${TMPDIR:-/tmp}
+  tmpdir=${tmpdir%/}
+  for out in "$@"; do
+    [[ -n $out ]] || continue
+    norm_out=$(normalize_output_path "$out")
+    case $norm_out in
+      /tmp/mkinitcpio.* | "$tmpdir"/mkinitcpio.*) continue ;;
+    esac
+    full_path="$root/${norm_out#/}"
+    [[ -s $full_path ]] || continue
+    stamp=$(stat -L -c '%d:%i:%s:%Y' -- "$full_path")
+    new_rows[$norm_out]=$(printf '%s\t%s\t%s' "$input_hash" "$stamp" "$norm_out")
+  done
+
+  (( ${#new_rows[@]} > 0 )) || return 0
+
+  if [[ -f $state ]]; then
+    while IFS=$'\t' read -r row_hash row_stamp row_path; do
+      [[ -n $row_hash && -n $row_stamp && -n $row_path ]] || continue
+      if [[ -z ${new_rows[$row_path]:-} ]]; then
+        merged_rows[$row_path]=$(printf '%s\t%s\t%s' "$row_hash" "$row_stamp" "$row_path")
+      fi
+    done <"$state"
+  fi
+
+  for norm_out in "${!new_rows[@]}"; do
+    merged_rows[$norm_out]=${new_rows[$norm_out]}
+  done
+
   dir=$(dirname "$state")
   install -d -m 0755 "$dir"
   tmp=$(mktemp "$dir/.initramfs.sha256.XXXXXX")
-  printf '%s\n' "$hash" >"$tmp"
+  while IFS= read -r norm_out; do
+    [[ -n $norm_out ]] || continue
+    printf '%s\n' "${merged_rows[$norm_out]}"
+  done < <(printf '%s\n' "${!merged_rows[@]}" | LC_ALL=C sort) >"$tmp"
   chmod 0644 "$tmp"
   mv -f "$tmp" "$state"
 }
+
+outputs_match_state() {
+  local expected_hash=$1
+  shift
+  local row_hash row_stamp row_path out norm_out full_path stamp
+  local -A recorded_hash=() recorded_stamp=()
+
+  [[ -f $state ]] || return 1
+  while IFS=$'\t' read -r row_hash row_stamp row_path; do
+    [[ -n $row_hash && -n $row_stamp && -n $row_path ]] || continue
+    recorded_hash[$row_path]=$row_hash
+    recorded_stamp[$row_path]=$row_stamp
+  done <"$state"
+
+  for out in "$@"; do
+    norm_out=$(normalize_output_path "$out")
+    full_path="$root/${norm_out#/}"
+    [[ -s $full_path ]] || return 1
+    [[ ${recorded_hash[$norm_out]:-} == "$expected_hash" ]] || return 1
+    stamp=$(stat -L -c '%d:%i:%s:%Y' -- "$full_path")
+    [[ ${recorded_stamp[$norm_out]:-} == "$stamp" ]] || return 1
+  done
+
+  return 0
+}
+
+if [[ ${1:-} == "--record-output" ]]; then
+  shift
+  current_hash=$(compute_hash)
+  record_outputs "$current_hash" "$@"
+  exit 0
+fi
+
+# Always drain pacman's NeedsTargets pipe before any early exit so pacman does
+# not see a broken pipe when a rebuild is skipped.
+targets=""
+if [[ ! -t 0 ]]; then
+  targets=$(cat)
+fi
 
 if ! has_presets; then
   exit 0
 fi
 
 current_hash=$(compute_hash)
-previous_hash=""
-if [[ -f $state ]]; then
-  previous_hash=$(tr -d '[:space:]' <"$state" 2>/dev/null || true)
+if collected=$(collect_preset_outputs); then
+  mapfile -t preset_outputs <<<"$collected"
+  if (( ${#preset_outputs[@]} > 0 )) &&
+     outputs_match_state "$current_hash" "${preset_outputs[@]}"; then
+    exit 0
+  fi
 fi
 
-if [[ $previous_hash == "$current_hash" ]]; then
-  exit 0
-else
-  if [[ -z $targets ]]; then
-    targets="etc/mkinitcpio.conf.d/90-omarchy-mac.conf"
+# Invalidate cached state before invoking mkinitcpio so any failed sub-preset
+# remains unrecorded and forces a retry on the next run.
+rm -f "$state"
+
+if [[ -z $targets ]]; then
+  targets="etc/mkinitcpio.conf.d/00-omarchy-hooks.conf"
+fi
+if ! printf '%s\n' "$targets" | OMARCHY_MAC_BOOT_SKIP_POST=1 "$mkinitcpio_hook" install; then
+  rm -f "$state"
+  exit 1
+fi
+
+if collected=$(collect_preset_outputs); then
+  mapfile -t post_outputs <<<"$collected"
+  if (( ${#post_outputs[@]} > 0 )); then
+    record_outputs "$current_hash" "${post_outputs[@]}"
   fi
-  printf '%s\n' "$targets" | "$mkinitcpio_hook" install
-  write_state "$current_hash"
 fi

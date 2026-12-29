@@ -3,24 +3,49 @@
 set -euo pipefail
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/base-test.sh"
 
-hook=$ROOT/files/usr/share/libalpm/hooks/91-omarchy-mac-boot-initramfs.hook
+mac_hook=$ROOT/files/usr/share/libalpm/hooks/91-omarchy-mac-boot-initramfs.hook
+settings_hook=$ROOT/files/usr/share/libalpm/hooks/92-omarchy-mac-boot-settings-initramfs.hook
 script=$ROOT/files/usr/share/libalpm/scripts/omarchy-mac-boot-initramfs
+post_hook=$ROOT/files/usr/lib/initcpio/post/omarchy-mac-boot-initramfs
 
-# Hook trigger and action contract: no duplicate usr/lib/initcpio/install/* trigger.
-! grep -Fxq 'Target = usr/lib/initcpio/install/*' "$hook" ||
+[[ -x $post_hook ]] || fail "initcpio post hook is executable"
+
+# 91-omarchy-mac-boot-initramfs.hook preserves the apple_limine.py maintenance
+# contract while dropping duplicate usr/lib/initcpio/install/* and shared
+# omarchy-settings targets.
+! grep -Fxq 'Target = usr/lib/initcpio/install/*' "$mac_hook" ||
   fail "91-omarchy-mac-boot-initramfs.hook does not duplicate usr/lib/initcpio/install/*"
-for target in \
-  'etc/mkinitcpio.conf.d/00-omarchy-hooks.conf' \
-  'etc/mkinitcpio.conf.d/omarchy_*.conf' \
-  'usr/lib/udev/rules.d/90-omarchy-mac-kbd-backlight.rules' \
-  'etc/initcpio/install/*' \
-  'usr/lib/omarchy/initcpio/*'; do
-  grep -Fxq "Target = $target" "$hook" || fail "91-omarchy-mac-boot-initramfs.hook watches $target"
+! grep -Fxq 'Target = etc/mkinitcpio.conf.d/00-omarchy-hooks.conf' "$mac_hook" ||
+  fail "91-omarchy-mac-boot-initramfs.hook delegates 00-omarchy-hooks.conf to the settings hook"
+for line in \
+  'Target = usr/lib/udev/rules.d/90-omarchy-mac-kbd-backlight.rules' \
+  'Target = etc/initcpio/install/omarchy-vendorfw' \
+  'Target = usr/lib/omarchy/initcpio/*' \
+  'Exec = /usr/share/libalpm/scripts/mkinitcpio install' \
+  'NeedsTargets'; do
+  grep -Fxq "$line" "$mac_hook" || fail "91-omarchy-mac-boot-initramfs.hook contains: $line"
 done
-grep -Fxq 'Exec = /usr/share/libalpm/scripts/omarchy-mac-boot-initramfs' "$hook" &&
-  grep -Fxq 'NeedsTargets' "$hook" ||
-  fail "91-omarchy-mac-boot-initramfs.hook runs omarchy-mac-boot-initramfs with NeedsTargets"
-pass "91-omarchy-mac-boot-initramfs.hook has deduplicated targets and invokes the content-hash helper"
+
+# 92-omarchy-mac-boot-settings-initramfs.hook watches shared omarchy-settings
+# drop-ins, initcpio hooks, and Plymouth theme assets via the content-hash helper.
+for line in \
+  'Operation = Install' \
+  'Operation = Upgrade' \
+  'Operation = Remove' \
+  'Target = etc/mkinitcpio.conf.d/*.conf' \
+  'Target = etc/initcpio/install/*' \
+  'Target = !etc/initcpio/install/omarchy-vendorfw' \
+  'Target = etc/initcpio/hooks/*' \
+  'Target = etc/plymouth/plymouthd.conf' \
+  'Target = usr/share/plymouth/themes/omarchy/*' \
+  'Target = usr/share/omarchy/default/splash/*' \
+  'Exec = /usr/share/libalpm/scripts/omarchy-mac-boot-initramfs' \
+  'NeedsTargets'; do
+  grep -Fxq "$line" "$settings_hook" || fail "92-omarchy-mac-boot-settings-initramfs.hook contains: $line"
+done
+grep -Fxq 'export _builderrors' "$ROOT/files/etc/mkinitcpio.conf.d/90-omarchy-mac.conf" ||
+  fail "90-omarchy-mac.conf exports _builderrors for the initcpio post hook"
+pass "91- and 92- initramfs hooks split Mac boot and settings triggers cleanly"
 
 (( EUID != 0 )) || { pass 'fixture roots are ignored as root; behaviour cases skipped'; exit 0; }
 
@@ -34,19 +59,37 @@ stub_mkinitcpio=$tmp/mkinitcpio-hook
 state=$fake_root/var/lib/omarchy-mac-boot/initramfs.sha256
 
 mkdir -p \
+  "$fake_root/boot" \
+  "$fake_root/efi/EFI/Linux" \
   "$fake_root/etc/mkinitcpio.conf.d" \
   "$fake_root/etc/initcpio/install" \
+  "$fake_root/etc/initcpio/hooks" \
+  "$fake_root/etc/plymouth" \
   "$fake_root/usr/lib/omarchy/initcpio" \
-  "$fake_root/usr/lib/udev/rules.d"
+  "$fake_root/usr/lib/udev/rules.d" \
+  "$fake_root/usr/share/plymouth/themes/omarchy" \
+  "$fake_root/usr/share/omarchy/default/splash"
 
 cat >"$stub_mkinitcpio" <<'SH'
 #!/bin/bash
 set -euo pipefail
 echo "$*" >>"$TEST_CALLS"
 cat >"$TEST_TARGETS"
+if [[ -n ${PARTIAL_FAIL_MKINITCPIO:-} ]]; then
+  printf 'partial-image-B\n' >"$TEST_FAKE_ROOT/boot/initramfs-linux-aurora.img"
+  # Simulate real mkinitcpio invoking run_post_hooks before exiting 1 on _builderrors > 0.
+  MKINITCPIO_PROCESS_PRESET="linux-aurora-default" \
+    _builderrors="${PARTIAL_FAIL_BUILDERRORS:-1}" \
+    OMARCHY_MAC_BOOT_ROOT="$TEST_FAKE_ROOT" \
+    OMARCHY_MAC_BOOT_INITRAMFS_STATE="$TEST_STATE" \
+    OMARCHY_MAC_BOOT_INITRAMFS_HELPER="$TEST_SCRIPT" \
+    bash "$TEST_POST_HOOK" "/boot/vmlinuz-linux-aurora" "/boot/initramfs-linux-aurora.img" || true
+  exit 1
+fi
 if [[ -n ${FAIL_MKINITCPIO:-} ]]; then
   exit 1
 fi
+printf 'built-image-%s\n' "$(date +%s%N)" >"$TEST_FAKE_ROOT/boot/initramfs-linux-aurora.img"
 SH
 chmod +x "$stub_mkinitcpio"
 
@@ -54,13 +97,30 @@ printf 'HOOKS=(base systemd)\n' >"$fake_root/etc/mkinitcpio.conf.d/00-omarchy-ho
 printf 'MODULES=(btrfs)\n' >"$fake_root/etc/mkinitcpio.conf.d/90-omarchy-mac.conf"
 printf 'build() { :; }\n' >"$fake_root/etc/initcpio/install/omarchy-vendorfw"
 printf '#!/bin/bash\n' >"$fake_root/usr/lib/omarchy/initcpio/omarchy-mac-encrypt"
+chmod 0644 "$fake_root/usr/lib/omarchy/initcpio/omarchy-mac-encrypt"
 printf 'ACTION=="add"\n' >"$fake_root/usr/lib/udev/rules.d/90-omarchy-mac-kbd-backlight.rules"
+printf 'Window.SetBackgroundTopColor(0,0,0);\n' >"$fake_root/usr/share/plymouth/themes/omarchy/omarchy.script"
+printf 'png-v1\n' >"$fake_root/usr/share/plymouth/themes/omarchy/logo.png"
+printf '[Daemon]\nTheme=omarchy\n' >"$fake_root/etc/plymouth/plymouthd.conf"
+
+run_post_hook() {
+  local builderrors=${TEST_BUILDERRORS-0}
+  OMARCHY_MAC_BOOT_ROOT=$fake_root \
+    OMARCHY_MAC_BOOT_INITRAMFS_STATE=$state \
+    OMARCHY_MAC_BOOT_INITRAMFS_HELPER=$script \
+    _builderrors=$builderrors \
+    bash "$post_hook" "$@"
+}
 
 run_hook() {
   local input=${1:-etc/mkinitcpio.conf.d/00-omarchy-hooks.conf}
   printf '%s\n' "$input" |
     TEST_CALLS=$calls \
     TEST_TARGETS=$received_targets \
+    TEST_FAKE_ROOT=$fake_root \
+    TEST_STATE=$state \
+    TEST_SCRIPT=$script \
+    TEST_POST_HOOK=$post_hook \
     OMARCHY_MAC_BOOT_ROOT=$fake_root \
     OMARCHY_MAC_BOOT_MKINITCPIO_HOOK=$stub_mkinitcpio \
     OMARCHY_MAC_BOOT_INITRAMFS_STATE=$state \
@@ -74,9 +134,12 @@ run_hook || fail "hook exits 0 when no mkinitcpio presets exist"
   fail "no presets means no rebuild and no state file written"
 pass "missing presets skip rebuild without recording state"
 
-# First run with a preset rebuilds once, forwards targets, and records the hash.
+# First run with a preset rebuilds once, forwards targets, and records state.
 mkdir -p "$fake_root/etc/mkinitcpio.d"
-printf "PRESETS=('default')\n" >"$fake_root/etc/mkinitcpio.d/linux-aurora.preset"
+cat >"$fake_root/etc/mkinitcpio.d/linux-aurora.preset" <<'PRESET'
+PRESETS=('default')
+default_image="/boot/initramfs-linux-aurora.img"
+PRESET
 : >"$calls"
 : >"$received_targets"
 run_hook $'etc/mkinitcpio.conf.d/00-omarchy-hooks.conf\netc/initcpio/install/omarchy-splash' ||
@@ -85,8 +148,8 @@ run_hook $'etc/mkinitcpio.conf.d/00-omarchy-hooks.conf\netc/initcpio/install/oma
 grep -Fxq 'etc/mkinitcpio.conf.d/00-omarchy-hooks.conf' "$received_targets" &&
   grep -Fxq 'etc/initcpio/install/omarchy-splash' "$received_targets" ||
   fail "initial run forwards pacman targets to mkinitcpio install"
-[[ -s $state ]] || fail "initial run writes the SHA-256 state file"
-pass "initial run rebuilds, forwards targets, and records the content hash"
+[[ -s $state ]] || fail "initial run writes the state file"
+pass "initial run rebuilds, forwards targets, and records state"
 
 # Byte-identical reinstall (e.g. routine omarchy-settings upgrade) skips rebuild.
 : >"$calls"
@@ -98,14 +161,35 @@ pass "unchanged initramfs inputs skip redundant rebuild"
 printf 'backup\n' >"$fake_root/etc/mkinitcpio.conf.d/00-omarchy-hooks.conf.pacnew"
 printf 'backup\n' >"$fake_root/etc/initcpio/install/omarchy-vendorfw.pacsave"
 printf 'backup\n' >"$fake_root/usr/lib/omarchy/initcpio/omarchy-mac-encrypt.pacorig"
+printf 'backup\n' >"$fake_root/usr/share/plymouth/themes/omarchy/omarchy.script.pacnew"
 : >"$calls"
 run_hook || fail "pacnew/pacsave/pacorig files exit 0"
 [[ ! -s $calls ]] || fail "pacnew/pacsave/pacorig files do not trigger a rebuild" "$(cat "$calls")"
 rm -f \
   "$fake_root/etc/mkinitcpio.conf.d/00-omarchy-hooks.conf.pacnew" \
   "$fake_root/etc/initcpio/install/omarchy-vendorfw.pacsave" \
-  "$fake_root/usr/lib/omarchy/initcpio/omarchy-mac-encrypt.pacorig"
+  "$fake_root/usr/lib/omarchy/initcpio/omarchy-mac-encrypt.pacorig" \
+  "$fake_root/usr/share/plymouth/themes/omarchy/omarchy.script.pacnew"
 pass "pacman backup files are ignored by the content hash"
+
+# Changing Plymouth theme script or assets triggers a rebuild.
+printf 'Window.SetBackgroundTopColor(0.1,0.1,0.1);\n' >"$fake_root/usr/share/plymouth/themes/omarchy/omarchy.script"
+: >"$calls"
+run_hook 'usr/share/plymouth/themes/omarchy/omarchy.script' || fail "modified plymouth script rebuilds"
+[[ $(cat "$calls") == "install" ]] || fail "modified omarchy.script triggers rebuild"
+
+printf 'png-v2\n' >"$fake_root/usr/share/plymouth/themes/omarchy/logo.png"
+: >"$calls"
+run_hook 'usr/share/plymouth/themes/omarchy/logo.png' || fail "modified plymouth asset rebuilds"
+[[ $(cat "$calls") == "install" ]] || fail "modified plymouth asset triggers rebuild"
+pass "changes to Plymouth theme scripts and assets trigger rebuilds"
+
+# Permission-only changes (0644 -> 0755) with identical bytes trigger a rebuild.
+chmod 0755 "$fake_root/usr/lib/omarchy/initcpio/omarchy-mac-encrypt"
+: >"$calls"
+run_hook || fail "permission-only change rebuilds"
+[[ $(cat "$calls") == "install" ]] || fail "0644 -> 0755 mode change triggers rebuild"
+pass "permission-only changes trigger rebuilds"
 
 # Changing any watched drop-in, hook, payload, or udev rule triggers a rebuild.
 printf 'HOOKS=(base systemd sd-encrypt)\n' >"$fake_root/etc/mkinitcpio.conf.d/00-omarchy-hooks.conf"
@@ -147,19 +231,169 @@ run_hook || fail "removed payload file rebuilds"
 [[ $(cat "$calls") == "install" ]] || fail "removed payload file triggers rebuild"
 pass "symlink additions, target edits, and file removals trigger rebuilds"
 
-# Failed mkinitcpio install exits non-zero and does not advance the recorded hash.
-previous_state=$(cat "$state")
+# Deleting or replacing the /boot initramfs output forces a rebuild even when
+# inputs are unchanged.
+rm -f "$fake_root/boot/initramfs-linux-aurora.img"
+: >"$calls"
+run_hook || fail "missing /boot initramfs image rebuilds"
+[[ $(cat "$calls") == "install" ]] || fail "deleted /boot initramfs image triggers rebuild"
+[[ -s $fake_root/boot/initramfs-linux-aurora.img ]] || fail "rebuild recreated /boot initramfs image"
+
+printf 'stale-old-copy\n' >"$fake_root/boot/initramfs-linux-aurora.img"
+touch -d '2025-01-01 00:00:00 UTC' "$fake_root/boot/initramfs-linux-aurora.img"
+: >"$calls"
+run_hook || fail "replaced /boot initramfs image rebuilds"
+[[ $(cat "$calls") == "install" ]] || fail "replaced /boot initramfs image triggers rebuild"
+pass "missing or replaced /boot initramfs outputs trigger rebuilds"
+
+# Partial rebuild failure (A -> failed B -> revert to A) invalidates state
+# even when mkinitcpio invokes post hooks before exiting 1 on _builderrors > 0.
+config_a=$(cat "$fake_root/etc/mkinitcpio.conf.d/90-omarchy-mac.conf")
 printf 'MODULES=(btrfs apple_pmp)\n' >"$fake_root/etc/mkinitcpio.conf.d/90-omarchy-mac.conf"
 : >"$calls"
-if FAIL_MKINITCPIO=1 run_hook; then
-  fail "failed mkinitcpio install propagates non-zero exit status"
+if PARTIAL_FAIL_MKINITCPIO=1 PARTIAL_FAIL_BUILDERRORS=1 run_hook; then
+  fail "partial failed mkinitcpio install propagates non-zero exit status"
 fi
-[[ $(cat "$calls") == "install" ]] || fail "failed run attempted mkinitcpio install"
-[[ $(cat "$state") == "$previous_state" ]] ||
-  fail "failed rebuild leaves previous state hash intact so the next run retries"
+[[ $(cat "$calls") == "install" ]] || fail "partial failure attempted mkinitcpio install"
+[[ ! -e $state ]] || fail "failed rebuild with _builderrors > 0 does not poison state"
+
+# Even if an earlier preset had _builderrors=0 before a later preset failed,
+# 92-* suppresses post recording and removes state on failure.
+: >"$calls"
+if PARTIAL_FAIL_MKINITCPIO=1 PARTIAL_FAIL_BUILDERRORS=0 run_hook; then
+  fail "multi-preset partial failure propagates non-zero exit status"
+fi
+[[ ! -e $state ]] || fail "failed 92-* run leaves no recorded state behind"
+
+printf '%s\n' "$config_a" >"$fake_root/etc/mkinitcpio.conf.d/90-omarchy-mac.conf"
+: >"$calls"
+run_hook || fail "revert to A after partial failure rebuilds"
+[[ $(cat "$calls") == "install" ]] || fail "revert to A after partial failure triggers rebuild"
+[[ -s $state ]] || fail "successful rebuild after revert writes fresh state"
+pass "partial rebuild failures never poison state even when post hooks run"
+
+# Changing /etc/plymouth/plymouthd.conf invalidates the hash and triggers a rebuild.
+printf '[Daemon]\nTheme=omarchy\nShowDelay=0\n' >"$fake_root/etc/plymouth/plymouthd.conf"
+: >"$calls"
+run_hook || fail "modified plymouthd.conf rebuilds"
+[[ $(cat "$calls") == "install" ]] || fail "modified /etc/plymouth/plymouthd.conf triggers rebuild"
+pass "changes to /etc/plymouth/plymouthd.conf trigger rebuilds"
+
+# External mkinitcpio runs with _builderrors > 0 or unset _builderrors never
+# poison state, so the next 92-* run rebuilds.
+rm -f "$state"
+printf 'broken-by-90-hook\n' >"$fake_root/boot/initramfs-linux-aurora.img"
+TEST_BUILDERRORS=1 MKINITCPIO_PROCESS_PRESET="linux-aurora-default" \
+  run_post_hook "/boot/vmlinuz-linux-aurora" "/boot/initramfs-linux-aurora.img" ||
+  fail "post hook exits 0 on _builderrors > 0"
+[[ ! -e $state ]] || fail "post hook does not record state when _builderrors > 0"
+
+env -u _builderrors \
+  MKINITCPIO_PROCESS_PRESET="linux-aurora-default" \
+  OMARCHY_MAC_BOOT_ROOT="$fake_root" \
+  OMARCHY_MAC_BOOT_INITRAMFS_STATE="$state" \
+  OMARCHY_MAC_BOOT_INITRAMFS_HELPER="$script" \
+  bash "$post_hook" "/boot/vmlinuz-linux-aurora" "/boot/initramfs-linux-aurora.img" ||
+  fail "post hook exits 0 when _builderrors is unset"
+[[ ! -e $state ]] || fail "post hook fails safe without recording when _builderrors is unset"
 
 : >"$calls"
-run_hook || fail "retry after failed rebuild succeeds"
-[[ $(cat "$calls") == "install" ]] || fail "retry after failed rebuild runs mkinitcpio install"
-[[ $(cat "$state") != "$previous_state" ]] || fail "successful retry advances the recorded hash"
-pass "failed rebuilds preserve the prior hash and retry cleanly on the next run"
+run_hook || fail "92 hook rebuilds after external _builderrors > 0 run"
+[[ $(cat "$calls") == "install" ]] || fail "unrecorded failed external build triggers 92 rebuild" "$(cat "$calls")"
+pass "post hook refuses to poison state when _builderrors is non-zero or unset"
+
+# Cross-hook / standalone mkinitcpio -P post hook updates per-output state so
+# 92-* skips a redundant rebuild in the same transaction.
+printf 'rebuilt-by-90-hook\n' >"$fake_root/boot/initramfs-linux-aurora.img"
+MKINITCPIO_PROCESS_PRESET="linux-aurora-default" \
+  run_post_hook "/boot/vmlinuz-linux-aurora" "/boot/initramfs-linux-aurora.img" ||
+  fail "post hook records preset output cleanly"
+: >"$calls"
+run_hook || fail "92 hook skips rebuild after post hook recorded fresh output"
+[[ ! -s $calls ]] || fail "post hook state sync prevents redundant 92 rebuild" "$(cat "$calls")"
+pass "mkinitcpio post hook synchronizes state so 92-* skips redundant rebuilds"
+
+# Non-preset post hook invocations (e.g. limine-mkinitcpio temp UKI builds)
+# are strict no-ops and do not touch state.
+rm -f "$state"
+printf 'temp-uki-build\n' >"$tmp/temp-initramfs.img"
+env -u MKINITCPIO_PROCESS_PRESET \
+  OMARCHY_MAC_BOOT_ROOT="$fake_root" \
+  OMARCHY_MAC_BOOT_INITRAMFS_STATE="$state" \
+  OMARCHY_MAC_BOOT_INITRAMFS_HELPER="$script" \
+  bash "$post_hook" "/boot/vmlinuz-linux-aurora" "$tmp/temp-initramfs.img" ||
+  fail "non-preset post hook exits 0"
+[[ ! -e $state ]] || fail "non-preset post hook does not create or modify state"
+pass "non-preset post hook invocations are no-ops"
+
+# Multi-preset partial failure: preset A recorded by post hook, preset B
+# missing/unrecorded -> 92-* detects preset B mismatch and rebuilds.
+cat >"$fake_root/etc/mkinitcpio.d/linux-aurora.preset" <<'PRESET'
+PRESETS=('default' 'fallback')
+default_image="/boot/initramfs-linux-aurora.img"
+fallback_image="/boot/initramfs-linux-aurora-fallback.img"
+PRESET
+rm -f "$state" "$fake_root/boot/initramfs-linux-aurora-fallback.img"
+printf 'preset-A-image\n' >"$fake_root/boot/initramfs-linux-aurora.img"
+MKINITCPIO_PROCESS_PRESET="linux-aurora-default" \
+  run_post_hook "/boot/vmlinuz-linux-aurora" "/boot/initramfs-linux-aurora.img" ||
+  fail "post hook records preset A"
+[[ -s $state ]] || fail "post hook wrote row for preset A"
+: >"$calls"
+run_hook || fail "92 hook rebuilds when preset B is missing"
+[[ $(cat "$calls") == "install" ]] || fail "missing preset B triggers rebuild" "$(cat "$calls")"
+
+# Now record both presets via post hook and verify 92-* skips rebuild.
+printf 'preset-A-v2\n' >"$fake_root/boot/initramfs-linux-aurora.img"
+printf 'preset-B-v2\n' >"$fake_root/boot/initramfs-linux-aurora-fallback.img"
+MKINITCPIO_PROCESS_PRESET="linux-aurora-default" \
+  run_post_hook "/boot/vmlinuz-linux-aurora" "/boot/initramfs-linux-aurora.img"
+MKINITCPIO_PROCESS_PRESET="linux-aurora-fallback" \
+  run_post_hook "/boot/vmlinuz-linux-aurora" "/boot/initramfs-linux-aurora-fallback.img"
+: >"$calls"
+run_hook || fail "92 hook skips rebuild when both presets match"
+[[ ! -s $calls ]] || fail "both presets recorded by post hook skip redundant rebuild" "$(cat "$calls")"
+pass "multi-preset partial failure triggers rebuild while complete post-hook sync skips it"
+
+# Preset parser matches mkinitcpio process_preset() (${p}_image, ${p}_uki,
+# _efi_image only when ! -v "${p}_uki"), ignores transient /tmp/mkinitcpio.*
+# temp initramfs paths in record_outputs(), and forces rebuild on syntax errors.
+rm -f "$fake_root/etc/mkinitcpio.d/"*.preset "$state"
+cat >"$fake_root/etc/mkinitcpio.d/linux-custom.preset" <<'PRESET'
+PRESETS=('default' 'legacy' 'fallback')
+default_image="/boot/initramfs-${pkgbase}.img"
+default_uki=""
+default_efi_image="/efi/EFI/Linux/${pkgbase}-ignored.efi"
+default_options="${UNSET_OPTIONAL_VAR}"
+legacy_efi_image="/efi/EFI/Linux/${pkgbase}-legacy.efi"
+fallback_image="/boot/initramfs-${pkgbase}-fallback.img"
+PRESET
+mkdir -p "$fake_root/tmp"
+printf 'temp-initramfs\n' >"$fake_root/tmp/mkinitcpio.AbCdEf"
+printf 'default-img\n' >"$fake_root/boot/initramfs-linux-custom.img"
+printf 'legacy-efi\n' >"$fake_root/efi/EFI/Linux/linux-custom-legacy.efi"
+printf 'fallback-img\n' >"$fake_root/boot/initramfs-linux-custom-fallback.img"
+MKINITCPIO_PROCESS_PRESET="linux-custom-default" \
+  run_post_hook "/boot/vmlinuz-linux-custom" \
+  "/boot/initramfs-linux-custom.img"
+MKINITCPIO_PROCESS_PRESET="linux-custom-legacy" \
+  run_post_hook "/boot/vmlinuz-linux-custom" \
+  "/tmp/mkinitcpio.AbCdEf" \
+  "/efi/EFI/Linux/linux-custom-legacy.efi"
+MKINITCPIO_PROCESS_PRESET="linux-custom-fallback" \
+  run_post_hook "/boot/vmlinuz-linux-custom" \
+  "/boot/initramfs-linux-custom-fallback.img"
+! grep -q '/tmp/mkinitcpio\.' "$state" ||
+  fail "record_outputs ignores transient /tmp/mkinitcpio.* paths"
+: >"$calls"
+run_hook || fail "preset matching process_preset() skips rebuild without ignored _efi_image"
+[[ ! -s $calls ]] || fail "all process_preset() outputs matched without rebuild" "$(cat "$calls")"
+
+cat >"$fake_root/etc/mkinitcpio.d/broken.preset" <<'PRESET'
+PRESETS=('default'
+PRESET
+: >"$calls"
+run_hook || fail "preset syntax error falls back safely to rebuild"
+[[ $(cat "$calls") == "install" ]] || fail "preset syntax error forces rebuild" "$(cat "$calls")"
+rm -f "$fake_root/etc/mkinitcpio.d/broken.preset"
+pass "preset parser matches process_preset(), skips /tmp/mkinitcpio.*, and handles syntax errors"

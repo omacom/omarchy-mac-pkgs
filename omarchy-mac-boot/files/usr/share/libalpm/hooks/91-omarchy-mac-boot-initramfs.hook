@@ -2,8 +2,6 @@
 Type = Path
 Operation = Install
 Operation = Upgrade
-Target = etc/mkinitcpio.conf.d/00-omarchy-hooks.conf
-Target = etc/mkinitcpio.conf.d/omarchy_*.conf
 Target = etc/mkinitcpio.conf.d/90-omarchy-mac.conf
 Target = etc/mkinitcpio.conf.d/91-omarchy-mac-encrypt.conf
 Target = etc/mkinitcpio.conf.d/92-omarchy-mac-cpufreq.conf
@@ -14,11 +12,11 @@ Target = etc/mkinitcpio.conf.d/92-omarchy-mac-display-gate.conf
 Target = etc/mkinitcpio.conf.d/93-omarchy-mac-plymouth.conf
 Target = etc/mkinitcpio.conf.d/94-omarchy-mac-vconsole.conf
 Target = usr/lib/udev/rules.d/90-omarchy-mac-kbd-backlight.rules
-Target = etc/initcpio/install/*
+Target = etc/initcpio/install/omarchy-vendorfw
 Target = usr/lib/omarchy/initcpio/*
 
 [Action]
 Description = Updating linux initcpios for Omarchy Mac boot...
 When = PostTransaction
-Exec = /usr/share/libalpm/scripts/omarchy-mac-boot-initramfs
+Exec = /usr/share/libalpm/scripts/mkinitcpio install
 NeedsTargets

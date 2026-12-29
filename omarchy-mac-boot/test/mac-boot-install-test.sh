@@ -62,19 +62,26 @@ pass "the boot presets leave speakersafetyd to omarchy-mac"
 # (usr/lib/initcpio/* is already covered by 90-mkinitcpio-install.hook and
 # 90-mkinitcpio-apple-install.hook).
 hook=$ROOT/files/usr/share/libalpm/hooks/91-omarchy-mac-boot-initramfs.hook
+settings_hook=$ROOT/files/usr/share/libalpm/hooks/92-omarchy-mac-boot-settings-initramfs.hook
 for dropin in "$ROOT"/files/etc/mkinitcpio.conf.d/*.conf; do
   grep -Fxq "Target = etc/mkinitcpio.conf.d/${dropin##*/}" "$hook" || fail "the ALPM hook matches ${dropin##*/}"
 done
-for target in 'etc/initcpio/install/*' 'usr/lib/omarchy/initcpio/*'; do
+for target in 'etc/initcpio/install/omarchy-vendorfw' 'usr/lib/omarchy/initcpio/*'; do
   grep -Fxq "Target = $target" "$hook" || fail "the ALPM hook matches $target"
 done
 ! grep -Fxq 'Target = usr/lib/initcpio/install/*' "$hook" ||
   fail "the ALPM hook does not duplicate usr/lib/initcpio/install/* from 90-mkinitcpio hooks"
-grep -Fxq 'Exec = /usr/share/libalpm/scripts/omarchy-mac-boot-initramfs' "$hook" ||
-  fail "the ALPM hook invokes omarchy-mac-boot-initramfs"
+grep -Fxq 'Exec = /usr/share/libalpm/scripts/mkinitcpio install' "$hook" ||
+  fail "91-omarchy-mac-boot-initramfs.hook keeps the mkinitcpio install Exec contract"
+grep -Fxq 'Exec = /usr/share/libalpm/scripts/omarchy-mac-boot-initramfs' "$settings_hook" ||
+  fail "92-omarchy-mac-boot-settings-initramfs.hook invokes omarchy-mac-boot-initramfs"
+[[ -f $stage/usr/share/libalpm/hooks/92-omarchy-mac-boot-settings-initramfs.hook ]] ||
+  fail "92-omarchy-mac-boot-settings-initramfs.hook is staged"
 [[ -x $stage/usr/share/libalpm/scripts/omarchy-mac-boot-initramfs ]] ||
   fail "omarchy-mac-boot-initramfs is staged as executable"
-pass "the ALPM hook rebuilds the initramfs for every shipped drop-in and initcpio file"
+[[ -x $stage/usr/lib/initcpio/post/omarchy-mac-boot-initramfs ]] ||
+  fail "initcpio post hook omarchy-mac-boot-initramfs is staged as executable"
+pass "the ALPM hooks rebuild the initramfs for every shipped drop-in, initcpio file, and settings asset"
 
 # The device tree overlay directory is this package's, empty, for other
 # packages to drop overlays into. Its hook fires on an overlay, never on the
