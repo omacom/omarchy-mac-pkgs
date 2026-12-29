@@ -36,6 +36,22 @@ grep -qx 'Operation = Remove' "$hook" && grep -qx 'When = PreTransaction' "$hook
   fail 'the removal hook cleans up in PreTransaction including chroots without failing'
 [[ -x $root/usr/lib/omarchy-mac/powerprofiles-floor-remove ]] ||
   fail 'the package ships the executable floor removal helper'
+en_hook="$root/usr/share/libalpm/hooks/92-omarchy-mac-powerprofiles-floor.hook"
+[[ -f $en_hook && ! -L $en_hook ]] || fail 'the package ships the floor enable hook'
+grep -qx 'Type = Package' "$en_hook" &&
+  grep -qx 'Target = omarchy-mac' "$en_hook" &&
+  grep -qx 'Type = Path' "$en_hook" &&
+  grep -qx 'Target = usr/bin/omarchy-powerprofiles-floor' "$en_hook" &&
+  grep -qx 'Operation = Install' "$en_hook" &&
+  grep -qx 'Operation = Upgrade' "$en_hook" &&
+  grep -qx 'When = PostTransaction' "$en_hook" &&
+  grep -Fq 'systemd-detect-virt --quiet --chroot' "$en_hook" &&
+  grep -Fq '! systemd-notify --booted' "$en_hook" &&
+  grep -Fq '/usr/lib/omarchy-mac/powerprofiles-floor-enable || true' "$en_hook" ||
+  fail 'the enable hook runs PostTransaction on omarchy-mac and runtime floor updates on booted roots without failing'
+[[ -x $root/usr/lib/omarchy-mac/powerprofiles-floor-enable ]] &&
+  [[ $(stat -c %a "$root/usr/lib/omarchy-mac/powerprofiles-floor-enable") == "755" ]] ||
+  fail 'the package ships the executable floor enable helper'
 grep -qx 'ExecStart=/usr/bin/omarchy-powerprofiles-floor monitor' "$root/usr/lib/systemd/system/$unit" ||
   fail 'the unit runs the runtime command'
 grep -qx 'ConditionPathExists=/usr/bin/omarchy-powerprofiles-floor' "$root/usr/lib/systemd/system/$unit" ||
@@ -245,6 +261,150 @@ OMARCHY_MAC_ROOT="$live_rm_root" OMARCHY_MAC_RUN_SYSTEMD="$work/missing-run-syst
 STOP_RC=1 run_live_rm ||
   fail 'a failed systemctl stop never fails removal'
 pass 'live removal stops the monitor only on a booted Apple Silicon system and never fails the transaction'
+
+# Live upgrade helper: defers cleanly until smallest-core support exists,
+# applies the preset once with a marker, starts the unit only on a booted live
+# Apple Silicon system when newly enabled, and preserves disables, masks,
+# admin presets, and non-Apple or chroot/unbooted environments.
+live_en_root="$work/live-enable-root"
+"$ROOT"/install "$live_en_root"
+mkdir -p "$work/live-en-run" "$work/live-en-bin" "$live_en_root/usr/lib/systemd/system-preset"
+echo 'disable *' >"$live_en_root/usr/lib/systemd/system-preset/99-default.preset"
+live_en_helper="$live_en_root/usr/lib/omarchy-mac/powerprofiles-floor-enable"
+live_en_wants="$live_en_root/etc/systemd/system/graphical.target.wants/$unit"
+live_en_marker="$live_en_root/var/lib/omarchy-mac/powerprofiles-floor-configured"
+en_calls="$work/en-calls"
+printf '#!/bin/bash\necho "${PLATFORM:-aarch64-apple}"\n' >"$work/live-en-bin/omarchy-hw-platform"
+stub_apple_predicate "$work/live-en-bin"
+cat >"$work/live-en-bin/systemctl" <<'STUB'
+#!/bin/bash
+if [[ ${1:-} == --root=* ]]; then
+  exec /usr/bin/systemctl "$@"
+fi
+printf '%s\n' "$*" >>"$EN_CALLS"
+case "$*" in
+  "is-active --quiet omarchy-mac-powerprofiles-floor.service") exit "${ACTIVE_RC:-3}" ;;
+  "start --no-block omarchy-mac-powerprofiles-floor.service") exit "${START_RC:-0}" ;;
+  *) exit 0 ;;
+esac
+STUB
+printf '#!/bin/bash\nexit "${CHROOT_RC:-1}"\n' >"$work/live-en-bin/systemd-detect-virt"
+printf '#!/bin/bash\nexit "${BOOTED_RC:-0}"\n' >"$work/live-en-bin/systemd-notify"
+chmod +x "$work/live-en-bin/"*
+run_live_en() {
+  OMARCHY_MAC_ROOT="$live_en_root" OMARCHY_MAC_RUN_SYSTEMD="${RUN_SYSTEMD:-$work/live-en-run}" \
+    EN_CALLS="$en_calls" PATH="$work/live-en-bin:$PATH" "$live_en_helper" "$@" 2>&1
+}
+
+# Missing omarchy-powerprofiles-floor defers without marker or live start.
+: >"$en_calls"
+out=$(run_live_en)
+[[ ! -e $live_en_wants && ! -e $live_en_marker && ! -s $en_calls && $out == *"Deferring the CPU frequency floor"* ]] ||
+  fail 'enable helper defers when omarchy-powerprofiles-floor is missing' "$out | $(cat "$en_calls")"
+
+# Older runtime without smallest-core defers without marker or live start.
+cat >"$live_en_root/usr/bin/omarchy-powerprofiles-floor" <<'SH'
+#!/bin/bash
+exit 1
+SH
+chmod 755 "$live_en_root/usr/bin/omarchy-powerprofiles-floor"
+: >"$en_calls"
+out=$(run_live_en)
+[[ ! -e $live_en_wants && ! -e $live_en_marker && ! -s $en_calls && $out == *"cannot follow the efficiency cores"* ]] ||
+  fail 'enable helper defers when runtime lacks smallest-core support' "$out | $(cat "$en_calls")"
+
+# Capable runtime on non-Apple Silicon is skipped completely.
+cat >"$live_en_root/usr/bin/omarchy-powerprofiles-floor" <<'SH'
+#!/bin/bash
+[[ ${1:-} == "supports" && ${2:-} == "smallest-core" ]]
+SH
+chmod 755 "$live_en_root/usr/bin/omarchy-powerprofiles-floor"
+: >"$en_calls"
+PLATFORM=x86_64 run_live_en >/dev/null
+[[ ! -e $live_en_wants && ! -e $live_en_marker && ! -s $en_calls ]] ||
+  fail 'enable helper skips non-Apple Silicon hosts' "$(cat "$en_calls")"
+
+# Once capable on Apple Silicon, enable helper presets, stamps marker, reloads, and starts.
+: >"$en_calls"
+run_live_en >/dev/null
+[[ $(readlink "$live_en_wants") == "/usr/lib/systemd/system/$unit" && -f $live_en_marker ]] &&
+  grep -Fxq 'daemon-reload' "$en_calls" &&
+  grep -Fxq "start --no-block $unit" "$en_calls" ||
+  fail 'enable helper enables, writes marker, reloads, and starts on booted Apple Silicon' "$(cat "$en_calls")"
+
+# Repeat runs are idempotent and never restart an inactive unit once marked.
+: >"$en_calls"
+run_live_en >/dev/null
+[[ $(readlink "$live_en_wants") == "/usr/lib/systemd/system/$unit" && -f $live_en_marker && ! -s $en_calls ]] ||
+  fail 'repeat enable helper runs do not touch live systemd once marked' "$(cat "$en_calls")"
+
+# Explicit admin disable survives repeat hook runs and remove/reinstall cycles.
+systemctl --root="$live_en_root" disable "$unit" >/dev/null 2>&1
+: >"$en_calls"
+run_live_en >/dev/null
+[[ ! -e $live_en_wants && -f $live_en_marker && ! -s $en_calls ]] ||
+  fail 'explicit disable survives enable helper rerun' "$(cat "$en_calls")"
+PATH="$work/live-en-bin:$PATH" "$live_en_root/usr/lib/omarchy-mac/powerprofiles-floor-remove" "$live_en_root"
+"$ROOT"/install "$live_en_root"
+: >"$en_calls"
+run_live_en >/dev/null
+[[ ! -e $live_en_wants && -f $live_en_marker && ! -s $en_calls ]] ||
+  fail 'explicit disable survives remove, reinstall, and enable helper' "$(cat "$en_calls")"
+
+# Masked unit stays masked without marker or live start.
+rm -f "$live_en_marker"
+ln -s /dev/null "$live_en_root/etc/systemd/system/$unit"
+: >"$en_calls"
+run_live_en >/dev/null
+[[ $(readlink "$live_en_root/etc/systemd/system/$unit") == /dev/null && ! -e $live_en_wants && ! -e $live_en_marker && ! -s $en_calls ]] ||
+  fail 'masked unit stays masked without marker or live start' "$(cat "$en_calls")"
+rm -f "$live_en_root/etc/systemd/system/$unit"
+
+# Administrator /etc preset disabling the unit writes marker and skips live start.
+mkdir -p "$live_en_root/etc/systemd/system-preset"
+echo "disable $unit" >"$live_en_root/etc/systemd/system-preset/10-local.preset"
+: >"$en_calls"
+run_live_en >/dev/null
+[[ ! -e $live_en_wants && -f $live_en_marker && ! -s $en_calls ]] ||
+  fail 'admin disable preset keeps unit disabled and skips live start' "$(cat "$en_calls")"
+rm -f "$live_en_root/etc/systemd/system-preset/10-local.preset" "$live_en_marker"
+
+# Already-active unit is preset and marked without calling start again.
+: >"$en_calls"
+ACTIVE_RC=0 run_live_en >/dev/null
+[[ $(readlink "$live_en_wants") == "/usr/lib/systemd/system/$unit" && -f $live_en_marker ]] &&
+  ! grep -Eq '^(daemon-reload|start )' "$en_calls" ||
+  fail 'already-active unit is not started again by enable helper' "$(cat "$en_calls")"
+
+# Failed live start warns without failing the helper.
+rm -f "$live_en_wants" "$live_en_marker"
+: >"$en_calls"
+out=$(START_RC=1 run_live_en) || fail 'failed live start does not fail enable helper'
+[[ $(readlink "$live_en_wants") == "/usr/lib/systemd/system/$unit" && -f $live_en_marker && $out == *"CPU frequency floor did not start"* ]] ||
+  fail 'failed live start reports a warning and keeps preset/marker' "$out"
+
+# Chroot, unbooted root, missing /run/systemd/system, and explicit ROOT arg skip live start.
+rm -f "$live_en_wants" "$live_en_marker"
+: >"$en_calls"
+CHROOT_RC=0 run_live_en >/dev/null
+[[ $(readlink "$live_en_wants") == "/usr/lib/systemd/system/$unit" && -f $live_en_marker && ! -s $en_calls ]] ||
+  fail 'enable helper skips live start in a chroot' "$(cat "$en_calls")"
+rm -f "$live_en_wants" "$live_en_marker"
+: >"$en_calls"
+BOOTED_RC=1 run_live_en >/dev/null
+[[ $(readlink "$live_en_wants") == "/usr/lib/systemd/system/$unit" && -f $live_en_marker && ! -s $en_calls ]] ||
+  fail 'enable helper skips live start on an unbooted root' "$(cat "$en_calls")"
+rm -f "$live_en_wants" "$live_en_marker"
+: >"$en_calls"
+RUN_SYSTEMD="$work/missing-run" run_live_en >/dev/null
+[[ $(readlink "$live_en_wants") == "/usr/lib/systemd/system/$unit" && -f $live_en_marker && ! -s $en_calls ]] ||
+  fail 'enable helper skips live start when /run/systemd/system is absent' "$(cat "$en_calls")"
+rm -f "$live_en_wants" "$live_en_marker"
+: >"$en_calls"
+run_live_en "$live_en_root" >/dev/null
+[[ $(readlink "$live_en_wants") == "/usr/lib/systemd/system/$unit" && -f $live_en_marker && ! -s $en_calls ]] ||
+  fail 'enable helper skips live start when called with explicit ROOT argument' "$(cat "$en_calls")"
+pass 'enable helper handles deferral, live start, idempotency, overrides, and chroot/unbooted guards'
 
 other="$work/other"
 "$ROOT"/install "$other"

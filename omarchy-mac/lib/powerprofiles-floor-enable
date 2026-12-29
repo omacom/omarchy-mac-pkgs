@@ -1,0 +1,67 @@
+#!/bin/bash
+# Apply the CPU frequency floor vendor preset once on Apple Silicon and start
+# the unit on a booted live system when newly enabled. Optional root permits
+# offline provisioning and setup without starting the live service.
+set -euo pipefail
+
+if (( $# > 1 )); then
+  echo "Usage: powerprofiles-floor-enable [ROOT]" >&2
+  exit 2
+fi
+
+arg_root=${1:-}
+if [[ -n $arg_root ]]; then
+  [[ $arg_root == /* ]] || { echo "Use an absolute root directory" >&2; exit 2; }
+  root=${arg_root%/}
+else
+  root=${OMARCHY_MAC_ROOT:-}
+  if [[ -n $root ]]; then
+    [[ $root == /* ]] || { echo "Use an absolute root directory" >&2; exit 2; }
+    root=${root%/}
+  fi
+fi
+
+omarchy-hw-apple-silicon 2>/dev/null || exit 0
+
+run_systemd=${OMARCHY_MAC_RUN_SYSTEMD:-/run/systemd/system}
+unit=omarchy-mac-powerprofiles-floor.service
+marker="$root/var/lib/omarchy-mac/powerprofiles-floor-configured"
+floor_cmd="$root/usr/bin/omarchy-powerprofiles-floor"
+just_configured=0
+
+# schedutil ramps too slowly for bursty work on Apple Silicon; apply the vendor
+# preset once, so earlier-sorting or same-name /etc presets, masks and later
+# explicit disables stay the administrator's choice.
+if [[ ! -f $marker ]]; then
+  if [[ ! -x $floor_cmd ]]; then
+    echo "Deferring the CPU frequency floor: this Omarchy has no omarchy-powerprofiles-floor"
+  elif ! "$floor_cmd" supports smallest-core >/dev/null 2>&1; then
+    echo "Deferring the CPU frequency floor: this Omarchy's floor cannot follow the efficiency cores"
+  elif [[ $(systemctl --root="${root:-/}" is-enabled "$unit" 2>/dev/null) == masked* ]]; then
+    echo "Preserving masked CPU frequency floor unit: $unit"
+  else
+    # A failed preset must not stop setup or pacman; no marker, so the next run tries again.
+    if systemctl --root="${root:-/}" preset "$unit"; then
+      install -Dm644 /dev/null "$marker"
+      just_configured=1
+    else
+      echo "Warning: the CPU frequency floor could not be enabled; the next setup run tries again." >&2
+    fi
+  fi
+fi
+
+# Start on a booted live system only when this run newly applied the preset;
+# callers passing an explicit root (such as setup) handle live start themselves.
+if (( just_configured )) && [[ -z $arg_root && -d $run_systemd ]]; then
+  if command -v systemd-detect-virt >/dev/null 2>&1 &&
+    ! systemd-detect-virt --quiet --chroot &&
+    command -v systemd-notify >/dev/null 2>&1 &&
+    systemd-notify --booted; then
+    if systemctl --root="${root:-/}" is-enabled --quiet "$unit" && ! systemctl is-active --quiet "$unit"; then
+      systemctl daemon-reload || true
+      systemctl start --no-block "$unit" || echo "Warning: the CPU frequency floor did not start." >&2
+    fi
+  fi
+fi
+
+exit 0
