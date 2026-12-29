@@ -1560,3 +1560,43 @@ TEST_AURORA_VER=7.3.0.aurora2-2 TEST_INSTALLED="linux-aurora mesa-aurora vulkan-
 [[ ! -s $test_tmp/mesa-hook.err ]] ||
   fail "mesa check hook stays quiet once mesa-aurora/vulkan-aurora are installed"
 pass "linux-aurora 7.3 boot check and pacman hook catch stock mesa/vulkan-asahi while allowing paired and headless installs"
+
+# Matching kernels need no redundant sha256sum pass after cmp -s, and an
+# initramfs listing that already proves sd-encrypt skips lsinitcpio -a.
+system linux-aurora
+mkdir -p "$root/etc" "$root/var/lib/omarchy/mac-first-boot" "$root/boot/omarchy"
+printf '/dev/mapper/root / btrfs subvol=@ 0 0\n' >"$root/etc/fstab"
+printf 'root UUID=0422663f-9969-4953-900f-b342703b7e84 none luks\n' >"$root/etc/crypttab"
+printf 'linux /vmlinuz-linux-aurora root=/dev/mapper/root rd.luks.name=0422663f-9969-4953-900f-b342703b7e84=root rd.luks.key=0422663f-9969-4953-900f-b342703b7e84=/omarchy/luks-key:UUID=b\ninitrd /initramfs-linux-aurora.img\n' >"$root/boot/grub/grub.cfg"
+: >"$root/var/lib/omarchy/mac-first-boot/pending"
+printf 'usr/lib/modules/%s/kernel/drivers/gpu/drm/apple/appledrm.ko.zst\nusr/bin/init\nusr/bin/systemd-cryptsetup\nusr/lib/systemd/system-generators/systemd-cryptsetup-generator\n' "$kver" >"$test_tmp/initramfs"
+printf '==> Image: initramfs\n==> Early hook run order:\n  asahi\n' >"$test_tmp/initramfs.analyze"
+run_check linux-aurora
+expect_pass "an encrypted root with cached systemd-cryptsetup entries"
+! grep -Fq 'sudo:sha256sum ' "$calls" ||
+  fail "identical vmlinuz files are not hashed with sha256sum after cmp -s" "$(cat "$calls")"
+grep -Fq 'sudo:lsinitcpio -l ' "$calls" ||
+  fail "the initramfs is listed once with lsinitcpio -l" "$(cat "$calls")"
+! grep -Fq 'sudo:lsinitcpio -a ' "$calls" ||
+  fail "lsinitcpio -a is skipped when cached listing proves systemd sd-encrypt" "$(cat "$calls")"
+
+printf 'usr/lib/modules/%s/kernel/drivers/gpu/drm/apple/appledrm.ko.zst\nusr/lib/initcpio/hooks/sd-encrypt\n' "$kver" >"$test_tmp/initramfs"
+run_check linux-aurora
+expect_pass "an encrypted root with cached hooks/sd-encrypt entry"
+! grep -Fq 'sudo:lsinitcpio -a ' "$calls" ||
+  fail "lsinitcpio -a is skipped when cached listing proves hooks/sd-encrypt" "$(cat "$calls")"
+
+printf 'usr/lib/modules/%s/kernel/drivers/gpu/drm/apple/appledrm.ko.zst\nusr/bin/init\n' "$kver" >"$test_tmp/initramfs"
+printf 'HOOKS="base systemd autodetect block sd-encrypt filesystems fsck"\n' >"$test_tmp/initramfs.analyze"
+run_check linux-aurora
+expect_pass "an encrypted root whose sd-encrypt is only reported by lsinitcpio -a"
+grep -Fq 'sudo:lsinitcpio -a ' "$calls" ||
+  fail "lsinitcpio -a runs as fallback when cached listing does not prove sd-encrypt" "$(cat "$calls")"
+
+printf 'usr/lib/modules/%s/kernel/drivers/gpu/drm/apple/appledrm.ko.zst\nusr/bin/systemd-cryptsetup\n' "$kver" >"$test_tmp/initramfs"
+printf 'HOOKS="base systemd autodetect block filesystems fsck"\n' >"$test_tmp/initramfs.analyze"
+run_check linux-aurora
+expect_fail "an encrypted root with only systemd-cryptsetup and no sd-encrypt in lsinitcpio -a" "/boot/initramfs-linux-aurora.img does not contain sd-encrypt"
+grep -Fq 'sudo:lsinitcpio -a ' "$calls" ||
+  fail "lsinitcpio -a fallback runs before failing on incomplete systemd-cryptsetup entries" "$(cat "$calls")"
+pass "boot check skips redundant vmlinuz sha256sum and lsinitcpio -a while preserving the lsinitcpio -a fallback"

@@ -226,10 +226,6 @@ fi
 
 sudo cmp -s "$(path "/boot/vmlinuz-$kernel")" "$(path "${images[0]}")" ||
   fail "/boot/vmlinuz-$kernel is not the $kver kernel $kernel installed"
-boot_sha=$(sudo sha256sum "$(path "/boot/vmlinuz-$kernel")" | cut -d' ' -f1)
-image_sha=$(sudo sha256sum "$(path "${images[0]}")" | cut -d' ' -f1)
-[[ $boot_sha == "$image_sha" ]] ||
-  fail "/boot/vmlinuz-$kernel is not the $kver kernel $kernel installed"
 
 running_kver=${OMARCHY_BOOT_CHECK_UNAME:-$(uname -r)}
 pending_reboot=0
@@ -313,14 +309,14 @@ root_on_luks() {
 
 sd_encrypt_in_initramfs() {
   local analyze
-  analyze=$(sudo lsinitcpio -a "$initramfs_image" 2>/dev/null) || return 1
-  grep -Eq '(^|[[:space:]"=])sd-encrypt([[:space:]"]|$)' <<<"$analyze" && return 0
   grep -Eq '(^|/)(usr/lib/initcpio/)?hooks/sd-encrypt(/|$)' "$workdir/initramfs" && return 0
   # A systemd initramfs has no runtime hook named sd-encrypt and lsinitcpio -a
   # lists no hooks for it: what the install hook leaves behind is the
   # cryptsetup generator and its binary.
   grep -Eq '(^|/)usr/lib/systemd/system-generators/systemd-cryptsetup-generator$' "$workdir/initramfs" &&
-    grep -Eq '(^|/)usr/bin/systemd-cryptsetup$' "$workdir/initramfs"
+    grep -Eq '(^|/)usr/bin/systemd-cryptsetup$' "$workdir/initramfs" && return 0
+  analyze=$(sudo lsinitcpio -a "$initramfs_image" 2>/dev/null) || return 1
+  grep -Eq '(^|[[:space:]"=])sd-encrypt([[:space:]"]|$)' <<<"$analyze"
 }
 
 # A Mac installed before Omarchy's images can unlock its root in mkinitcpio's
