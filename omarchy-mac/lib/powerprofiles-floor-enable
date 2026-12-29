@@ -1,7 +1,6 @@
 #!/bin/bash
 # Apply the CPU frequency floor vendor preset once on Apple Silicon and start
-# the unit on a booted live system when newly enabled. Optional root permits
-# offline provisioning and setup without starting the live service.
+# the unit on a booted live system when newly enabled.
 set -euo pipefail
 
 if (( $# > 1 )); then
@@ -13,51 +12,105 @@ arg_root=${1:-}
 if [[ -n $arg_root ]]; then
   [[ $arg_root == /* ]] || { echo "Use an absolute root directory" >&2; exit 2; }
   root=${arg_root%/}
+elif (( EUID != 0 )) && [[ -n ${OMARCHY_MAC_ROOT:-} ]]; then
+  [[ $OMARCHY_MAC_ROOT == /* ]] || { echo "Use an absolute root directory" >&2; exit 2; }
+  root=${OMARCHY_MAC_ROOT%/}
 else
-  root=${OMARCHY_MAC_ROOT:-}
-  if [[ -n $root ]]; then
-    [[ $root == /* ]] || { echo "Use an absolute root directory" >&2; exit 2; }
-    root=${root%/}
-  fi
+  root=""
+fi
+
+if (( EUID != 0 )) && [[ -n ${OMARCHY_MAC_RUN_SYSTEMD:-} ]]; then
+  run_systemd=$OMARCHY_MAC_RUN_SYSTEMD
+else
+  run_systemd=/run/systemd/system
 fi
 
 omarchy-hw-apple-silicon 2>/dev/null || exit 0
 
-run_systemd=${OMARCHY_MAC_RUN_SYSTEMD:-/run/systemd/system}
 unit=omarchy-mac-powerprofiles-floor.service
+vendor_unit="/usr/lib/systemd/system/$unit"
+wants="$root/etc/systemd/system/graphical.target.wants/$unit"
 marker="$root/var/lib/omarchy-mac/powerprofiles-floor-configured"
-floor_cmd="$root/usr/bin/omarchy-powerprofiles-floor"
-just_configured=0
+marker_dir=${marker%/*}
+floor_command="$root/usr/bin/omarchy-powerprofiles-floor"
+temp_marker=""
+newly_enabled=0
+
+cleanup() {
+  if [[ -n $temp_marker ]]; then
+    rm -f -- "$temp_marker" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT
+
+prepare_marker() {
+  mkdir -p -m 0755 "$marker_dir" 2>/dev/null || return 1
+  temp_marker=$(mktemp "$marker_dir/.powerprofiles-floor-configured.XXXXXX" 2>/dev/null) || {
+    temp_marker=""
+    return 1
+  }
+  chmod 0644 "$temp_marker" 2>/dev/null || return 1
+}
 
 # schedutil ramps too slowly for bursty work on Apple Silicon; apply the vendor
 # preset once, so earlier-sorting or same-name /etc presets, masks and later
 # explicit disables stay the administrator's choice.
-if [[ ! -f $marker ]]; then
-  if [[ ! -x $floor_cmd ]]; then
-    echo "Deferring the CPU frequency floor: this Omarchy has no omarchy-powerprofiles-floor"
-  elif ! "$floor_cmd" supports smallest-core >/dev/null 2>&1; then
-    echo "Deferring the CPU frequency floor: this Omarchy's floor cannot follow the efficiency cores"
-  elif [[ $(systemctl --root="${root:-/}" is-enabled "$unit" 2>/dev/null) == masked* ]]; then
+if [[ -f $marker && ! -L $marker ]]; then
+  :
+elif [[ -e $marker || -L $marker ]]; then
+  echo "Warning: preserving unexpected CPU frequency floor marker: $marker" >&2
+elif [[ ! -L $wants && ! -x $floor_command ]]; then
+  echo "Deferring the CPU frequency floor: this Omarchy has no omarchy-powerprofiles-floor"
+elif [[ ! -L $wants ]] && ! "$floor_command" supports smallest-core >/dev/null 2>&1; then
+  echo "Deferring the CPU frequency floor: this Omarchy's floor cannot follow the efficiency cores"
+else
+  unit_state=$(systemctl --root="${root:-/}" is-enabled "$unit" 2>/dev/null || true)
+  if [[ $unit_state == masked* ]]; then
     echo "Preserving masked CPU frequency floor unit: $unit"
+  elif [[ $unit_state != "enabled" && ! -x $floor_command ]]; then
+    echo "Deferring the CPU frequency floor: this Omarchy has no omarchy-powerprofiles-floor"
+  elif [[ $unit_state != "enabled" ]] && ! "$floor_command" supports smallest-core >/dev/null 2>&1; then
+    echo "Deferring the CPU frequency floor: this Omarchy's floor cannot follow the efficiency cores"
+  elif ! prepare_marker; then
+    echo "Warning: the CPU frequency floor marker could not be prepared; the next run tries again." >&2
   else
+    was_enabled=0
+    if [[ $unit_state == "enabled" ]]; then
+      was_enabled=1
+    fi
+    had_wants=0
+    if [[ -e $wants || -L $wants ]]; then
+      had_wants=1
+    fi
     # A failed preset must not stop setup or pacman; no marker, so the next run tries again.
     if systemctl --root="${root:-/}" preset "$unit"; then
-      install -Dm644 /dev/null "$marker"
-      just_configured=1
+      if mv -fT "$temp_marker" "$marker" 2>/dev/null; then
+        temp_marker=""
+        post_state=$(systemctl --root="${root:-/}" is-enabled "$unit" 2>/dev/null || true)
+        if (( ! was_enabled )) && [[ $post_state == "enabled" ]]; then
+          newly_enabled=1
+        fi
+      else
+        if (( ! had_wants )) && [[ -L $wants && $(readlink "$wants") == "$vendor_unit" ]]; then
+          rm -f -- "$wants" || true
+          rmdir "${wants%/*}" 2>/dev/null || true
+        fi
+        echo "Warning: the CPU frequency floor marker could not be saved; the next run tries again." >&2
+      fi
     else
-      echo "Warning: the CPU frequency floor could not be enabled; the next setup run tries again." >&2
+      echo "Warning: the CPU frequency floor could not be enabled; the next run tries again." >&2
     fi
   fi
 fi
 
-# Start on a booted live system only when this run newly applied the preset;
+# Start on a booted live system only when this run newly enabled the unit;
 # callers passing an explicit root (such as setup) handle live start themselves.
-if (( just_configured )) && [[ -z $arg_root && -d $run_systemd ]]; then
+if (( newly_enabled )) && [[ -z $arg_root && -d $run_systemd ]]; then
   if command -v systemd-detect-virt >/dev/null 2>&1 &&
     ! systemd-detect-virt --quiet --chroot &&
     command -v systemd-notify >/dev/null 2>&1 &&
     systemd-notify --booted; then
-    if systemctl --root="${root:-/}" is-enabled --quiet "$unit" && ! systemctl is-active --quiet "$unit"; then
+    if ! systemctl is-active --quiet "$unit"; then
       systemctl daemon-reload || true
       systemctl start --no-block "$unit" || echo "Warning: the CPU frequency floor did not start." >&2
     fi
