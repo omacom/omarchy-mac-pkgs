@@ -12,7 +12,7 @@ External keyboards that are not Apple keyboards but use the same driver, such as
 
 ## Keyboard layout
 
-Pick your keyboard's language in Omarchy's setup. English (UK), Dutch, French, German, Danish, Icelandic, Portuguese and both Swiss layouts are the Mac versions on a Mac, so on a UK keyboard `Shift+2` types `@` and `Option+3` types `#`. The right Option key types symbols; the left one stays Alt. The Dutch layout has no `€` key: press `Shift+Caps Lock`, then `=`, then `e`. With the UK layout, Enter on a numeric keypad acts as Option too, so use Return.
+Pick your keyboard's language in Omarchy's setup. English (UK), Dutch, French, German, Danish, Icelandic, Portuguese and both Swiss layouts are the Mac versions on a Mac, so on a UK keyboard `Shift+2` types `@` and `Option+3` types `#`. The right Option key types symbols; the left one stays Alt. The Dutch layout has no `€` key: on the desktop, press `Shift+Caps Lock`, then `=`, then `e`. Setup has no such shortcut, so a password you choose there cannot contain `€`. With the UK layout, Enter on a numeric keypad acts as Option too, so use Return.
 
 If you type on a PC keyboard, or set up your Mac before these layouts were added, switch under Setup > Keyboard > Layouts, which lists both versions: `gb` is the PC one and `gb:mac` the Mac one. That changes the desktop. The disk password prompt and the login screen keep the layout chosen in setup.
 
