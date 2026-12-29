@@ -1,6 +1,6 @@
 #!/bin/bash
 # Apply the CPU frequency floor vendor preset once on Apple Silicon and start
-# the unit on a booted live system when newly enabled.
+# the unit on a booted live system when newly enabled or skipped at boot.
 set -euo pipefail
 
 if (( $# > 1 )); then
@@ -35,6 +35,7 @@ marker_dir=${marker%/*}
 floor_command="$root/usr/bin/omarchy-powerprofiles-floor"
 temp_marker=""
 newly_enabled=0
+post_state=""
 
 cleanup() {
   if [[ -n $temp_marker ]]; then
@@ -50,6 +51,18 @@ prepare_marker() {
     return 1
   }
   chmod 0644 "$temp_marker" 2>/dev/null || return 1
+}
+
+skipped_at_boot() {
+  local result="" condition_result="" condition_ts="" key value
+  while IFS='=' read -r key value; do
+    case $key in
+      Result) result=$value ;;
+      ConditionResult) condition_result=$value ;;
+      ConditionTimestampMonotonic) condition_ts=$value ;;
+    esac
+  done < <(systemctl show -p Result,ConditionResult,ConditionTimestampMonotonic "$unit" 2>/dev/null || true)
+  [[ $result == "exec-condition" || ($condition_result == "no" && -n $condition_ts && $condition_ts != "0") ]]
 }
 
 # schedutil ramps too slowly for bursty work on Apple Silicon; apply the vendor
@@ -103,14 +116,24 @@ else
   fi
 fi
 
-# Start on a booted live system only when this run newly enabled the unit;
-# callers passing an explicit root (such as setup) handle live start themselves.
-if (( newly_enabled )) && [[ -z $arg_root && -d $run_systemd ]]; then
-  if command -v systemd-detect-virt >/dev/null 2>&1 &&
+# Start on a booted live system when this run newly enabled the unit, or when
+# an already-enabled unit skipped boot before smallest-core support arrived.
+if [[ -z $arg_root && -d $run_systemd && -f $marker && ! -L $marker ]]; then
+  should_check_start=0
+  if (( newly_enabled )); then
+    should_check_start=1
+  elif [[ -x $floor_command ]] && "$floor_command" supports smallest-core >/dev/null 2>&1; then
+    enabled_state=${post_state:-$(systemctl --root="${root:-/}" is-enabled "$unit" 2>/dev/null || true)}
+    if [[ $enabled_state == "enabled" ]]; then
+      should_check_start=1
+    fi
+  fi
+  if (( should_check_start )) &&
+    command -v systemd-detect-virt >/dev/null 2>&1 &&
     ! systemd-detect-virt --quiet --chroot &&
     command -v systemd-notify >/dev/null 2>&1 &&
     systemd-notify --booted; then
-    if ! systemctl is-active --quiet "$unit"; then
+    if ! systemctl is-active --quiet "$unit" && { (( newly_enabled )) || skipped_at_boot; }; then
       systemctl daemon-reload || true
       systemctl start --no-block "$unit" || echo "Warning: the CPU frequency floor did not start." >&2
     fi
