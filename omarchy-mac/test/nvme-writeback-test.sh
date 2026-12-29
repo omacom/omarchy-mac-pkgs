@@ -67,6 +67,34 @@ done
 PATH="$mock_bin:$PATH" OMARCHY_SYS_ROOT=$mock_sys OMARCHY_NVME_DELAY=0 "$helper" nvme9n9
 pass 'nvme-scheduler-apply sets mq-deadline + 1024 safely and ignores non-NVMe or missing devices'
 
+# Refuse the first scheduler switch and accept the first depth write without
+# changing the value. Restore each old value after the shell truncates the file.
+retry_queue=$mock_sys/block/nvme0n3/queue
+mkdir -p "$retry_queue"
+printf '[none] mq-deadline\n' >"$retry_queue/scheduler"
+printf '126\n' >"$retry_queue/nr_requests"
+(
+  printf() {
+    if [[ ${2:-} == "mq-deadline" && ! -e $retry_queue/busy ]]; then
+      : >"$retry_queue/busy"
+      builtin printf '[none] mq-deadline\n'
+      return 1
+    fi
+    if [[ ${2:-} == "1024" && ! -e $retry_queue/stale ]]; then
+      : >"$retry_queue/stale"
+      builtin printf '126\n'
+      return 0
+    fi
+    builtin printf "$@"
+  }
+  export PATH="$mock_bin:$PATH" OMARCHY_SYS_ROOT="$mock_sys" OMARCHY_NVME_DELAY=0 OMARCHY_NVME_TRIES=2
+  # shellcheck disable=SC1090
+  source "$helper" nvme0n3
+)
+[[ -e $retry_queue/busy && $(<"$retry_queue/scheduler") == "mq-deadline" ]] || fail 'did not retry a busy scheduler switch'
+[[ -e $retry_queue/stale && $(<"$retry_queue/nr_requests") == "1024" ]] || fail 'did not retry a stale queue depth'
+pass 'nvme-scheduler-apply retries a busy scheduler switch and checks the depth it sets'
+
 # Non-Apple platform must be a no-op
 printf '#!/bin/bash\necho x86_64\n' >"$mock_bin/omarchy-hw-platform"
 printf 'none mq-deadline [kyber] bfq \n' >"$mock_sys/block/nvme0n1/queue/scheduler"
