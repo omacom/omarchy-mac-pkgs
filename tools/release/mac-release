@@ -104,10 +104,13 @@ read_recipes() {
     source_base[$name]=$base
   done <"$work/from.set"
   for package in "${packages[@]}"; do
-    # A split output uses its base recipe's release policy. Keep the
-    # requested output name for qualification and the build host.
-    base=${source_base[$package]:-$package}
-    recipe_exists "$base" || continue
+    # A recipe directory can be named after an output (yaru-icon-theme)
+    # or the base of a split package (linux-aurora).
+    base=$package
+    if ! recipe_exists "$base"; then
+      base=${source_base[$package]:-$package}
+      recipe_exists "$base" || continue
+    fi
     recipe_dir "$base"
     present[$package]=$recipe
     version[$package]=$(pkgbuild_var "$recipe" version)
@@ -265,6 +268,12 @@ plan_promotion() {
     fi
     if native_build "$to" "${ring[$package]}" "${pinned[$package]}"; then
       blocked+=("$package: $([[ ${pinned[$package]} == true ]] && echo "pinned" || echo "release_ring=fast") builds natively for $to (helpers/package-metadata.sh), so bin/repo advance never copies it and widening would publish master's build there on merge")
+      continue
+    fi
+    # The host advances whole bases. Never expand a qualified output
+    # to include siblings that were not in the evidence.
+    if [[ ${pkgbase[$package]} != "$package" ]]; then
+      blocked+=("$package: select --package ${pkgbase[$package]} to qualify all outputs before advancing")
       continue
     fi
     base=${present[$package]##*/}
