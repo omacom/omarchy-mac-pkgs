@@ -311,6 +311,7 @@ res = run_tool(args)
 data = json.loads(res.stdout)
 check(res.returncode == 1 and data["cause"] == "gpu_waiting_for_supplier", data)
 check("cause: gpu_waiting_for_supplier" in data["report_snippet"], data)
+check(any("sudo journalctl -b -k" in step for step in data["steps"]), data)
 
 # A wait on a different device must not mask a genuine GPU failure.
 other = devices / "other"
