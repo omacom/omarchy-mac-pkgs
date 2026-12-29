@@ -121,7 +121,7 @@ sleep_opted_in() {
 sleep_models() {
   cat <<'TABLE'
 # boards chip cores firmware kernel state reason
-j313 t8103 - 13.5 7.3.0-22 opt-in
+j313 t8103 - 13.5 7.3.0-22 default
 j293 t8103 - 13.5 7.3.0-22 opt-in
 j314s t6000 8 13.5 7.3.0-22 opt-in
 j700 t8140 - - - opt-in

@@ -1209,7 +1209,7 @@ default_mac() {
 # The Macs that passed with this package. The manual names the same ones.
 # J415 stays opt-in until the MagSafe full-charge wake fix lands in a released
 # kernel; J416s stays opt-in until a 16-inch M2 Pro is tested.
-declare -A by_default=([t8132-j604/26.6.2]=1 [t6001-j314c/13.5]=1 [t6020-j414s/13.5]=1)
+declare -A by_default=([t8103-j313/13.5]=1 [t8132-j604/26.6.2]=1 [t6001-j314c/13.5]=1 [t6020-j414s/13.5]=1)
 helper=$shipped_helper
 for key in "${!oldest[@]}"; do
   default_mac "${key%/*}" "${key#*/}" "${oldest[$key]}-1-ARCH"
@@ -1223,6 +1223,26 @@ for key in "${!oldest[@]}"; do
     [[ ! -s $root/calls && $(<"$mode") == "$before" ]] || fail "$key must be left alone as shipped"
   fi
 done
+# J313 sleeps deeply by default on 7.3.0-22 (including with m1-microphone, while
+# no-deep-sleep keeps s2idle and still starts the microphone); J293 stays opt-in.
+default_mac t8103-j313 13.5 7.3.0-22-1-ARCH
+one_load 't8103-j313 on 7.3.0-22 as shipped'
+[[ $(<"$mode") == "deep" && -e $root/run/omarchy-mac/sep-deep-by-default ]] ||
+  fail 'J313 on 7.3.0-22 must sleep deeply by default'
+default_mac t8103-j313 13.5 7.3.0-22-1-ARCH
+touch "$settings/m1-microphone"
+one_load 't8103-j313 with m1-microphone as shipped'
+[[ $(<"$mode") == "deep" && -e $root/run/omarchy-mac/sep-deep-by-default ]] ||
+  fail 'J313 with m1-microphone on 7.3.0-22 must keep default deep sleep'
+default_mac t8103-j313 13.5 7.3.0-22-1-ARCH
+touch "$settings/m1-microphone" "$settings/no-deep-sleep"
+echo held >"$root/diag/sleep"
+one_load 't8103-j313 with m1-microphone and no-deep-sleep as shipped'
+[[ $(<"$mode") == "s2idle" && ! -e $root/run/omarchy-mac/sep-deep-by-default ]] ||
+  fail 'J313 with no-deep-sleep must keep s2idle while starting the microphone'
+mac t8103-j293 13.5 7.3.0-22-1-ARCH
+one_load 't8103-j293 opted in as shipped'
+[[ $(<"$mode") == "deep" ]] || fail 't8103-j293 opted in on 7.3.0-22 must sleep deeply'
 # J415 and J416s stay opt-in as shipped, and work once opted in.
 for opt_key in t8112-j415 t6020-j416s; do
   mac "$opt_key" 13.5 7.3.0-23-1-ARCH
@@ -2014,7 +2034,7 @@ ask() {
   IFS=$'\t' read -r state _ restart_needed _ <<<"$out"
   if [[ $state == "on" || $restart_needed == "yes" ]]; then promise deep "$out"; else promise light "$out"; fi
 }
-for name in t8132-j604 t8112-j415 t8132-j713 t8112-j413 t6000-j314s t6040-j614s t8142-j815 t8103-j313; do
+for name in t8132-j604 t8112-j415 t8132-j713 t8112-j413 t6000-j314s t6040-j614s t8142-j815 t8103-j313 t8103-j293; do
   for loader in none another-tool touch-id touch-id-light kernel-light microphone microphone-light; do
     # The microphone option is the M1 Air's.
     if [[ $loader == microphone* && $name != "t8103-j313" ]]; then continue; fi

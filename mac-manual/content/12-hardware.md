@@ -83,15 +83,16 @@ Everything below the desktop is the Asahi Linux project's work, and the authorit
 
 On some MacBooks the kernel can select `deep` but fall back to suspend-to-idle because the Secure Enclave did not prepare for sleep. On the M1 MacBook Air the built-in microphone can also record silence until the enclave starts. With Touch ID off, Omarchy can [start the enclave read-only]({{page:security}}#read-only-secure-enclave-startup) for both.
 
-**On three models deep sleep is on by default:** the 14-inch M4 MacBook Pro, the 14-inch M1 Max and the 14-inch M2 Pro, with the OS firmware and kernel in the table. It uses much less battery with the lid closed. On the other models in the table it is off until you turn it on.
+**On four models deep sleep is on by default:** the 2020 M1 MacBook Air, the 14-inch M1 Max, the 14-inch M2 Pro and the 14-inch M4 MacBook Pro, with the OS firmware and kernel in the table. It uses much less battery with the lid closed. On the other models in the table it is off until you turn it on.
 
 **What the risk is:** deep sleep on Linux is new. A Mac that fails to wake restarts, and unsaved work is lost. After that it uses light sleep, as described below, so it doesn't happen at every lid close. Deep sleep also starts the Secure Enclave, whose records Linux and macOS share. Omarchy checks at startup that writing to them is disabled, but if a bug ever damaged them, macOS could lose data. **Back up macOS**, and turn deep sleep off if you can't.
 
-If you turned deep sleep on earlier by creating `/etc/omarchy-mac/sep-deep-sleep`, removing that file no longer turns it off on the three models above. Use `omarchy-mac-deep-sleep off`.
+If you turned deep sleep on earlier by creating `/etc/omarchy-mac/sep-deep-sleep`, removing that file no longer turns it off on the four models above. Use `omarchy-mac-deep-sleep off`.
 
 | Mac | OS firmware | Kernel, `uname -r` | Deep sleep |
 | --- | --- | --- | --- |
-| 2020 M1 MacBook Air and 13-inch M1 MacBook Pro (`apple,j313`, `apple,j293`) | 13.5 | 7.3.0-22 or newer | Off until you turn it on |
+| 2020 M1 MacBook Air (`apple,j313`) | 13.5 | 7.3.0-22 or newer | **On by default** |
+| 13-inch M1 MacBook Pro (`apple,j293`) | 13.5 | 7.3.0-22 or newer | Off until you turn it on |
 | 14-inch 8-core M1 Pro (`apple,j314s`) | 13.5 | 7.3.0-22 or newer | Off until you turn it on |
 | 15-inch M2 MacBook Air (`apple,j415`) | 13.5 | 7.3.0-23 or newer | Off until you turn it on |
 | 13-inch M2 MacBook Air (`apple,j413`) | 13.5 | 7.3.0-23 or newer | Off until you turn it on |
@@ -129,7 +130,7 @@ sudo install -d /etc/omarchy-mac
 sudo touch /etc/omarchy-mac/m1-microphone
 ```
 
-Both options share one driver. On the Air, a microphone-only load keeps the Mac in suspend-to-idle (`s2idle`). If you choose both options on an Air whose firmware or kernel is not in the table, Omarchy selects `s2idle` even if a conflicting loader prevents microphone startup. Choosing sleep can also bring the microphone to life. The service restores `deep` only after it verifies that the enclave key store is open and xART writes are disabled. If anything prevents that, the Mac uses `s2idle` until you fix the cause and restart. Any Mac that uses deep sleep, with or without these options or Touch ID, also changes to `s2idle` until the next restart after three failed sleeps in a row, unless you set `MemorySleepMode=deep` in systemd. To try deep sleep again sooner, run `echo deep | sudo tee /sys/power/mem_sleep`. A custom `MemorySleepMode=` in systemd can override that choice when you suspend.
+Both options share one driver. On the Air, a microphone-only load (with deep sleep turned off, or on another OS firmware or kernel) keeps the Mac in suspend-to-idle (`s2idle`). If you choose both options on an Air whose firmware or kernel is not in the table, Omarchy selects `s2idle` even if a conflicting loader prevents microphone startup. Deep sleep can also bring the microphone to life. The service restores `deep` only after it verifies that the enclave key store is open and xART writes are disabled. If anything prevents that, the Mac uses `s2idle` until you fix the cause and restart. Any Mac that uses deep sleep, with or without these options or Touch ID, also changes to `s2idle` until the next restart after three failed sleeps in a row, unless you set `MemorySleepMode=deep` in systemd. To try deep sleep again sooner, run `echo deep | sudo tee /sys/power/mem_sleep`. A custom `MemorySleepMode=` in systemd can override that choice when you suspend.
 
 Check the startup result with `journalctl -b -u omarchy-mac-sep-readonly`. To check a lid cycle, run `journalctl -b -k -g 'PM: suspend entry|SEP has no prepared|no SEP has a sleep request|back from sleep, boot object'` after waking. Look for an increased resume count (or `cat /sys/devices/platform/*.sep/diag/sleeps` on M4 Pro and M4 Max). Seeing `[deep]` in the mode file alone does not confirm a deep sleep.
 
