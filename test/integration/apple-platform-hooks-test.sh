@@ -96,7 +96,7 @@ fi
 pass "a Mac probes an external monitor over DDC only where its connector has a ddc node"
 
 # Resolve the installed hook through the runtime, but run it with a stub package remover.
-require_platform_fixtures
+require_platform_fixtures "the Steam pre-remove hook through lifecycle dispatch"
 fake_platform "$tmpdir/mac" aarch64-apple
 printf '#!/bin/bash\necho "$1" >"$HOME/dropped"\n' >"$tmpdir/mac/bin/omarchy-pkg-drop"
 chmod +x "$tmpdir/mac/bin/omarchy-pkg-drop"
