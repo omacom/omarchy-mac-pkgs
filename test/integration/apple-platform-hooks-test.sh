@@ -105,7 +105,7 @@ chmod +x "$tmpdir/mac/bin/omarchy-pkg-drop"
   hook=$(OMARCHY_LIFECYCLE_ROOT="$tmpdir/pkg" omarchy-lifecycle-dispatch --resolve pre-remove steam)
   desktop=$HOME/.local/share/applications/steam.desktop
   mkdir -p "${desktop%/*}"
-  printf '[Desktop Entry]\nExec=my-steam %%U\nActions=Legacy;\n\n[Desktop Action Legacy]\nExec=omarchy-launch-steam %%U\n' >"$desktop"
+  printf '[Desktop Entry]\nExec=my-steam %%U\n#Exec=omarchy-launch-steam %%U\nActions=Legacy;\n\n[Desktop Action Legacy]\nExec=omarchy-launch-steam %%U\n' >"$desktop"
   "$hook" steam
   [[ $(<"$HOME/dropped") == "omarchy-steam-fex" ]] || fail "the Mac hook drops the FEX package"
   [[ -f $desktop ]] || fail "a secondary action does not make a custom Steam launcher the Mac package's own"
