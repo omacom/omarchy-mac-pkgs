@@ -58,14 +58,22 @@ systemctl --root="$stage" preset speakersafetyd.service NetworkManager.service >
   fail "the boot presets leave speakersafetyd to omarchy-mac"
 pass "the boot presets leave speakersafetyd to omarchy-mac"
 
-# Every shipped mkinitcpio drop-in and initcpio payload rebuilds the initramfs.
+# Every shipped mkinitcpio drop-in and initcpio payload rebuilds the initramfs
+# (usr/lib/initcpio/* is already covered by 90-mkinitcpio-install.hook and
+# 90-mkinitcpio-apple-install.hook).
 hook=$ROOT/files/usr/share/libalpm/hooks/91-omarchy-mac-boot-initramfs.hook
 for dropin in "$ROOT"/files/etc/mkinitcpio.conf.d/*.conf; do
   grep -Fxq "Target = etc/mkinitcpio.conf.d/${dropin##*/}" "$hook" || fail "the ALPM hook matches ${dropin##*/}"
 done
-for target in 'etc/initcpio/install/*' 'usr/lib/initcpio/install/*' 'usr/lib/omarchy/initcpio/*'; do
+for target in 'etc/initcpio/install/*' 'usr/lib/omarchy/initcpio/*'; do
   grep -Fxq "Target = $target" "$hook" || fail "the ALPM hook matches $target"
 done
+! grep -Fxq 'Target = usr/lib/initcpio/install/*' "$hook" ||
+  fail "the ALPM hook does not duplicate usr/lib/initcpio/install/* from 90-mkinitcpio hooks"
+grep -Fxq 'Exec = /usr/share/libalpm/scripts/omarchy-mac-boot-initramfs' "$hook" ||
+  fail "the ALPM hook invokes omarchy-mac-boot-initramfs"
+[[ -x $stage/usr/share/libalpm/scripts/omarchy-mac-boot-initramfs ]] ||
+  fail "omarchy-mac-boot-initramfs is staged as executable"
 pass "the ALPM hook rebuilds the initramfs for every shipped drop-in and initcpio file"
 
 # The device tree overlay directory is this package's, empty, for other

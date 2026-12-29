@@ -15,11 +15,10 @@ Target = etc/mkinitcpio.conf.d/93-omarchy-mac-plymouth.conf
 Target = etc/mkinitcpio.conf.d/94-omarchy-mac-vconsole.conf
 Target = usr/lib/udev/rules.d/90-omarchy-mac-kbd-backlight.rules
 Target = etc/initcpio/install/*
-Target = usr/lib/initcpio/install/*
 Target = usr/lib/omarchy/initcpio/*
 
 [Action]
 Description = Updating linux initcpios for Omarchy Mac boot...
 When = PostTransaction
-Exec = /usr/share/libalpm/scripts/mkinitcpio install
+Exec = /usr/share/libalpm/scripts/omarchy-mac-boot-initramfs
 NeedsTargets

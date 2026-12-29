@@ -1,0 +1,114 @@
+#!/bin/bash
+# 91-omarchy-mac-boot-initramfs.hook: rebuild initramfs images only when the
+# watched drop-ins, hooks, or initcpio payload files actually changed.
+
+set -euo pipefail
+
+if (( EUID == 0 )); then
+  root=
+  mkinitcpio_hook=/usr/share/libalpm/scripts/mkinitcpio
+  state=/var/lib/omarchy-mac-boot/initramfs.sha256
+else
+  root=${OMARCHY_MAC_BOOT_ROOT:-}
+  root=${root%/}
+  mkinitcpio_hook=${OMARCHY_MAC_BOOT_MKINITCPIO_HOOK:-/usr/share/libalpm/scripts/mkinitcpio}
+  state=${OMARCHY_MAC_BOOT_INITRAMFS_STATE:-$root/var/lib/omarchy-mac-boot/initramfs.sha256}
+fi
+
+# Always drain pacman's NeedsTargets pipe before any early exit so pacman does
+# not see a broken pipe when a rebuild is skipped.
+targets=""
+if [[ ! -t 0 ]]; then
+  targets=$(cat)
+fi
+
+has_presets() {
+  local preset
+  for preset in "$root/etc/mkinitcpio.d/"*.preset; do
+    if [[ -f $preset ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+compute_hash() {
+  local -a paths=()
+  local pattern path rel digest content_digest
+  local shopt_nullglob
+  shopt_nullglob=$(shopt -p nullglob || true)
+  shopt -s nullglob
+
+  for pattern in \
+    "$root/etc/mkinitcpio.conf.d/"*.conf \
+    "$root/etc/initcpio/install/"* \
+    "$root/etc/initcpio/hooks/"* \
+    "$root/usr/lib/udev/rules.d/90-omarchy-mac-kbd-backlight.rules"; do
+    [[ -f $pattern || -L $pattern ]] || continue
+    case $pattern in
+      *.pacnew | *.pacsave | *.pacorig) continue ;;
+    esac
+    paths+=("$pattern")
+  done
+
+  if [[ -d $root/usr/lib/omarchy/initcpio ]]; then
+    while IFS= read -r -d '' path; do
+      case $path in
+        *.pacnew | *.pacsave | *.pacorig) continue ;;
+      esac
+      paths+=("$path")
+    done < <(find "$root/usr/lib/omarchy/initcpio" \( -type f -o -type l \) -print0)
+  fi
+
+  eval "$shopt_nullglob"
+
+  {
+    if (( ${#paths[@]} )); then
+      while IFS= read -r -d '' path; do
+        rel=${path#"$root/"}
+        if [[ -L $path ]]; then
+          if [[ -f $path ]]; then
+            content_digest=$(sha256sum <"$path")
+            content_digest=${content_digest%% *}
+          else
+            content_digest="dangling"
+          fi
+          digest=$(printf 'link\0%s\0%s' "$(readlink "$path")" "$content_digest" | sha256sum)
+        else
+          digest=$(sha256sum <"$path")
+        fi
+        printf '%s  %s\n' "${digest%% *}" "$rel"
+      done < <(printf '%s\0' "${paths[@]}" | LC_ALL=C sort -zu)
+    fi
+  } | sha256sum | awk '{print $1}'
+}
+
+write_state() {
+  local hash=$1 dir tmp
+  dir=$(dirname "$state")
+  install -d -m 0755 "$dir"
+  tmp=$(mktemp "$dir/.initramfs.sha256.XXXXXX")
+  printf '%s\n' "$hash" >"$tmp"
+  chmod 0644 "$tmp"
+  mv -f "$tmp" "$state"
+}
+
+if ! has_presets; then
+  exit 0
+fi
+
+current_hash=$(compute_hash)
+previous_hash=""
+if [[ -f $state ]]; then
+  previous_hash=$(tr -d '[:space:]' <"$state" 2>/dev/null || true)
+fi
+
+if [[ $previous_hash == "$current_hash" ]]; then
+  exit 0
+else
+  if [[ -z $targets ]]; then
+    targets="etc/mkinitcpio.conf.d/90-omarchy-mac.conf"
+  fi
+  printf '%s\n' "$targets" | "$mkinitcpio_hook" install
+  write_state "$current_hash"
+fi
