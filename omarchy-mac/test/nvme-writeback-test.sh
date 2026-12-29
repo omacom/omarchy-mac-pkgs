@@ -90,7 +90,9 @@ printf '126\n' >"$retry_queue/nr_requests"
   export PATH="$mock_bin:$PATH" OMARCHY_SYS_ROOT="$mock_sys" OMARCHY_NVME_DELAY=0 OMARCHY_NVME_TRIES=2
   # shellcheck disable=SC1090
   source "$helper" nvme0n3
-)
+) 2>"$retry_queue/err"
+# The last write can stick even if the helper never reads it back and reports failure.
+[[ ! -s $retry_queue/err ]] || fail "unexpected queue error: $(<"$retry_queue/err")"
 [[ -e $retry_queue/busy && $(<"$retry_queue/scheduler") == "mq-deadline" ]] || fail 'did not retry a busy scheduler switch'
 [[ -e $retry_queue/stale && $(<"$retry_queue/nr_requests") == "1024" ]] || fail 'did not retry a stale queue depth'
 pass 'nvme-scheduler-apply retries a busy scheduler switch and checks the depth it sets'
