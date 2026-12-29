@@ -17,7 +17,8 @@ poll_marker="$test_tmp/polled"
 sys="$test_tmp/sys"
 pci_device="$sys/bus/pci/devices/0000:01:00.0"
 usb_device="$sys/bus/usb/devices/1-1"
-mkdir -p "$stub_bin" "$pci_device" "$usb_device"
+mkdir -p "$stub_bin" "$pci_device/ieee80211/phy0" "$usb_device"
+ln -s "$pci_device" "$pci_device/ieee80211/phy0/device"
 
 cat >"$stub_bin/lspci" <<'SH'
 #!/bin/bash
@@ -114,13 +115,13 @@ if [[ $* == *"--show-cursor"* ]]; then
   exit 0
 fi
 
-reject="wlan0: Association failed: status ${STATUS_CODE:-16}"
-kscan="ieee80211 phy0: brcmf_cfg80211_scan: scan error (${SCAN_ERR:--52})"
-uscan="wlan0: CTRL-EVENT-SCAN-FAILED ret=${SCAN_ERR:--52}"
+[[ $* == *"-o cat"* ]] || exit 1
+reject="${LOG_IFACE:-wlan0}: Association failed: status ${STATUS_CODE:-16}"
+kscan="ieee80211 ${LOG_PHY:-phy0}: brcmf_cfg80211_scan: scan error (${SCAN_ERR:--52})"
+uscan="${LOG_IFACE:-wlan0}: CTRL-EVENT-SCAN-FAILED ret=${SCAN_ERR:--52}"
 lines=()
 append_post_resume() {
   local j
-  [[ ${WIFI_LATE:-0} == 0 || -e $POLL_MARKER ]] || return 0
   for ((j = 0; j < ${REJECT_LINES:-0}; j++)); do
     lines+=("$reject")
   done
@@ -194,8 +195,8 @@ run_fix() {
 
   local iface
   for iface in "${WIFI_IFACE:-wlan0}" "${WIFI_IFACE_AFTER_RELOAD:-wlan0}"; do
-    mkdir -p "$sys/class/net/$iface/phy80211"
-    ln -sfn "$pci_device" "$sys/class/net/$iface/phy80211/device"
+    mkdir -p "$sys/class/net/$iface"
+    ln -sfn "$pci_device/ieee80211/phy0" "$sys/class/net/$iface/phy80211"
   done
   mkdir -p "$sys/class/net/wlxusb/phy80211"
   ln -sfn "$usb_device" "$sys/class/net/wlxusb/phy80211/device"
@@ -235,6 +236,11 @@ grep -Fxq $'modprobe\tbrcmfmac' "$calls" ||
 grep -q 'reconnected .* on wld1' <<<"$out" ||
   fail "recovery reports the built-in interface" "$out"
 pass "a connected USB adapter does not hide a wedged BCM4378"
+
+out=$(USB_WIFI_STATE=connected LOG_IFACE=wlxusb LOG_PHY=phy1 REJECT_LINES=2 SUPPLICANT_SCAN_LINES=2 KERNEL_SCAN_LINES=2 run_fix) ||
+  fail "USB errors leave the built-in radio alone" "$out"
+[[ ! -s $calls ]] || fail "only the USB adapter reported errors" "$(cat "$calls")"
+pass "errors from another interface and phy do not trigger a reload"
 
 # The built-in device can be added after the first status query with a name
 # other than wlan0. Its connection takes priority over a recent scan error.

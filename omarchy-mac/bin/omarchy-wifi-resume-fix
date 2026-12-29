@@ -62,15 +62,23 @@ KERNEL_SCAN_SIGNATURE='brcmf_cfg80211_scan: scan error \(-52\)'
 SUPPLICANT_SCAN_SIGNATURE='CTRL-EVENT-SCAN-FAILED ret=-52\b'
 
 wedged() {
-  local log n_rejects n_kscans n_uscans
+  local log phy n_rejects n_kscans n_uscans
   if [[ -n $CURSOR ]]; then
-    log=$(journalctl -q --after-cursor "$CURSOR" -t iwd -t NetworkManager -t wpa_supplicant -t kernel --no-pager 2>/dev/null)
+    log=$(journalctl -q -o cat --after-cursor "$CURSOR" -t iwd -t NetworkManager -t wpa_supplicant -t kernel --no-pager 2>/dev/null)
   else
     # No cursor (unreadable journal), so a --since window is the best left. If
     # the clock stepped backwards across resume it comes back empty and the
     # script stands down - history from before suspend must not count.
-    log=$(journalctl -q --since "$START" -t iwd -t NetworkManager -t wpa_supplicant -t kernel --no-pager 2>/dev/null)
+    log=$(journalctl -q -o cat --since "$START" -t iwd -t NetworkManager -t wpa_supplicant -t kernel --no-pager 2>/dev/null)
   fi
+  # Ignore failures explicitly attributed to another radio. Some firmware
+  # messages carry no interface or phy, so keep those signatures as before.
+  phy=$(readlink "$sys/class/net/$iface/phy80211")
+  log=$(awk -v iface="$iface" -v phy="${phy##*/}" '
+    /^[^ ]+: (CTRL-EVENT-|Association failed:)/ && $1 != iface ":" { next }
+    $1 == "ieee80211" && $2 != phy ":" { next }
+    { print }
+  ' <<<"$log")
   n_rejects=$(grep -cE "$REJECT_SIGNATURE" <<<"$log" || true)
   n_kscans=$(grep -cE "$KERNEL_SCAN_SIGNATURE" <<<"$log" || true)
   n_uscans=$(grep -cE "$SUPPLICANT_SCAN_SIGNATURE" <<<"$log" || true)
