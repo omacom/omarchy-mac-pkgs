@@ -1,6 +1,11 @@
 #!/bin/bash
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+failed=()
 for test in *-test.sh; do
-  [[ $test == "base-test.sh" || $test == "runtime-test.sh" ]] || bash "$test"
+  [[ $test == "base-test.sh" || $test == "runtime-test.sh" ]] || bash "$test" || failed+=("$test")
 done
+if (( ${#failed[@]} )); then
+  printf 'failed: %s\n' "${failed[*]}" >&2
+  exit 1
+fi
