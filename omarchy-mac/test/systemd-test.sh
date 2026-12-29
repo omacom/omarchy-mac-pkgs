@@ -108,3 +108,45 @@ PATH="$work/bin:$PATH" OMARCHY_PROC_ROOT="$work/audio/proc" OMARCHY_SYS_ROOT="$w
   OMARCHY_DEV_ROOT="$work/audio/dev" timeout 2 "$work/wait-for-macaudio" ||
   fail 'wait-for-macaudio skips immediately without a platform sound node'
 pass 'speakersafetyd drop-in waits cleanly for snd-soc-macaudio'
+
+# Ollama on Apple Silicon needs OLLAMA_IGPU_ENABLE=1 so its Vulkan GPU is not dropped.
+ollama_dropin="$work/root/usr/lib/systemd/system/ollama.service.d/20-omarchy-mac.conf"
+ollama_val=$(awk '/^\[/ { section = $0; next } section == "[Service]" && /^Environment=OLLAMA_IGPU_ENABLE=/ { sub(/^Environment=OLLAMA_IGPU_ENABLE=/, ""); value = $0 } END { print value }' "$ollama_dropin")
+[[ $ollama_val == "1" ]] ||
+  fail 'the ollama drop-in sets OLLAMA_IGPU_ENABLE=1 under [Service]' "(got=${ollama_val:-unset})"
+stub_systemd_boot_targets "$work/ollama"
+mkdir -p "$work/ollama/usr/lib/systemd/system/ollama.service.d" "$work/ollama/usr/bin"
+printf '#!/bin/sh\nexit 0\n' >"$work/ollama/usr/bin/ollama"
+chmod +x "$work/ollama/usr/bin/ollama"
+printf '[Unit]\nDescription=Ollama Service\n[Service]\nExecStart=/usr/bin/ollama serve\n' >"$work/ollama/usr/lib/systemd/system/ollama.service"
+cp "$ollama_dropin" "$work/ollama/usr/lib/systemd/system/ollama.service.d/"
+if command -v systemd-analyze >/dev/null; then
+  ollama_merged_val() {
+    systemd-analyze --root="$work/ollama" cat-config systemd/system/ollama.service |
+      awk '/^\[/ { section = $0; next } section == "[Service]" && /^Environment=OLLAMA_IGPU_ENABLE=/ { sub(/^Environment=OLLAMA_IGPU_ENABLE=/, ""); value = $0 } END { print value }'
+  }
+  [[ $(ollama_merged_val) == "1" ]] ||
+    fail 'systemd merges OLLAMA_IGPU_ENABLE=1 under [Service] for ollama.service'
+
+  # verify warns about ignored/misplaced settings while still exiting 0, so any
+  # output fails unless a trivial probe unit also fails (emulated containers).
+  printf '[Service]\nExecStart=/usr/bin/ollama serve\n' >"$work/ollama/usr/lib/systemd/system/probe.service"
+  if verify=$(systemd-analyze --root="$work/ollama" verify --man=no /usr/lib/systemd/system/ollama.service 2>&1) && [[ -z $verify ]]; then
+    pass 'systemd accepts the ollama drop-in without warnings'
+  elif probe=$(systemd-analyze --root="$work/ollama" verify --man=no /usr/lib/systemd/system/probe.service 2>&1) && [[ -z $probe ]]; then
+    fail 'systemd accepts the ollama drop-in without warnings' "$verify"
+  else
+    pass 'systemd-analyze cannot verify units here; ollama drop-in verification not run'
+  fi
+
+  mkdir -p "$work/ollama/etc/systemd/system/ollama.service.d"
+  printf '[Service]\nEnvironment=OLLAMA_IGPU_ENABLE=0\n' >"$work/ollama/etc/systemd/system/ollama.service.d/20-omarchy-mac.conf"
+  [[ $(ollama_merged_val) == "0" ]] ||
+    fail 'a same-name /etc drop-in overrides the Apple Silicon ollama default'
+  ln -sfn /dev/null "$work/ollama/etc/systemd/system/ollama.service.d/20-omarchy-mac.conf"
+  [[ -z $(ollama_merged_val) ]] ||
+    fail 'a /dev/null symlink in /etc masks the Apple Silicon ollama drop-in'
+  pass 'the ollama drop-in sets OLLAMA_IGPU_ENABLE=1 under [Service] and honors /etc overrides and masks'
+else
+  pass 'the ollama drop-in sets OLLAMA_IGPU_ENABLE=1 under [Service] (systemd-analyze unavailable here)'
+fi
