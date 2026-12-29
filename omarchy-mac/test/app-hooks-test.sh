@@ -35,7 +35,7 @@ exit 0
 STUB
 chmod +x "$work/bin/"*
 export PATH="$work/bin:$PATH" CALLS="$work/calls" HOME="$work/home" OMARCHY_MAC_ROOT="$stage" XDG_RUNTIME_DIR="$work/no-session"
-unset XDG_CONFIG_HOME XDG_STATE_HOME
+unset XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME
 post=$stage/usr/lib/omarchy/mac/post-install
 pre=$stage/usr/lib/omarchy/mac/pre-remove
 
@@ -82,6 +82,34 @@ mkdir -p "$HOME/.local/share/fex-steam/steam-launcher"
 printf '[Desktop Entry]\nExec=my-steam %%U\n' >"$desktop"
 "$pre" steam
 [[ -f $desktop ]] || fail "a steam.desktop the user changed stays"
+
+data_home="$work/custom data"
+custom_desktop=$data_home/applications/steam.desktop
+mkdir -p "${custom_desktop%/*}"
+printf '[Desktop Entry]\nExec=omarchy-launch-steam %%U\n' >"$custom_desktop"
+XDG_DATA_HOME="$data_home" "$pre" steam
+[[ -f $custom_desktop ]] || fail 'an unmarked launcher in a custom data directory stays'
+printf 'X-Omarchy-Steam-FEX=true\n' >>"$custom_desktop"
+(cd "$work" && XDG_DATA_HOME="custom data" "$pre" steam)
+[[ -f $custom_desktop ]] || fail 'relative data directories are ignored'
+XDG_DATA_HOME="$data_home" "$pre" steam
+[[ ! -e $custom_desktop && -f $desktop ]] || fail 'removal finds the managed launcher in the custom data directory'
+printf '[Desktop Entry]\nX-Omarchy-Steam-FEX=true\nExec=my-steam %%U\n\n[Desktop Action Legacy]\nExec=omarchy-launch-steam %%U\n' >"$custom_desktop"
+XDG_DATA_HOME="$data_home" "$pre" steam
+[[ -f $custom_desktop ]] || fail 'a custom main command with a separate FEX action stays'
+printf '[Desktop Entry]\nExec=omarchy-launch-steam %%U\n\n[Desktop Action Other]\nX-Omarchy-Steam-FEX=true\n' >"$custom_desktop"
+XDG_DATA_HOME="$data_home" "$pre" steam
+[[ -f $custom_desktop ]] || fail 'a marker in a desktop action does not identify the main entry'
+printf '[Desktop Entry]\nX-Omarchy-Steam-FEX=true\nExec=my-steam %%U\nExec=omarchy-launch-steam %%U\n' >"$custom_desktop"
+XDG_DATA_HOME="$data_home" "$pre" steam
+[[ -f $custom_desktop ]] || fail 'an ambiguous main command stays'
+mv "$custom_desktop" "$work/target"
+printf '[Desktop Entry]\nExec=omarchy-launch-steam %%U\nX-Omarchy-Steam-FEX=true\n' >"$work/target"
+ln -s "$work/target" "$custom_desktop"
+XDG_DATA_HOME="$data_home" "$pre" steam
+[[ -L $custom_desktop ]] || fail 'a linked launcher in a custom data directory stays'
+pass 'Steam removal checks the active data directory and keeps custom launchers'
+
 : >"$CALLS"
 "$pre" firefox
 [[ ! -s $CALLS ]] || fail 'other apps have nothing to undo'

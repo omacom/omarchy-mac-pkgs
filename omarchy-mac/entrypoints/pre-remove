@@ -27,4 +27,18 @@ if [[ $1 == "steam" ]] && omarchy-hw-apple-silicon; then
     rm -f -- "$desktop"
   fi
   rm -rf -- "$HOME/.local/share/fex-steam"
+
+  # A launcher in a custom data directory is ours only if the FEX helper
+  # marked it and the main command is unchanged.
+  if [[ ${XDG_DATA_HOME:-} == /* && $XDG_DATA_HOME != "$HOME/.local/share" ]]; then
+    desktop=$XDG_DATA_HOME/applications/steam.desktop
+    if [[ -f $desktop && ! -L $desktop ]] && awk '
+      /^\[/ { entry = ($0 == "[Desktop Entry]") }
+      entry && /^Exec=/ { commands++; managed = ($0 == "Exec=omarchy-launch-steam %U") }
+      entry && /^X-Omarchy-Steam-FEX=/ { marked = ($0 == "X-Omarchy-Steam-FEX=true") }
+      END { exit !(commands == 1 && managed && marked) }
+    ' "$desktop"; then
+      rm -f -- "$desktop"
+    fi
+  fi
 fi
