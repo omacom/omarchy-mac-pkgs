@@ -7,7 +7,6 @@ set -euo pipefail
 root=${OMARCHY_MAC_SLEEP_ROOT:-}
 tree=$root/proc/device-tree
 mode=$root/sys/power/mem_sleep
-cmdline=$root/proc/cmdline
 opt_in=$root/etc/omarchy-mac/m1-pro-deep-sleep
 off=$root/etc/omarchy-mac/no-deep-sleep
 # lib/sep-readonly's own opt-in, and its records of an enclave it started and
@@ -25,14 +24,14 @@ warn() {
 }
 
 opted_in() {
-  local chosen
+  local config=${BASH_SOURCE[0]%/*}/sleep-config
   [[ ! -e $off ]] || return 1
   [[ -e $opt_in ]] && return 0
   [[ -f $sep_started && ( -f $sep_opt_in || -f $sep_default ) ]] && return 0
 
-  # As in sep-readonly, the last mem_sleep_default wins.
-  chosen=$(grep -oE '(^|[[:space:]])mem_sleep_default=[^[:space:]]*' "$cmdline" 2>/dev/null | tail -n 1) || return 1
-  [[ ${chosen#*=} == "deep" ]]
+  [[ -r $config ]] && bash -n "$config" 2>/dev/null || return 1
+  # shellcheck source=sleep-config
+  source "$config" && declare -F chosen_mode >/dev/null && [[ $(chosen_mode) == "deep" ]]
 }
 
 enclave_bound() {

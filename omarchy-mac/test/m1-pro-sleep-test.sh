@@ -235,6 +235,23 @@ echo 'mem_sleep_default=s2idle mem_sleep_default=deep' >"$root/proc/cmdline"
 check_opt_in 'deep sleep last' 'stub'
 pass 'the last mem_sleep_default selects the sleep mode'
 
+for command_line in 'mem_sleep_default=deep mem-sleep-default=s2idle' \
+  'mem_sleep_default=s2idle -- mem_sleep_default=deep' \
+  'mem_sleep_default=deep mem_sleep_default="s2idle' \
+  '"mem_sleep_default="deep""' \
+  'quiet note="do not set mem_sleep_default=deep here"'; do
+  fixture j316s t6000 10 13.5
+  mkdir "$driver/396400000.sep"
+  echo "$command_line" >"$root/proc/cmdline"
+  run "$command_line"
+  [[ $(<"$mode") == "s2idle" ]] || fail "no kernel opt-in: $command_line" "$(<"$mode")"
+done
+fixture j316s t6000 10 13.5
+mkdir "$driver/396400000.sep"
+echo 'note="ignore -- here" mem-sleep_default="deep" -- mem_sleep_default=s2idle' >"$root/proc/cmdline"
+check_opt_in 'quoted kernel opt-in before init arguments' 'stub'
+pass 'only kernel arguments can opt an M1 Pro in to deep sleep'
+
 # An opt-in without a bound Secure Enclave is refused: that resets every M1 Pro.
 for scenario in file cmdline loaded touchid; do
   fixture j314s t6000 8 13.5
@@ -264,3 +281,12 @@ for value in s2idle s2dle; do
   [[ $(<"$mode") == "s2idle" ]] || fail "only mem_sleep_default=deep opts in, not $value" "$(<"$mode")"
 done
 pass 'without an opt-in the opt-in paths never hide the s2idle default'
+
+# An update may have replaced the helper before the shared parser.
+fixture j316s t6000 10 13.5
+mkdir "$driver/396400000.sep"
+echo 'mem_sleep_default=deep' >"$root/proc/cmdline"
+printf '#!/bin/bash\n' >"${helper%/*}/sleep-config"
+run 'incomplete sleep-config'
+[[ $(<"$mode") == "s2idle" ]] || fail 'a missing parser cannot opt in to deep sleep'
+pass 'an incomplete sleep-config leaves the M1 Pro default in place'

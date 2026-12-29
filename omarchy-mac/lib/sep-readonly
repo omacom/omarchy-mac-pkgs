@@ -206,13 +206,6 @@ microphone_requested() {
   [[ -f $settings/m1-microphone ]] && compatible "$tree" j313 && compatible "$tree" t8103
 }
 
-# The owner's mem_sleep_default=, if any. The kernel uses the last one.
-chosen_mode() {
-  local chosen
-  chosen=$(grep -oE '(^|[[:space:]])mem_sleep_default=[^[:space:]]*' "$root/proc/cmdline" 2>/dev/null | tail -n 1) || true
-  echo "${chosen#*=}"
-}
-
 # Whether to select deep sleep although s2idle is selected; sleep_refusal says
 # why not. The kernel can leave a deep sleep that works for its owner to choose
 # (a may-select row, or apple_sleep.deep=1), but it also avoids one it knows it
@@ -973,7 +966,8 @@ else
 fi
 if [[ -r $sleep_config ]] && bash -n "$sleep_config" 2>/dev/null; then
   # shellcheck source=sleep-config
-  if source "$sleep_config" && declare -F systemd_mode >/dev/null && declare -F did_not_wake >/dev/null && declare -F write_deep_mode >/dev/null; then
+  if source "$sleep_config" && declare -F chosen_mode >/dev/null && declare -F systemd_mode >/dev/null &&
+    declare -F did_not_wake >/dev/null && declare -F write_deep_mode >/dev/null; then
     sleep_config_loaded=1
   fi
 fi
