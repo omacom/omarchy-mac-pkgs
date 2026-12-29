@@ -311,6 +311,11 @@ res = run_tool(args)
 data = json.loads(res.stdout)
 check(res.returncode == 1 and data["cause"] == "gpu_waiting_for_supplier", data)
 check("cause: gpu_waiting_for_supplier" in data["report_snippet"], data)
+check(data["notify_body"] == "Run omarchy-mac-gpu-check before rebooting.", data)
+
+res = run_tool(["--json", "--root", str(waiting), "--renderer", "llvmpipe"], {"JOURNAL_RC": "1", "DMESG_RC": "1"})
+data = json.loads(res.stdout)
+check(not data["kernel_log_available"] and data["cause"] == "gpu_waiting_for_supplier", data)
 check(any("sudo journalctl -b -k" in step for step in data["steps"]), data)
 
 # A wait on a different device must not mask a genuine GPU failure.
