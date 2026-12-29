@@ -32,6 +32,12 @@ exit 0
 SH
 printf '#!/bin/bash\nexit 0\n' >"$stub_bin/grub-probe"
 printf '#!/bin/bash\nexit 0\n' >"$stub_bin/grub-mkconfig"
+cat >"$stub_bin/omarchy-mac-esp" <<'SH'
+#!/bin/bash
+[[ $1 == "--limine" && -n ${TEST_ESP-/boot/efi} ]] || exit 1
+echo "${TEST_ESP-/boot/efi}"
+SH
+chmod +x "$stub_bin/omarchy-mac-esp"
 chmod +x "$stub_bin/omarchy-hw-apple-silicon" "$stub_bin/grub-probe" "$stub_bin/grub-mkconfig"
 ln -s "$ROOT/bin/omarchy-mac-limine-active" "$stub_bin/omarchy-mac-limine-active"
 ln -s "$ROOT/bin/omarchy-mac-limine-cmdline" "$stub_bin/omarchy-mac-limine-cmdline"
@@ -61,6 +67,12 @@ run || fail "boot update on a Limine Mac succeeds"
 grep -Fxq 'KERNEL_CMDLINE[default]+="root=UUID=root-uuid rw rootflags=subvol=@ rd.luks.name=abc=root quiet splash rd.luks.options=abc=tries=0"' "$limine_default" ||
   fail "the Limine command line is re-derived from GRUB's defaults before limine-update" "$(cat "$limine_default")"
 pass "a Limine Mac rebuilds Limine from GRUB's defaults file"
+
+: >"$calls"
+TEST_ESP="" run && fail "an inaccessible ESP stops the boot update"
+TEST_ESP=/boot run && fail "an ESP_PATH pointing to another mount stops the boot update"
+! grep -q '^limine-update ' "$calls" || fail "the UKI must not be written to an unverified ESP"
+pass "the ESP is checked before the UKI rebuild"
 
 # A fresh image's first boot never booted GRUB: it leaves GRUB alone.
 : >"$calls"
