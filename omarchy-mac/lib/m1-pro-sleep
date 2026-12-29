@@ -93,7 +93,7 @@ elif opted_in && enclave_bound; then
   deep_sleep_warnings
 else
   if opted_in; then
-    warn "the owner opted in to deep sleep, but no Secure Enclave device is bound, and without one current kernels restart an M1 Pro entering deep sleep. Using s2idle."
+    warn "the owner opted in to deep sleep, but no Secure Enclave device is bound. Using s2idle."
   fi
   printf 's2idle\n' >"$mode"
   { install -d -m 0755 "${held%/*}" && touch "$held"; } 2>/dev/null || true

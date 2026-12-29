@@ -252,7 +252,7 @@ echo 'note="ignore -- here" mem-sleep_default="deep" -- mem_sleep_default=s2idle
 check_opt_in 'quoted kernel opt-in before init arguments' 'stub'
 pass 'only kernel arguments can opt an M1 Pro in to deep sleep'
 
-# An opt-in without a bound Secure Enclave is refused: that resets every M1 Pro.
+# An unbound opt-in still gets s2idle on kernels with their own fallback.
 for scenario in file cmdline loaded touchid; do
   fixture j314s t6000 8 13.5
   case $scenario in
@@ -263,7 +263,7 @@ for scenario in file cmdline loaded touchid; do
   esac
   run "unbound $scenario"
   [[ $(<"$mode") == "s2idle" && ! -s $root/calls ]] || fail "an unbound opt-in ($scenario) still gets s2idle" "$(<"$mode")"
-  grep -q '^Warning: the owner opted in to deep sleep, but no Secure Enclave device is bound' "$work/err" ||
+  grep -Fxq 'Warning: the owner opted in to deep sleep, but no Secure Enclave device is bound. Using s2idle.' "$work/err" ||
     fail "an unbound opt-in ($scenario) says why it was refused" "$(cat "$work/err")"
 done
 pass 'an opt-in with no bound Secure Enclave device is refused, and s2idle selected'
