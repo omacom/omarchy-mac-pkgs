@@ -33,16 +33,21 @@ START=$(date '+%Y-%m-%d %H:%M:%S')
 CURSOR=$(journalctl -q -n 0 --show-cursor 2>/dev/null | sed -n 's/^-- cursor: //p')
 
 wifi_status() {
-  local device type device_state
+  local device type device_state radio
+  other_radios=()
   iface=
   state=
   # A connected USB adapter may sort first. Follow the built-in PCI radio
   # instead, including when udev renames its interface after wake or reload.
   while IFS=: read -r device type device_state; do
-    if [[ $type == "wifi" && $sys/class/net/$device/phy80211/device -ef $sys/bus/pci/devices/$pci_address ]]; then
+    [[ $type == "wifi" ]] || continue
+    if [[ $sys/class/net/$device/phy80211/device -ef $sys/bus/pci/devices/$pci_address ]]; then
       iface=$device
       state=$device_state
       break
+    elif [[ -e $sys/class/net/$device/phy80211/device ]]; then
+      radio=$(readlink "$sys/class/net/$device/phy80211")
+      other_radios+=("$device:" "${radio##*/}:")
     fi
   done < <(LC_ALL=C nmcli -t --escape no -f DEVICE,TYPE,STATE device status 2>/dev/null)
 }
@@ -63,6 +68,10 @@ SUPPLICANT_SCAN_SIGNATURE='CTRL-EVENT-SCAN-FAILED ret=-52\b'
 
 wedged() {
   local log phy n_rejects n_kscans n_uscans
+  # Allow a late interface to reconnect before relying on the journal alone.
+  if [[ -z $iface ]] && ((i + 1 < WAIT_BEFORE)); then
+    return 1
+  fi
   if [[ -n $CURSOR ]]; then
     log=$(journalctl -q -o cat --after-cursor "$CURSOR" -t iwd -t NetworkManager -t wpa_supplicant -t kernel --no-pager 2>/dev/null)
   else
@@ -71,12 +80,15 @@ wedged() {
     # script stands down - history from before suspend must not count.
     log=$(journalctl -q -o cat --since "$START" -t iwd -t NetworkManager -t wpa_supplicant -t kernel --no-pager 2>/dev/null)
   fi
-  # Ignore failures explicitly attributed to another radio. Some firmware
-  # messages carry no interface or phy, so keep those signatures as before.
+  # A crashed radio can disappear entirely. Without its name, exclude only
+  # failures known to belong to another radio.
   phy=$(readlink "$sys/class/net/$iface/phy80211")
-  log=$(awk -v iface="$iface" -v phy="${phy##*/}" '
-    /^[^ ]+: (CTRL-EVENT-|Association failed:)/ && $1 != iface ":" { next }
-    $1 == "ieee80211" && $2 != phy ":" { next }
+  log=$(awk -v iface="$iface" -v phy="${phy##*/}" -v others=" ${other_radios[*]} " '
+    function foreign(label, expected) {
+      return expected != "" ? label != expected ":" : index(others, " " label " ")
+    }
+    /^[^ ]+: (CTRL-EVENT-|Association failed:)/ && foreign($1, iface) { next }
+    $1 == "ieee80211" && foreign($2, phy) { next }
     { print }
   ' <<<"$log")
   n_rejects=$(grep -cE "$REJECT_SIGNATURE" <<<"$log" || true)

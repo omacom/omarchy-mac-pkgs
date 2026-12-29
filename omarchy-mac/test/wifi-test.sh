@@ -17,7 +17,8 @@ poll_marker="$test_tmp/polled"
 sys="$test_tmp/sys"
 pci_device="$sys/bus/pci/devices/0000:01:00.0"
 usb_device="$sys/bus/usb/devices/1-1"
-mkdir -p "$stub_bin" "$pci_device/ieee80211/phy0" "$usb_device"
+mkdir -p "$stub_bin" "$pci_device/ieee80211/phy0" "$usb_device/ieee80211/phy1"
+ln -s "$usb_device" "$usb_device/ieee80211/phy1/device"
 ln -s "$pci_device" "$pci_device/ieee80211/phy0/device"
 
 cat >"$stub_bin/lspci" <<'SH'
@@ -90,6 +91,9 @@ fields=$*
 fields=${fields% device status}
 if [[ -n $usb_state ]]; then
   device_row wlxusb "$usb_state"
+fi
+if [[ ${WIFI_MISSING:-0} == 1 && ! -e $RELOAD_MARKER ]]; then
+  exit 0
 fi
 if [[ ${WIFI_LATE:-0} == 0 || -e $POLL_MARKER ]]; then
   device_row "$iface" "$state"
@@ -198,8 +202,8 @@ run_fix() {
     mkdir -p "$sys/class/net/$iface"
     ln -sfn "$pci_device/ieee80211/phy0" "$sys/class/net/$iface/phy80211"
   done
-  mkdir -p "$sys/class/net/wlxusb/phy80211"
-  ln -sfn "$usb_device" "$sys/class/net/wlxusb/phy80211/device"
+  mkdir -p "$sys/class/net/wlxusb"
+  ln -sfn "$usb_device/ieee80211/phy1" "$sys/class/net/wlxusb/phy80211"
 
   RADIO_STATE="${RADIO_STATE:-enabled}" WIFI_STATE="${WIFI_STATE:-disconnected}" \
     REJECT_LINES="${REJECT_LINES:-0}" KERNEL_SCAN_LINES="${KERNEL_SCAN_LINES:-0}" \
@@ -249,6 +253,16 @@ out=$(WIFI_ID=4425 WIFI_IFACE=wld0 WIFI_LATE=1 WIFI_STATE=connected KERNEL_SCAN_
 grep -q 'on wld0 - no reload needed' <<<"$out" || fail "the late interface is found" "$out"
 [[ ! -s $calls ]] || fail "a connected late interface leaves the driver alone" "$(cat "$calls")"
 pass "the built-in interface can appear under a new name after the first poll"
+
+out=$(WIFI_MISSING=1 USB_WIFI_STATE=connected KERNEL_SCAN_LINES=2 run_fix) ||
+  fail "the missing radio recovers after a reload" "$out"
+grep -q 'reconnected .* on wlan0' <<<"$out" || fail "scan errors survive a missing interface" "$out"
+pass "repeated scan failures recover a radio missing until reload"
+
+out=$(WIFI_MISSING=1 USB_WIFI_STATE=connected LOG_IFACE=wlxusb LOG_PHY=phy1 REJECT_LINES=2 KERNEL_SCAN_LINES=2 run_fix) ||
+  fail "a missing interface does not make USB errors count" "$out"
+[[ ! -s $calls ]] || fail "a missing interface alone never justifies a reload" "$(cat "$calls")"
+pass "USB errors cannot trigger a reload while the built-in radio is missing"
 
 # A USB adapter can connect while the built-in Wi-Fi is still disconnected.
 out=$(WIFI_ID=4425 KERNEL_SCAN_LINES=2 WIFI_STATE_AFTER_RELOAD=disconnected USB_WIFI_STATE_AFTER_RELOAD=connected run_fix) &&
