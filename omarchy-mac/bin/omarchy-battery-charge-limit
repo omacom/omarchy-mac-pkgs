@@ -26,6 +26,19 @@ write_as_root() {
   fi
 }
 
+cancel_top_up() {
+  # The power panel restores the cap at full charge or unplug while this
+  # marker exists. A permanent choice supersedes the caller's top-up.
+  if (( EUID == 0 )) || [[ -z ${HOME:-} && -z ${XDG_STATE_HOME:-} && -z ${OMARCHY_BATTERY_STATE_DIR:-} ]]; then
+    return 0
+  fi
+  local state_dir="${OMARCHY_BATTERY_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/battery}"
+  if [[ -f $state_dir/top-up-once ]]; then
+    rm -f -- "$state_dir/top-up-once" || return 1
+    omarchy-shell -q battery refreshChargeLimit >/dev/null 2>&1 || true
+  fi
+}
+
 (( $# <= 1 )) || usage
 limit="${1:-status}"
 case "$limit" in
@@ -68,5 +81,9 @@ else
     exit 1
   fi
 
+  if ! cancel_top_up; then
+    echo "Saved the ${limit}% limit, but could not cancel the one-time top-up." >&2
+    exit 1
+  fi
   printf 'Charge limit set to %s%% (restart charging at %s%%).\n' "$actual_end" "$actual_start"
 fi
