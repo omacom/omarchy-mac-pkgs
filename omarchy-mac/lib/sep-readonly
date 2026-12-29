@@ -366,8 +366,8 @@ touchid_may_select_deep() {
 # Touch ID's driver binds before the enclave is up, and stays bound if it never
 # comes up. Only reads the driver's own report, as a read-only start does.
 touchid_enclave_ready() {
-  local attempt deadline=$((SECONDS + ready_timeout)) diag
-  for ((attempt = 0; attempt < 200 && SECONDS < deadline; attempt++)); do
+  local attempt deadline=$((BASH_MONOSECONDS + ready_timeout)) diag
+  for ((attempt = 0; attempt < 200 && BASH_MONOSECONDS < deadline; attempt++)); do
     for diag in "$driver"/*.sep/diag; do
       if [[ -r $diag/attach && $(<"$diag/attach") == "failed" ]]; then
         return 1
@@ -1108,8 +1108,8 @@ loaded_module=$(module_identity) || fail "cannot identify the loaded driver"
 [[ -r $module/parameters/keystore_only && $(<"$module/parameters/keystore_only") == "1" ]] ||
   fail "the driver is not in keystore-only mode"
 
-deadline=$((SECONDS + ready_timeout))
-for ((attempt = 0; attempt < 200 && SECONDS < deadline; attempt++)); do
+deadline=$((BASH_MONOSECONDS + ready_timeout))
+for ((attempt = 0; attempt < 200 && BASH_MONOSECONDS < deadline; attempt++)); do
   for diag in "$driver"/*.sep/diag; do
     if [[ -r $diag/attach && $(<"$diag/attach") == "failed" ]]; then
       fail "the Secure Enclave attach failed"

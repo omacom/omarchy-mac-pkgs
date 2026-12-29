@@ -138,18 +138,20 @@ diag=$root/sys/bus/platform/drivers/apple_sep/396400000.sep/diag
 mkdir -p "${diag%/*}"
 cp -R "$root/diag" "$diag"
 STUB
-cat >"$work/bin/sleep" <<'STUB'
-#!/bin/bash
-echo sleep >>"$OMARCHY_MAC_SEP_ROOT/sleeps"
-if [[ -f $OMARCHY_MAC_SEP_ROOT/turn-off-late ]]; then touch "$OMARCHY_MAC_SEP_ROOT/etc/omarchy-mac/no-deep-sleep"; fi
-if [[ -f $OMARCHY_MAC_SEP_ROOT/fifo-mode-on-sleep ]]; then
-  rm -f "$OMARCHY_MAC_SEP_ROOT/fifo-mode-on-sleep" "$OMARCHY_MAC_SEP_ROOT/sys/power/mem_sleep"
-  mkfifo "$OMARCHY_MAC_SEP_ROOT/sys/power/mem_sleep"
-fi
-if [[ -f $OMARCHY_MAC_SEP_ROOT/delay ]]; then
-  echo open >"$OMARCHY_MAC_SEP_ROOT/sys/bus/platform/drivers/apple_sep/396400000.sep/diag/keystore"
-fi
-STUB
+# Run in the helper's shell so a delayed handshake can simulate a wall clock step.
+sleep() {
+  echo sleep >>"$OMARCHY_MAC_SEP_ROOT/sleeps"
+  if [[ -f $OMARCHY_MAC_SEP_ROOT/turn-off-late ]]; then touch "$OMARCHY_MAC_SEP_ROOT/etc/omarchy-mac/no-deep-sleep"; fi
+  if [[ -f $OMARCHY_MAC_SEP_ROOT/fifo-mode-on-sleep ]]; then
+    rm -f "$OMARCHY_MAC_SEP_ROOT/fifo-mode-on-sleep" "$OMARCHY_MAC_SEP_ROOT/sys/power/mem_sleep"
+    mkfifo "$OMARCHY_MAC_SEP_ROOT/sys/power/mem_sleep"
+  fi
+  if [[ -f $OMARCHY_MAC_SEP_ROOT/delay ]]; then
+    ((SECONDS += 36))
+    echo open >"$OMARCHY_MAC_SEP_ROOT/sys/bus/platform/drivers/apple_sep/396400000.sep/diag/keystore"
+  fi
+}
+export -f sleep
 chmod +x "$work/bin/"*
 export PATH="$work/bin:$PATH"
 export MODPROBE_OPTIONS='--config=/unexpected'
