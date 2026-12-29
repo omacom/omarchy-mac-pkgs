@@ -57,7 +57,24 @@ printf '%s\n' '--ozone-platform=wayland' >"$HOME/.config/chrome-flags.conf"
 XDG_CONFIG_HOME="$work/xdg" "$post" chrome >/dev/null
 grep -Fxq -- '--disable-features=AcceleratedVideoDecoder' "$HOME/.config/chrome-flags.conf" ||
   fail "the flags an installer wrote in ~/.config are patched with another XDG_CONFIG_HOME" "$(cat "$HOME/.config/chrome-flags.conf")"
-pass "post-install gives a Chromium-family browser the Mac's decode flags, and other apps nothing"
+mkdir -p "$stage/proc/device-tree"
+printf 'apple,j604\0apple,t8132\0apple,arm-platform\0' >"$stage/proc/device-tree/compatible"
+printf '%s\n' '--ozone-platform=wayland' >"$HOME/.config/chrome-flags.conf"
+printf '%s\n' '--ozone-platform=wayland' >"$work/xdg/chrome-flags.conf"
+printf '%s\n' '--ozone-platform=wayland' >"$flags"
+XDG_CONFIG_HOME="$work/xdg" "$post" chrome >/dev/null
+[[ $(<"$HOME/.config/chrome-flags.conf") == '--ozone-platform=wayland' ]] ||
+  fail 'post-install chrome leaves fresh ~/.config/chrome-flags.conf untouched on J604' "$(cat "$HOME/.config/chrome-flags.conf")"
+[[ $(<"$work/xdg/chrome-flags.conf") == '--ozone-platform=wayland' ]] ||
+  fail 'post-install chrome leaves fresh XDG_CONFIG_HOME/chrome-flags.conf untouched on J604' "$(cat "$work/xdg/chrome-flags.conf")"
+grep -Fxq -- '--disable-features=AcceleratedVideoDecoder' "$flags" ||
+  fail 'post-install still patches other Chromium-family browsers on J604' "$(cat "$flags")"
+printf '%s\n' '--ozone-platform=wayland' '--disable-features=AcceleratedVideoDecoder' >"$HOME/.config/chrome-flags.conf"
+"$post" chrome >/dev/null
+[[ $(<"$HOME/.config/chrome-flags.conf") == $'--ozone-platform=wayland\n--disable-features=AcceleratedVideoDecoder' ]] ||
+  fail 'post-install chrome preserves an existing AcceleratedVideoDecoder entry on J604' "$(cat "$HOME/.config/chrome-flags.conf")"
+rm -f "$stage/proc/device-tree/compatible"
+pass "post-install gives a Chromium-family browser the Mac's decode flags, skips Chrome on J604, and gives other apps nothing"
 
 : >"$CALLS"
 INSTALLED="steam" "$post" steam >/dev/null

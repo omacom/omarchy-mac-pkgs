@@ -8,18 +8,19 @@ root=${root%/}
 omarchy-hw-apple-silicon || exit 0
 config=${XDG_CONFIG_HOME:-$HOME/.config}
 
-# Chromium-family browsers built with VA-API, such as Brave, pick up the Apple
-# Video Decoder through libva-v4l2_request-avd and render green frames on some
-# streams, so each browser's flags turn AcceleratedVideoDecoder off: browsers
-# decode in software while mpv, ffmpeg and GStreamer keep the decoder. A
-# second --disable-features would replace the first, so the feature joins an
-# existing list. Runs again after a browser install writes a fresh flags file.
-# Browser installs write the flags in ~/.config; Chromium reads them from
-# XDG_CONFIG_HOME, which may be another directory.
+# Disable AcceleratedVideoDecoder in Chromium-family flags to avoid AVD green
+# frames, joining any existing --disable-features list in XDG_CONFIG_HOME and
+# ~/.config. Skip chrome-flags.conf on apple,j604 without removing user entries.
+compatible="$root/proc/device-tree/compatible"
+browsers=(chromium microsoft-edge-stable brave brave-origin)
+if ! [[ -f $compatible && -r $compatible ]] || ! grep -Fzxq 'apple,j604' "$compatible"; then
+  browsers+=(chrome)
+fi
 flag_dirs=("$config")
 [[ $config == "$HOME/.config" ]] || flag_dirs+=("$HOME/.config")
 for flags_dir in "${flag_dirs[@]}"; do
-  for flags in "$flags_dir"/{chromium,chrome,microsoft-edge-stable,brave,brave-origin}-flags.conf; do
+  for browser in "${browsers[@]}"; do
+    flags="$flags_dir/$browser-flags.conf"
     [[ -f $flags ]] || continue
     if grep -q -- '^--disable-features=' "$flags"; then
       sed -i -E '/^--disable-features=/{/[=,]AcceleratedVideoDecoder([,[:space:]]|$)/!s/^(--disable-features=[^[:space:]]*)/\1,AcceleratedVideoDecoder/;s/^--disable-features=,/--disable-features=/}' "$flags"

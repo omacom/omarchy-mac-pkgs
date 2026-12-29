@@ -1,11 +1,8 @@
 #!/bin/bash -p
 
-# omarchy-lifecycle-dispatch post-install <app>, run as the user once an
-# installer put <app> in place and did Omarchy's own setup of it. A
-# Chromium-family browser gets the Mac user setup again, which turns its
-# hardware decode off in the flags file the installer just wrote; Steam gets
-# its FEX launcher (through sudo, from the installer's terminal) and the
-# launcher's desktop entry. Other apps need nothing here.
+# omarchy-lifecycle-dispatch post-install <app>, run as the user after an
+# installer finishes: Chromium-family browsers rerun user setup to apply the
+# Mac's browser decode policy; Steam gets its FEX launcher and desktop entry.
 
 set -euo pipefail
 

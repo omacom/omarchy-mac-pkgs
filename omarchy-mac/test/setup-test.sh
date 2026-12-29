@@ -122,7 +122,7 @@ setup, stage, work = sys.argv[1:]
 # Redirect filesystem paths while exercising the default live-session branch,
 # stubbing electron-desktop-entries so host Electron helpers are never called.
 script = Path(work)/'session-setup'
-text = Path(setup).read_text().replace('$root/usr/', stage+'/usr/').replace('$root/etc/', stage+'/etc/').replace('$root/run/', stage+'/run/')
+text = Path(setup).read_text().replace('$root/usr/', stage+'/usr/').replace('$root/etc/', stage+'/etc/').replace('$root/run/', stage+'/run/').replace('$root/proc/', stage+'/proc/')
 script.write_text(text.replace(f'"{stage}/usr/lib/omarchy-mac/electron-desktop-entries"', 'true'))
 script.chmod(0o755)
 setup = str(script)
@@ -173,7 +173,7 @@ setup, stage, work = sys.argv[1:]
 runtime = Path(work)/'run-user'
 runtime.mkdir()
 script = Path(work)/'resume-setup'
-text = Path(setup).read_text().replace('$root/usr/', stage+'/usr/').replace('$root/etc/', stage+'/etc/').replace('$root/run/', stage+'/run/')
+text = Path(setup).read_text().replace('$root/usr/', stage+'/usr/').replace('$root/etc/', stage+'/etc/').replace('$root/run/', stage+'/run/').replace('$root/proc/', stage+'/proc/')
 script.write_text(text.replace('/run/user/$UID', str(runtime)).replace(f'"{stage}/usr/lib/omarchy-mac/electron-desktop-entries"', 'true'))
 script.chmod(0o755)
 env = {k: v for k, v in os.environ.items() if k != 'XDG_RUNTIME_DIR'}

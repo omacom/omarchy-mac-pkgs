@@ -176,6 +176,45 @@ for browser in chromium chrome microsoft-edge-stable brave-origin; do
 done
 pass 'Chromium-family browsers decode in software on Apple Silicon, once, joining existing lists'
 
+# On apple,j604 (14" M4 MacBook Pro), Chrome skips the workaround without
+# stripping pre-existing entries, while other browsers and non-J604 Macs keep it.
+mkdir -p "$stage/proc/device-tree" "$work/xdg-j604"
+printf 'apple,j604\0apple,t8132\0apple,arm-platform\0' >"$stage/proc/device-tree/compatible"
+for browser in chromium chrome microsoft-edge-stable brave brave-origin; do
+  printf '%s\n' '--ozone-platform=wayland' >"$HOME/.config/$browser-flags.conf"
+done
+printf '%s\n' '--ozone-platform=wayland' >"$work/xdg-j604/chrome-flags.conf"
+XDG_CONFIG_HOME="$work/xdg-j604" "$setup_user" "$stage"
+[[ $(<"$HOME/.config/chrome-flags.conf") == '--ozone-platform=wayland' ]] ||
+  fail 'J604 leaves fresh ~/.config/chrome-flags.conf untouched' "$(cat "$HOME/.config/chrome-flags.conf")"
+[[ $(<"$work/xdg-j604/chrome-flags.conf") == '--ozone-platform=wayland' ]] ||
+  fail 'J604 leaves fresh XDG_CONFIG_HOME/chrome-flags.conf untouched' "$(cat "$work/xdg-j604/chrome-flags.conf")"
+for browser in chromium microsoft-edge-stable brave brave-origin; do
+  grep -Fxq -- '--disable-features=AcceleratedVideoDecoder' "$HOME/.config/$browser-flags.conf" ||
+    fail "J604 still disables hardware decode for $browser" "$(cat "$HOME/.config/$browser-flags.conf")"
+done
+printf '%s\n' '--disable-features=SomeOtherThing' '--ozone-platform=wayland' >"$HOME/.config/chrome-flags.conf"
+"$setup_user" "$stage"
+[[ $(<"$HOME/.config/chrome-flags.conf") == $'--disable-features=SomeOtherThing\n--ozone-platform=wayland' ]] ||
+  fail 'J604 does not append AcceleratedVideoDecoder to an existing Chrome disable-features list' "$(cat "$HOME/.config/chrome-flags.conf")"
+printf '%s\n' '--ozone-platform=wayland' '--disable-features=AcceleratedVideoDecoder' >"$HOME/.config/chrome-flags.conf"
+"$setup_user" "$stage"
+[[ $(<"$HOME/.config/chrome-flags.conf") == $'--ozone-platform=wayland\n--disable-features=AcceleratedVideoDecoder' ]] ||
+  fail 'J604 preserves a pre-existing AcceleratedVideoDecoder entry in chrome-flags.conf' "$(cat "$HOME/.config/chrome-flags.conf")"
+printf '%s\n' '--disable-features=SomeOtherThing,AcceleratedVideoDecoder' >"$HOME/.config/chrome-flags.conf"
+"$setup_user" "$stage"
+[[ $(<"$HOME/.config/chrome-flags.conf") == '--disable-features=SomeOtherThing,AcceleratedVideoDecoder' ]] ||
+  fail 'J604 preserves a pre-existing combined AcceleratedVideoDecoder list in chrome-flags.conf' "$(cat "$HOME/.config/chrome-flags.conf")"
+for board in 'apple,j313\0apple,t8103\0apple,arm-platform\0' 'apple,j604s\0apple,t8132\0apple,arm-platform\0'; do
+  printf '%b' "$board" >"$stage/proc/device-tree/compatible"
+  printf '%s\n' '--ozone-platform=wayland' >"$HOME/.config/chrome-flags.conf"
+  "$setup_user" "$stage"
+  grep -Fxq -- '--disable-features=AcceleratedVideoDecoder' "$HOME/.config/chrome-flags.conf" ||
+    fail "non-J604 board still disables Chrome hardware decode ($board)" "$(cat "$HOME/.config/chrome-flags.conf")"
+done
+rm -f "$stage/proc/device-tree/compatible"
+pass 'J604 skips Chrome hardware decode workaround while preserving existing entries and keeping other browsers and Macs unchanged'
+
 : >"$CALLS"
 OMARCHY_MAC_ROOT=$stage "$stage/usr/lib/omarchy/mac/setup-user" || fail 'the setup-user entrypoint runs user setup'
 [[ -L $HOME/.config/systemd/user/graphical-session.target.wants/omarchy-asahi-mic.service ]] || fail 'the setup-user entrypoint sets up the microphone'
@@ -248,7 +287,8 @@ pass 'system setup installs the Steam FEX launcher wherever Steam is, online and
 
 # User setup's live steps run only without a staging root: a copy reads the
 # staged helpers, and the Electron ones see no installed apps.
-sed 's|"$root/usr/lib/omarchy-mac/|"'"$stage"'/usr/lib/omarchy-mac/|' "$setup_user" >"$work/setup-user-live"
+sed -e 's|"$root/usr/lib/omarchy-mac/|"'"$stage"'/usr/lib/omarchy-mac/|' \
+  -e 's|"$root/proc/device-tree/compatible"|"'"$stage"'/proc/device-tree/compatible"|' "$setup_user" >"$work/setup-user-live"
 chmod +x "$work/setup-user-live"
 setup_user=$work/setup-user-live
 export OMARCHY_CHROMIUM_BIN="$work/missing" OMARCHY_1PASSWORD_BIN="$work/missing" OMARCHY_CURSOR_BIN="$work/missing"
