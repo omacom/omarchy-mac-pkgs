@@ -61,21 +61,19 @@ dtb_overlays_supported() {
   grep -Fqx -- ': ${DTBS:=$(/bin/ls -d /lib/modules/*-ARCH | sort -rV | head -1)/dtbs/*.dtb}' "$1"
 }
 
-# True when DTB has an available node whose compatible list holds COMPATIBLE.
+# Returns 0 for an available node with COMPATIBLE, 1 for no match and 2 on error.
 # Available is Linux's of_device_is_available(): the node has no status, or
 # its status is "okay" or "ok". A disabled node does not count.
 dtb_overlays_has_compatible() {
-  dtc -q -I dtb -O dts -o - "$1" 2>/dev/null | awk -v compatible="\"$2\"" '
+  # update-m1n1 runs under sh without pipefail. Check dtc separately.
+  local source found
+  source=$(dtc -q -I dtb -O dts -o - "$1" 2>/dev/null) || return 2
+  found=$(printf '%s\n' "$source" | awk -v compatible="\"$2\"" '
     {
       if ($0 ~ /^[[:space:]]*\}[;]?[[:space:]]*$/) {
         if (matched[depth] && (status[depth] == "" || status[depth] == "okay" ||
           status[depth] == "ok")) {
           found = 1
-          # Read on to the end: a caller under pipefail (the boot check) would
-          # otherwise see dtc die of SIGPIPE and take the match for a miss.
-          # This skips the depth-- below, so depth is off by one from here on;
-          # found is never cleared and nothing reads depth after a match.
-          next
         }
         delete matched[depth]
         delete status[depth]
@@ -88,14 +86,16 @@ dtb_overlays_has_compatible() {
         status[depth] = substr($0, RSTART + 1, RLENGTH - 2)
       }
     }
-    END { exit found ? 0 : 1 }
-  '
+    END { print found ? 1 : 0 }
+  ') || return 2
+  [ "$found" = 1 ]
 }
 
 # Writes OUT: DTB with every overlay in OVERLAYS (newline-separated) that
 # applies to it. Returns 1, and writes nothing, when none applies or one fails.
 dtb_overlays_build() {
   local dtb="$1" out="$2" overlays="$3" name="${1##*/}" applied=0 overlay prefix skip compatible key
+  local keys compatibles
   local opt_in="${OMARCHY_DTB_OVERLAYS_ROOT:-}/etc/omarchy-mac-boot/dtb-overlays.opt-in"
   cp -- "$dtb" "$out.base" || return 1
   for overlay in $overlays; do
@@ -105,13 +105,23 @@ dtb_overlays_build() {
       "$prefix.dtb" | "$prefix"-*) ;;
       *) continue ;;
     esac
+    if ! keys=$(fdtget -d '' -t s "$overlay" / omarchy,opt-in 2>/dev/null) ||
+      ! compatibles=$(fdtget -d '' -t s "$overlay" / omarchy,skip-if-compatible 2>/dev/null); then
+      echo "dtb-overlays: cannot read $overlay; $name stays as the kernel shipped it" >&2
+      rm -f -- "$out.base"
+      return 1
+    fi
     skip=0
-    for key in $(fdtget -t s "$overlay" / omarchy,opt-in 2>/dev/null); do
+    for key in $keys; do
       grep -Fqx -- "$key" "$opt_in" 2>/dev/null || skip=1
     done
-    for compatible in $(fdtget -t s "$overlay" / omarchy,skip-if-compatible 2>/dev/null); do
+    for compatible in $compatibles; do
       if dtb_overlays_has_compatible "$out.base" "$compatible"; then
         skip=1
+      elif [ "$?" != 1 ]; then
+        echo "dtb-overlays: cannot read $name for $compatible; $name stays as the kernel shipped it" >&2
+        rm -f -- "$out.base"
+        return 1
       fi
     done
     [ "$skip" = 0 ] || continue

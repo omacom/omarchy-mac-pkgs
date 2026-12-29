@@ -212,6 +212,10 @@ file=${!#}
 SH
 cat >"$stub_bin/fdtget" <<'SH'
 #!/bin/bash
+if [[ $1 == "-d" && $5 == *.dtbo ]]; then
+  printf '%s\n' "$2"
+  exit 0
+fi
 [[ $* == "-t s "*" / compatible" && -f $3 ]] || exit 1
 tail -c +9 "$3" | sed -n 's/^compatible=//p' | grep .
 SH

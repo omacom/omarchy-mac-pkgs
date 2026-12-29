@@ -203,6 +203,10 @@ cat "$2" "$5" >"$4"
 SH
 cat >"$tmp/dtc/fdtget" <<'SH'
 #!/bin/bash
+if [[ $1 == "-d" && $5 == *.dtbo ]]; then
+  printf '%s\n' "$2"
+  exit 0
+fi
 exit 1
 SH
 chmod +x "$tmp/dtc"/*

@@ -148,7 +148,7 @@ pass "only a node with no status, \"okay\" or \"ok\" has the compatible"
 
 # omarchy-apple-silicon-boot-check runs under pipefail. A match early in a
 # device tree larger than a pipe buffer is still a match: if awk stopped
-# reading, dtc would die of SIGPIPE and the pipeline would report a miss.
+# reading, printf could die of SIGPIPE and the scan would fail.
 {
   printf '/dts-v1/;\n/ {\n  compatible = "apple,j293", "apple,t8103";\n'
   printf '  ane@1000 { compatible = "apple,t8103-ane"; };\n'
@@ -175,6 +175,31 @@ has_ane "${result[0]}" apple,t8103-ane || fail "the overlaid tree carries the ov
   fail "the overlay enables the disabled node in place"
 pass "a disabled kernel node does not keep the overlay out, and the overlay enables it"
 
+# A failed read differs from an absent overlay property or a missing kernel node.
+check_read_failure() {
+  local fault=$1 tree=$2
+  mapfile -t result < <(
+    dtc() {
+      [[ $fault != "dtc" || ${5:-} != "dts" ]] || return 1
+      command dtc "$@"
+    }
+    awk() {
+      [[ $fault != "awk" ]] || return 1
+      command awk "$@"
+    }
+    fdtget() {
+      [[ ${!#} != "$fault" ]] || return 1
+      command fdtget "$@"
+    }
+    dtb_overlays_apply "$tmp/out" "$tree" 2>"$tmp/read-error"
+  )
+  [[ ${result[0]} == "$tree" ]] || fail "a failed $fault read keeps the kernel's device tree"
+  grep -Fq "cannot read" "$tmp/read-error" || fail "a failed $fault read is reported"
+}
+for fault in omarchy,skip-if-compatible dtc awk; do
+  check_read_failure "$fault" "$dtbs/t8103-j293-kernel-ane.dtb"
+done
+
 rm -rf "$overlays/t8103"
 overlay t8103-j293 board apple,t8103-ane
 mapfile -t result < <(dtb_overlays_apply "$tmp/out" "${stock[@]}")
@@ -185,6 +210,8 @@ pass "a board prefix names one board"
 overlay t6001 opt apple,t6000-ane "" /soc ane-t6001
 mapfile -t result < <(dtb_overlays_apply "$tmp/out" "${stock[@]}")
 [[ ${result[0]} == "$dtbs/t6001-j316c.dtb" ]] || fail "an opt-in overlay stays out until the owner opts in"
+check_read_failure omarchy,opt-in "${stock[0]}"
+pass "a failed overlay or kernel node read leaves the kernel's device tree in place"
 mkdir -p "$root/etc/omarchy-mac-boot"
 printf 'other\nane-t6001\n' >"$root/etc/omarchy-mac-boot/dtb-overlays.opt-in"
 mapfile -t result < <(dtb_overlays_apply "$tmp/out" "${stock[@]}")
