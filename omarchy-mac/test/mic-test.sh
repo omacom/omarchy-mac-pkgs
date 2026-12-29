@@ -636,6 +636,9 @@ with tempfile.TemporaryDirectory() as temporary:
         start = time.monotonic(); sub.wait(); elapsed = time.monotonic() - start; sub.stop(); return elapsed
     elapsed = timed(feed("echo \"Event 'new' on source #7\"; sleep 3"))
     assert 0.1 <= elapsed < 0.6, ('device event must wake after the quiet interval', elapsed)
+    with mock.patch.dict(os.environ, {'LC_ALL': 'es_ES.UTF-8', 'LANG': 'es_ES.UTF-8'}):
+        elapsed = timed(feed('if [ "${LC_ALL:-}" = "C" ]; then echo "Event \'new\' on source #7"; else echo "Evento \'new\' en source #7"; fi; sleep 3'))
+    assert 0.1 <= elapsed < 0.6, ('subscriber must force LC_ALL=C so localized pactl events still wake', elapsed)
     elapsed = timed(feed("echo \"Event 'change' on server #0\"; sleep 3"))
     assert 0.1 <= elapsed < 0.6, ('a default device switch must wake the watcher', elapsed)
     elapsed = timed(feed("echo \"Event 'new' on client #9\"; echo \"Event 'change' on sink-input #4\"; echo \"Event 'change' on sink #1\"; echo \"Event 'change' on source #1\"; sleep 3"))

@@ -1745,7 +1745,9 @@ class Subscription:
 
     def start(self):
         try:
-            self.process = subprocess.Popen(self.command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+            # Event lines are matched in English (pactl localizes subscribe output).
+            self.process = subprocess.Popen(self.command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0,
+                                            env=dict(os.environ, LC_ALL='C'))
         except OSError:
             self.process = None
         self.buffer = b''
