@@ -6,36 +6,46 @@ source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/base-test.sh"
 mac_hook=$ROOT/files/usr/share/libalpm/hooks/91-omarchy-mac-boot-initramfs.hook
 settings_hook=$ROOT/files/usr/share/libalpm/hooks/92-omarchy-mac-boot-settings-initramfs.hook
 script=$ROOT/files/usr/share/libalpm/scripts/omarchy-mac-boot-initramfs
-post_hook=$ROOT/files/usr/lib/initcpio/post/omarchy-mac-boot-initramfs
+post_hook=$ROOT/files/etc/initcpio/post/omarchy-mac-boot-initramfs
+post_hook_target=$ROOT/files/usr/share/libalpm/scripts/omarchy-mac-boot-initramfs-post
 
-[[ -x $post_hook ]] || fail "initcpio post hook is executable"
+[[ -L $post_hook && -f $post_hook && -x $post_hook &&
+   $(readlink "$post_hook") == "../../../usr/share/libalpm/scripts/omarchy-mac-boot-initramfs-post" ]] ||
+  fail "initcpio post hook is a relative symlink to usr/share/libalpm/scripts/omarchy-mac-boot-initramfs-post"
+[[ -f $post_hook_target && ! -L $post_hook_target && $(stat -c %a "$post_hook_target") == 755 ]] ||
+  fail "initcpio post hook target is installed at usr/share/libalpm/scripts with mode 0755"
+[[ ! -e $ROOT/files/usr/lib/initcpio/post/omarchy-mac-boot-initramfs ]] ||
+  fail "usr/lib/initcpio/post/omarchy-mac-boot-initramfs does not exist"
 
 # 91-omarchy-mac-boot-initramfs.hook preserves the apple_limine.py maintenance
-# contract while dropping duplicate usr/lib/initcpio/install/* and shared
-# omarchy-settings targets.
-! grep -Fxq 'Target = usr/lib/initcpio/install/*' "$mac_hook" ||
-  fail "91-omarchy-mac-boot-initramfs.hook does not duplicate usr/lib/initcpio/install/*"
-! grep -Fxq 'Target = etc/mkinitcpio.conf.d/00-omarchy-hooks.conf' "$mac_hook" ||
-  fail "91-omarchy-mac-boot-initramfs.hook delegates 00-omarchy-hooks.conf to the settings hook"
+# contract (3 required lines) while delegating all drop-in, local-hook, and
+# udev rule targets to 92-omarchy-mac-boot-settings-initramfs.hook.
+mac_targets=$(sed -n 's/^Target = //p' "$mac_hook")
+[[ $mac_targets == "usr/lib/omarchy/initcpio/*" ]] ||
+  fail "91-omarchy-mac-boot-initramfs.hook targets only usr/lib/omarchy/initcpio/*" "$mac_targets"
 for line in \
-  'Target = usr/lib/udev/rules.d/90-omarchy-mac-kbd-backlight.rules' \
-  'Target = etc/initcpio/install/omarchy-vendorfw' \
+  'Operation = Install' \
+  'Operation = Upgrade' \
+  'Operation = Remove' \
   'Target = usr/lib/omarchy/initcpio/*' \
   'Exec = /usr/share/libalpm/scripts/mkinitcpio install' \
   'NeedsTargets'; do
   grep -Fxq "$line" "$mac_hook" || fail "91-omarchy-mac-boot-initramfs.hook contains: $line"
 done
 
-# 92-omarchy-mac-boot-settings-initramfs.hook watches shared omarchy-settings
-# drop-ins, initcpio hooks, and Plymouth theme assets via the content-hash helper.
+# 92-omarchy-mac-boot-settings-initramfs.hook watches mkinitcpio drop-ins,
+# etc/initcpio/{install,hooks}, kbd backlight udev rule, and Plymouth/splash
+# assets via the content-hash helper.
+! grep -Fxq 'Target = !etc/initcpio/install/omarchy-vendorfw' "$settings_hook" ||
+  fail "92-omarchy-mac-boot-settings-initramfs.hook covers omarchy-vendorfw without exclusion"
 for line in \
   'Operation = Install' \
   'Operation = Upgrade' \
   'Operation = Remove' \
   'Target = etc/mkinitcpio.conf.d/*.conf' \
   'Target = etc/initcpio/install/*' \
-  'Target = !etc/initcpio/install/omarchy-vendorfw' \
   'Target = etc/initcpio/hooks/*' \
+  'Target = usr/lib/udev/rules.d/90-omarchy-mac-kbd-backlight.rules' \
   'Target = etc/plymouth/plymouthd.conf' \
   'Target = usr/share/plymouth/themes/omarchy/*' \
   'Target = usr/share/omarchy/default/splash/*' \
@@ -45,6 +55,11 @@ for line in \
 done
 grep -Fxq 'export _builderrors' "$ROOT/files/etc/mkinitcpio.conf.d/90-omarchy-mac.conf" ||
   fail "90-omarchy-mac.conf exports _builderrors for the initcpio post hook"
+grep -Fq 'test/shell.d/fixtures/omarchy-mac-boot-mkinitcpio/90-omarchy-mac.conf' \
+  "$ROOT/files/etc/mkinitcpio.conf.d/90-omarchy-mac.conf" &&
+  grep -Fq 'tests/fixtures/settings-boot/omarchy-mac-boot/90-omarchy-mac.conf' \
+    "$ROOT/files/etc/mkinitcpio.conf.d/90-omarchy-mac.conf" ||
+  fail "90-omarchy-mac.conf documents both upstream fixture sync targets"
 pass "91- and 92- initramfs hooks split Mac boot and settings triggers cleanly"
 
 (( EUID != 0 )) || { pass 'fixture roots are ignored as root; behaviour cases skipped'; exit 0; }
