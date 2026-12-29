@@ -71,6 +71,12 @@ rmdir "$backlights/apple-panel-bl"
 ! pick "$platform_root" >/dev/null || fail "a Touch Bar backlight never stands in for the panel's" "$(pick "$platform_root")"
 pass "a Mac dims its Retina panel, never the Touch Bar"
 
+mkdir -p "$backlights/dcp-DP-3-bl"
+! pick "$platform_root" >/dev/null || fail "a Studio Display never stands in for a missing panel backlight" "$(pick "$platform_root")"
+mkdir -p "$backlights/apple-panel-bl"
+[[ $(pick "$platform_root") == "apple-panel-bl" ]] || fail "the panel backlight is picked once it registers" "$(pick "$platform_root")"
+pass "the built-in panel never uses an external display's backlight"
+
 # An external monitor on a Mac is probed over DDC only when its connector has a
 # ddc node: an older runtime decides that itself, one with the platform root
 # from displays.conf. The copy reads a staged root and DRM class.
