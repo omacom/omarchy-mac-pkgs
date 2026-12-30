@@ -3024,6 +3024,10 @@ for good in 'mBoot-20457.1.29|asahi' 'mBoot-20457.41.3|asahi' \
 done
 # J313 with Touch ID on also requires 27.0+ system firmware (#8329), while
 # read-only opt-in below 27.0 stays allowed as in #454.
+# Let mode 000 make the firmware unreadable even when the test runs as root.
+if (( EUID == 0 )); then
+  sed -i '1c#!/usr/bin/env -S setpriv --bounding-set=-dac_override,-dac_read_search /bin/bash' "$shipped_helper"
+fi
 for bad in 'iBoot-13822.81.10' '__MISSING__' '__UNREADABLE__'; do
   touchid_mac t8103-j313 13.5 7.3.0-24-1-ARCH
   if [[ $bad == "__UNREADABLE__" ]]; then

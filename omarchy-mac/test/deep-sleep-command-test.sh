@@ -1408,6 +1408,10 @@ for bad in '__MISSING__' 'unknown' 'iBoot-13822.81.10' 'mBoot-18000.161.10'; do
     fail "on must refuse j293 Touch ID with iboot1=$bad" "$out"
   fi
 done
+# Let mode 000 make the firmware unreadable even when the test runs as root.
+if (( EUID == 0 )); then
+  sed -i '1c#!/usr/bin/env -S setpriv --bounding-set=-dac_override,-dac_read_search /bin/bash' "$shipped"
+fi
 for bad in 'iBoot-13822.81.10' '__MISSING__' '__UNREADABLE__'; do
   mac j313 t8103 13.5 7.3.0-24-1-ARCH default
   export OMARCHY_MAC_SEP_HELPER=$shipped
