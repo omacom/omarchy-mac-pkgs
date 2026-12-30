@@ -506,28 +506,17 @@ touchid_sleep_unchosen() {
   fi
 }
 
-# An M4 Pro upgraded in place from omarchy-mac 0.2.14-6 can still be in
-# [s2idle] deep from that package's un-marked #7901 fault hold. Once the
-# default row passes (mailbox present, 26.6.2, 7.3.0-24+) and no available
-# sleep node sets apple,sleep-default-s2idle, a restart selects deep sleep.
+# An M4 Pro upgraded from 0.2.14-6 can still have its unmarked light sleep hold.
+# A restart helps only if the device tree itself doesn't select light sleep.
 touchid_cleared_fault_hold() {
-  local prop node find_fd find_pid find_rc=0
+  local node
   [[ -e $settings/touchid-on && $model_state == "default" ]] || return 1
   compatible "$tree" t6040 && one_of_boards j614s,j616s || return 1
   [[ -d $tree ]] || return 1
-  exec {find_fd}< <(find -H "$tree" -name 'apple,sleep-default-s2idle' -print0 2>/dev/null)
-  find_pid=$!
-  while IFS= read -r -d '' prop <&"$find_fd"; do
-    node=${prop%/apple,sleep-default-s2idle}
-    if available "$node"; then
-      exec {find_fd}<&-
-      wait "$find_pid" 2>/dev/null || true
-      return 1
-    fi
-  done
-  exec {find_fd}<&-
-  wait "$find_pid" || find_rc=$?
-  (( find_rc == 0 ))
+  find -H "$tree" -name 'apple,sleep-default-s2idle' -printf '%h\0' 2>/dev/null |
+    while IFS= read -r -d '' node; do
+      if available "$node"; then return 1; fi
+    done
 }
 
 # Whether a Mac with Touch ID on should use a deep sleep that the kernel only
