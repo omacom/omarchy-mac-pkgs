@@ -316,8 +316,7 @@ MESSAGE
         backup=""
       fi
       cat <<MESSAGE
-The last restore put back a root this Mac's boot files do not match, so this
-one is let through to put the previous root back.
+The last restore failed its boot checks. This restore can put the previous root back.
 Press l and pick ${backup:+snapshot $backup, }the backup that restore made.
 It is checked afterwards.
 MESSAGE
@@ -537,14 +536,9 @@ after_restore() {
   else
     [[ ! -f $state/undoing ]] || undoing=1
     [[ ! -f $state/rollback ]] || rollback_kver=$(<"$state/rollback")
-    reason=$(restored_mismatch "$top/@")
-    if [[ -z $reason && -n $rollback_kver ]]; then
-      reason=$(sync_boot_files "$top/@") && reason=""
-    fi
   fi
 
-  # Only a root found not to match arms the undo: one that could not be read
-  # must not let the next restore skip its check.
+  # An unreadable root must not let the next restore skip its check.
   if [[ -n $unchecked ]]; then
     {
       echo "The restored root was not checked against this Mac's boot files:"
@@ -557,6 +551,26 @@ and restore that.
 MESSAGE
     exit 100
   fi
+  reason=$(restored_mismatch "$top/@")
+  if [[ -n $reason ]]; then
+    echo "The restore put back a root this Mac's boot files do not match:" >&2
+    printf '  %s\n' "$reason" >&2
+    why_outside
+  elif [[ -n $rollback_kver ]]; then
+    if ! reason=$(sync_boot_files "$top/@"); then
+      reason=${reason:-Cannot update the boot partition.}
+      printf '%s\n' "$reason" >&2
+    fi
+  elif (( undoing )) && ! sync -f "$boot_dir"; then
+    # The newest backup is the root we just undid. Keep the original backup.
+    cat >&2 <<'MESSAGE'
+The boot partition still cannot be flushed. Do not reboot yet.
+Resolve the disk error and retry the undo with the same backup.
+Ignore the "Please reboot manually" that limine-snapper-restore prints next.
+MESSAGE
+    exit 100
+  fi
+
   if [[ -z $reason ]]; then
     rm -f "$state/undo" "$state/undoing" "$state/rollback"
     if [[ -n $rollback_kver ]]; then
@@ -578,14 +592,8 @@ MESSAGE
   fi
   mkdir -p "$state" 2>/dev/null && printf '%s\n' "$backup" >"$state/undo"
   rm -f "$state/rollback" "$state/undoing"
-  {
-    echo "The restore put back a root this Mac's boot files do not match:"
-    printf '  %s\n' "$reason"
-  } >&2
-  why_outside
   cat >&2 <<MESSAGE
-Do not reboot yet. Only the snapshot booted from the Limine menu is checked
-before a restore, and this one was picked from the restore's own list.
+Do not reboot yet.
 To put the previous root back, run omarchy-snapshot restore again, press l,
 and pick ${backup:+snapshot $backup, }the backup this restore just made.
 To restore another snapshot, boot it from the Limine menu and restore it there.

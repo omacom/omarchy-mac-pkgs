@@ -348,9 +348,12 @@ run_post() {
   TEST_HOOK=$post_hook run_check "$@"
 }
 expect_undo() {
+  expect_backup "$@" "The restore put back a root this Mac's boot files do not match"
+}
+expect_backup() {
   local description=$1
   shift
-  expect_refused "$description" "The restore put back a root this Mac's boot files do not match" \
+  expect_refused "$description" \
     "Do not reboot yet" "pick snapshot 12, the backup this restore just made" \
     'Ignore the "Please reboot manually"' "$@"
   [[ $(cat "$tmp/state/undo") == 12 ]] || fail "$description leaves the backup to undo to"
@@ -535,9 +538,12 @@ rollback_mac() {
   restored_root "linux-aurora kernel $mac_kver"
   printf '%s\n' "$mac_kver" >"$tmp/state/rollback"
 }
-boot_unchanged() {
+boot_pair_unchanged() {
   [[ $(cat "$mac_root/boot/vmlinuz-linux-aurora") == "linux-aurora kernel 6.18.0-aurora1-ARCH" &&
     $(cat "$mac_root/boot/initramfs-linux-aurora.img") == "next initramfs" ]] || fail "$1 leaves /boot as it was"
+}
+boot_unchanged() {
+  boot_pair_unchanged "$1"
   [[ ! -e $mac_root/boot/.omarchy-mac-rolled-back ]] || fail "$1 leaves no rollback marker"
   ! compgen -G "$mac_root/boot/*.rollback" >/dev/null && ! compgen -G "$mac_root/boot/*.previous" >/dev/null ||
     fail "$1 leaves no staged files"
@@ -578,9 +584,20 @@ pass "a rollback to a root without the running kernel's modules changes nothing 
 rollback_mac
 printf 'stale\n' >>"$mac_esp/EFI/Linux/omarchy_linux-aurora.efi"
 TEST_BOOT_WRITES=1 run_post "--restore --no-mutex" "$snapshot_cmdline"
-expect_undo "a rollback whose menu does not match its UKI"
+expect_backup "a rollback whose menu does not match its UKI"
 boot_unchanged "a rollback whose menu does not match its UKI"
 pass "a rollback that fails the final check puts /boot back and arms the undo"
+
+# File syncs succeed, but the boot partition rejects the renamed pair.
+mkdir -p "$tmp/failing-sync"
+cat >"$tmp/failing-sync/sync" <<'SH'
+#!/bin/bash
+[[ $1 == "-f" && ${!#} == "$OMARCHY_BOOT_DIR" ]] || exit 0
+[[ -e $OMARCHY_BOOT_DIR/.flush-failed && -z ${TEST_FAIL_RECOVERY:-} ]] && exit 0
+: >"$OMARCHY_BOOT_DIR/.flush-failed"
+exit 1
+SH
+chmod +x "$tmp/failing-sync/sync"
 
 # The undo after a refused pick: booted on the old kernel, the backup put back
 # holds the newer kernel /boot and the UKI still have.
@@ -591,6 +608,13 @@ restored_root "linux-aurora kernel 6.18.0-aurora1-ARCH"
 limine_mac_menu
 printf '12\n' >"$tmp/state/undo"
 : >"$tmp/state/undoing"
+mkdir -p "$tmp/top/@/.snapshots/13"
+touch "$tmp/top/@/.snapshots/13/info.xml"
+TEST_PATH_FIRST=$tmp/failing-sync TEST_BOOT_WRITES=1 run_post "--restore --no-mutex" "$snapshot_cmdline"
+expect_refused "an undo that cannot flush the boot partition" "still cannot be flushed" "Do not reboot yet"
+[[ $(<"$tmp/state/undo") == "12" ]] || fail "a failed undo keeps the original backup"
+pass "an undo waits for the boot partition to flush and keeps the original backup"
+
 TEST_BOOT_WRITES=1 run_post "--restore --no-mutex" "$snapshot_cmdline"
 expect_allowed "the previous root with a newer kernel than the booted snapshot"
 boot_unchanged "putting the previous root back"
@@ -614,7 +638,7 @@ rollback_mac
 : >"$mac_root/boot/.omarchy-mac-rolled-back"
 printf 'stale\n' >>"$mac_esp/EFI/Linux/omarchy_linux-aurora.efi"
 TEST_BOOT_WRITES=1 run_post "--restore --no-mutex" "$snapshot_cmdline"
-expect_undo "a second rollback that fails"
+expect_backup "a second rollback that fails"
 [[ -e $mac_root/boot/.omarchy-mac-rolled-back ]] || fail "a failed rollback keeps an earlier rollback's marker"
 [[ $(cat "$mac_root/boot/vmlinuz-linux-aurora") == "linux-aurora kernel 6.18.0-aurora1-ARCH" ]] || fail "a failed rollback puts /boot back"
 pass "a failed rollback keeps an earlier rollback's marker"
@@ -635,7 +659,7 @@ exec $real_cp "\$@"
 SH
 chmod +x "$tmp/failing-cp/cp"
 TEST_PATH_FIRST=$tmp/failing-cp TEST_BOOT_WRITES=1 run_post "--restore --no-mutex" "$snapshot_cmdline"
-expect_undo "a rollback that cannot keep the current kernel" "Cannot keep the current kernel"
+expect_backup "a rollback that cannot keep the current kernel" "Cannot keep the current kernel"
 boot_unchanged "a rollback that cannot keep the current kernel"
 pass "a failed backup copy never replaces the good kernel and initramfs"
 
@@ -651,30 +675,23 @@ exec $real_mv "\$@"
 SH
 chmod +x "$tmp/failing-mv/mv"
 TEST_PATH_FIRST=$tmp/failing-mv TEST_BOOT_WRITES=1 run_post "--restore --no-mutex" "$snapshot_cmdline"
-expect_undo "a rollback that cannot put the kernel back" "could not be put back"
+expect_backup "a rollback that cannot put the kernel back" "could not be put back"
 [[ $(cat "$mac_root/boot/initramfs-linux-aurora.img") == "next initramfs" ]] || fail "the initramfs comes back when the kernel cannot"
 [[ -e $mac_root/boot/.omarchy-mac-rolled-back ]] || fail "an incomplete recovery keeps the marker"
 pass "a recovery that cannot put the kernel back still restores the initramfs, and keeps the marker"
 
-# File syncs succeed, but the boot partition rejects the renamed pair.
-mkdir -p "$tmp/failing-sync"
-cat >"$tmp/failing-sync/sync" <<'SH'
-#!/bin/bash
-[[ ${!#} == "$OMARCHY_BOOT_DIR" ]] || exit 0
-[[ $1 == "-f" && -e $OMARCHY_BOOT_DIR/.flush-failed && -z ${TEST_FAIL_RECOVERY:-} ]] && exit 0
-: >"$OMARCHY_BOOT_DIR/.flush-failed"
-exit 1
-SH
-chmod +x "$tmp/failing-sync/sync"
-
 rollback_mac
 TEST_PATH_FIRST=$tmp/failing-sync TEST_BOOT_WRITES=1 run_post "--restore --no-mutex" "$snapshot_cmdline"
-expect_undo "a rollback that cannot flush the new boot files" "Cannot flush"
+expect_backup "a rollback that cannot flush the new boot files" "Cannot flush"
+if grep -Eq "do not match|picked from the restore" "$tmp/err"; then
+  fail "a write error is not a snapshot mismatch"
+fi
 boot_unchanged "a rollback that cannot flush the new boot files"
 pass "a failed flush restores both previous boot files and arms the undo"
 
 rollback_mac
 TEST_FAIL_RECOVERY=1 TEST_PATH_FIRST=$tmp/failing-sync TEST_BOOT_WRITES=1 run_post "--restore --no-mutex" "$snapshot_cmdline"
-expect_undo "a recovery that cannot be flushed" "Cannot flush the previous"
+expect_backup "a recovery that cannot be flushed" "Cannot flush the previous"
+boot_pair_unchanged "a recovery that cannot be flushed"
 [[ -e $mac_root/boot/.omarchy-mac-rolled-back ]] || fail "an unconfirmed recovery keeps the marker"
 pass "a second flush failure reports the incomplete recovery and keeps the marker"
