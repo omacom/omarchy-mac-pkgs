@@ -13,6 +13,8 @@ local MASTER_PROP = "omarchy.asahi-mic.master"
 local GEN_PROP = "omarchy.asahi-mic.generation"
 local DSP_KEY = "omarchy.asahi-mic.dsp"
 local EXPOSE_KEY = "omarchy.asahi-mic.expose"
+local UNITY = 1.0
+local UNITY_EPS = 1e-6
 
 local clients_om = ObjectManager {
   Interest { type = "client" },
@@ -436,6 +438,60 @@ local function publishDsp (is_linked)
   end
 end
 
+local function dspChannelProps (node)
+  for p in node:iterate_params ("Props") do
+    local props = cutils.parseParam (p, "Props")
+    if props and type (props.channelVolumes) == "table" and #props.channelVolumes > 0 then
+      return props
+    end
+  end
+end
+
+-- Hold a non-zero, unmuted hidden DSP at unity while the loopback is linked,
+-- leaving DSP mute and all-zero or muted states untouched.
+local function normalizeDspVolume ()
+  if not dsp or not dsp.node or not loopback or not dsp.linked or isEntryExposed (dsp) then
+    return
+  end
+  local ok, props = pcall (dspChannelProps, dsp.node)
+  if not ok then
+    log:warning ("failed to read DSP volume for " .. dsp.name .. ": " .. tostring (props))
+    return
+  end
+  if not props or props.mute ~= false or (props.volume ~= nil and props.volume <= 0) then
+    return
+  end
+  local any_nonzero = false
+  local all_unity = true
+  for _, v in ipairs (props.channelVolumes) do
+    if type (v) ~= "number" or v ~= v or v < 0 then
+      return
+    end
+    if v > 0 then
+      any_nonzero = true
+    end
+    if math.abs (v - UNITY) > UNITY_EPS then
+      all_unity = false
+    end
+  end
+  if not any_nonzero or all_unity then
+    return
+  end
+  local pod = { "Spa:Float" }
+  for _ = 1, #props.channelVolumes do
+    table.insert (pod, UNITY)
+  end
+  local ok, err = pcall (function ()
+    dsp.node:set_param ("Props", Pod.Object {
+      "Spa:Pod:Object:Param:Props", "Props",
+      channelVolumes = Pod.Array (pod),
+    })
+  end)
+  if not ok then
+    log:warning ("failed to normalize DSP volume for " .. dsp.name .. ": " .. tostring (err))
+  end
+end
+
 evaluateLinks = function ()
   if not dsp then
     publishDsp (false)
@@ -443,17 +499,20 @@ evaluateLinks = function ()
   end
   purgeDirectLinks ()
   if not loopback or not cap then
+    dsp.linked = false
     publishDsp (false)
     return
   end
   local out_port, out_name = dspOutputPort ()
   local in_ports = captureInputPorts ()
   if not out_port or not in_ports then
+    dsp.linked = false
     publishDsp (false)
     return
   end
   local link_om = cutils.get_object_manager ("link")
   if not link_om then
+    dsp.linked = false
     publishDsp (false)
     return
   end
@@ -518,14 +577,21 @@ evaluateLinks = function ()
       break
     end
   end
+  dsp.linked = all_linked
   if all_linked then
     reload_attempts = 0
   end
   publishDsp (all_linked)
+  if all_linked then
+    normalizeDspVolume ()
+  end
 end
 
 local function unloadLoopback ()
   clearExtraLink (true)
+  if dsp then
+    dsp.linked = false
+  end
   if loopback then
     loopback:unload ()
     loopback = nil
@@ -635,9 +701,11 @@ local function admitDsp (node)
     name = props ["node.name"],
     serial = props ["object.serial"],
     desc = description (props),
+    linked = false,
     hidden = {},
     touched = {},
   }
+  entry.node = node
   if entry.serial == nil then
     entry.serial = props ["object.serial"]
   end
@@ -884,6 +952,24 @@ SimpleEventHook {
     end
     if dsp and (out_id == dsp.id or (cap and in_id == cap.id)) then
       evaluateLinks ()
+    end
+  end
+}:register ()
+
+SimpleEventHook {
+  name = "node/omarchy-asahi-mic-props",
+  after = "node/store-stream-props",
+  interests = {
+    EventInterest {
+      Constraint { "event.type", "=", "node-params-changed" },
+      Constraint { "event.subject.param-id", "=", "Props" },
+      Constraint { "media.class", "=", "Audio/Source" },
+    },
+  },
+  execute = function (event)
+    local node = event:get_subject ()
+    if dsp and node and node.id == dsp.obj then
+      normalizeDspVolume ()
     end
   end
 }:register ()
