@@ -318,6 +318,10 @@ data = json.loads(res.stdout)
 check(not data["kernel_log_available"] and data["cause"] == "gpu_waiting_for_supplier", data)
 check(any("sudo journalctl -b -k" in step for step in data["steps"]), data)
 
+(waiting / "proc/cmdline").write_text("nomodeset\n")
+check(json.loads(run_tool(args).stdout)["cause"] == "cmdline_disabled")
+(waiting / "proc/cmdline").write_text("quiet splash\n")
+
 # A wait on a different device must not mask a genuine GPU failure.
 other = devices / "other"
 other.mkdir()
