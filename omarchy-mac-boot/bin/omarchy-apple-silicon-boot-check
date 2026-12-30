@@ -62,8 +62,8 @@ cleanup() {
     sudo umount "$mountpoint" 2>/dev/null || true
     sudo rmdir "$mountpoint" 2>/dev/null || true
   fi
-  # The keyboard layout check extracts an initramfs as root under workdir.
-  [[ ! -d $workdir/vconsole-initrd ]] || sudo rm -rf "$workdir/vconsole-initrd" 2>/dev/null || true
+  # The passphrase prompt checks extract an initramfs as root under workdir.
+  [[ ! -d $workdir/initrd ]] || sudo rm -rf "$workdir/initrd" 2>/dev/null || true
   rm -rf "$workdir"
 }
 trap cleanup EXIT
@@ -311,6 +311,49 @@ root_on_luks() {
   [[ -n $part ]]
 }
 
+# Share the extraction with the keyboard layout check. Already compressed
+# files such as keymaps can be in the early archive.
+initrd_dir=$workdir/initrd
+extract_initramfs() {
+  [[ ! -d $initrd_dir ]] || return 0
+  mkdir -p "$initrd_dir"
+  (cd "$initrd_dir" && sudo lsinitcpio -x "$initramfs_image" >/dev/null 2>&1) ||
+    fail "$initramfs_label cannot be extracted"
+}
+
+# Ask only the Mac HID drop-in what is modular for the kernel about to boot.
+# A dependency can put a driver in the image without loading it at unlock.
+check_hid_modules() (
+  local KERNELVERSION=$kver MODULES=() module drop_in
+  drop_in=$(path /etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf)
+  [[ -f $drop_in ]] || return 0
+  # shellcheck source=../files/etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf
+  source "$drop_in"
+  (( ${#MODULES[@]} )) || return 0
+
+  awk -v prefix="usr/lib/modules/$kver/" '
+    { sub(/^\.\//, "") }
+    index($0, prefix) == 1 && sub(/\.ko(\.(gz|xz|zst))?$/, "") {
+      sub(/^.*\//, "")
+      gsub(/-/, "_")
+      print
+    }
+  ' "$workdir/initramfs" >"$workdir/modules"
+  for module in "${MODULES[@]}"; do
+    grep -Fxq -- "${module//-/_}" "$workdir/modules" ||
+      fail "$initramfs_label does not contain $module for $kver"
+  done
+
+  extract_initramfs
+  local load_list=$initrd_dir/etc/modules-load.d/MODULES.conf
+  [[ -f $load_list ]] || fail "$initramfs_label lacks etc/modules-load.d/MODULES.conf"
+  awk 'NF == 1 { gsub(/-/, "_", $1); print $1 }' "$load_list" >"$workdir/early-modules"
+  for module in "${MODULES[@]}"; do
+    grep -Fxq -- "${module//-/_}" "$workdir/early-modules" ||
+      fail "$initramfs_label does not load $module before unlock (etc/modules-load.d/MODULES.conf)"
+  done
+)
+
 sd_encrypt_in_initramfs() {
   local analyze
   analyze=$(sudo lsinitcpio -a "$initramfs_image" 2>/dev/null) || return 1
@@ -418,6 +461,9 @@ elif (( has_crypttab_root )); then
   if [[ -n $initramfs_image ]]; then
     sd_encrypt_in_initramfs ||
       fail "$initramfs_label does not contain sd-encrypt"
+    if (( limine_mac )) && [[ $kernel == "linux-aurora" ]]; then
+      check_hid_modules
+    fi
   fi
 
   # First-boot window: throwaway keyfile and rd.luks.key= are allowed until
@@ -611,17 +657,12 @@ if (( has_crypttab_root || busybox_luks )) && [[ -f $host_vconsole ]]; then
   vconsole_layout=$(vconsole_value XKBLAYOUT "$host_vconsole")
   if vconsole_layout_carried "$host_vconsole"; then
     if [[ -n $initramfs_image ]]; then
-      initrd_dir=$workdir/vconsole-initrd
-      mkdir -p "$initrd_dir"
       if (( limine_mac )); then
         rebuild="sudo omarchy-mac-boot-update"
       else
         rebuild="sudo /usr/bin/mkinitcpio -P && sudo omarchy-mac-boot-update"
       fi
-      # Both archives: mkinitcpio keeps files that are already compressed, the
-      # KEYMAP's .map.gz among them, in the early one.
-      (cd "$initrd_dir" && sudo lsinitcpio -x "$initramfs_image" >/dev/null 2>&1) ||
-        fail "$initramfs_label cannot be extracted"
+      extract_initramfs
       boot_image_carries_vconsole "$initrd_dir" "$host_vconsole" ||
         fail "$initramfs_label does not carry the keyboard layout of /etc/vconsole.conf (KEYMAP=${vconsole_keymap:-unset} XKBLAYOUT=${vconsole_layout:-unset}), so the disk passphrase prompt may type with another layout; rebuild the boot image with '$rebuild'"
       mapfile -t layout_missing < <(boot_image_layout_missing "$initrd_dir" "$host_vconsole" "$busybox_luks")

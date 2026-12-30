@@ -1,6 +1,6 @@
 #!/bin/bash
 # Turns Touch ID on once the owner has agreed: installs this Mac's calibration
-# and, on the Neo and the sealed boards, its sensor root key if missing, records the
+# and, where its sensor names one, its sensor root key if missing, records the
 # agreement so the driver loads at every boot, and loads it now.
 
 tree=${OMARCHY_MAC_TOUCHID_TREE:-/proc/device-tree}
@@ -28,8 +28,8 @@ omarchy-hw-apple-silicon || exit 0
 recorded=0
 lock_held=0
 tmp_modprobe_dir=""
-rebuilt=0
-rebuilt_calibration=0
+rebuilt=()
+had_keybag=1
 # The sensor root key's name; the sealed boards' sensor nodes name their own.
 root_key=apple/msrk-j700.bin
 cleanup_tmp_modprobe_dir() {
@@ -47,13 +47,13 @@ fail() {
   if (( lock_held )) && [[ ! -e $agreed ]]; then
     "$helpers/touchid-options" --sync --locked >/dev/null 2>&1 || true
   fi
-  if (( rebuilt )); then
-    rm -f "$firmware/updates/$root_key"
-  fi
-  if (( rebuilt_calibration )); then
-    rm -f "$firmware/updates/$calibration"
+  if (( ${#rebuilt[@]} )); then
+    rm -f -- "${rebuilt[@]}"
   fi
   echo "Touch ID was not turned on: $1" >&2
+  if (( ! had_keybag )) && [[ -e $keybag ]]; then
+    echo "The Linux key store ($keybag) was already created and stays on this Mac." >&2
+  fi
   exit 1
 }
 
@@ -67,29 +67,34 @@ installed() {
   return 1
 }
 
-# A sensor key counts only once it checks out whole. A broken one in the updates
-# directory is rebuilt, and goes if that fails; one anywhere else would shadow
-# or outlive a rebuild there.
-root_key_installed() {
-  local directory key found=1 checked
-  for directory in "$firmware" "$firmware/vendor" "$firmware/updates"; do
-    key=$directory/$root_key
-    if [[ ! -e $key ]]; then
+# A sealed calibration or sensor key counts only once it checks out whole. A
+# broken one in the updates directory is removed before choosing the rebuild or
+# kernel path so neither the driver nor a failed setup keeps it; one anywhere
+# else would shadow or outlive a rebuild there.
+sealed_record_installed() {
+  local kind=$1 relpath=$2 label=$3 directory file found=1 checked
+  shift 3
+  local dirs=("$@")
+  (( ${#dirs[@]} )) || dirs=("$firmware" "$firmware/vendor" "$firmware/updates")
+  for directory in "${dirs[@]}"; do
+    file=$directory/$relpath
+    if [[ ! -e $file ]]; then
       continue
     elif ! command -v "$python" >/dev/null; then
-      fail "this Mac's sensor key at $key can't be checked without Python"
+      fail "this Mac's $label at $file can't be checked without Python"
     fi
     checked=0
-    "$python" -I "$helpers/touchid-root-key" --check "$key" >/dev/null 2>&1 || checked=$?
+    "$python" -I "$helpers/touchid-root-key" --record "$kind" --chip "$chip" --check "$file" >/dev/null 2>&1 || checked=$?
     if (( checked == 0 )); then
       found=0
     elif (( checked != 3 )); then
-      fail "this Mac's sensor key at $key could not be checked"
+      fail "this Mac's $label at $file could not be checked"
     elif [[ $directory == "$firmware/updates" ]]; then
-      echo "The sensor key at $key is not whole, so it is read again."
-      return 1
+      echo "The $label at $file is not whole, so it is removed."
+      rm -f "$file" "$file.new" || fail "the broken $label at $file could not be removed"
+      return $found
     else
-      fail "the sensor key at $key is not whole; remove it, then turn Touch ID on again"
+      fail "the $label at $file is not whole; remove it, then turn Touch ID on again"
     fi
   done
   return $found
@@ -122,9 +127,8 @@ for name in "$calibration" "$root_key"; do
   [[ $name =~ ^apple/[A-Za-z0-9._-]+\.bin$ ]] || fail "the sensor names an unexpected firmware file ($name)"
 done
 # The Macs whose sensor loads a sealed root key after a nonce session, by the
-# SoC their seal record names: the Neo, the 14- and 16-inch M4 Pro, the
-# 16-inch M4 Max and the 13-inch M4 Air, whose calibration is sealed and
-# rebuilt the same way.
+# SoC their seal record names: the Neo, and the sealed boards whose calibration
+# is sealed and rebuilt the same way.
 chip=""
 if tr '\0' '\n' <"$tree/compatible" | grep -Fxq apple,t8140; then
   chip=00008140
@@ -134,38 +138,65 @@ elif tr '\0' '\n' <"$tree/compatible" | grep -Fxq apple,j616c; then
   chip=00006041
 elif tr '\0' '\n' <"$tree/compatible" | grep -Fxq apple,j713; then
   chip=00008132
+elif tr '\0' '\n' <"$tree/compatible" | grep -Exq 'apple,(j81[35]|j704)'; then
+  chip=00008142
+elif tr '\0' '\n' <"$tree/compatible" | grep -Exq 'apple,(j71[46][sc]|k11[46][sc])'; then
+  chip=00006050
 fi
-if [[ $chip == 00006040 || $chip == 00006041 || $chip == 00008132 ]] && ! installed "$calibration"; then
-  # Rebuilt from the factory records asahi-installer leaves on the ESP and
-  # checked against this Mac's iBoot System Container, like the root key.
-  echo "Reading this Mac's Touch ID calibration..."
-  mkdir -p -m 0755 "$firmware/updates/${calibration%/*}"
-  rebuilt_calibration=1
-  "$python" -I "$helpers/touchid-root-key" --record FSC2 --chip "$chip" --archive "$esp/asahi/all_firmware.tar.gz" \
-    --container "$container" -o "$firmware/updates/$calibration" || fail "this Mac's calibration could not be read"
-elif ! installed "$calibration"; then
-  echo "Copying this Mac's Touch ID calibration..."
-  mkdir -p -m 0755 "$firmware/updates/${calibration%/*}"
-  # A partial carve never takes the calibration's name, which a retry would
-  # take for an installed one.
-  carved=$firmware/updates/$calibration
-  "$extractors/extract-mesa-calibration" -o "$carved.new" >/dev/null ||
-    { rm -f "$carved.new"; fail "this Mac's calibration could not be read"; }
-  chmod 0644 "$carved.new" && mv -f "$carved.new" "$carved" || { rm -f "$carved.new"; fail "this Mac's calibration could not be installed"; }
+archive=$esp/asahi/all_firmware.tar.gz
+use_kernel=0
+supply_record() {
+  local kind=$1 output=$firmware/updates/$2 label=$3 rc=0
+  (( use_kernel )) && return 0
+  if [[ -e $archive ]]; then
+    echo "Reading this Mac's Touch ID $label..."
+    mkdir -p -m 0755 "${output%/*}"
+    "$python" -I "$helpers/touchid-root-key" --record "$kind" --chip "$chip" --archive "$archive" \
+      --container "$container" -o "$output" || rc=$?
+    # A failure can come after the rename. Only a clean omission rules out a write.
+    (( rc == 4 )) || rebuilt+=("$output")
+    (( rc == 0 )) && return 0
+    (( rc == 4 )) || fail "this Mac's $label could not be read"
+  fi
+  # Exit 4 means the entire archive lacks Touch ID records.
+  if ! "$helpers/touchid-eligibility" factory-ready; then
+    (( rc == 4 )) || fail "this Mac's $label could not be read"
+    fail "this Mac needs linux-aurora 7.3.0-12 or newer; run omarchy update and restart"
+  fi
+  use_kernel=1
+}
+if [[ -z $chip ]]; then
+  if ! installed "$calibration"; then
+    echo "Copying this Mac's Touch ID calibration..."
+    mkdir -p -m 0755 "$firmware/updates/${calibration%/*}"
+    # A partial carve never takes the calibration's name, which a retry would
+    # take for an installed one.
+    carved=$firmware/updates/$calibration
+    "$extractors/extract-mesa-calibration" -o "$carved.new" >/dev/null ||
+      { rm -f "$carved.new"; fail "this Mac's calibration could not be read"; }
+    chmod 0644 "$carved.new" && mv -f "$carved.new" "$carved" || { rm -f "$carved.new"; fail "this Mac's calibration could not be installed"; }
+  fi
+elif [[ $chip == 00008140 ]]; then
+  sealed_record_installed FSC2 "$calibration" "calibration" "$firmware/updates" || true
+  if ! installed "$calibration"; then
+    "$helpers/touchid-eligibility" factory-ready || fail "this Mac's calibration could not be read"
+    # A Neo never rebuilds calibration. Check the archive even if the key is installed.
+    if installed "$root_key" && [[ -e $archive ]]; then
+      rc=0
+      "$python" -I "$helpers/touchid-root-key" --archive "$archive" --has-records || rc=$?
+      (( rc == 0 || rc == 4 )) || fail "this Mac's Touch ID factory archive is incomplete or unreadable"
+    fi
+  fi
+elif ! sealed_record_installed FSC2 "$calibration" "calibration"; then
+  supply_record FSC2 "$calibration" "calibration"
 fi
-if [[ -n $chip ]] && ! root_key_installed; then
-  # Rebuilt only now, from the factory records asahi-installer leaves on the
-  # ESP and checked against this Mac's iBoot System Container; root-only, and
-  # it takes its name only once whole. Turning Touch ID off deletes it.
-  echo "Reading this Mac's Touch ID sensor key..."
-  mkdir -p -m 0755 "$firmware/updates/apple"
-  # No whole key was installed, so whatever takes its name from here is this run's:
-  # a failure, even one the extractor reports after its rename, takes it back
-  # with the agreement.
-  rebuilt=1
-  "$python" -I "$helpers/touchid-root-key" --chip "$chip" --archive "$esp/asahi/all_firmware.tar.gz" \
-    --container "$container" -o "$firmware/updates/$root_key" || fail "this Mac's sensor key could not be read"
+if [[ -n $chip ]] && ! sealed_record_installed MSRk "$root_key" "sensor key"; then
+  supply_record MSRk "$root_key" "sensor key"
 fi
+
+# A keystore-only driver defers activation to the next boot, so check sleep
+# before recording permission to load the driver then or now.
+"$helpers/sep-readonly" --touchid-sleep || fail "the sleep mode could not be checked for this Mac"
 
 # The record is the agreement: omarchy-mac-touchid-load.service loads the
 # driver at every boot while it exists, and disable-fingerprint removes it.
@@ -231,6 +262,8 @@ if (( ! admin_options )); then
     runtime_opts=""
   fi
 fi
+had_keybag=0
+[[ -e $keybag ]] && had_keybag=1
 mkdir -p -m 0755 "${loaded%/*}"
 if (( use_runtime_conf )); then
   if [[ -e $options && ! -f $options && ! -L $options ]]; then
@@ -290,4 +323,4 @@ if [[ -n $missing ]]; then
   fail "the Secure Enclave driver loaded but $missing never appeared; see journalctl -k for apple_sep. The driver stays loaded until this Mac restarts; restart before trying again"
 fi
 [[ -n $reason && $reason != "available" ]] || reason="the activation recorded nothing"
-fail "it did not become ready ($reason); see journalctl -u omarchy-mac-touchid-activate. The driver stays loaded until this Mac restarts; restart before trying again"
+fail "it did not become ready ($reason); see journalctl -u omarchy-mac-touchid-activate and journalctl -k for apple_sep. The driver stays loaded until this Mac restarts; restart before trying again"

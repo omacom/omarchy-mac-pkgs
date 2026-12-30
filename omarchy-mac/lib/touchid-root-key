@@ -1,12 +1,9 @@
 #!/usr/bin/python3 -I
 # SPDX-License-Identifier: MIT
 """Rebuilds a Touch ID sensor's sealed factory data once its owner has agreed
-to turn Touch ID on: the sensor root key (the MSRk record) on a MacBook Neo,
-apple/msrk-j700.bin, a 14- or 16-inch M4 Pro or a 16-inch M4 Max,
-apple/msrk-j614s.bin, apple/msrk-j616s.bin or apple/msrk-j616c.bin, or a
-13-inch M4 MacBook Air, apple/msrk-j713.bin; and with --record FSC2 the M4s'
-calibration, apple/mesacal-j614s.bin, apple/mesacal-j616s.bin,
-apple/mesacal-j616c.bin or apple/mesacal-j713.bin.
+to turn Touch ID on. The MSRk record supplies apple/msrk-<board>.bin.
+On sealed boards other than the Neo, --record FSC2 supplies the calibration
+in apple/mesacal-<board>.bin.
 
 Both are device-private. asahi-installer leaves this Mac's factory records
 on the ESP, in asahi/all_firmware.tar.gz; each file is the record's IM4P
@@ -18,7 +15,12 @@ that it is the active or an authentic one. The logic follows
 omarchy-mac-installer's factory_root_key().
 
 With --check FILE it only says whether FILE is a whole sealed record of that
-kind: it exits 3 when FILE is not one, and 1 when it could not tell."""
+kind: it exits 3 when FILE is not one, and 1 when it could not tell. With
+--has-records it inspects only archive member names under com.apple.factorydata
+and exits 0 when the needed records are named, 4 when the archive omits all
+Touch ID factory records, and 1 when it is unreadable or incomplete. With
+-o/--output it also exits 4 when a valid archive omits all Touch ID factory
+records."""
 
 import argparse
 import hashlib
@@ -33,12 +35,13 @@ RECORD_MAXIMUM = 16 << 20
 MEMBER_MAXIMUM = 1 << 14
 RETAINED_MAXIMUM = 32 << 20
 # The records the key is rebuilt from; anything else in the cache is skipped.
-RECORDS = ("MSRk-", "FSC2-", "seal-", "trustobject-")
+RECORDS = ("MSRk-", "FSC2-", "FSCl-", "seal-", "trustobject-")
 CONTAINER_MAXIMUM = 1 << 30
 # The SoCs whose sensors load sealed factory data, as their seal records name
 # them, and what a refusal calls the Mac. The Neo's is the default.
 CHIPS = {"00008140": "a MacBook Neo", "00006040": "an M4 Pro MacBook Pro",
-         "00006041": "an M4 Max MacBook Pro", "00008132": "an M4 MacBook Air"}
+         "00006041": "an M4 Max MacBook Pro", "00008132": "an M4 MacBook Air",
+         "00008142": "an M5 Mac", "00006050": "a T6050 MacBook Pro"}
 CHIP = "00008140"
 # What each record kind is called in a refusal.
 KINDS = {"MSRk": "sensor root key", "FSC2": "sealed calibration"}
@@ -96,7 +99,7 @@ def der(tag, value):
     return bytes([tag]) + head + value
 
 
-def check_root_key(data, kind="MSRk"):
+def check_root_key(data, kind="MSRk", neo=False):
     """data, if it is one complete comb { fdrd: IMG4 { IM4P(kind), [0] IM4M },
     secb: trust bundle } with nothing after it. The envelope only."""
     try:
@@ -124,8 +127,9 @@ def check_root_key(data, kind="MSRk"):
                 or parts[1][0] != 0x30 or parts[2][0] != 0xA0):
             raise ValueError("missing signed envelope")
         payload = children(data, parts[1][1], parts[1][2])
+        kinds = (b"FSC2", b"FSCl") if neo and kind == "FSC2" else (kind.encode(),)
         if (len(payload) != 4 or ia5(data, payload[0]) != b"IM4P"
-                or ia5(data, payload[1]) != kind.encode() or payload[2][0] != 0x16
+                or ia5(data, payload[1]) not in kinds or payload[2][0] != 0x16
                 or payload[2][1] == payload[2][2] or payload[3][0] != 4
                 or payload[3][1] == payload[3][2]):
             raise ValueError("invalid payload")
@@ -160,8 +164,8 @@ def reseal(record, seal, trust, kind="MSRk"):
                + der(0x30, der(0x16, b"secb") + der(0x04, trust)))
 
 
-def factory_records(archive):
-    """name -> bytes for the MSRk, FSC2, seal and trust bundle records in the
+def factory_records(archive, names_only=False):
+    """name -> bytes for the MSRk, FSC2, FSCl, seal and trust bundle records in the
     archive's com.apple.factorydata directory, read into memory only. Other
     entries there (a subdirectory or record a later macOS adds) are skipped."""
     records = {}
@@ -189,10 +193,24 @@ def factory_records(archive):
                 retained += member.size
                 if retained > RETAINED_MAXIMUM:
                     raise Refused(f"the factory records in {archive} are too large together")
-                with tar.extractfile(member) as fd:
-                    records[name] = fd.read(RECORD_MAXIMUM + 1)
+                if names_only:
+                    records[name] = None
+                else:
+                    with tar.extractfile(member) as fd:
+                        records[name] = fd.read(RECORD_MAXIMUM + 1)
+            # tarfile can stop at a bad header or the first zero block. Read through
+            # the gzip trailer and require whole blocks of zero padding after the last member.
+            stream = tar.fileobj
+            stream.seek(tar.offset)
+            padding = 0
+            while chunk := stream.read(65536):
+                if any(chunk):
+                    raise Refused("the Touch ID factory archive is incomplete or unreadable")
+                padding += len(chunk)
+            if padding < 2 * tarfile.BLOCKSIZE or padding % tarfile.BLOCKSIZE:
+                raise Refused("the Touch ID factory archive is incomplete or unreadable")
     except (OSError, tarfile.TarError, EOFError, zlib.error) as error:
-        raise Refused(f"cannot read {archive}: {error}") from error
+        raise Refused(f"the Touch ID factory archive is incomplete or unreadable: {error}") from error
     return records
 
 
@@ -292,9 +310,10 @@ def apple_silicon():
 
 
 NOT_WHOLE = 3
+ABSENT = 4
 
 
-def check(path, kind):
+def check(path, kind, chip):
     try:
         with open(path, "rb") as fd:
             data = fd.read(RECORD_MAXIMUM + 1)
@@ -302,7 +321,7 @@ def check(path, kind):
         print(f"touchid-root-key: cannot read {path}: {error}", file=sys.stderr)
         return 1
     try:
-        check_root_key(data, kind)
+        check_root_key(data, kind, neo=chip == CHIP)
     except Refused as error:
         print(f"touchid-root-key: {path}: {error}", file=sys.stderr)
         return NOT_WHOLE
@@ -323,11 +342,19 @@ def main():
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("-o", "--output")
     action.add_argument("--check", metavar="FILE")
+    action.add_argument("--has-records", action="store_true")
     arguments = parser.parse_args()
     if arguments.check:
-        return check(arguments.check, arguments.record)
+        return check(arguments.check, arguments.record, arguments.chip)
     try:
-        records = factory_records(arguments.archive)
+        records = factory_records(arguments.archive, names_only=arguments.has_records)
+        if not records:
+            return ABSENT
+        if arguments.has_records:
+            for prefix in (f"{arguments.record}-", "seal-", "trustobject-"):
+                if not any(name.startswith(prefix) and not name.endswith("-current") for name in records):
+                    return 1
+            return 0
         _, record = one(records, f"{arguments.record}-")
         seal_name, seal = one(records, "seal-")
         if not seal_name.upper().startswith(f"SEAL-{arguments.chip}-"):

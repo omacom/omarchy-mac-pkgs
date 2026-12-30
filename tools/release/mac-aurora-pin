@@ -88,7 +88,10 @@ while (( $# )); do
       (( $# > 1 )) || usage
       case $1 in
         --archive-sha256) archive_sha256=$2 ;;
-        --recipe) recipe_dir=$2 ;;
+        --recipe)
+          [[ -n $2 && -z $target ]] || usage
+          recipe_dir=$2
+          ;;
         --branch) branch=$2 ;;
       esac
       shift 2
