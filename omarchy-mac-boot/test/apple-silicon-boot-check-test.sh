@@ -186,6 +186,10 @@ case "$*" in
 esac
 exit 0
 SH
+cat >"$stub_bin/blkid" <<'SH'
+#!/bin/bash
+[[ $* == "-o value -s UUID /dev/mapper/root" ]] && echo r
+SH
 # The dtc tools on the fixture's device trees (magic, size, then a text body):
 # fdtoverlay appends "overlay NAME" to the body, dtc prints or accepts it, and
 # no fixture overlay names skip-if-compatible.
@@ -939,10 +943,13 @@ mkdir -p "$root/var/lib/omarchy/mac-first-boot"
 printf 'root UUID=0422663f-9969-4953-900f-b342703b7e84 none luks\n' >"$root/etc/crypttab"
 rm "$root/boot/initramfs-linux-asahi.img"
 TEST_PATH="$no_objcopy_path" run_check --boot-chain
-mv "$test_tmp/objcopy" "$stub_bin/objcopy"
 expect_pass "an encrypted Limine Mac without binutils and without /boot/initramfs"
 grep -Fq "objcopy (binutils) is not installed; not checking the initramfs inside the UKI" "$test_tmp/err" ||
   fail "a skipped encrypted initramfs check is named" "$(cat "$test_tmp/err")"
+sed -i 's/root=UUID=r/root=UUID=wrong/' "$esp/limine.conf"
+TEST_PATH="$no_objcopy_path" run_check --boot-chain
+mv "$test_tmp/objcopy" "$stub_bin/objcopy"
+expect_fail "a Limine entry naming the wrong root UUID" "does not name the filesystem on /dev/mapper/root"
 pass "the Limine entry's hash and the UKI's kernel and initramfs are checked"
 
 limine_system /boot/efi 'UUID=r / ext4 rw,relatime 0 1' 'root=UUID=r rw quiet'
