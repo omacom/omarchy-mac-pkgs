@@ -1299,6 +1299,13 @@ run touchid-load --boot && ! run touchid-load && ! grep -Eq '^(modprobe|insmod) 
 run touchid-options --migrate && TEST_CHROOT=0 run touchid-options --migrate && run touchid-options --sync &&
   ask unsupported:m1-family '' && [[ $(<"$fixture/etc/modprobe.conf") == "$manual" ]] ||
   fail 'an upgrade preserves manual pins and a retained marker allows USB when SEP is absent'
+printf '%s\n%s\n' "$legacy_header" 'options apple_sep xart_writes=1 provision_keybag=1' >"$fixture/etc/modprobe.conf"
+run touchid-options --sync && [[ ! -e $fixture/etc/modprobe.conf && -e $fixture/etc/touchid-on ]] ||
+  fail 'boot sync retires package-owned writable options on an unsupported board despite retained consent'
+printf '%s\n%s\n' "$legacy_header" 'options apple_sep xart_writes=1 provision_keybag=1' >"$fixture/etc/modprobe.conf"
+TEST_CHROOT=1 run touchid-options --migrate && [[ ! -e $fixture/etc/modprobe.conf && -e $fixture/etc/touchid-on ]] ||
+  fail 'live migration retires package-owned writable options on an unsupported board despite retained consent'
+echo "$manual" >"$fixture/etc/modprobe.conf"
 mkdir -p "$fixture/module" "$fixture/driver/test.sep/diag"
 touch "$fixture/sep-bio"
 echo enabled >"$fixture/driver/test.sep/diag/xart"
