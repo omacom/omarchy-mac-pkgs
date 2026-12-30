@@ -507,20 +507,6 @@ touchid_sleep_has_fault() {
   return 1
 }
 
-# Whether an older package without a marker held s2idle at boot for a Touch ID
-# fault that this package clears on the running kernel (0.2.14-6 held T6040 on
-# every linux-aurora kernel for #7901 before 7.3.0-24 fixed it). Never assume
-# this if the live device tree itself asks the kernel to default to s2idle.
-touchid_cleared_fault_hold() {
-  local node
-  [[ -e $settings/touchid-on ]] && ! touchid_sleep_has_fault || return 1
-  compatible "$tree" t6040 && one_of_boards j614s,j616s && kernel_at_least 7.3.0-24 || return 1
-  for node in "$tree"/{,soc/,soc@*/}sleep-controller@*; do
-    [[ -d $node && -e $node/apple,sleep-default-s2idle ]] && available "$node" && return 1
-  done
-  return 0
-}
-
 # linux-aurora 7.3.0-23 offers deep sleep here without selecting it. If another
 # build does select it, their Touch ID owners still never chose it, and may only
 # choose it where the Mac's row allows it. The M2 Airs on 27.x startup firmware
@@ -691,7 +677,7 @@ report_status() {
     report unavailable "$touchid_fault_code" no "$sleep_refusal"
   else
     if [[ ! -e $settings/touchid-on ]] || touchid_sleep_follows_row || compatible "$tree" t6000 ||
-      { [[ $modes != *"[deep]"* && ! -e $held && ! -e $gave_up && ! -s $not_started ]] && ! touchid_cleared_fault_hold; }; then
+      [[ $modes != *"[deep]"* && ! -e $held && ! -e $gave_up && ! -s $not_started ]]; then
       must_match_row=1
     fi
     if (( must_match_row )); then
