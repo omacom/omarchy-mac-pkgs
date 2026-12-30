@@ -347,7 +347,7 @@ out=$("$tool" on 2>&1) || fail 'on must undo off on an 8-core M1 Pro with Touch 
   fail 'on must not create sep-deep-sleep for 8-core M1 Pro + Touch ID that booted in deep' "$out"
 # Touch ID with leftover apple_sleep.deep=1, deep selected and firmware outside the table:
 # off then on must undo off cleanly instead of refusing as untested.
-for unrow in 'j604 t8132 27.2' 'j415 t8112 27.2' 'j414c t6021 14.5'; do
+for unrow in 'j604 t8132 27.3' 'j415 t8112 27.2' 'j414c t6021 14.5'; do
   read -r board chip fw <<<"$unrow"
   mac "$board" "$chip" "$fw" 7.3.0-23-1-ARCH opt-in
   touchid
@@ -1467,3 +1467,55 @@ touchid
 echo 's2idle [deep]' >"$mode"
 expect 'shipped J316c Touch ID on 7.3.0-23 follows row and is unavailable' unavailable model no 'needs linux-aurora 7.3.0-24 or newer'
 pass 'shipped J316c defaults to deep sleep from 7.3.0-24, refuses 7.3.0-23, follows row with Touch ID, and off wins'
+
+# Shipped table: J604 defaults on 27.2 from 7.3.0-24; J713 and J715 are opt-in on 27.2 from 7.3.0-24.
+mac j604 t8132 27.2 7.3.0-23-1-ARCH opt-in
+export OMARCHY_MAC_SEP_HELPER=$shipped
+echo 's2idle [deep]' >"$mode"
+expect 'shipped J604 on 27.2/7.3.0-23 is unavailable' unavailable model no 'needs linux-aurora 7.3.0-24 or newer'
+mac j604 t8132 27.2 7.3.0-24-1-ARCH default
+export OMARCHY_MAC_SEP_HELPER=$shipped
+echo 's2idle [deep]' >"$mode"
+expect 'shipped J604 on 27.2/7.3.0-24 is default' off not-running yes 'restart this Mac'
+"$tool" off >/dev/null
+: >"$work/sudo"
+echo '[s2idle] deep' >"$mode"
+expect 'off wins on shipped J604 27.2 default' off turned-off no 'you turned it off'
+mac j604 t8132 27.2 7.3.0-24-1-ARCH default
+export OMARCHY_MAC_SEP_HELPER=$shipped
+touchid
+echo 's2idle [deep]' >"$mode"
+expect 'Touch ID on shipped J604 on 27.2/7.3.0-24 keeps deep sleep' on touch-id no "Touch ID's driver"
+mac j604 t8132 27.2 7.3.0-21-1-ARCH opt-in
+export OMARCHY_MAC_SEP_HELPER=$shipped
+touchid
+echo '[s2idle] deep' >"$mode"
+expect 'Touch ID on shipped J604 on 27.2/7.3.0-21 hits #6746 fault' unavailable kernel no 'linux#6746'
+
+for m4air in j713 j715; do
+  mac "$m4air" t8132 27.2 7.3.0-23-1-ARCH opt-in
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  echo 's2idle [deep]' >"$mode"
+  expect "shipped $m4air on 27.2/7.3.0-23 is unavailable" unavailable model no 'needs linux-aurora 7.3.0-24 or newer'
+  mac "$m4air" t8132 27.2 7.3.0-24-1-ARCH opt-in
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  echo 's2idle [deep]' >"$mode"
+  expect "shipped $m4air on 27.2/7.3.0-24 is opt-in" off not-chosen no 'not turned on'
+  "$tool" on >/dev/null || fail "shipped $m4air on 27.2/7.3.0-24 must allow on"
+  [[ -f $settings/sep-deep-sleep ]] || fail "shipped $m4air on 27.2/7.3.0-24 must write sep-deep-sleep"
+  "$tool" off >/dev/null
+  : >"$work/sudo"
+  echo '[s2idle] deep' >"$mode"
+  expect "off wins on shipped $m4air on 27.2" off turned-off no 'you turned it off'
+  mac "$m4air" t8132 27.2 7.3.0-24-1-ARCH opt-in
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  touchid
+  echo 's2idle [deep]' >"$mode"
+  expect "Touch ID on shipped $m4air on 27.2/7.3.0-24 keeps deep sleep" on touch-id no "Touch ID's driver"
+  mac "$m4air" t8132 27.2 7.3.0-21-1-ARCH opt-in
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  touchid
+  echo '[s2idle] deep' >"$mode"
+  expect "Touch ID on shipped $m4air on 27.2/7.3.0-21 hits #6746 fault" unavailable kernel no 'linux#6746'
+done
+pass 'shipped J604 defaults and J713/J715 are opt-in on 27.2 from 7.3.0-24, refusing 7.3.0-23, with Touch ID #6746 guard'

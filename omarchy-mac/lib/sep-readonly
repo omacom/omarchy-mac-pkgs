@@ -176,11 +176,14 @@ j516c t6031 - 27.2 - 7.3.0-22 opt-in
 j813 t8142 - 27.2 - $m5_air_default_kernel default magsafe-veto
 j813 t8142 - 27.2 - 7.3.0-22 opt-in
 j604 t8132 - 26.6.2 - 7.3.0-22 default
+j604 t8132 - 27.2 - 7.3.0-24 default
 j713 t8132 - 26.6.2 - 7.3.0-24 default
 j713 t8132 - 26.6.2 - 7.3.0-22 opt-in
+j713 t8132 - 27.2 - 7.3.0-24 opt-in
 # 15-inch M4 Air rests on J713 until a J715 unit passes.
 j715 t8132 - 26.6.2 - 7.3.0-24 default
 j715 t8132 - 26.6.2 - 7.3.0-22 opt-in
+j715 t8132 - 27.2 - 7.3.0-24 opt-in
 j614s t6040 - 26.6.2 - 7.3.0-24 default
 j616s t6040 - 26.6.2 - 7.3.0-24 default
 j614s t6040 - 27.2 - 7.3.0-24 opt-in

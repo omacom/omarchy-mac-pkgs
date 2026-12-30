@@ -1053,7 +1053,9 @@ touchid_mac() {
 declare -A oldest=(
   [t8103-j313/13.5]=7.3.0-22 [t8103-j293/13.5]=7.3.0-22 [t6000-j314s/13.5]=7.3.0-22
   [t8122-j613/27.2]=7.3.0-22 [t8122-j615/27.2]=7.3.0-22 [t6030-j516s/27.2]=7.3.0-22 [t6031-j516c/27.2]=7.3.0-22
-  [t8132-j604/26.6.2]=7.3.0-22 [t8132-j713/26.6.2]=7.3.0-22 [t8132-j715/26.6.2]=7.3.0-22
+  [t8132-j604/26.6.2]=7.3.0-22 [t8132-j604/27.2]=7.3.0-24
+  [t8132-j713/26.6.2]=7.3.0-22 [t8132-j713/27.2]=7.3.0-24
+  [t8132-j715/26.6.2]=7.3.0-22 [t8132-j715/27.2]=7.3.0-24
   [t6041-j614c/26.6.2]=7.3.0-22 [t6041-j614c/27.2]=7.3.0-22 [t6041-j616c/26.6.2]=7.3.0-22 [t6041-j616c/27.2]=7.3.0-22
   [t8142-j815/27.2]=7.3.0-22 [t8142-j813/27.2]=7.3.0-22
   [t6040-j614s/26.6.2]=7.3.0-24 [t6040-j616s/26.6.2]=7.3.0-24
@@ -1228,7 +1230,7 @@ default_mac() {
 }
 # The Macs that sleep deeply by default. J416s rests on J414s; J815, J813,
 # J413 and J415 turn default from 7.3.0-24 with their live MagSafe property.
-declare -A by_default=([t8103-j313/13.5]=7.3.0-24 [t8132-j604/26.6.2]=7.3.0-22 [t6001-j314c/13.5]=7.3.0-23 [t6001-j316c/13.5]=7.3.0-24 [t6020-j414s/13.5]=7.3.0-23 [t6020-j416s/13.5]=7.3.0-23 [t6021-j414c/13.5]=7.3.0-23 [t6021-j416c/13.5]=7.3.0-24 [t6040-j614s/26.6.2]=7.3.0-24 [t6040-j616s/26.6.2]=7.3.0-24)
+declare -A by_default=([t8103-j313/13.5]=7.3.0-24 [t8132-j604/26.6.2]=7.3.0-22 [t8132-j604/27.2]=7.3.0-24 [t6001-j314c/13.5]=7.3.0-23 [t6001-j316c/13.5]=7.3.0-24 [t6020-j414s/13.5]=7.3.0-23 [t6020-j416s/13.5]=7.3.0-23 [t6021-j414c/13.5]=7.3.0-23 [t6021-j416c/13.5]=7.3.0-24 [t6040-j614s/26.6.2]=7.3.0-24 [t6040-j616s/26.6.2]=7.3.0-24)
 helper=$shipped_helper
 for key in "${!oldest[@]}"; do
   release=${by_default[$key]:-${oldest[$key]}}
@@ -1724,11 +1726,39 @@ for m4air in t8132-j713 t8132-j715; do
   grep -q 'needs linux-aurora 7.3.0-22 or newer' "$work/log" ||
     fail "$m4air on 7.3.0-21 must report the 7.3.0-22 opt-in floor" "$(cat "$work/log")"
   default_mac "$m4air" 27.2 7.3.0-24-1-ARCH
-  if "$helper" --needed; then fail "$m4air on 27.2/7.3.0-24 without opt-in must stay idle"; fi
+  if "$helper" --needed; then fail "$m4air on 27.2/7.3.0-24 without opt-in must stay opt-in"; fi
+  "$helper" >"$work/log" 2>&1 || fail "$m4air on 27.2/7.3.0-24 without opt-in must exit cleanly" "$(cat "$work/log")"
+  [[ ! -s $root/calls && $(<"$mode") == 's2idle [deep]' ]] || fail "$m4air on 27.2/7.3.0-24 without opt-in must leave sleep untouched"
   mac "$m4air" 27.2 7.3.0-24-1-ARCH
-  if loads "$m4air on 27.2/7.3.0-24 as shipped"; then fail "$m4air on 27.2/7.3.0-24 must refuse"; fi
+  one_load "$m4air opted in on 27.2/7.3.0-24 as shipped"
+  [[ $(<"$mode") == "deep" && ! -e $root/run/omarchy-mac/sep-deep-by-default ]] ||
+    fail "$m4air opted in on 27.2/7.3.0-24 must sleep deeply as opt-in"
+  mac "$m4air" 27.2 7.3.0-23-1-ARCH
+  if loads "$m4air on 27.2/7.3.0-23 as shipped"; then fail "$m4air on 27.2/7.3.0-23 must refuse"; fi
+  grep -q 'needs linux-aurora 7.3.0-24 or newer' "$work/log" ||
+    fail "$m4air on 27.2/7.3.0-23 must report the 7.3.0-24 floor" "$(cat "$work/log")"
 done
-pass 'J713 and J715 stay opt-in on 7.3.0-22/7.3.0-23 and turn default from 7.3.0-24, and off wins'
+pass 'J713 and J715 default from 7.3.0-24 on 26.6.2 and allow opt-in from 7.3.0-24 on 27.2, and off wins'
+
+# J604 as shipped on 27.2: default from 7.3.0-24, refused on 7.3.0-23, and off wins.
+default_mac t8132-j604 27.2 7.3.0-24-1-ARCH
+one_load 't8132-j604 on 27.2/7.3.0-24 as shipped'
+[[ $(<"$mode") == "deep" && -e $root/run/omarchy-mac/sep-deep-by-default ]] ||
+  fail 'J604 on 27.2/7.3.0-24 must sleep deeply by default'
+default_mac t8132-j604 27.2 7.3.0-24-1-ARCH
+touch "$settings/no-deep-sleep"
+"$helper" >"$work/log" 2>&1 || fail 'J604 off switch on 27.2/7.3.0-24 must exit cleanly' "$(cat "$work/log")"
+[[ ! -s $root/calls && $(<"$mode") == "s2idle" ]] || fail 'off switch must win on J604 27.2 default'
+touchid_mac t8132-j604 27.2 7.3.0-24-1-ARCH
+if "$helper" --needed; then fail 'J604 with Touch ID on 27.2/7.3.0-24 needs no sleep change'; fi
+touch "$settings/no-deep-sleep"
+"$helper" >"$work/log" 2>&1 || fail 'J604 off switch with Touch ID on 27.2 must exit cleanly' "$(cat "$work/log")"
+[[ ! -s $root/calls && $(<"$mode") == "s2idle" ]] || fail 'off switch must win on J604 27.2 with Touch ID'
+mac t8132-j604 27.2 7.3.0-23-1-ARCH
+if loads 't8132-j604 on 27.2/7.3.0-23 as shipped'; then fail 'J604 on 27.2/7.3.0-23 must refuse'; fi
+grep -q 'needs linux-aurora 7.3.0-24 or newer' "$work/log" ||
+  fail 'J604 on 27.2/7.3.0-23 must report the 7.3.0-24 floor' "$(cat "$work/log")"
+pass 'J604 defaults to deep sleep on 27.2 from 7.3.0-24, refuses 7.3.0-23, and off wins'
 
 # J813 as shipped: rests on J815, allowed as opt-in on 7.3.0-22/7.3.0-23 and
 # default from 7.3.0-24 only with MagSafe apple,charger-lost-in-deep-sleep,
