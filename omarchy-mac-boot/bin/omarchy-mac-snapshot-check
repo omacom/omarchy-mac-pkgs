@@ -561,8 +561,8 @@ MESSAGE
       reason=${reason:-Cannot update the boot partition.}
       printf '%s\n' "$reason" >&2
     fi
-  elif (( undoing )) && ! sync -f "$boot_dir"; then
-    # The newest backup is the root we just undid. Keep the original backup.
+  elif [[ -f $state/undo ]] && ! sync -f "$boot_dir"; then
+    # A retry can pass the pre-check and lose "undoing". Keep the original backup until the flush succeeds.
     cat >&2 <<'MESSAGE'
 The boot partition still cannot be flushed. Do not reboot yet.
 Resolve the disk error and retry the undo with the same backup.

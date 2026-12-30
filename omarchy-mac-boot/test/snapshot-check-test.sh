@@ -449,6 +449,17 @@ expect_allowed "the previous root put back"
 [[ ! -e $tmp/state/undo ]] || fail "a restored root that matches ends the undo"
 pass "a refused restore can be undone through the hooks"
 
+# File syncs succeed, but the boot partition rejects the renamed pair.
+mkdir -p "$tmp/failing-sync"
+cat >"$tmp/failing-sync/sync" <<'SH'
+#!/bin/bash
+[[ $1 == "-f" && ${!#} == "$OMARCHY_BOOT_DIR" ]] || exit 0
+[[ -e $OMARCHY_BOOT_DIR/.flush-failed && -z ${TEST_FAIL_RECOVERY:-} ]] && exit 0
+: >"$OMARCHY_BOOT_DIR/.flush-failed"
+exit 1
+SH
+chmod +x "$tmp/failing-sync/sync"
+
 # An undo left over does not skip the check of a booted root that matches.
 limine_mac
 restored_root "linux-aurora kernel $mac_kver"
@@ -457,7 +468,18 @@ run_check "--restore --no-mutex" "$snapshot_cmdline"
 expect_allowed "a matching snapshot with an undo left over"
 grep -Fq "Snapshot 7 matches this Mac's boot files" "$tmp/out" && ! grep -Fq "let through" "$tmp/out" ||
   fail "a leftover undo lets nothing skip the check" "$(cat "$tmp/out")"
-pass "a leftover undo only applies while the booted root fails its check"
+pass "a leftover undo cannot bypass the boot check"
+
+# The previous undo put back the right UKI, so the retry passed the pre-check.
+TEST_PATH_FIRST=$tmp/failing-sync TEST_BOOT_WRITES=1 run_post "--restore --no-mutex" "$snapshot_cmdline"
+expect_refused "an undo retry with matching boot files" "still cannot be flushed" "Do not reboot yet"
+[[ $(<"$tmp/state/undo") == "12" ]] || fail "a retry keeps the original backup"
+run_check "--restore --no-mutex" "$snapshot_cmdline"
+expect_allowed "retrying after the disk error clears"
+run_post "--restore --no-mutex" "$snapshot_cmdline"
+expect_allowed "an undo retry that flushes the boot partition"
+[[ ! -e $tmp/state/undo ]] || fail "a successful retry clears the undo"
+pass "an undo retry still checks the flush when the boot files match"
 
 # A root from before the Limine activation, picked from the list, is refused
 # after the restore as the pre hook refuses it booted.
@@ -587,17 +609,6 @@ TEST_BOOT_WRITES=1 run_post "--restore --no-mutex" "$snapshot_cmdline"
 expect_backup "a rollback whose menu does not match its UKI"
 boot_unchanged "a rollback whose menu does not match its UKI"
 pass "a rollback that fails the final check puts /boot back and arms the undo"
-
-# File syncs succeed, but the boot partition rejects the renamed pair.
-mkdir -p "$tmp/failing-sync"
-cat >"$tmp/failing-sync/sync" <<'SH'
-#!/bin/bash
-[[ $1 == "-f" && ${!#} == "$OMARCHY_BOOT_DIR" ]] || exit 0
-[[ -e $OMARCHY_BOOT_DIR/.flush-failed && -z ${TEST_FAIL_RECOVERY:-} ]] && exit 0
-: >"$OMARCHY_BOOT_DIR/.flush-failed"
-exit 1
-SH
-chmod +x "$tmp/failing-sync/sync"
 
 # The undo after a refused pick: booted on the old kernel, the backup put back
 # holds the newer kernel /boot and the UKI still have.
