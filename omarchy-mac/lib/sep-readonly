@@ -120,38 +120,39 @@ sleep_opted_in() {
 # tests changes one word here, and the manual's list. The README has the details.
 sleep_models() {
   cat <<'TABLE'
-# boards chip cores firmware kernel state reason
-j313 t8103 - 13.5 7.3.0-22 default
-j293 t8103 - 13.5 7.3.0-22 opt-in
-j314s t6000 8 13.5 7.3.0-22 opt-in
-j700 t8140 - - - opt-in
-j613 t8122 - 27.2 7.3.0-22 opt-in
-j615 t8122 - 27.2 7.3.0-22 opt-in
-j516s t6030 - 27.2 7.3.0-22 opt-in
-j516c t6031 - 27.2 7.3.0-22 opt-in
-j604 t8132 - 26.6.2 7.3.0-22 default
-j713 t8132 - 26.6.2 7.3.0-22 opt-in
-j715 t8132 - 26.6.2 7.3.0-22 opt-in
+# boards chip cores firmware sys-firmware kernel state reason
+j313 t8103 - 13.5 20457.1.29 7.3.0-22 default
+j313 t8103 - 13.5 - 7.3.0-22 opt-in
+j293 t8103 - 13.5 - 7.3.0-22 opt-in
+j314s t6000 8 13.5 - 7.3.0-22 opt-in
+j700 t8140 - - - - opt-in
+j613 t8122 - 27.2 - 7.3.0-22 opt-in
+j615 t8122 - 27.2 - 7.3.0-22 opt-in
+j516s t6030 - 27.2 - 7.3.0-22 opt-in
+j516c t6031 - 27.2 - 7.3.0-22 opt-in
+j604 t8132 - 26.6.2 - 7.3.0-22 default
+j713 t8132 - 26.6.2 - 7.3.0-22 opt-in
+j715 t8132 - 26.6.2 - 7.3.0-22 opt-in
 # Until a linux-aurora release has aurora-silicon/linux#7901. Then name it here
 # as the kernel, with the new state, and in touchid_sleep_faults.
-j614s t6040 - 26.6.2 - not-yet the keyboard and trackpad can stop working after a deep sleep (aurora-silicon/linux#7901)
-j616s t6040 - 26.6.2 - not-yet the keyboard and trackpad can stop working after a deep sleep (aurora-silicon/linux#7901)
-j614c t6041 - 26.6.2 7.3.0-22 opt-in
-j616c t6041 - 26.6.2 7.3.0-22 opt-in
-j616c t6041 - 27.2 7.3.0-22 opt-in
-j413 t8112 - 13.5 7.3.0-23 opt-in may-select
-j415 t8112 - 13.5 7.3.0-23 opt-in may-select
-j314c t6001 - 13.5 7.3.0-23 default may-select
-j413,j415 t8112 - - - not-yet with this startup firmware the read-only enclave has not been tested for deep sleep
-j493 t8112 - - - not-yet the kernel still marks deep sleep on this model as untested
-j414s t6020 - 13.5 7.3.0-23 default
-j416s t6020 - 13.5 7.3.0-23 opt-in
-j414c t6021 - 13.5 7.3.0-23 opt-in
-j316c,j416c,j504,j514s,j514c,j514m,j516m - - - - not-yet the kernel's deep sleep is unfinished on this model
-j314s t6000 10 - - never 10-core M1 Pro Macs have restarted entering deep sleep
-j316s t6000 - - - never 10-core M1 Pro Macs have restarted entering deep sleep
-j274,j375c,j375d,j433,j434,j456,j457,j473,j474s,j475c,j475d,j180d - - - - never desktop Macs use suspend-to-idle
-j575c,j575d,j623,j624,j773g,j773s - - - - never desktop Macs use suspend-to-idle
+j614s t6040 - 26.6.2 - - not-yet the keyboard and trackpad can stop working after a deep sleep (aurora-silicon/linux#7901)
+j616s t6040 - 26.6.2 - - not-yet the keyboard and trackpad can stop working after a deep sleep (aurora-silicon/linux#7901)
+j614c t6041 - 26.6.2 - 7.3.0-22 opt-in
+j616c t6041 - 26.6.2 - 7.3.0-22 opt-in
+j616c t6041 - 27.2 - 7.3.0-22 opt-in
+j413 t8112 - 13.5 - 7.3.0-23 opt-in may-select
+j415 t8112 - 13.5 - 7.3.0-23 opt-in may-select
+j314c t6001 - 13.5 - 7.3.0-23 default may-select
+j413,j415 t8112 - - - - not-yet with this startup firmware the read-only enclave has not been tested for deep sleep
+j493 t8112 - - - - not-yet the kernel still marks deep sleep on this model as untested
+j414s t6020 - 13.5 - 7.3.0-23 default
+j416s t6020 - 13.5 - 7.3.0-23 opt-in
+j414c t6021 - 13.5 - 7.3.0-23 opt-in
+j316c,j416c,j504,j514s,j514c,j514m,j516m - - - - - not-yet the kernel's deep sleep is unfinished on this model
+j314s t6000 10 - - - never 10-core M1 Pro Macs have restarted entering deep sleep
+j316s t6000 - - - - never 10-core M1 Pro Macs have restarted entering deep sleep
+j274,j375c,j375d,j433,j434,j456,j457,j473,j474s,j475c,j475d,j180d - - - - - never desktop Macs use suspend-to-idle
+j575c,j575d,j623,j624,j773g,j773s - - - - - never desktop Macs use suspend-to-idle
 TABLE
 }
 
@@ -189,6 +190,38 @@ kernel_at_least() {
 kernel_older_than() {
   local running
   running=$(aurora_release) && (( running < $(release_number "$1") ))
+}
+
+# Compare dotted numeric versions ($1 >= $2). Missing trailing parts count as 0.
+dotted_version_at_least() {
+  local -a left right
+  local i count a b
+  [[ $1 =~ ^[0-9]{1,9}(\.[0-9]{1,9})*$ && $2 =~ ^[0-9]{1,9}(\.[0-9]{1,9})*$ ]] || return 1
+  IFS=. read -ra left <<<"$1"
+  IFS=. read -ra right <<<"$2"
+  count=${#left[@]}
+  if (( ${#right[@]} > count )); then count=${#right[@]}; fi
+  for ((i = 0; i < count; i++)); do
+    a=$((10#${left[i]:-0}))
+    b=$((10#${right[i]:-0}))
+    if (( a > b )); then
+      return 0
+    elif (( a < b )); then
+      return 1
+    fi
+  done
+  return 0
+}
+
+# Whether the Mac's system firmware build in /chosen/asahi,iboot1-version
+# (iBoot-... or mBoot-...) is at least $1. asahi,system-fw-version can read
+# "unknown" on macOS releases newer than the boot loader's table.
+system_firmware_at_least() {
+  local file=$tree/chosen/asahi,iboot1-version raw
+  [[ -f $file && -r $file ]] || return 1
+  raw=$(tr -d '\0' <"$file" 2>/dev/null) || return 1
+  [[ $raw =~ ^(iBoot|mBoot)-([0-9]{1,9}(\.[0-9]{1,9})*)$ ]] || return 1
+  dotted_version_at_least "${BASH_REMATCH[2]}" "$1"
 }
 
 one_of_boards() {
@@ -261,18 +294,19 @@ evaluate_sleep_request() {
 
 # The same for this Mac's row, whether or not its owner opted in.
 evaluate_model() {
-  local deep_selected=$1 boards chip cores firmware kernel state reason
+  local deep_selected=$1 boards chip cores firmware system_fw kernel state reason
   sleep_decision=refuse model_state=""
   if [[ ! -r $tree/chosen/aurora,s2r-mailbox ]]; then
     sleep_refusal="the boot loader supplies no deep sleep mailbox"
     return 0
   fi
   sleep_refusal="deep sleep is untested on this model with its startup firmware"
-  while read -r boards chip cores firmware kernel state reason; do
+  while read -r boards chip cores firmware system_fw kernel state reason; do
     [[ $boards != "#" ]] && one_of_boards "$boards" || continue
     [[ $chip == "-" ]] || compatible "$tree" "$chip" || continue
     [[ $cores == "-" || $cores == "$(cpu_core_count)" ]] || continue
     [[ $firmware == "-" ]] || grep -Fzxq "$firmware" "$tree/chosen/asahi,os-fw-version" 2>/dev/null || continue
+    [[ $system_fw == "-" ]] || system_firmware_at_least "$system_fw" || continue
     model_state=$state
     if [[ $state != @(opt-in|default) ]]; then
       sleep_refusal=$reason
@@ -578,7 +612,7 @@ sleep_reason() {
 display_advice() {
   if compatible "$tree" t8112; then
     kernel_at_least 7.3.0-23 || echo "Unplug USB-C displays before this Mac sleeps: with one connected, an M2 Air has restarted instead of waking (aurora-silicon/linux#7130)."
-  elif compatible "$tree" t6000 || compatible "$tree" t6001 || one_of_boards j414s,j416s,j414c,j416c; then
+  elif compatible "$tree" t6000 || compatible "$tree" t6001 || one_of_boards j313,j414s,j416s,j414c,j416c; then
     echo "Unplug external displays before this Mac sleeps: its deep sleep has been tested only with the built-in one."
   fi
 }
