@@ -460,6 +460,16 @@ exit 1
 SH
 chmod +x "$tmp/failing-sync/sync"
 
+check_failed_undo() {
+  mkdir -p "$tmp/top/@/.snapshots/13"
+  touch "$tmp/top/@/.snapshots/13/info.xml"
+  printf 'crypt UUID=x none luks\n' >"$tmp/top/@/etc/crypttab"
+  run_post "--restore --no-mutex" "$snapshot_cmdline"
+  expect_refused "an undo that fails its boot check" "crypttab" "Do not reboot yet" "Resolve the problem" "pick snapshot 12, the original backup"
+  [[ $(<"$tmp/state/undo") == "12" ]] || fail "a refused undo keeps the original backup"
+  rm "$tmp/top/@/etc/crypttab"
+}
+
 # An undo left over does not skip the check of a booted root that matches.
 limine_mac
 restored_root "linux-aurora kernel $mac_kver"
@@ -471,6 +481,9 @@ grep -Fq "Snapshot 7 matches this Mac's boot files" "$tmp/out" && ! grep -Fq "le
 pass "a leftover undo cannot bypass the boot check"
 
 # The previous undo put back the right UKI, so the retry passed the pre-check.
+check_failed_undo
+pass "a failed undo retry keeps the original backup even when the pre-check passed"
+
 TEST_PATH_FIRST=$tmp/failing-sync TEST_BOOT_WRITES=1 run_post "--restore --no-mutex" "$snapshot_cmdline"
 expect_refused "an undo retry with matching boot files" "still cannot be flushed" "Do not reboot yet"
 [[ $(<"$tmp/state/undo") == "12" ]] || fail "a retry keeps the original backup"
@@ -537,6 +550,12 @@ rm -rf "$tmp/top/@"
 run_post "--restore --no-mutex" "$snapshot_cmdline"
 expect_unchecked "a restore that left no @" "left no root subvolume @"
 pass "the post hook reports what it cannot check, and arms no undo"
+
+printf '12\n' >"$tmp/state/undo"
+run_post "--restore --no-mutex" "$snapshot_cmdline"
+expect_refused "an undo that left no @" "no root subvolume" "Do not reboot yet" "pick the original backup"
+[[ $(<"$tmp/state/undo") == "12" ]] || fail "an unchecked undo keeps the original backup"
+pass "an unchecked undo still points to the original backup without naming a missing snapshot"
 
 # The UKI the restore put back must carry the restored kernel.
 limine_mac
@@ -619,8 +638,9 @@ restored_root "linux-aurora kernel 6.18.0-aurora1-ARCH"
 limine_mac_menu
 printf '12\n' >"$tmp/state/undo"
 : >"$tmp/state/undoing"
-mkdir -p "$tmp/top/@/.snapshots/13"
-touch "$tmp/top/@/.snapshots/13/info.xml"
+check_failed_undo
+pass "a failed boot check does not redirect the undo to the refused root"
+
 TEST_PATH_FIRST=$tmp/failing-sync TEST_BOOT_WRITES=1 run_post "--restore --no-mutex" "$snapshot_cmdline"
 expect_refused "an undo that cannot flush the boot partition" "still cannot be flushed" "Do not reboot yet"
 [[ $(<"$tmp/state/undo") == "12" ]] || fail "a failed undo keeps the original backup"

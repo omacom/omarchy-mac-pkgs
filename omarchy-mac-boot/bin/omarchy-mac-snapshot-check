@@ -316,7 +316,7 @@ MESSAGE
         backup=""
       fi
       cat <<MESSAGE
-The last restore failed its boot checks. This restore can put the previous root back.
+The original restore failed its boot checks. This restore can put the previous root back.
 Press l and pick ${backup:+snapshot $backup, }the backup that restore made.
 It is checked afterwards.
 MESSAGE
@@ -514,6 +514,20 @@ sync_boot_files() {
   return 1
 }
 
+retry_undo() {
+  local backup
+  backup=$(<"$state/undo")
+  if [[ -z $top || ! -d $top/@/.snapshots/$backup ]]; then
+    backup=""
+  fi
+  cat >&2 <<MESSAGE
+Do not reboot yet. Resolve the problem above before retrying the undo.
+Run omarchy-snapshot restore again, press l, and pick ${backup:+snapshot $backup, }the original backup.
+Ignore the "Please reboot manually" that limine-snapper-restore prints next.
+MESSAGE
+  exit 100
+}
+
 after_restore() {
   local lock restored="" reason="" unchecked="" backup="" platform=0
   [[ $(restore_mode) == restore ]] || exit 0
@@ -544,6 +558,7 @@ after_restore() {
       echo "The restored root was not checked against this Mac's boot files:"
       printf '  %s\n' "$unchecked"
     } >&2
+    [[ ! -f $state/undo ]] || retry_undo
     cat >&2 <<'MESSAGE'
 Nothing proves it boots with the boot files outside it. If the Mac does not
 boot it, pick the backup this restore made under Snapshots in the Limine menu,
@@ -562,13 +577,8 @@ MESSAGE
       printf '%s\n' "$reason" >&2
     fi
   elif [[ -f $state/undo ]] && ! sync -f "$boot_dir"; then
-    # A retry can pass the pre-check and lose "undoing". Keep the original backup until the flush succeeds.
-    cat >&2 <<'MESSAGE'
-The boot partition still cannot be flushed. Do not reboot yet.
-Resolve the disk error and retry the undo with the same backup.
-Ignore the "Please reboot manually" that limine-snapper-restore prints next.
-MESSAGE
-    exit 100
+    echo "The boot partition still cannot be flushed." >&2
+    retry_undo
   fi
 
   if [[ -z $reason ]]; then
@@ -584,6 +594,9 @@ MESSAGE
     fi
     exit 0
   fi
+
+  # A retry can pass the pre-check and lose "undoing". Its new backup holds the refused root.
+  [[ ! -f $state/undo ]] || retry_undo
 
   # The backup is the snapshot the restore wrote since the pre hook let it through.
   if [[ -f $state/started && -n $top ]]; then

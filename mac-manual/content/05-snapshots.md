@@ -21,7 +21,7 @@ Part of what boots a Mac lives outside the root file system: the kernel and init
 
 A snapshot from before a kernel, m1n1, U-Boot or Limine update can still be restored. You just booted it from the Limine menu with the boot firmware that's on your Mac now, so the restore keeps that firmware and puts the snapshot's kernel and initramfs on the boot partition. It checks what the next boot reads before it offers the reboot. Your next `omarchy update` rebuilds m1n1, the device trees, U-Boot and Limine from the installed packages. If the kernel you're running doesn't belong to the snapshot's own packages, the restore is refused and the message says why.
 
-If the boot partition fails to save the restored kernel and initramfs, the restore tries to put the previous pair back and stops before offering a reboot. Do not reboot. Resolve the disk error and follow the prompt to restore the backup. If the boot partition still fails to flush during the undo, fix the disk error and retry with the same backup.
+If the boot partition fails to save the restored kernel and initramfs, the restore tries to put the previous pair back and stops before offering a reboot. Do not reboot. Resolve the disk error and follow the prompt to restore the backup. If the undo fails a boot check or the boot partition still fails to flush, resolve the reported problem first. Retry with the original backup. The newer backup holds the root you were trying to leave.
 
 The check runs from the snapshot you booted, so a snapshot taken before your Mac had this version follows the rules of the version it holds. It may refuse the restore, or restore unchecked, so compare its packages with the current ones first.
 
