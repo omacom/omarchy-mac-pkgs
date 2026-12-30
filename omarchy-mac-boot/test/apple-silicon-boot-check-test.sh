@@ -107,6 +107,7 @@ if [[ -f ${2:-} ]] && grep -q '^initrd of ' "$2"; then
   analyze=${TEST_UKI_INITRAMFS_ANALYZE:-$analyze}
 fi
 if [[ $1 == "-a" && -f $2 ]]; then
+  [[ ${TEST_LSINITCPIO_ANALYZE_FAIL:-0} != 1 ]] || exit 1
   cat "$analyze"
   exit 0
 fi
@@ -362,6 +363,7 @@ run_check() {
     TEST_QKK_FAIL="${TEST_QKK_FAIL:-}" \
     TEST_QKK_DEPMOD="${TEST_QKK_DEPMOD:-}" \
     TEST_QKK_NODB="${TEST_QKK_NODB:-}" \
+    TEST_LSINITCPIO_ANALYZE_FAIL="${TEST_LSINITCPIO_ANALYZE_FAIL:-}" \
     OMARCHY_BOOT_CHECK_ROOT="$root" \
     OMARCHY_BOOT_CHECK_UNAME="${TEST_UNAME:-$kver}" \
     OMARCHY_APPLE_SILICON_CHANNEL_ROOT="$root" \
@@ -1599,4 +1601,17 @@ run_check linux-aurora
 expect_fail "an encrypted root with only systemd-cryptsetup and no sd-encrypt in lsinitcpio -a" "/boot/initramfs-linux-aurora.img does not contain sd-encrypt"
 grep -Fq 'sudo:lsinitcpio -a ' "$calls" ||
   fail "lsinitcpio -a fallback runs before failing on incomplete systemd-cryptsetup entries" "$(cat "$calls")"
+
+printf 'usr/lib/modules/%s/kernel/drivers/gpu/drm/apple/appledrm.ko.zst\nusr/bin/init\n' "$kver" >"$test_tmp/initramfs"
+printf 'HOOKS="base systemd autodetect block sd-encrypt filesystems fsck"\n' >"$test_tmp/initramfs.analyze"
+TEST_LSINITCPIO_ANALYZE_FAIL=1 run_check linux-aurora
+expect_fail "an encrypted root when lsinitcpio -a fails and listing lacks sd-encrypt proof" "/boot/initramfs-linux-aurora.img does not contain sd-encrypt"
+grep -Fq 'sudo:lsinitcpio -a ' "$calls" ||
+  fail "lsinitcpio -a runs before failing when listing lacks sd-encrypt proof" "$(cat "$calls")"
+
+printf 'usr/lib/modules/%s/kernel/drivers/gpu/drm/apple/appledrm.ko.zst\nusr/bin/systemd-cryptsetup\nusr/lib/systemd/system-generators/systemd-cryptsetup-generator\n' "$kver" >"$test_tmp/initramfs"
+TEST_LSINITCPIO_ANALYZE_FAIL=1 run_check linux-aurora
+expect_pass "an encrypted root when lsinitcpio -a would fail but listing proves sd-encrypt"
+! grep -Fq 'sudo:lsinitcpio -a ' "$calls" ||
+  fail "lsinitcpio -a is not called when cached listing proves sd-encrypt" "$(cat "$calls")"
 pass "boot check skips redundant vmlinuz sha256sum and lsinitcpio -a while preserving the lsinitcpio -a fallback"
