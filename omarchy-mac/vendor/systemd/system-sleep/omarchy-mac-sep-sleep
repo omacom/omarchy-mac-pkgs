@@ -7,6 +7,7 @@ set -euo pipefail
 
 root=${OMARCHY_MAC_SEP_ROOT:-}
 mode=$root/sys/power/mem_sleep
+driver=$root/sys/bus/platform/drivers/apple_sep
 failures=$root/sys/power/suspend_stats/fail
 record=$root/run/omarchy-mac/sep-sleep-failures
 off=$root/etc/omarchy-mac/no-deep-sleep
@@ -98,6 +99,45 @@ owner_chose_deep() {
   [[ $(systemd_mode) == "deep" ]]
 }
 
+# linux-aurora 7.3.0-22 and newer veto deep sleep to s2idle before freeze
+# whenever apple_sep is not bound and attached, on every Apple Silicon SoC.
+# On older, non-linux-aurora, Aurora's own 7.3.0-1-N, or unidentifiable
+# kernels (where T6000 or T6040 can enter deep sleep unbound and reset),
+# return 1 so deep-sleep-started is still recorded.
+kernel_vetoes_unbound_deep() {
+  local pkgbase=$root/usr/lib/modules/$kernel/pkgbase major minor patch rel
+  [[ ! $kernel =~ ^[0-9.]+-0*1- && $kernel =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)-([0-9]+)-[0-9]+(\.[0-9]+)*-ARCH$ ]] || return 1
+  major=$((10#${BASH_REMATCH[1]}))
+  minor=$((10#${BASH_REMATCH[2]}))
+  patch=$((10#${BASH_REMATCH[3]}))
+  rel=$((10#${BASH_REMATCH[4]}))
+  if [[ -e $pkgbase ]]; then
+    grep -Fxq linux-aurora "$pkgbase" 2>/dev/null || return 1
+  else
+    grep -Fq '(linux-aurora@' "$root/proc/version" 2>/dev/null || return 1
+  fi
+  (( major > 7 )) ||
+    { (( major == 7 && minor > 3 )); } ||
+    { (( major == 7 && minor == 3 && patch > 0 )); } ||
+    { (( major == 7 && minor == 3 && patch == 0 && rel >= 22 )); }
+}
+
+enclave_bound() {
+  local dev
+  for dev in "$driver"/*.sep; do
+    [[ -e $dev ]] || continue
+    [[ ! -r $dev/diag/attach || $(<"$dev/diag/attach") != "failed" ]] && return 0
+  done
+  return 1
+}
+
+# Skip recording deep-sleep-started only when we know for sure the running
+# kernel vetoes deep sleep to s2idle because apple_sep is not bound and
+# attached. Whenever uncertain, record it rather than miss a real crash.
+should_note_deep_sleep() {
+  enclave_bound || ! kernel_vetoes_unbound_deep
+}
+
 # In place and on disk before the kernel sleeps: a sync of a new file promises
 # nothing about its name, so the directory is synced too.
 note_deep_sleep() {
@@ -173,7 +213,7 @@ if [[ ${1:-} == "pre" && $(<"$mode") == *deep* && $(<"$mode") != *"[s2idle]"* ]]
   exit 0
 fi
 # Gone from the disk again once the Mac is back.
-if [[ ${1:-} == "pre" && -n $boot && $(<"$mode") == *"[deep]"* ]]; then
+if [[ ${1:-} == "pre" && -n $boot && $(<"$mode") == *"[deep]"* ]] && should_note_deep_sleep; then
   note_deep_sleep ||
     echo "Cannot note this deep sleep in ${started#"$root"}. If this Mac restarts instead of waking, deep sleep stays on." >&2
 elif [[ ${1:-} == "post" && -n $boot && $(cat "$started" 2>/dev/null) == "$boot "* ]]; then
