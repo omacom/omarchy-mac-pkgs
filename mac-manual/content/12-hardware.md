@@ -109,7 +109,7 @@ If you turned deep sleep on earlier by creating `/etc/omarchy-mac/sep-deep-sleep
 | 16-inch M4 Max (`apple,j616c`) | 26.6.2 or 27.2 | Any | 7.3.0-22 or newer | Off until you turn it on |
 | MacBook Neo (`apple,j700`) | Any | Any | Any | Off until you turn it on |
 
-A Mac that would sleep deeply by default keeps its own sleep mode if its OS firmware, system firmware or kernel isn't the one in the table, or if you use another Secure Enclave loader or your own `apple_sep` settings. If `/etc/omarchy-mac/m1-microphone` is also present, a conflicting loader or custom `apple_sep` setting makes startup fail and leaves `s2idle` selected instead. On any other Mac, OS firmware or kernel, asking for deep sleep loads nothing and selects suspend-to-idle, and the service's journal says why:
+A Mac that would sleep deeply by default keeps its own sleep mode if its OS firmware, system firmware or kernel isn't the one in the table, or if you use another Secure Enclave loader or your own `apple_sep` settings. On a Mac whose OS firmware, system firmware and kernel do qualify for default deep sleep, if `/etc/omarchy-mac/m1-microphone` is also present, a conflicting loader or custom `apple_sep` setting makes startup fail and leaves `s2idle` selected instead. On a 2020 M1 MacBook Air that does not qualify for default deep sleep (for example with older system firmware) and has only `/etc/omarchy-mac/m1-microphone` set, with deep sleep neither turned on nor turned off, a conflicting loader configuration or custom `apple_sep` setting fails startup without changing the sleep mode unless another loader has already loaded the driver. On any other Mac, OS firmware or kernel, asking for deep sleep loads nothing and selects suspend-to-idle, and the service's journal says why:
 
 - **Not yet:** the 14-inch and 16-inch M4 Pro, whose keyboard and trackpad can stop working after a deep sleep until the Mac restarts ([aurora-silicon/linux#7901](https://github.com/aurora-silicon/linux/pull/7901)), which no Omarchy kernel fixes yet; the 13-inch M2 MacBook Pro, and the M2 MacBook Airs on other OS firmware, which have not been tested enough; and the 16-inch M1 Max, 16-inch M2 Max, 14-inch M3, 14-inch M3 Pro, 14-inch M3 Max and 14-core M3 Max models, whose kernel support is unfinished.
 - **Never:** 10-core M1 Pro models, which have restarted entering deep sleep, and desktop Macs.
@@ -145,7 +145,7 @@ If another tool started the Secure Enclave, `on` refuses and leaves the off swit
 
 The off switch is the file `/etc/omarchy-mac/no-deep-sleep`. It wins over the options here, Touch ID, `mem_sleep_default=deep` and `MemorySleepMode=deep`. If you create the file by hand instead, it applies from the next sleep that systemd starts, which includes closing the lid. Tools that put the Mac to sleep in another way, such as `rtcwake`, use the mode already selected, and the SD card check doesn't cover them.
 
-To undo the microphone option, remove its file with `sudo rm /etc/omarchy-mac/m1-microphone` and restart.
+To undo the microphone option (which `omarchy-mac-deep-sleep off` leaves enabled), remove its file with `sudo rm /etc/omarchy-mac/m1-microphone` and restart.
 
 ### M1 Pro MacBooks: suspend-to-idle
 

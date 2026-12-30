@@ -724,6 +724,7 @@ for sysfw_case in '27.0 mBoot-20457.1.29' '27.2 mBoot-20457.41.3' 'unknown mBoot
   touch "$settings/m1-microphone"
   expect "shipped J313 with m1-microphone running ($iboot_ver) is default" on default no 'the default on this Mac'
   "$tool" off >/dev/null
+  [[ -f $settings/m1-microphone ]] || fail "shipped J313 ($iboot_ver) off must keep m1-microphone intact"
   echo '[s2idle] deep' >"$mode"
   : >"$work/sudo"
   expect "shipped J313 turned off ($iboot_ver)" off turned-off no 'you turned it off'

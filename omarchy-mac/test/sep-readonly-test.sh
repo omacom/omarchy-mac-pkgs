@@ -1327,6 +1327,36 @@ echo 'options apple_sep trusted_keys=1' >"$root/config"
 "$helper" >"$work/log" 2>&1 || fail 'pure default J313 (27.0+) must exit 0 on a conflicting loader' "$(cat "$work/log")"
 [[ $(<"$mode") == "deep" && ! -s $root/calls ]] ||
   fail 'pure default J313 (27.0+) must leave deep alone on a conflicting loader' "$(<"$mode")"
+# Non-qualifying J313 (older system firmware or kernel) with only m1-microphone
+# is microphone-only: custom apple_sep config fails without changing mem_sleep,
+# while an already-preloaded driver fails and pins s2idle.
+default_mac t8103-j313 13.5 7.3.0-22-1-ARCH
+printf 'iBoot-13822.81.10\0' >"$tree/chosen/asahi,iboot1-version"
+touch "$settings/m1-microphone"
+echo 'options apple_sep trusted_keys=1' >"$root/config"
+if "$helper" >"$work/log" 2>&1; then
+  fail 'J313 (26.3) mic-only must fail on custom apple_sep settings'
+fi
+[[ $(<"$mode") == 's2idle [deep]' && ! -s $root/calls ]] ||
+  fail 'J313 (26.3) mic-only custom apple_sep conflict must leave mem_sleep untouched' "$(<"$mode")"
+default_mac t8103-j313 13.5 7.3.0-22-1-ARCH
+printf 'iBoot-13822.81.10\0' >"$tree/chosen/asahi,iboot1-version"
+touch "$settings/m1-microphone"
+mkdir -p "$module"
+if "$helper" >"$work/log" 2>&1; then
+  fail 'J313 (26.3) mic-only must fail on a preloaded driver'
+fi
+[[ $(<"$mode") == "s2idle" && ! -s $root/calls ]] ||
+  fail 'J313 (26.3) mic-only preloaded driver must leave s2idle selected' "$(<"$mode")"
+default_mac t8103-j313 13.5 7.3.0-21-1-ARCH
+printf 'mBoot-20457.41.3\0' >"$tree/chosen/asahi,iboot1-version"
+touch "$settings/m1-microphone"
+echo 'options apple_sep trusted_keys=1' >"$root/config"
+if "$helper" >"$work/log" 2>&1; then
+  fail 'J313 (27.2, old kernel) mic-only must fail on custom apple_sep settings'
+fi
+[[ $(<"$mode") == 's2idle [deep]' && ! -s $root/calls ]] ||
+  fail 'J313 (27.2, old kernel) mic-only custom apple_sep conflict must leave mem_sleep untouched' "$(<"$mode")"
 mac t8103-j293 13.5 7.3.0-22-1-ARCH
 one_load 't8103-j293 opted in as shipped'
 [[ $(<"$mode") == "deep" ]] || fail 't8103-j293 opted in on 7.3.0-22 must sleep deeply'
