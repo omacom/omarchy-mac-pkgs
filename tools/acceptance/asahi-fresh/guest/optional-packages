@@ -9,7 +9,7 @@ installed=0
 failed=0
 
 declare -A transactions=()
-while IFS='|' read -r id packages; do
+while IFS='|' read -r id packages || [[ -n $id ]]; do
   [[ $id == install.* ]] && transactions[$id]=$packages
 done <"$manifest"
 
@@ -18,7 +18,7 @@ mkdir -p "$log_dir"
 
 bash /root/omarchy-vm-alarm-snapshot || exit 1
 
-while read -r id; do
+while read -r id || [[ -n $id ]]; do
   [[ $id == install.* ]] || continue
   packages=${transactions[$id]-}
   if [[ -z $packages ]]; then

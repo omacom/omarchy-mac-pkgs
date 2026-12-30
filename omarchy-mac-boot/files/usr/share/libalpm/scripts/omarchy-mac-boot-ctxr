@@ -34,7 +34,7 @@ unset TARGET
 # What update-m1n1 takes from its configuration before the path it is given, read in a clean shell.
 if [[ -e $config ]]; then
   [[ -r $config ]] || { say "$config cannot be read; boot-ctxr.bin not refreshed"; exit 1; }
-  { IFS= read -r -d '' d; IFS= read -r -d '' configured; } < <(env -i PATH=/usr/bin:/bin OMARCHY_DTB_OVERLAYS=0 bash --noprofile --norc -c '
+  { IFS= read -r -d '' d; IFS= read -r -d '' configured; } < <(env -i PATH=/usr/bin:/bin OMARCHY_DTB_OVERLAYS=0 OMARCHY_DTB_MACHINE=0 bash --noprofile --norc -c '
     unset M1N1_UPDATE_DISABLED TARGET
     . "$1" >/dev/null 2>&1
     printf "%s\0%s\0" "${M1N1_UPDATE_DISABLED-}" "${TARGET-}"

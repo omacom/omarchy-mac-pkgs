@@ -119,7 +119,11 @@ SH
 stub hyprctl <<'SH'
 #!/bin/bash
 [[ $HYPRLAND_INSTANCE_SIGNATURE == instance1 ]] || exit 1
-echo '[{"name":"eDP-1","width":3456,"height":2160,"refreshRate":120.0},{"name":"USB-1","width":3440,"height":1440,"refreshRate":59.973}]'
+if [[ -n ${TEST_MONITORS:-} ]]; then
+  echo "$TEST_MONITORS"
+else
+  echo '[{"name":"eDP-1","width":3456,"height":2160,"refreshRate":120.0},{"name":"USB-1","width":3440,"height":1440,"refreshRate":59.973}]'
+fi
 SH
 stub wpctl <<'SH'
 #!/bin/bash
@@ -152,7 +156,10 @@ stub btrfs <<'SH'
 SH
 stub snapper <<'SH'
 #!/bin/bash
-printf 'number\n0\n1\n2\n'
+printf 'number\n0\n'
+(( ${TEST_SNAPPER_FAILED:-0} )) && exit 1
+(( ${TEST_NO_SNAPSHOTS:-0} )) && exit 0
+printf '1\n2\n'
 SH
 stub omarchy-migrate <<'SH'
 #!/bin/bash
@@ -196,6 +203,12 @@ done
 pass "a healthy Mac passes every check and prints its boot-file hashes"
 [[ $(fixture_state) == "$before" ]] || fail "the check changes nothing on the Mac"
 pass "the check changes nothing on the Mac"
+
+TEST_SNAPPER_FAILED=1 run_check && fail "a failed snapshot listing fails the check"
+grep -Fq "FAIL  snapshots" "$test_tmp/out" || fail "the failed snapshot check is named" "$(cat "$test_tmp/out")"
+TEST_NO_SNAPSHOTS=1 run_check || fail "an empty snapshot list is valid" "$(cat "$test_tmp/out")"
+grep -Fq "holding 0 snapshots" "$test_tmp/out" || fail "the current system does not count as a snapshot"
+pass "a failed snapshot listing is distinct from an empty one"
 
 : >"$test_tmp/calls.log"
 if TEST_FAILED_UNITS=$'foo.service loaded failed failed Foo\n' TEST_FAILED_USER_UNITS=$'bar.service loaded failed failed Bar\n' \
@@ -326,6 +339,13 @@ for id in boot-check boot-file snapshots; do
 done
 ! grep -q boot-check "$test_tmp/calls.log" || fail "the boot check does not run without sudo"
 pass "root checks are skipped without passwordless sudo"
+
+if TEST_MONITORS='[{"name":"FALLBACK","width":1920,"height":1080,"refreshRate":60}]' run_check; then
+  fail "the fallback output alone is not an active display" "$(cat "$test_tmp/out")"
+fi
+grep -Fxq "FAIL  displays         Hyprland reports no active display" "$test_tmp/out" ||
+  fail "the display check fails with only a fallback output" "$(cat "$test_tmp/out")"
+pass "the display check ignores Hyprland's fallback output"
 
 rm -rf "$fixture/run/user/$uid"
 run_check || fail "no session is not a failure" "$(cat "$test_tmp/out")"

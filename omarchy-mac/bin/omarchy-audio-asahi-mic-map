@@ -838,6 +838,9 @@ def outage_due():
         due.append(outage['since'] + OUTAGE_GRACE)
     if recheck['at'] is not None:
         if recheck['at'] <= time.monotonic():
+            # A pass can finish after the install retry it was too early to handle.
+            if recheck['at'] == installed['retry_at']:
+                due.append(recheck['at'])
             recheck['at'] = None
         else:
             due.append(recheck['at'])
@@ -1776,7 +1779,9 @@ class Subscription:
 
     def full(self):
         self.last_full = time.monotonic()
-        self.confirm = None
+        # The immediate pass after resubscribing can run before pactl is listening.
+        if self.confirm is not None and self.last_full >= self.confirm:
+            self.confirm = None
         return False
 
     def polled(self):

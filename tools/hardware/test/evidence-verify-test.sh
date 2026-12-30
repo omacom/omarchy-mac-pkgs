@@ -84,6 +84,7 @@ stub_bin="$test_tmp/bin"
 mkdir -p "$stub_bin"
 cat >"$stub_bin/curl" <<'SH'
 #!/bin/bash
+[[ ${!#} == "$EXPECTED_URL" ]] || exit 1
 out=""
 while (( $# )); do
   case $1 in
@@ -95,6 +96,11 @@ done
 cp "$ARTIFACT_SOURCE" "$out"
 SH
 chmod +x "$stub_bin/curl"
+
+export EXPECTED_URL="https://raw.githubusercontent.com/owner/repo/$commit/state.tar.gz"
+set_url "https://github.com/owner/repo/blob/$commit/state.tar.gz"
+ARTIFACT_SOURCE="$artifact_source" PATH="$stub_bin:$PATH" verify --fetch || fail "a blob URL fetches the raw artifact" "$(cat "$test_tmp/out")"
+pass "--fetch compares the file behind a GitHub blob URL"
 
 reset_evidence
 ARTIFACT_SOURCE="$artifact_source" PATH="$stub_bin:$PATH" verify --fetch || fail "a matching download verifies" "$(cat "$test_tmp/out")"

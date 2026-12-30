@@ -143,34 +143,36 @@ def eval_rules(rule_list, initial_props):
             props.update(upd)
     return props
 
-# J604 (Mac16,1 / apple,j604) speaker sink (PCM 1; PCM 0 is route-only and the
-# headphone jack is a separate sound-jack card) must restore the 5-second idle
-# suspend timeout.
-out = eval_rules(
-    rules,
-    {
-        "api.alsa.path": "hw:AppleJ604,1",
-        "media.class": "Audio/Sink",
-        "node.name": "alsa_output.platform-sound.HiFi__Speaker__sink",
-    },
-)
-assert out.get("session.suspend-timeout-seconds") == 5, (
-    f"J604 hw:AppleJ604,1 expected suspend timeout 5, got {out!r}"
-)
+# J415 (Mac14,15 / apple,j415) and J604 (Mac16,1 / apple,j604) speaker sinks
+# (PCM 1) must restore the 5-second idle suspend timeout.
+for path in ("hw:AppleJ415,1", "hw:AppleJ604,1"):
+    out = eval_rules(
+        rules,
+        {
+            "api.alsa.path": path,
+            "media.class": "Audio/Sink",
+            "node.name": "alsa_output.platform-sound.HiFi__Speaker__sink",
+        },
+    )
+    assert out.get("session.suspend-timeout-seconds") == 5, (
+        f"{path} expected suspend timeout 5, got {out!r}"
+    )
 
-# Exact path match must not match unrelated strings containing hw:AppleJ604,1.
-out = eval_rules(rules, {"api.alsa.path": "xhw:AppleJ604,1x", "media.class": "Audio/Sink"})
-assert out.get("session.suspend-timeout-seconds") != 5, (
-    f"substring match xhw:AppleJ604,1x must not get J604 timeout 5, got {out!r}"
-)
+# Exact path match must not match unrelated strings containing hw:AppleJ415,1 or hw:AppleJ604,1.
+for bad_path in ("xhw:AppleJ415,1x", "xhw:AppleJ604,1x"):
+    out = eval_rules(rules, {"api.alsa.path": bad_path, "media.class": "Audio/Sink"})
+    assert out.get("session.suspend-timeout-seconds") != 5, (
+        f"substring match {bad_path} must not get timeout 5, got {out!r}"
+    )
 
-# Non-J604 Apple Silicon speaker and shared-card jack sinks must keep
-# session.suspend-timeout-seconds = 0.
+# Non-verified Apple Silicon speaker and shared-card jack sinks (including J415
+# headphones on PCM 0) must keep session.suspend-timeout-seconds = 0.
 for path in (
     "hw:AppleJ293,1",
     "hw:AppleJ314,0",
     "hw:AppleJ314,1",
     "hw:AppleJ413,0",
+    "hw:AppleJ415,0",
     "hw:AppleJ416,1",
     "hw:AppleJ614,1",
     "hw:AppleJ616,1",
@@ -179,7 +181,7 @@ for path in (
 ):
     out = eval_rules(rules, {"api.alsa.path": path, "media.class": "Audio/Sink"})
     assert out.get("session.suspend-timeout-seconds") == 0, (
-        f"non-J604 {path} expected suspend timeout 0, got {out!r}"
+        f"non-J415/J604 {path} expected suspend timeout 0, got {out!r}"
     )
 
 # Separate sound-jack card sinks (M4 MacBooks) stay open with a UCM profile
@@ -200,6 +202,7 @@ for path, name in (
 # Capture nodes (exercising the media.class = "Audio/Sink" guard on all rules)
 # and unrelated sinks with lookalike names must remain untouched.
 for path, mclass, name in (
+    ("hw:AppleJ415,1", "Audio/Source", "alsa_input.platform-sound.HiFi__Mic__source"),
     ("hw:AppleJ604,1", "Audio/Source", "alsa_input.platform-sound.HiFi__Mic__source"),
     ("hw:AppleJ416,1", "Audio/Source", "alsa_input.platform-sound.HiFi__Mic__source"),
     ("hw:AppleJ314,0", "Audio/Source", "alsa_input.platform-sound.HiFi__Mic__source"),
@@ -228,10 +231,11 @@ for path, mclass, name in (
         f"unrelated node {path} ({mclass}, {name}) should be untouched, got {out!r}"
     )
 
-# Sanity check that rule ordering is actively enforced (reversing would yield 0 on J604).
-rev_out = eval_rules(list(reversed(rules)), {"api.alsa.path": "hw:AppleJ604,1", "media.class": "Audio/Sink"})
-assert rev_out.get("session.suspend-timeout-seconds") == 0, (
-    f"reversed rules sanity check failed: {rev_out!r}"
-)
+# Sanity check that rule ordering is actively enforced (reversing would yield 0 on J415/J604).
+for path in ("hw:AppleJ415,1", "hw:AppleJ604,1"):
+    rev_out = eval_rules(list(reversed(rules)), {"api.alsa.path": path, "media.class": "Audio/Sink"})
+    assert rev_out.get("session.suspend-timeout-seconds") == 0, (
+        f"reversed rules sanity check failed on {path}: {rev_out!r}"
+    )
 PY
-pass 'keeps Apple Silicon speaker and sound-jack sinks open while restoring 5s idle suspend on J604 speakers'
+pass 'keeps Apple Silicon speaker and sound-jack sinks open while restoring 5s idle suspend on J415 and J604 speakers'

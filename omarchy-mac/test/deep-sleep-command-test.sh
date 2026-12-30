@@ -17,8 +17,11 @@ shipped=$work/stage/usr/lib/omarchy-mac/sep-readonly
 export OMARCHY_MAC_SLEEP_CONFIG=$work/stage/usr/lib/omarchy-mac/sleep-config
 # The same table with every row that may sleep deeply as opt-in, or as default.
 for state in opt-in default; do
-  sed '/^sleep_models/,/^}/s/^\(j[^ ]* t[^ ]* [^ ]* [^ ]* [^ ]*\) \(opt-in\|default\)/\1 '$state'/' "$shipped" >"$work/$state"
+  sed '/^sleep_models/,/^}/s/^\(j[^ ]* t[^ ]* [^ ]* [^ ]* [^ ]* [^ ]*\) \(opt-in\|default\)/\1 '$state'/' "$shipped" >"$work/$state"
   chmod +x "$work/$state"
+  opposite=$([[ $state == opt-in ]] && echo default || echo opt-in)
+  ! grep -Eq "^j[^ ]* t[^ ]* [^ ]* [^ ]* [^ ]* [^ ]* $opposite( |$)" < <(sed -n '/^sleep_models/,/^}/p' "$work/$state") ||
+    fail "sed failed to rewrite sleep_models states to $state"
 done
 mkdir "$work/bin"
 stub_apple_predicate "$work/bin"
@@ -40,7 +43,7 @@ mac() {
   mkdir -p "$root/proc/device-tree/chosen" "$root/proc/sys/kernel" "$root/usr/lib/modules/$4" "$root/sys/power" "$root/sys/devices/system/cpu"
   printf 'apple,%s\0apple,%s\0' "$1" "$2" >"$root/proc/device-tree/compatible"
   printf '%s\0' "$3" >"$root/proc/device-tree/chosen/asahi,os-fw-version"
-  printf '27.2\0' >"$root/proc/device-tree/chosen/asahi,system-fw-version"
+  printf 'mBoot-20457.41.3\0' >"$root/proc/device-tree/chosen/asahi,iboot1-version"
   touch "$root/proc/device-tree/chosen/aurora,s2r-mailbox" "$root/proc/cmdline"
   echo 0-7 >"$root/sys/devices/system/cpu/present"
   echo "$4" >"$root/proc/sys/kernel/osrelease"
@@ -106,7 +109,7 @@ j604 default; mkdir -p "${stamp%/*}"; echo 'the driver is unsupported. Disable a
 expect 'a reason that ends its own sentence' off not-started yes 'loader and reboot.'
 [[ $("$tool" status) != *.. ]] || fail 'one full stop is enough'
 # Started for an opt-in or the microphone that no longer asks for deep sleep.
-mac j313 t8103 13.5 7.3.0-22-1-ARCH opt-in; running; expect 'an opt-in withdrawn since the start' on until-restart yes 'ends when you restart'
+mac j293 t8103 13.5 7.3.0-22-1-ARCH opt-in; running; expect 'an opt-in withdrawn since the start' on until-restart yes 'ends when you restart'
 mac j313 t8103 13.5 7.3.0-21-1-ARCH opt-in; running; expect 'a mic-only stamp on a refused kernel with manual deep' unavailable model no 'needs linux-aurora 7.3.0-22 or newer'
 if out=$("$tool" on 2>&1); then fail 'on must not write sep-deep-sleep for a refused kernel' "$out"; fi
 [[ ! -e $settings/sep-deep-sleep ]] || fail 'a refused until-restart must not create sep-deep-sleep'
@@ -344,7 +347,7 @@ out=$("$tool" on 2>&1) || fail 'on must undo off on an 8-core M1 Pro with Touch 
   fail 'on must not create sep-deep-sleep for 8-core M1 Pro + Touch ID that booted in deep' "$out"
 # Touch ID with leftover apple_sleep.deep=1, deep selected and firmware outside the table:
 # off then on must undo off cleanly instead of refusing as untested.
-for unrow in 'j604 t8132 27.2' 'j415 t8112 27.2' 'j414c t6021 14.5'; do
+for unrow in 'j604 t8132 27.3' 'j415 t8112 27.2' 'j414c t6021 14.5'; do
   read -r board chip fw <<<"$unrow"
   mac "$board" "$chip" "$fw" 7.3.0-23-1-ARCH opt-in
   touchid
@@ -741,17 +744,25 @@ magsafe_node() {
     *) fail "unknown magsafe_node mode: $where" ;;
   esac
 }
-# Shipped table: J815 is allowed as opt-in on 7.3.0-22/7.3.0-23 (with a warning
-# on `on`) and defaults from 7.3.0-24 only with MagSafe apple,charger-lost-in-deep-sleep.
+# Shipped table: J815 is allowed as opt-in on 7.3.0-22/7.3.0-23 (warning on `on`
+# only when the live device tree lacks the MagSafe property) and defaults from
+# 7.3.0-24 only with MagSafe apple,charger-lost-in-deep-sleep.
 for opt_kr in 7.3.0-22-1-ARCH 7.3.0-23-143-ARCH; do
+  mac j815 t8142 27.2 "$opt_kr" opt-in
+  magsafe_node t8142 none
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  echo 's2idle [deep]' >"$mode"
+  expect "shipped J815 on 27.2/$opt_kr without MagSafe property is opt-in" off not-chosen no 'not turned on'
+  out=$("$tool" on 2>&1) || fail "shipped J815 on 27.2/$opt_kr must allow on" "$out"
+  [[ -f $settings/sep-deep-sleep && $out == *"MagSafe charger fix"* ]] ||
+    fail "shipped J815 on 27.2/$opt_kr without MagSafe property must opt in and warn" "$out"
   mac j815 t8142 27.2 "$opt_kr" opt-in
   magsafe_node t8142 magsafe
   export OMARCHY_MAC_SEP_HELPER=$shipped
   echo 's2idle [deep]' >"$mode"
-  expect "shipped J815 on 27.2/$opt_kr is opt-in" off not-chosen no 'not turned on'
-  out=$("$tool" on 2>&1) || fail "shipped J815 on 27.2/$opt_kr must allow on" "$out"
-  [[ -f $settings/sep-deep-sleep && $out == *"MagSafe charger fix"* ]] ||
-    fail "shipped J815 on 27.2/$opt_kr must opt in and warn about the MagSafe fault" "$out"
+  out=$("$tool" on 2>&1) || fail "shipped J815 on 27.2/$opt_kr with MagSafe property must allow on" "$out"
+  [[ -f $settings/sep-deep-sleep && $out != *"MagSafe charger fix"* ]] ||
+    fail "shipped J815 on 27.2/$opt_kr with MagSafe property must not warn" "$out"
 done
 for dt_state in none usbc-only no-magsafe disabled-magsafe; do
   mac j815 t8142 27.2 7.3.0-24-1-ARCH default
@@ -979,10 +990,88 @@ echo '[s2idle] deep' >"$mode"
 expect 'Touch ID on shipped J815 on 7.3.0-24 with kernel s2idle stays unavailable' unavailable kernel no 'suspend-to-idle is already selected'
 pass 'shipped J614s and J616s default on 26.6.2 (opt-in on 27.2) from 7.3.0-24, with no opt-in below 7.3.0-24'
 # The opt-in withdrawn and asked for again before a restart.
-mac j313 t8103 13.5 7.3.0-22-1-ARCH opt-in
+mac j293 t8103 13.5 7.3.0-22-1-ARCH opt-in
 running
 out=$("$tool" on)
 [[ $out == "Deep sleep stays on; no restart is needed." && -f $settings/sep-deep-sleep ]] || fail 'on must keep a deep sleep that would end at the restart' "$out"
+# Shipped table: J313 defaults on from 7.3.0-24 and system firmware 27.0+
+# (asahi,iboot1-version >= 20457.1.29). On 7.3.0-22/-23 or older/unreadable
+# system firmware it falls through to opt-in, and J293 stays opt-in.
+for sysfw_case in '27.0 mBoot-20457.1.29' '27.2 mBoot-20457.41.3' 'unknown mBoot-20457.61.4'; do
+  read -r sysfw_label iboot_ver <<<"$sysfw_case"
+  mac j313 t8103 13.5 7.3.0-24-1-ARCH default
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  printf '%s\0' "$sysfw_label" >"$root/proc/device-tree/chosen/asahi,system-fw-version"
+  printf '%s\0' "$iboot_ver" >"$root/proc/device-tree/chosen/asahi,iboot1-version"
+  echo 's2idle [deep]' >"$mode"
+  expect "shipped J313 ($iboot_ver, sysfw=$sysfw_label) on 7.3.0-24 is default" off not-running yes 'restart this Mac'
+  running
+  expect "shipped J313 running ($iboot_ver) on 7.3.0-24 is default" on default no 'the default on this Mac'
+  mkdir -p "$settings"
+  touch "$settings/m1-microphone"
+  expect "shipped J313 with m1-microphone running ($iboot_ver) is default" on default no 'the default on this Mac'
+  "$tool" off >/dev/null
+  [[ -f $settings/m1-microphone ]] || fail "shipped J313 ($iboot_ver) off must keep m1-microphone intact"
+  echo '[s2idle] deep' >"$mode"
+  : >"$work/sudo"
+  expect "shipped J313 turned off ($iboot_ver)" off turned-off no 'you turned it off'
+  out=$("$tool" on 2>&1) || fail "shipped J313 ($iboot_ver) on 7.3.0-24 must undo off" "$out"
+  [[ ! -e $settings/no-deep-sleep && ! -e $settings/sep-deep-sleep ]] || fail "shipped J313 ($iboot_ver) must undo off without sep-deep-sleep" "$out"
+  : >"$work/sudo"
+  expect "shipped J313 after undoing off ($iboot_ver)" off not-running yes 'restart this Mac'
+done
+for release in 7.3.0-22-1-ARCH 7.3.0-23-1-ARCH; do
+  for sysfw_case in '27.0 mBoot-20457.1.29' 'unknown mBoot-20457.61.4'; do
+    read -r sysfw_label iboot_ver <<<"$sysfw_case"
+    mac j313 t8103 13.5 "$release" opt-in
+    export OMARCHY_MAC_SEP_HELPER=$shipped
+    printf '%s\0' "$sysfw_label" >"$root/proc/device-tree/chosen/asahi,system-fw-version"
+    printf '%s\0' "$iboot_ver" >"$root/proc/device-tree/chosen/asahi,iboot1-version"
+    echo 's2idle [deep]' >"$mode"
+    expect "shipped J313 ($iboot_ver) on $release falls through to opt-in" off not-chosen no 'not turned on'
+    out=$("$tool" on 2>&1) || fail "shipped J313 ($iboot_ver) on $release must allow manual opt-in" "$out"
+    [[ -f $settings/sep-deep-sleep ]] || fail "shipped J313 ($iboot_ver) on $release must opt in with sep-deep-sleep" "$out"
+    running
+    : >"$work/sudo"
+    expect "shipped J313 ($iboot_ver) on $release running after opt-in" on chosen no 'you turned it on'
+    rm -f "$settings/sep-deep-sleep"
+    expect "shipped J313 ($iboot_ver) on $release with opt-in withdrawn" on until-restart yes 'ends when you restart'
+    out=$("$tool" on 2>&1) || fail "shipped J313 ($iboot_ver) on $release must keep deep sleep on until-restart" "$out"
+    [[ $out == "Deep sleep stays on; no restart is needed." && -f $settings/sep-deep-sleep ]] ||
+      fail "shipped J313 ($iboot_ver) on $release must restore sep-deep-sleep" "$out"
+  done
+done
+mac j313 t8103 13.5 7.3.0-21-1-ARCH opt-in
+export OMARCHY_MAC_SEP_HELPER=$shipped
+printf 'unknown\0' >"$root/proc/device-tree/chosen/asahi,system-fw-version"
+printf 'mBoot-20457.61.4\0' >"$root/proc/device-tree/chosen/asahi,iboot1-version"
+echo 's2idle [deep]' >"$mode"
+expect 'shipped J313 (27.x) on 7.3.0-21 reports opt-in kernel floor' unavailable model no 'needs linux-aurora 7.3.0-22 or newer'
+if out=$("$tool" on 2>&1); then fail 'shipped J313 (27.x) on 7.3.0-21 must refuse on' "$out"; fi
+[[ ! -e $settings/sep-deep-sleep ]] || fail 'refused J313 (27.x) on 7.3.0-21 must not create sep-deep-sleep'
+mac j413 t8112 13.5 7.3.0-22-1-ARCH default
+expect 'default J413 on 13.5 and 7.3.0-22 keeps kernel refusal' unavailable model no 'needs linux-aurora 7.3.0-23 or newer'
+for old_case in '26.3|iBoot-13822.81.10' '26.4|mBoot-18000.161.10' 'missing|__MISSING__' 'unknown|unknown' 'bad|mBoot-20457.1.x'; do
+  IFS='|' read -r label iboot_ver <<<"$old_case"
+  mac j313 t8103 13.5 7.3.0-24-1-ARCH opt-in
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  printf '%s\0' "$label" >"$root/proc/device-tree/chosen/asahi,system-fw-version"
+  if [[ $iboot_ver != "__MISSING__" ]]; then
+    printf '%s\0' "$iboot_ver" >"$root/proc/device-tree/chosen/asahi,iboot1-version"
+  else
+    rm -f "$root/proc/device-tree/chosen/asahi,iboot1-version"
+  fi
+  echo 's2idle [deep]' >"$mode"
+  expect "shipped J313 ($label: $iboot_ver) on 7.3.0-24 stays opt-in" off not-chosen no 'not turned on'
+  out=$("$tool" on 2>&1) || fail "shipped J313 ($label: $iboot_ver) must still allow manual opt-in" "$out"
+  [[ -f $settings/sep-deep-sleep ]] || fail "shipped J313 ($label: $iboot_ver) must opt in with sep-deep-sleep" "$out"
+done
+mac j293 t8103 13.5 7.3.0-22-1-ARCH opt-in
+export OMARCHY_MAC_SEP_HELPER=$shipped
+echo 's2idle [deep]' >"$mode"
+expect 'shipped J293 on 7.3.0-22 is opt-in' off not-chosen no 'not turned on'
+out=$("$tool" on 2>&1) || fail 'shipped J293 on 7.3.0-22 must allow on' "$out"
+[[ -f $settings/sep-deep-sleep ]] || fail 'shipped J293 on 7.3.0-22 must opt in with sep-deep-sleep' "$out"
 # Shipped table on 7.3.0-23: J415 is opt-in, J416s is on by default.
 mac j415 t8112 13.5 7.3.0-23-1-ARCH opt-in
 export OMARCHY_MAC_SEP_HELPER=$shipped
@@ -1028,17 +1117,25 @@ for m4air in j713 j715; do
 done
 pass 'shipped J713 and J715 stay opt-in on 7.3.0-22/7.3.0-23 and default from 7.3.0-24, and off wins'
 
-# Shipped table: J813 is allowed as opt-in on 7.3.0-22/7.3.0-23 (with a warning
-# on `on`) and defaults from 7.3.0-24 only with MagSafe apple,charger-lost-in-deep-sleep.
+# Shipped table: J813 is allowed as opt-in on 7.3.0-22/7.3.0-23 (warning on `on`
+# only when the live device tree lacks the MagSafe property) and defaults from
+# 7.3.0-24 only with MagSafe apple,charger-lost-in-deep-sleep.
 for opt_kr in 7.3.0-22-1-ARCH 7.3.0-23-143-ARCH; do
+  mac j813 t8142 27.2 "$opt_kr" opt-in
+  magsafe_node t8142 none
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  echo 's2idle [deep]' >"$mode"
+  expect "shipped J813 on 27.2/$opt_kr without MagSafe property is opt-in" off not-chosen no 'not turned on'
+  out=$("$tool" on 2>&1) || fail "shipped J813 on 27.2/$opt_kr must allow on" "$out"
+  [[ -f $settings/sep-deep-sleep && $out == *"MagSafe charger fix"* ]] ||
+    fail "shipped J813 on 27.2/$opt_kr without MagSafe property must opt in and warn" "$out"
   mac j813 t8142 27.2 "$opt_kr" opt-in
   magsafe_node t8142 magsafe
   export OMARCHY_MAC_SEP_HELPER=$shipped
   echo 's2idle [deep]' >"$mode"
-  expect "shipped J813 on 27.2/$opt_kr is opt-in" off not-chosen no 'not turned on'
-  out=$("$tool" on 2>&1) || fail "shipped J813 on 27.2/$opt_kr must allow on" "$out"
-  [[ -f $settings/sep-deep-sleep && $out == *"MagSafe charger fix"* ]] ||
-    fail "shipped J813 on 27.2/$opt_kr must opt in and warn about the MagSafe fault" "$out"
+  out=$("$tool" on 2>&1) || fail "shipped J813 on 27.2/$opt_kr with MagSafe property must allow on" "$out"
+  [[ -f $settings/sep-deep-sleep && $out != *"MagSafe charger fix"* ]] ||
+    fail "shipped J813 on 27.2/$opt_kr with MagSafe property must not warn" "$out"
 done
 for dt_state in none usbc-only; do
   mac j813 t8142 27.2 7.3.0-24-1-ARCH default
@@ -1132,19 +1229,26 @@ if PLATFORM=x86 "$tool" status >"$work/out" 2>&1; then fail 'other platforms mus
 grep -q 'only be chosen on Apple Silicon' "$work/out" || fail 'say why other platforms are refused'
 pass 'the command explains itself and refuses other arguments and platforms'
 
-# Shipped table: J413 stays opt-in on 7.3.0-23 (with MagSafe warning on `on`)
-# and defaults from 7.3.0-24 (j413_default_kernel) only with MagSafe property.
+# Shipped table: J413 stays opt-in on 7.3.0-23 (warning on `on` only when the
+# live device tree lacks the MagSafe property) and defaults from 7.3.0-24
+# (j413_default_kernel) only with MagSafe property.
 j413_default_kernel=$(sed -n 's/^j413_default_kernel=//p' "$shipped")
 [[ $j413_default_kernel == "7.3.0-24" ]] ||
   fail 'shipped helper must set j413_default_kernel=7.3.0-24' "$j413_default_kernel"
 for opt_kr in 7.3.0-23-1-ARCH 7.3.0-23-143-ARCH; do
   mac j413 t8112 13.5 "$opt_kr" opt-in
-  magsafe_node t8112 magsafe
+  magsafe_node t8112 none
   export OMARCHY_MAC_SEP_HELPER=$shipped
-  expect "shipped J413 on $opt_kr is opt-in" off not-chosen no 'not turned on'
+  expect "shipped J413 on $opt_kr without MagSafe property is opt-in" off not-chosen no 'not turned on'
   out=$("$tool" on 2>&1) || fail "shipped J413 on $opt_kr must allow on" "$out"
   [[ -f $settings/sep-deep-sleep && $out == *"MagSafe charger fix"* ]] ||
-    fail "shipped J413 on $opt_kr must opt in and warn about the MagSafe fault" "$out"
+    fail "shipped J413 on $opt_kr without MagSafe property must opt in and warn" "$out"
+  mac j413 t8112 13.5 "$opt_kr" opt-in
+  magsafe_node t8112 magsafe
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  out=$("$tool" on 2>&1) || fail "shipped J413 on $opt_kr with MagSafe property must allow on" "$out"
+  [[ -f $settings/sep-deep-sleep && $out != *"MagSafe charger fix"* ]] ||
+    fail "shipped J413 on $opt_kr with MagSafe property must not warn" "$out"
 done
 for dt_state in none usbc-only; do
   mac j413 t8112 13.5 7.3.0-24-1-ARCH default
@@ -1176,19 +1280,26 @@ echo '[s2idle] deep' >"$mode"
 expect 'off wins on shipped J413 with Touch ID on' off turned-off no 'you turned it off'
 pass 'shipped J413 stays opt-in on 7.3.0-23 and defaults from 7.3.0-24 only with MagSafe property, and off wins'
 
-# Shipped table: J415 stays opt-in on 7.3.0-23 (with MagSafe warning on `on`)
-# and defaults from 7.3.0-24 (j415_default_kernel) only with MagSafe property.
+# Shipped table: J415 stays opt-in on 7.3.0-23 (warning on `on` only when the
+# live device tree lacks the MagSafe property) and defaults from 7.3.0-24
+# (j415_default_kernel) only with MagSafe property.
 j415_default_kernel=$(sed -n 's/^j415_default_kernel=//p' "$shipped")
 [[ $j415_default_kernel == "7.3.0-24" ]] ||
   fail 'shipped helper must set j415_default_kernel=7.3.0-24' "$j415_default_kernel"
 for opt_kr in 7.3.0-23-1-ARCH 7.3.0-23-143-ARCH; do
   mac j415 t8112 13.5 "$opt_kr" opt-in
-  magsafe_node t8112 magsafe
+  magsafe_node t8112 none
   export OMARCHY_MAC_SEP_HELPER=$shipped
-  expect "shipped J415 on $opt_kr is opt-in" off not-chosen no 'not turned on'
+  expect "shipped J415 on $opt_kr without MagSafe property is opt-in" off not-chosen no 'not turned on'
   out=$("$tool" on 2>&1) || fail "shipped J415 on $opt_kr must allow on" "$out"
   [[ -f $settings/sep-deep-sleep && $out == *"MagSafe charger fix"* ]] ||
-    fail "shipped J415 on $opt_kr must opt in and warn about the MagSafe fault" "$out"
+    fail "shipped J415 on $opt_kr without MagSafe property must opt in and warn" "$out"
+  mac j415 t8112 13.5 "$opt_kr" opt-in
+  magsafe_node t8112 magsafe
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  out=$("$tool" on 2>&1) || fail "shipped J415 on $opt_kr with MagSafe property must allow on" "$out"
+  [[ -f $settings/sep-deep-sleep && $out != *"MagSafe charger fix"* ]] ||
+    fail "shipped J415 on $opt_kr with MagSafe property must not warn" "$out"
 done
 for dt_state in none usbc-only; do
   mac j415 t8112 13.5 7.3.0-24-1-ARCH default
@@ -1220,90 +1331,85 @@ echo '[s2idle] deep' >"$mode"
 expect 'off wins on shipped J415 with Touch ID on' off turned-off no 'you turned it off'
 pass 'shipped J415 stays opt-in on 7.3.0-23 and defaults from 7.3.0-24 only with MagSafe property, and off wins'
 
-# J313 and J293 require 27.0+ system firmware (with iboot1 fallback for aura "unknown" on 27.3+).
-for board in j313 j293; do
-  for case_spec in \
-    '26.3||older than 27.0; update macOS on this Mac' \
-    'missing||system firmware version is unknown and deep sleep needs 27.0 or newer; update macOS on this Mac' \
-    'unknown||system firmware version is unknown and deep sleep needs 27.0 or newer; update macOS on this Mac' \
-    'unknown|iBoot-13822.81.10|older than 27.0; update macOS on this Mac' \
-    'unknown|mBoot-18000.161.10|older than 27.0; update macOS on this Mac'; do
-    IFS='|' read -r sf ib want <<<"$case_spec"
-    for rows in opt-in default; do
-      mac "$board" t8103 13.5 7.3.0-22-1-ARCH "$rows"
-      echo 's2idle [deep]' >"$mode"
-      rm -f "$root/proc/device-tree/chosen/asahi,system-fw-version" "$root/proc/device-tree/chosen/asahi,iboot1-version"
-      [[ $sf == "missing" ]] || printf '%s\0' "$sf" >"$root/proc/device-tree/chosen/asahi,system-fw-version"
-      [[ -z $ib ]] || printf '%s\0' "$ib" >"$root/proc/device-tree/chosen/asahi,iboot1-version"
-      expect "$board ($rows) with sysfw=$sf iboot1=$ib" unavailable model no "$want"
-      if out=$("$tool" on 2>&1); then
-        fail "on must refuse $board ($rows) with sysfw=$sf iboot1=$ib" "$out"
-      fi
-      [[ $out == *"$want"* && ! -e $settings/sep-deep-sleep ]] ||
-        fail "on must explain refusal without writing sep-deep-sleep ($board $rows $sf/$ib)" "$out"
-      "$tool" off >/dev/null
-      [[ -e $settings/no-deep-sleep ]] || fail "off must still write no-deep-sleep ($board $rows $sf/$ib)"
-    done
-    # Touch ID path on older/unknown system firmware also reports unavailable (even if deep was still selected).
-    mac "$board" t8103 13.5 7.3.0-22-1-ARCH opt-in
-    touchid
-    rm -f "$root/proc/device-tree/chosen/asahi,system-fw-version" "$root/proc/device-tree/chosen/asahi,iboot1-version"
-    [[ $sf == "missing" ]] || printf '%s\0' "$sf" >"$root/proc/device-tree/chosen/asahi,system-fw-version"
-    [[ -z $ib ]] || printf '%s\0' "$ib" >"$root/proc/device-tree/chosen/asahi,iboot1-version"
-    expect "$board Touch ID with sysfw=$sf iboot1=$ib" unavailable model no "$want"
+# J293 requires 27.0+ system firmware (iboot1-version >= 20457.1.29) across
+# read-only and Touch ID paths, while J313 keeps opt-in below 27.0.
+want='needs system firmware 27.0 or newer; update macOS on this Mac'
+for bad in '__MISSING__' 'unknown' 'iBoot-13822.81.10' 'mBoot-18000.161.10'; do
+  for rows in opt-in default; do
+    mac j293 t8103 13.5 7.3.0-22-1-ARCH "$rows"
+    echo 's2idle [deep]' >"$mode"
+    rm -f "$root/proc/device-tree/chosen/asahi,iboot1-version" "$root/proc/device-tree/chosen/aurora,iboot1-version"
+    [[ $bad == "__MISSING__" ]] || printf '%s\0' "$bad" >"$root/proc/device-tree/chosen/asahi,iboot1-version"
+    expect "j293 ($rows) with iboot1=$bad" unavailable model no "$want"
     if out=$("$tool" on 2>&1); then
-      fail "on must refuse $board Touch ID with sysfw=$sf iboot1=$ib" "$out"
+      fail "on must refuse j293 ($rows) with iboot1=$bad" "$out"
     fi
+    [[ $out == *"$want"* && ! -e $settings/sep-deep-sleep ]] ||
+      fail "on must explain refusal without writing sep-deep-sleep (j293 $rows $bad)" "$out"
+    "$tool" off >/dev/null
+    [[ -e $settings/no-deep-sleep ]] || fail "off must still write no-deep-sleep (j293 $rows $bad)"
   done
-  # 27.3/27.3.1 on shipped aura ("unknown" + mBoot-20457.61.4) is accepted; off still wins.
-  mac "$board" t8103 13.5 7.3.0-22-1-ARCH opt-in
-  echo 's2idle [deep]' >"$mode"
-  printf 'unknown\0' >"$root/proc/device-tree/chosen/asahi,system-fw-version"
-  printf 'mBoot-20457.61.4\0' >"$root/proc/device-tree/chosen/asahi,iboot1-version"
-  expect "$board opt-in on 27.3.1 (unknown + mBoot-20457.61.4)" off not-chosen no 'available, but not turned on'
-  out=$("$tool" on 2>&1) || fail "on must succeed on $board with mBoot-20457.61.4" "$out"
-  [[ -f $settings/sep-deep-sleep ]] || fail "on must write sep-deep-sleep on $board with mBoot-20457.61.4"
-  "$tool" off >/dev/null
-  : >"$work/sudo"
-  echo '[s2idle] deep' >"$mode"
-  expect "off wins on $board with mBoot-20457.61.4" off turned-off no 'you turned it off'
+  mac j293 t8103 13.5 7.3.0-22-1-ARCH opt-in
+  touchid
+  rm -f "$root/proc/device-tree/chosen/asahi,iboot1-version" "$root/proc/device-tree/chosen/aurora,iboot1-version"
+  [[ $bad == "__MISSING__" ]] || printf '%s\0' "$bad" >"$root/proc/device-tree/chosen/asahi,iboot1-version"
+  expect "j293 Touch ID with iboot1=$bad" unavailable model no "$want"
+  if out=$("$tool" on 2>&1); then
+    fail "on must refuse j293 Touch ID with iboot1=$bad" "$out"
+  fi
 done
-pass 'omarchy-mac-deep-sleep enforces 27.0+ system firmware on J313 and J293, explains how to update macOS, and keeps off winning'
-
-# Shipped table: J313 and J293 stay opt-in on 7.3.0-22/7.3.0-23 and default from 7.3.0-24 (27.0+ system firmware).
-for opt_kr in 7.3.0-22-1-ARCH 7.3.0-23-143-ARCH; do
-  mac j313 t8103 13.5 "$opt_kr" opt-in
+for bad in 'iBoot-13822.81.10' '__MISSING__' '__UNREADABLE__'; do
+  mac j313 t8103 13.5 7.3.0-24-1-ARCH default
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  touchid
+  rm -f "$root/proc/device-tree/chosen/asahi,iboot1-version" "$root/proc/device-tree/chosen/aurora,iboot1-version"
+  if [[ $bad == "__UNREADABLE__" ]]; then
+    printf 'mBoot-20457.41.3\0' >"$root/proc/device-tree/chosen/asahi,iboot1-version"
+    chmod 000 "$root/proc/device-tree/chosen/asahi,iboot1-version"
+  elif [[ $bad != "__MISSING__" ]]; then
+    printf '%s\0' "$bad" >"$root/proc/device-tree/chosen/asahi,iboot1-version"
+  fi
+  expect "j313 Touch ID with iboot1=$bad" unavailable model no "$want"
+  if out=$("$tool" on 2>&1); then
+    fail "on must refuse j313 Touch ID with iboot1=$bad" "$out"
+  fi
+  [[ $out == *'linux#8329'* ]] || fail "on must cite #8329 for j313 Touch ID ($bad)" "$out"
+  if [[ $bad == "__UNREADABLE__" ]]; then chmod 644 "$root/proc/device-tree/chosen/asahi,iboot1-version"; fi
+  # Read-only J313 below 27.0 keeps #454 opt-in behavior.
+  mac j313 t8103 13.5 7.3.0-24-1-ARCH default
   export OMARCHY_MAC_SEP_HELPER=$shipped
   echo 's2idle [deep]' >"$mode"
-  expect "shipped J313 on 13.5/$opt_kr is opt-in" off not-chosen no 'not turned on'
-  out=$("$tool" on 2>&1) || fail "shipped J313 on $opt_kr must allow on" "$out"
-  [[ -f $settings/sep-deep-sleep && $out != *"MagSafe charger fix"* ]] ||
-    fail "shipped J313 on $opt_kr must opt in cleanly" "$out"
+  rm -f "$root/proc/device-tree/chosen/asahi,iboot1-version" "$root/proc/device-tree/chosen/aurora,iboot1-version"
+  if [[ $bad == "__UNREADABLE__" ]]; then
+    printf 'mBoot-20457.41.3\0' >"$root/proc/device-tree/chosen/asahi,iboot1-version"
+    chmod 000 "$root/proc/device-tree/chosen/asahi,iboot1-version"
+  elif [[ $bad != "__MISSING__" ]]; then
+    printf '%s\0' "$bad" >"$root/proc/device-tree/chosen/asahi,iboot1-version"
+  fi
+  expect "j313 read-only with iboot1=$bad stays opt-in" off not-chosen no 'not turned on'
+  out=$("$tool" on 2>&1) || fail "j313 read-only with iboot1=$bad must still allow on" "$out"
+  [[ -f $settings/sep-deep-sleep ]] || fail "j313 read-only with iboot1=$bad must write sep-deep-sleep" "$out"
+  if [[ $bad == "__UNREADABLE__" ]]; then chmod 644 "$root/proc/device-tree/chosen/asahi,iboot1-version"; fi
 done
 mac j313 t8103 13.5 7.3.0-24-1-ARCH default
 export OMARCHY_MAC_SEP_HELPER=$shipped
+touchid
+printf 'mBoot-20457.1.29\0' >"$root/proc/device-tree/chosen/asahi,iboot1-version"
+expect 'j313 Touch ID on mBoot-20457.1.29 keeps deep sleep' on touch-id no "Touch ID's driver"
+mac j293 t8103 13.5 7.3.0-22-1-ARCH opt-in
 echo 's2idle [deep]' >"$mode"
-expect 'shipped J313 on 13.5/7.3.0-24 is default' off not-running yes 'restart this Mac'
-mkdir -p "$settings"
-touch "$settings/m1-microphone"
-expect 'shipped J313 with only m1-microphone on 13.5/7.3.0-24 is default' off not-running yes 'restart this Mac'
+printf 'mBoot-20457.61.4\0' >"$root/proc/device-tree/chosen/asahi,iboot1-version"
+expect 'j293 opt-in on mBoot-20457.61.4' off not-chosen no 'available, but not turned on'
+out=$("$tool" on 2>&1) || fail 'on must succeed on j293 with mBoot-20457.61.4' "$out"
+[[ -f $settings/sep-deep-sleep ]] || fail 'on must write sep-deep-sleep on j293 with mBoot-20457.61.4'
 "$tool" off >/dev/null
 : >"$work/sudo"
 echo '[s2idle] deep' >"$mode"
-expect 'off wins on shipped J313 with m1-microphone' off turned-off no 'you turned it off'
-[[ -f $settings/m1-microphone ]] || fail 'off must keep m1-microphone on J313'
-rm -f "$settings/no-deep-sleep" "$settings/m1-microphone"
-echo 's2idle [deep]' >"$mode"
-printf '26.3\0' >"$root/proc/device-tree/chosen/asahi,system-fw-version"
-expect 'shipped J313 on 13.5/7.3.0-24 with 26.3 system firmware is unavailable' unavailable model no 'older than 27.0; update macOS on this Mac'
-printf '27.2\0' >"$root/proc/device-tree/chosen/asahi,system-fw-version"
-"$tool" off >/dev/null
-: >"$work/sudo"
-echo '[s2idle] deep' >"$mode"
-expect 'off wins on shipped J313 default' off turned-off no 'you turned it off'
-out=$("$tool" on 2>&1) || fail 'on must re-enable J313 default on 7.3.0-24' "$out"
-[[ ! -e $settings/no-deep-sleep && $out != *"MagSafe charger fix"* ]] ||
-  fail 'on must clear no-deep-sleep cleanly on J313 default' "$out"
+expect 'off wins on j293 with mBoot-20457.61.4' off turned-off no 'you turned it off'
+pass 'omarchy-mac-deep-sleep enforces 27.0+ system firmware on J293 and J313 Touch ID and keeps off winning'
+
+# Shipped table: J293 stays opt-in on 7.3.0-22/7.3.0-23 and defaults from
+# 7.3.0-24 (27.0+ system firmware).
 for opt_kr in 7.3.0-22-1-ARCH 7.3.0-23-143-ARCH; do
   mac j293 t8103 13.5 "$opt_kr" opt-in
   export OMARCHY_MAC_SEP_HELPER=$shipped
@@ -1317,9 +1423,9 @@ mac j293 t8103 13.5 7.3.0-24-1-ARCH default
 export OMARCHY_MAC_SEP_HELPER=$shipped
 echo 's2idle [deep]' >"$mode"
 expect 'shipped J293 on 13.5/7.3.0-24 is default' off not-running yes 'restart this Mac'
-printf '26.3\0' >"$root/proc/device-tree/chosen/asahi,system-fw-version"
-expect 'shipped J293 on 13.5/7.3.0-24 with 26.3 system firmware is unavailable' unavailable model no 'older than 27.0; update macOS on this Mac'
-printf '27.2\0' >"$root/proc/device-tree/chosen/asahi,system-fw-version"
+printf 'iBoot-13822.81.10\0' >"$root/proc/device-tree/chosen/asahi,iboot1-version"
+expect 'shipped J293 on 13.5/7.3.0-24 with 26.3 system firmware is unavailable' unavailable model no 'needs system firmware 27.0 or newer; update macOS on this Mac'
+printf 'mBoot-20457.41.3\0' >"$root/proc/device-tree/chosen/asahi,iboot1-version"
 "$tool" off >/dev/null
 : >"$work/sudo"
 echo '[s2idle] deep' >"$mode"
@@ -1327,7 +1433,7 @@ expect 'off wins on shipped J293 default' off turned-off no 'you turned it off'
 out=$("$tool" on 2>&1) || fail 'on must re-enable J293 default on 7.3.0-24' "$out"
 [[ ! -e $settings/no-deep-sleep && $out != *"MagSafe charger fix"* ]] ||
   fail 'on must clear no-deep-sleep cleanly on J293 default' "$out"
-pass 'shipped J313 and J293 stay opt-in on 7.3.0-22/7.3.0-23 and default from 7.3.0-24, and off wins'
+pass 'shipped J293 stays opt-in on 7.3.0-22/7.3.0-23 and defaults from 7.3.0-24, and off wins'
 
 # Shipped table: J414c (14-inch M2 Max) is default from 7.3.0-23, unavailable before 7.3.0-23, and off wins.
 mac j414c t6021 13.5 7.3.0-22-1-ARCH opt-in
@@ -1391,3 +1497,55 @@ touchid
 echo 's2idle [deep]' >"$mode"
 expect 'shipped J316c Touch ID on 7.3.0-23 follows row and is unavailable' unavailable model no 'needs linux-aurora 7.3.0-24 or newer'
 pass 'shipped J316c defaults to deep sleep from 7.3.0-24, refuses 7.3.0-23, follows row with Touch ID, and off wins'
+
+# Shipped table: J604 defaults on 27.2 from 7.3.0-24; J713 and J715 are opt-in on 27.2 from 7.3.0-24.
+mac j604 t8132 27.2 7.3.0-23-1-ARCH opt-in
+export OMARCHY_MAC_SEP_HELPER=$shipped
+echo 's2idle [deep]' >"$mode"
+expect 'shipped J604 on 27.2/7.3.0-23 is unavailable' unavailable model no 'needs linux-aurora 7.3.0-24 or newer'
+mac j604 t8132 27.2 7.3.0-24-1-ARCH default
+export OMARCHY_MAC_SEP_HELPER=$shipped
+echo 's2idle [deep]' >"$mode"
+expect 'shipped J604 on 27.2/7.3.0-24 is default' off not-running yes 'restart this Mac'
+"$tool" off >/dev/null
+: >"$work/sudo"
+echo '[s2idle] deep' >"$mode"
+expect 'off wins on shipped J604 27.2 default' off turned-off no 'you turned it off'
+mac j604 t8132 27.2 7.3.0-24-1-ARCH default
+export OMARCHY_MAC_SEP_HELPER=$shipped
+touchid
+echo 's2idle [deep]' >"$mode"
+expect 'Touch ID on shipped J604 on 27.2/7.3.0-24 keeps deep sleep' on touch-id no "Touch ID's driver"
+mac j604 t8132 27.2 7.3.0-21-1-ARCH opt-in
+export OMARCHY_MAC_SEP_HELPER=$shipped
+touchid
+echo '[s2idle] deep' >"$mode"
+expect 'Touch ID on shipped J604 on 27.2/7.3.0-21 hits #6746 fault' unavailable kernel no 'linux#6746'
+
+for m4air in j713 j715; do
+  mac "$m4air" t8132 27.2 7.3.0-23-1-ARCH opt-in
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  echo 's2idle [deep]' >"$mode"
+  expect "shipped $m4air on 27.2/7.3.0-23 is unavailable" unavailable model no 'needs linux-aurora 7.3.0-24 or newer'
+  mac "$m4air" t8132 27.2 7.3.0-24-1-ARCH opt-in
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  echo 's2idle [deep]' >"$mode"
+  expect "shipped $m4air on 27.2/7.3.0-24 is opt-in" off not-chosen no 'not turned on'
+  "$tool" on >/dev/null || fail "shipped $m4air on 27.2/7.3.0-24 must allow on"
+  [[ -f $settings/sep-deep-sleep ]] || fail "shipped $m4air on 27.2/7.3.0-24 must write sep-deep-sleep"
+  "$tool" off >/dev/null
+  : >"$work/sudo"
+  echo '[s2idle] deep' >"$mode"
+  expect "off wins on shipped $m4air on 27.2" off turned-off no 'you turned it off'
+  mac "$m4air" t8132 27.2 7.3.0-24-1-ARCH opt-in
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  touchid
+  echo 's2idle [deep]' >"$mode"
+  expect "Touch ID on shipped $m4air on 27.2/7.3.0-24 keeps deep sleep" on touch-id no "Touch ID's driver"
+  mac "$m4air" t8132 27.2 7.3.0-21-1-ARCH opt-in
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  touchid
+  echo '[s2idle] deep' >"$mode"
+  expect "Touch ID on shipped $m4air on 27.2/7.3.0-21 hits #6746 fault" unavailable kernel no 'linux#6746'
+done
+pass 'shipped J604 defaults and J713/J715 are opt-in on 27.2 from 7.3.0-24, refusing 7.3.0-23, with Touch ID #6746 guard'
