@@ -1,0 +1,4 @@
+# Keep the Apple Studio Display USB microphone (05ac:1114) out of USB runtime
+# suspend, so its capture endpoint survives the idle stream closing; the
+# WirePlumber drop-in keeps the node open on the desktop side.
+ACTION=="add|change", SUBSYSTEM=="usb", ATTR{idVendor}=="05ac", ATTR{idProduct}=="1114", ATTR{power/control}="on"
