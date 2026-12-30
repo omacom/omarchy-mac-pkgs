@@ -1,0 +1,539 @@
+#!/usr/bin/python3
+# omarchy:summary=Check aarch64 ELF binaries for 16 KiB PT_LOAD page alignment
+# omarchy:group=hardware
+# omarchy:args=[--json] [--scan-user] [PATH...]
+"""Check aarch64 ELF64 binaries and shared libraries for 16 KiB PT_LOAD alignment.
+
+Exit codes:
+  0  Active page size is below 16 KiB, or no incompatible binaries were found.
+  1  One or more incompatible aarch64 ELF64 binaries or libraries were found.
+  2  Invalid arguments, invalid page size override, or inaccessible explicit path.
+"""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import stat
+import struct
+import subprocess
+import sys
+
+PAGE_16K = 0x4000
+
+ELF_MAGIC = b"\x7fELF"
+ELFCLASS64 = 2
+ELFDATA2LSB = 1
+ET_EXEC = 2
+ET_DYN = 3
+EM_AARCH64 = 183
+PT_LOAD = 1
+
+ELF64_EHDR_SIZE = 64
+ELF64_PHDR_SIZE = 56
+MAX_PHNUM = 4096
+
+DEFAULT_MAX_DEPTH = 16
+DEFAULT_MAX_FILES = 50000
+
+EHDR_STRUCT = struct.Struct("<HHIQQQIHHHHHH")
+PHDR_STRUCT = struct.Struct("<IIQQQQQQ")
+
+
+def is_power_of_two(value):
+    return value > 0 and (value & (value - 1)) == 0
+
+
+def format_page_size(page_size):
+    if page_size % 1024 == 0:
+        return f"{page_size // 1024} KiB"
+    return f"{page_size} bytes"
+
+
+def detect_page_size():
+    """Return the active system page size in bytes, honoring OMARCHY_MAC_PAGESIZE."""
+    override = os.environ.get("OMARCHY_MAC_PAGESIZE")
+    if override is not None:
+        text = override.strip()
+        try:
+            value = int(text, 10)
+        except ValueError:
+            return None, f"Invalid OMARCHY_MAC_PAGESIZE value: {override!r}"
+        if not is_power_of_two(value):
+            return None, f"Invalid OMARCHY_MAC_PAGESIZE value (must be a power of two): {override!r}"
+        return value, None
+
+    try:
+        res = subprocess.run(
+            ["getconf", "PAGESIZE"],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+            check=False,
+        )
+        if res.returncode == 0 and res.stdout.strip().isdigit():
+            value = int(res.stdout.strip(), 10)
+            if is_power_of_two(value):
+                return value, None
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    try:
+        value = os.sysconf("SC_PAGE_SIZE")
+        if isinstance(value, int) and is_power_of_two(value):
+            return value, None
+    except (AttributeError, ValueError, OSError):
+        pass
+
+    return None, "Unable to determine active page size via getconf PAGESIZE."
+
+
+def default_user_roots(root):
+    """Return default user and third-party binary directories to scan."""
+    home = os.environ.get("HOME")
+    roots = []
+    if home:
+        home_path = Path(home)
+        roots.append(home_path / ".local" / "bin")
+        roots.append(home_path / ".cargo" / "bin")
+    roots.append(Path(root) / "opt")
+    return roots
+
+
+def inspect_elf_file(path, page_size, follow_symlink=False):
+    """Inspect a regular file for aarch64 ELF64 PT_LOAD alignment issues.
+
+    Returns:
+      ("not_elf", None) when the file is not a valid aarch64 ELF64 ET_EXEC/ET_DYN
+      or is truncated/unreadable/non-regular.
+      ("ok", elf_type_name) when all PT_LOAD segments satisfy active page alignment.
+      ("incompatible", {"elf_type": ..., "violations": [...]}) when any PT_LOAD
+      segment violates page alignment.
+    """
+    open_flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+    if not follow_symlink:
+        open_flags |= getattr(os, "O_NOFOLLOW", 0)
+
+    try:
+        fd = os.open(path, open_flags)
+    except OSError:
+        return "not_elf", None
+
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size < ELF64_EHDR_SIZE:
+            os.close(fd)
+            return "not_elf", None
+        fh = os.fdopen(fd, "rb")
+    except OSError:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        return "not_elf", None
+
+    try:
+        with fh:
+            ehdr = fh.read(ELF64_EHDR_SIZE)
+            if len(ehdr) < ELF64_EHDR_SIZE:
+                return "not_elf", None
+            if ehdr[:4] != ELF_MAGIC:
+                return "not_elf", None
+            if ehdr[4] != ELFCLASS64 or ehdr[5] != ELFDATA2LSB:
+                return "not_elf", None
+
+            (
+                e_type,
+                e_machine,
+                _e_version,
+                _e_entry,
+                e_phoff,
+                _e_shoff,
+                _e_flags,
+                _e_ehsize,
+                e_phentsize,
+                e_phnum,
+                _e_shentsize,
+                _e_shnum,
+                _e_shstrndx,
+            ) = EHDR_STRUCT.unpack_from(ehdr, 16)
+
+            if e_machine != EM_AARCH64 or e_type not in (ET_EXEC, ET_DYN):
+                return "not_elf", None
+
+            if (
+                e_phoff == 0
+                or e_phnum == 0
+                or e_phentsize != ELF64_PHDR_SIZE
+                or e_phnum > MAX_PHNUM
+            ):
+                return "not_elf", None
+
+            elf_type = "ET_EXEC" if e_type == ET_EXEC else "ET_DYN"
+            table_size = e_phnum * e_phentsize
+            if e_phoff + table_size > st.st_size:
+                return "not_elf", None
+
+            fh.seek(e_phoff)
+            ph_table = fh.read(table_size)
+            if len(ph_table) < table_size:
+                return "not_elf", None
+    except OSError:
+        return "not_elf", None
+
+    violations = []
+    for idx in range(e_phnum):
+        offset = idx * e_phentsize
+        (
+            p_type,
+            _p_flags,
+            p_offset,
+            p_vaddr,
+            _p_paddr,
+            _p_filesz,
+            _p_memsz,
+            p_align,
+        ) = PHDR_STRUCT.unpack_from(ph_table, offset)
+        if p_type != PT_LOAD:
+            continue
+
+        reasons = []
+        valid_align = p_align in (0, 1) or is_power_of_two(p_align)
+        if not valid_align:
+            reasons.append(f"p_align=0x{p_align:x} is not a power of two")
+        elif p_align not in (0, 1) and p_align < page_size:
+            reasons.append(f"p_align=0x{p_align:x} < 0x{page_size:x}")
+
+        eff_align = max(page_size, p_align) if valid_align else page_size
+        if ((p_vaddr - p_offset) & (eff_align - 1)) != 0:
+            reasons.append(
+                f"(p_vaddr - p_offset) & 0x{eff_align - 1:x} != 0 "
+                f"(p_vaddr=0x{p_vaddr:x}, p_offset=0x{p_offset:x})"
+            )
+
+        if reasons:
+            violations.append(
+                {
+                    "index": idx,
+                    "p_align": p_align,
+                    "p_vaddr": p_vaddr,
+                    "p_offset": p_offset,
+                    "reasons": reasons,
+                }
+            )
+
+    if violations:
+        return "incompatible", {"elf_type": elf_type, "violations": violations}
+    return "ok", elf_type
+
+
+def iter_scan_files(targets, max_depth, max_files):
+    """Yield (Path, follow_symlink) pairs from targets with bounded traversal.
+
+    Top-level targets that are symlinks to regular files or directories are
+    followed once; symlinks discovered inside walked directory trees are
+    skipped to prevent cycles and out-of-tree traversal.
+    """
+    seen_inodes = set()
+    file_count = 0
+    truncated = False
+
+    def record_file(st):
+        nonlocal file_count
+        key = (st.st_dev, st.st_ino)
+        if key in seen_inodes:
+            return False
+        seen_inodes.add(key)
+        file_count += 1
+        return True
+
+    for target in targets:
+        if file_count >= max_files:
+            truncated = True
+            break
+
+        try:
+            st = os.stat(target)
+        except OSError:
+            continue
+
+        if stat.S_ISREG(st.st_mode):
+            if record_file(st):
+                yield Path(target), True
+            continue
+
+        if not stat.S_ISDIR(st.st_mode):
+            continue
+
+        base_str = str(target)
+        base_depth = len(Path(base_str).parts)
+        for dirpath, dirnames, filenames in os.walk(base_str, followlinks=False):
+            current_depth = len(Path(dirpath).parts) - base_depth
+            if current_depth >= max_depth:
+                dirnames[:] = []
+            else:
+                # Never descend into symlinked subdirectories.
+                dirnames[:] = sorted(
+                    d for d in dirnames if not os.path.islink(os.path.join(dirpath, d))
+                )
+
+            for name in sorted(filenames):
+                if file_count >= max_files:
+                    truncated = True
+                    return truncated
+                full = os.path.join(dirpath, name)
+                try:
+                    entry_st = os.lstat(full)
+                except OSError:
+                    continue
+                if not stat.S_ISREG(entry_st.st_mode):
+                    continue
+                if record_file(entry_st):
+                    yield Path(full), False
+
+    return truncated
+
+
+def scan_targets(targets, page_size, max_depth=DEFAULT_MAX_DEPTH, max_files=DEFAULT_MAX_FILES):
+    """Scan targets and return summary counts and incompatible binary details."""
+    scanned_files = 0
+    elf_aarch64_files = 0
+    incompatible = []
+
+    gen = iter_scan_files(targets, max_depth=max_depth, max_files=max_files)
+    truncated = False
+    while True:
+        try:
+            file_path, follow_symlink = next(gen)
+        except StopIteration as stop:
+            truncated = bool(stop.value)
+            break
+        scanned_files += 1
+        status, info = inspect_elf_file(
+            file_path,
+            page_size=page_size,
+            follow_symlink=follow_symlink,
+        )
+        if status == "ok":
+            elf_aarch64_files += 1
+        elif status == "incompatible":
+            elf_aarch64_files += 1
+            incompatible.append(
+                {
+                    "path": str(file_path),
+                    "elf_type": info["elf_type"],
+                    "violations": info["violations"],
+                }
+            )
+
+    return {
+        "scanned_files": scanned_files,
+        "elf_aarch64_files": elf_aarch64_files,
+        "incompatible_count": len(incompatible),
+        "incompatible": incompatible,
+        "truncated_scan": truncated,
+    }
+
+
+def validate_explicit_path(raw):
+    """Validate that an explicit CLI operand exists and is readable/listable."""
+    try:
+        st = os.stat(raw)
+        if stat.S_ISDIR(st.st_mode):
+            with os.scandir(raw):
+                pass
+        elif stat.S_ISREG(st.st_mode):
+            fd = os.open(raw, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+            os.close(fd)
+    except OSError as exc:
+        return f"Cannot access path {raw}: {exc}"
+    return None
+
+
+def format_human(report):
+    """Render a human-readable diagnostic report."""
+    page_size = report["page_size"]
+    page_label = format_page_size(page_size)
+    if report["status"] == "skipped":
+        return (
+            f"Active page size is {page_size} bytes (< {PAGE_16K}); "
+            "skipping 16 KiB ELF alignment check."
+        )
+
+    if report["status"] == "ok":
+        lines = [
+            f"OK: Checked {report['elf_aarch64_files']} aarch64 ELF64 file(s) "
+            f"({report['scanned_files']} file(s) scanned) under {page_size}-byte "
+            f"({page_label}) pages; all PT_LOAD segments are {page_label} aligned."
+        ]
+        if report["truncated_scan"]:
+            lines.append("Note: Scan reached the file limit before inspecting every entry.")
+        return "\n".join(lines)
+
+    lines = [
+        f"Found {report['incompatible_count']} aarch64 ELF64 file(s) incompatible with "
+        f"{page_size}-byte ({page_label}) pages:",
+        "",
+    ]
+    for item in report["incompatible"]:
+        lines.append(f"  {item['path']} ({item['elf_type']})")
+        for viol in item["violations"]:
+            reasons = "; ".join(viol["reasons"])
+            lines.append(f"    PT_LOAD[{viol['index']}]: {reasons}")
+
+    lines.extend(
+        [
+            "",
+            "Why this fails on Apple Silicon Linux:",
+            f"  Linux arm64 kernels built with {page_label} pages (16K_PAGES on Apple Silicon)",
+            f"  reject mapping PT_LOAD segments aligned below {page_label} (0x{page_size:x}) or",
+            f"  with misaligned (p_vaddr - p_offset) with EINVAL, and unpatched jemalloc",
+            f"  builds compiled for 4 KiB pages crash at startup on {page_label} kernels.",
+            "",
+            "How to fix:",
+            f"  Rebuild the affected binary or library with {page_label} page alignment:",
+            f"    -Wl,-z,max-page-size={page_size}",
+            "  For Rust/Cargo builds:",
+            f"    RUSTFLAGS='-C link-arg=-Wl,-z,max-page-size={page_size}'",
+            f"  Or replace it with a {page_label}-compatible aarch64 package.",
+        ]
+    )
+    if report["truncated_scan"]:
+        lines.append("")
+        lines.append("Note: Scan reached the file limit before inspecting every entry.")
+    return "\n".join(lines)
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(
+        prog="omarchy-mac-elf-page-check",
+        description=(
+            "Check aarch64 ELF64 binaries and libraries for 16 KiB PT_LOAD "
+            "page alignment on Apple Silicon Linux."
+        ),
+    )
+    parser.add_argument(
+        "paths",
+        nargs="*",
+        help=(
+            "Files or directories to scan. When omitted, scans default user "
+            "and third-party roots (~/.local/bin, ~/.cargo/bin, /opt)."
+        ),
+    )
+    parser.add_argument(
+        "--scan-user",
+        action="store_true",
+        help="Include default user and third-party roots (~/.local/bin, ~/.cargo/bin, /opt).",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Print structured diagnostic JSON.",
+    )
+    parser.add_argument(
+        "--max-depth",
+        type=int,
+        default=DEFAULT_MAX_DEPTH,
+        help=f"Maximum directory recursion depth (default: {DEFAULT_MAX_DEPTH}).",
+    )
+    parser.add_argument(
+        "--max-files",
+        type=int,
+        default=DEFAULT_MAX_FILES,
+        help=f"Maximum number of regular files to inspect (default: {DEFAULT_MAX_FILES}).",
+    )
+    parser.add_argument("--root", default="/", help=argparse.SUPPRESS)
+
+    # Split on "--" so "path1 -- -path2" works across Python <= 3.13 argparse.
+    if "--" in argv:
+        sep = argv.index("--")
+        opt_argv = argv[:sep]
+        extra_paths = argv[sep + 1 :]
+    else:
+        opt_argv = list(argv)
+        extra_paths = []
+
+    args = parser.parse_args(opt_argv)
+    args.paths = list(args.paths) + extra_paths
+    return args
+
+
+def main(argv=None):
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+
+    if args.max_depth < 0 or args.max_files <= 0:
+        print("--max-depth must be >= 0 and --max-files must be > 0.", file=sys.stderr)
+        return 2
+
+    page_size, err = detect_page_size()
+    if err is not None:
+        print(err, file=sys.stderr)
+        return 2
+
+    if page_size < PAGE_16K:
+        report = {
+            "page_size": page_size,
+            "status": "skipped",
+            "scanned_files": 0,
+            "elf_aarch64_files": 0,
+            "incompatible_count": 0,
+            "incompatible": [],
+            "truncated_scan": False,
+        }
+        if args.json:
+            print(json.dumps(report, indent=2))
+        else:
+            print(format_human(report))
+        return 0
+
+    targets = []
+    seen_targets = set()
+
+    if args.scan_user or not args.paths:
+        for candidate in default_user_roots(args.root):
+            key = str(candidate)
+            if key not in seen_targets and candidate.exists():
+                seen_targets.add(key)
+                targets.append(candidate)
+
+    for raw in args.paths:
+        path_err = validate_explicit_path(raw)
+        if path_err is not None:
+            print(path_err, file=sys.stderr)
+            return 2
+        candidate = Path(raw)
+        key = str(candidate)
+        if key not in seen_targets:
+            seen_targets.add(key)
+            targets.append(candidate)
+
+    result = scan_targets(
+        targets,
+        page_size=page_size,
+        max_depth=args.max_depth,
+        max_files=args.max_files,
+    )
+    status = "incompatible" if result["incompatible_count"] > 0 else "ok"
+    report = {
+        "page_size": page_size,
+        "status": status,
+        **result,
+    }
+    if status == "incompatible":
+        page_label = format_page_size(page_size)
+        report["guidance"] = (
+            f"Rebuild with -Wl,-z,max-page-size={page_size} "
+            f"(Rust/Cargo: RUSTFLAGS='-C link-arg=-Wl,-z,max-page-size={page_size}') "
+            f"or install a {page_label}-compatible aarch64 package."
+        )
+
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(format_human(report))
+
+    return 0 if status == "ok" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
