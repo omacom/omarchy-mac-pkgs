@@ -99,16 +99,16 @@ printf '#!/bin/bash\nexit 1\n' >"$t/bin/pgrep"
 printf '#!/bin/bash\necho "start $*" >>"$CALLS"\n' >"$t/bin/uwsm-app"
 # shellcheck disable=SC2016 # the stand-in expands $CALLS when it runs
 printf '#!/bin/bash\necho "shell $*" >>"$CALLS"\n' >"$t/bin/omarchy-shell"
-# Shorten the active (3 s) and DPMS-off (30 s) sleeps and record durations.
-# shellcheck disable=SC2016 # the stand-in expands its own $1 when it runs
+# Shorten the 3 s poll sleep, record durations, and optionally publish the sleep child PID.
 cat >"$t/bin/sleep" <<'SH'
 #!/bin/bash
 [[ $1 == 0.* ]] && exit 0
 [[ -n ${SLEEPS:-} ]] && printf '%s\n' "$1" >>"$SLEEPS"
+if [[ -n ${SLEEP_PID_FILE:-} ]]; then
+  printf '%s\n' "$$" >"$SLEEP_PID_FILE.tmp" && mv -f "$SLEEP_PID_FILE.tmp" "$SLEEP_PID_FILE"
+fi
 if [[ $1 == "3" ]]; then
   set -- "${POLL_STUB:-0.01}"
-elif [[ $1 == "30" ]]; then
-  set -- "${IDLE_POLL_STUB:-0.01}"
 fi
 exec "$REAL_SLEEP" "$@" >/dev/null 2>&1
 SH
@@ -556,7 +556,7 @@ reset 6000
 [[ $(screen) == 4800 ]] || fail "the next --once runs after hyprsunset was started" "$(screen)"
 pass "starting hyprsunset does not leak the instance lock"
 
-# DPMS off pauses sensor/hyprctl polling and drops to the 30 s cadence.
+# DPMS off pauses sensor and hyprctl polling while keeping the 3 s DRM check.
 sleep_at_least() {
   local count
   count=$(grep -cxF "$1" "$SLEEPS" 2>/dev/null) || count=0
@@ -571,34 +571,170 @@ wait_sleeps() {
   expected_sleep=$2
   wait_loop "$1" sleep_progress sleep_at_least "$2" "$3"
 }
+refreshed_native() {
+  local tail_lines line_one line_two
+  tail_lines=$(tail -n 2 "$CALLS" 2>/dev/null || true)
+  line_one=${tail_lines%%$'\n'*}
+  line_two=${tail_lines#*$'\n'}
+  [[ $tail_lines == *$'\n'* && $line_one == "identity" && $line_two == "shell -q nightlight refresh" ]] &&
+    screen_is 6500
+}
+sleep_child_running() {
+  local pid=""
+  [[ -s $t/sleep-pid ]] || return 1
+  pid=$(<"$t/sleep-pid")
+  [[ $pid =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null
+}
+sleep_pid_progress() {
+  cat "$t/sleep-pid" 2>/dev/null || true
+}
 
 rm -f "$state"; reset 6000; room 300 2700; : >"$SLEEPS"
 printf 'Off\n' >"$t/drm/card1-eDP-1/dpms"
 "$auto" & loop=$!
-wait_sleeps "startup while DPMS off uses the 30 s idle cadence" 30 3
+wait_sleeps "startup while DPMS off stays on the 3 s cadence" 3 12
 [[ ! -s $CALLS && ! -s $READS && $(screen) == "6000" ]] ||
   fail "DPMS off skips sensor writes and hyprctl checks" "calls=$(tr '\n' ' ' <"$CALLS") reads=$(tr '\n' ' ' <"$READS")"
-! grep -qxF "3" "$SLEEPS" || fail "DPMS off never sleeps on the 3 s cadence" "$(tr '\n' ' ' <"$SLEEPS")"
-# Waking the display resumes active 3 s polling and applies the room CCT.
+! grep -qvFx "3" "$SLEEPS" || fail "DPMS off keeps the 3 s sleep cadence" "$(tr '\n' ' ' <"$SLEEPS")"
 printf 'On\n' >"$t/drm/card1-eDP-1/dpms"
 wait_refresh_at "waking from DPMS off warms the screen" 4800
-wait_sleeps "waking from DPMS off returns to the 3 s cadence" 3 1
-# Turning DPMS off mid-run pauses hyprctl even when room lighting changes.
+stop_loop "stopping after startup DPMS-off wake"
+pass "DPMS off pauses sensor and hyprctl polling on the 3 s cadence and resumes on wake"
+
+# Room changes while the display is dark apply at full weight on the first usable reading after wake,
+# without clearing average (so a dark room on wake still checks night light).
+rm -f "$state"; reset 6000; room 300 2700; : >"$SLEEPS"
+printf 'On\n' >"$t/drm/card1-eDP-1/dpms"
+"$auto" & loop=$!
+wait_refresh_at "the loop warms the screen before a dark room shift" 4800
 printf 'Off\n' >"$t/drm/card1-eDP-1/dpms"
-wait_sleeps "mid-run DPMS off enters the 30 s cadence" 30 1
+: >"$SLEEPS"
+wait_sleeps "DPMS off pauses before room change" 3 2
 : >"$CALLS"; : >"$READS"; : >"$SLEEPS"
 room 1000 7000
-wait_sleeps "mid-run DPMS off stays on the 30 s cadence" 30 5
+wait_sleeps "mid-run DPMS off skips room changes and hyprctl rechecks" 3 12
 [[ ! -s $CALLS && ! -s $READS && $(screen) == "4800" ]] ||
   fail "mid-run DPMS off skips room changes and hyprctl rechecks" "calls=$(tr '\n' ' ' <"$CALLS") reads=$(tr '\n' ' ' <"$READS")"
-# Waking into night light immediately rechecks hyprsunset and drops ownership.
-write_screen 4000
 printf 'On\n' >"$t/drm/card1-eDP-1/dpms"
-wait_loop "waking into night light drops ownership immediately" write_progress state_cleared
+wait_loop "waking after a room shift while dark settles directly to daylight" write_progress refreshed_native
+[[ $(grep -cxF 'shell -q nightlight refresh' "$CALLS") == 1 && ! -e $state ]] ||
+  fail "first usable reading after wake takes full weight in one fade" "$(tr '\n' ' ' <"$CALLS")"
+stop_loop "stopping after dark room shift"
+
+# Waking in a very dark room keeps the previous average so night light is still checked,
+# and keeps full-weight reset armed until the first usable reading arrives.
+rm -f "$state"; reset 6000; room 300 2700; : >"$SLEEPS"
+printf 'On\n' >"$t/drm/card1-eDP-1/dpms"
+POLL_STUB=0.25 "$auto" & loop=$!
+wait_refresh_at "the loop warms the screen before dark-room wake" 4800
+wait_sleeps "advance past poll zero before dark-room wake" 3 2
+printf 'Off\n' >"$t/drm/card1-eDP-1/dpms"
+: >"$SLEEPS"
+wait_sleeps "DPMS off pauses before dark-room wake" 3 2
+room 1 2700; write_screen 4000; : >"$CALLS"; : >"$READS"; : >"$SLEEPS"
+printf 'On\n' >"$t/drm/card1-eDP-1/dpms"
+wait_loop "waking in a very dark room still checks night light" write_progress state_cleared
+wake_sleeps=$(wc -l <"$SLEEPS")
 [[ $(screen) == "4000" && ! -s $CALLS ]] ||
-  fail "waking into night light leaves night light untouched" "$(screen) $(tr '\n' ' ' <"$CALLS")"
-stop_loop "stopping after DPMS wake into night light"
-pass "DPMS off pauses polling on a 30 s cadence and rechecks on wake"
+  fail "dark-room wake leaves night light alone" "$(screen) $(tr '\n' ' ' <"$CALLS")"
+(( wake_sleeps <= 3 )) || fail "dark-room wake ran the night-light check immediately" "$wake_sleeps"
+stop_loop "stopping after dark-room wake night-light check"
+
+rm -f "$state"; reset 6000; room 300 2700; : >"$SLEEPS"
+printf 'On\n' >"$t/drm/card1-eDP-1/dpms"
+"$auto" & loop=$!
+wait_refresh_at "the loop warms the screen before deferred full-weight wake" 4800
+printf 'Off\n' >"$t/drm/card1-eDP-1/dpms"
+: >"$SLEEPS"
+wait_sleeps "DPMS off pauses before dark-then-bright wake" 3 2
+room 1 2700; : >"$CALLS"; : >"$READS"; : >"$SLEEPS"
+printf 'On\n' >"$t/drm/card1-eDP-1/dpms"
+wait_sleeps "waking into a dark room holds the prior white point" 3 3
+[[ $(screen) == "4800" && ! -s $CALLS ]] ||
+  fail "waking into a dark room holds the prior white point" "$(screen) $(tr '\n' ' ' <"$CALLS")"
+room 300 4000
+wait_refresh_at "first usable reading after a dark wake takes full weight" 5600
+[[ $(grep -cxF 'shell -q nightlight refresh' "$CALLS") == 1 ]] ||
+  fail "deferred first usable reading after wake takes full weight in one fade" "$(tr '\n' ' ' <"$CALLS")"
+stop_loop "stopping after deferred full-weight wake"
+pass "room changes while dark take full weight on the first usable wake reading without clearing average"
+
+# Waking with an unchanged room resets polls=0 so night light is noticed on the first wake tick.
+rm -f "$state"; reset 6000; room 300 2700; : >"$SLEEPS"
+printf 'On\n' >"$t/drm/card1-eDP-1/dpms"
+POLL_STUB=0.25 "$auto" & loop=$!
+wait_refresh_at "the loop warms the screen before polls=0 wake test" 4800
+wait_sleeps "advance past poll zero before unchanged-room DPMS off" 3 2
+(( $(wc -l <"$SLEEPS") < 5 )) || fail "too many active sleeps before unchanged-room DPMS off" "$(wc -l <"$SLEEPS")"
+printf 'Off\n' >"$t/drm/card1-eDP-1/dpms"
+: >"$SLEEPS"
+wait_sleeps "DPMS off pauses with unchanged room" 3 2
+write_screen 4000; : >"$CALLS"; : >"$READS"; : >"$SLEEPS"
+printf 'On\n' >"$t/drm/card1-eDP-1/dpms"
+wait_loop "waking with unchanged room drops ownership immediately" write_progress state_cleared
+wake_sleeps=$(wc -l <"$SLEEPS")
+[[ $(screen) == "4000" && ! -s $CALLS ]] ||
+  fail "waking into night light with unchanged room leaves night light untouched" "$(screen) $(tr '\n' ' ' <"$CALLS")"
+(( wake_sleeps <= 3 )) || fail "unchanged-room wake waited for RECHECK_POLLS instead of resetting polls=0" "$wake_sleeps"
+stop_loop "stopping after polls=0 wake test"
+pass "waking with an unchanged room resets polls to recheck night light immediately"
+
+# If the sensor is missing on the first pass after wake, polls=0 is kept for the first pass where it returns.
+rm -f "$state"; reset 6000; room 300 2700; : >"$SLEEPS"
+printf 'On\n' >"$t/drm/card1-eDP-1/dpms"
+POLL_STUB=0.25 "$auto" & loop=$!
+wait_refresh_at "the loop warms the screen before missing-sensor wake test" 4800
+wait_sleeps "advance past poll zero before missing-sensor DPMS off" 3 2
+(( $(wc -l <"$SLEEPS") < 5 )) || fail "too many active sleeps before missing-sensor DPMS off" "$(wc -l <"$SLEEPS")"
+printf 'Off\n' >"$t/drm/card1-eDP-1/dpms"
+: >"$SLEEPS"
+wait_sleeps "DPMS off pauses before missing-sensor wake" 3 2
+mv "$t/iio/iio:device0" "$t/iio-away"
+write_screen 4000; : >"$CALLS"; : >"$READS"; : >"$SLEEPS"
+printf 'On\n' >"$t/drm/card1-eDP-1/dpms"
+wait_sleeps "missing sensor skips initial wake passes" 3 2
+[[ -e $state && ! -s $READS ]] ||
+  fail "missing sensor skips tick without probing hyprsunset" "state=$(cat "$state" 2>/dev/null || echo missing) reads=$(tr '\n' ' ' <"$READS")"
+: >"$SLEEPS"
+mv "$t/iio-away" "$t/iio/iio:device0"
+wait_loop "sensor returning after wake still runs the immediate night-light check" write_progress state_cleared
+wake_sleeps=$(wc -l <"$SLEEPS")
+[[ $(screen) == "4000" && ! -s $CALLS ]] ||
+  fail "missing-sensor wake leaves night light untouched" "$(screen) $(tr '\n' ' ' <"$CALLS")"
+(( wake_sleeps <= 3 )) || fail "missing sensor on wake burned the polls=0 recheck" "$wake_sleeps"
+stop_loop "stopping after missing-sensor wake test"
+pass "a missing sensor on the first pass after wake keeps the immediate night-light check"
+
+# Night light turning on and off again while the display is dark does not leave the screen stuck at native white.
+rm -f "$state"; reset 6000; room 300 2700; : >"$SLEEPS"
+printf 'On\n' >"$t/drm/card1-eDP-1/dpms"
+"$auto" & loop=$!
+wait_refresh_at "the loop warms the screen before dark night-light cycle" 4800
+printf 'Off\n' >"$t/drm/card1-eDP-1/dpms"
+: >"$SLEEPS"
+wait_sleeps "DPMS off pauses before dark night-light cycle" 3 2
+write_screen 4000
+: >"$SLEEPS"
+wait_sleeps "night light on while dark is not polled" 3 2
+write_screen 6500; echo true >"$SCREEN.identity"; : >"$CALLS"; : >"$READS"
+printf 'On\n' >"$t/drm/card1-eDP-1/dpms"
+wait_refresh_at "night light cycling on and off while dark restores the room white point on wake" 4800
+[[ $(screen) == "4800" && $(<"$state") == "4800" ]] ||
+  fail "night light cycling while dark restores the room white point on wake" "$(screen) $(cat "$state" 2>/dev/null)"
+: >"$CALLS"; : >"$READS"; write_screen 6500
+wait_reads "a manual toggle to native white after wake is still held" 6500 3
+[[ $(screen) == "6500" && ! -s $CALLS && ! -e $state ]] ||
+  fail "a manual toggle to native white after wake is still held" "$(screen) $(tr '\n' ' ' <"$CALLS")"
+printf 'Off\n' >"$t/drm/card1-eDP-1/dpms"
+: >"$SLEEPS"
+wait_sleeps "DPMS off while holding manual native white" 3 2
+: >"$CALLS"; : >"$READS"
+printf 'On\n' >"$t/drm/card1-eDP-1/dpms"
+wait_reads "a pre-dark manual hold at native white survives wake" 6500 2
+[[ $(screen) == "6500" && ! -s $CALLS && ! -e $state ]] ||
+  fail "a pre-dark manual hold at native white survives wake" "$(screen) $(tr '\n' ' ' <"$CALLS")"
+stop_loop "stopping after dark night-light cycle test"
+pass "night light cycling on and off while dark restores the room white point on wake without breaking manual holds"
 
 # Clamshell: external display on keeps active polling; both off pauses.
 mkdir -p "$t/drm/card1-DP-1"
@@ -608,36 +744,74 @@ printf 'Off\n' >"$t/drm/card1-eDP-1/dpms"
 rm -f "$state"; reset 6000; room 300 2700; : >"$SLEEPS"
 "$auto" & loop=$!
 wait_refresh_at "external display on keeps polling active in clamshell mode" 4800
-wait_sleeps "clamshell with external display on stays on the 3 s cadence" 3 1
 printf 'Off\n' >"$t/drm/card1-DP-1/dpms"
-wait_sleeps "both displays off enters the 30 s cadence" 30 1
+: >"$SLEEPS"
+wait_sleeps "both displays off enters paused polling" 3 2
 : >"$CALLS"; : >"$READS"; : >"$SLEEPS"
 room 1000 7000
-wait_sleeps "both displays off stays paused" 30 3
+wait_sleeps "both displays off stays paused" 3 12
 [[ ! -s $CALLS && ! -s $READS ]] ||
   fail "both displays off performs no hyprctl calls" "calls=$(tr '\n' ' ' <"$CALLS") reads=$(tr '\n' ' ' <"$READS")"
 stop_loop "stopping after dual-display DPMS off"
-rm -rf "$t/drm/card1-DP-1"
-printf 'On\n' >"$t/drm/card1-eDP-1/dpms"
 pass "any active connected display keeps polling; all off pauses it"
 
-# Missing DRM sysfs falls back to active polling without hiding updates.
+# Disconnected ports are ignored even when their dpms file reports On.
+mkdir -p "$t/drm/card1-DP-1" "$t/drm/card1-HDMI-A-1"
+printf 'connected\n' >"$t/drm/card1-eDP-1/status"
+printf 'Off\n' >"$t/drm/card1-eDP-1/dpms"
+printf 'disconnected\n' >"$t/drm/card1-DP-1/status"
+printf 'On\n' >"$t/drm/card1-DP-1/dpms"
+printf 'disconnected\n' >"$t/drm/card1-HDMI-A-1/status"
+printf 'On\n' >"$t/drm/card1-HDMI-A-1/dpms"
+rm -f "$state"; reset 6000; room 300 2700; : >"$SLEEPS"
+"$auto" & loop=$!
+wait_sleeps "disconnected ports with dpms=On stay paused while connected display is off" 3 12
+[[ ! -s $CALLS && ! -s $READS && $(screen) == "6000" ]] ||
+  fail "disconnected ports with dpms=On are ignored" "calls=$(tr '\n' ' ' <"$CALLS") reads=$(tr '\n' ' ' <"$READS")"
+printf 'connected\n' >"$t/drm/card1-DP-1/status"
+wait_refresh_at "connecting a port with dpms=On resumes polling" 4800
+stop_loop "stopping after disconnected-ports test"
+rm -rf "$t/drm/card1-HDMI-A-1"
+pass "disconnected ports are ignored even when they report dpms=On"
+
+# A connected display with an unreadable or missing dpms, or missing DRM sysfs, falls back to active polling.
+printf 'connected\n' >"$t/drm/card1-eDP-1/status"
+printf 'Off\n' >"$t/drm/card1-eDP-1/dpms"
+printf 'connected\n' >"$t/drm/card1-DP-1/status"
+printf 'Off\n' >"$t/drm/card1-DP-1/dpms"
+chmod 000 "$t/drm/card1-DP-1/dpms"
+if [[ ! -r $t/drm/card1-DP-1/dpms ]]; then
+  rm -f "$state"; reset 6000; room 300 2700; : >"$SLEEPS"
+  "$auto" & loop=$!
+  wait_refresh_at "connected display with unreadable dpms falls back to active polling" 4800
+  stop_loop "stopping after unreadable-dpms test"
+fi
+chmod 644 "$t/drm/card1-DP-1/dpms"
+rm -f "$t/drm/card1-DP-1/dpms"
+rm -f "$state"; reset 6000; room 300 2700; : >"$SLEEPS"
+"$auto" & loop=$!
+wait_refresh_at "connected display with missing dpms falls back to active polling" 4800
+stop_loop "stopping after missing-dpms test"
+rm -rf "$t/drm/card1-DP-1"
+printf 'On\n' >"$t/drm/card1-eDP-1/dpms"
+
 rm -f "$state"; reset 6000; room 300 2700; : >"$SLEEPS"
 OMARCHY_DRM_DEVICES_DIR="$t/no-drm" "$auto" & loop=$!
 wait_refresh_at "missing DRM sysfs falls back to active polling" 4800
-wait_sleeps "missing DRM sysfs uses the 3 s cadence" 3 1
 stop_loop "stopping after missing-DRM fallback test"
-pass "missing DRM sysfs falls back to active polling"
+pass "unreadable or missing dpms and missing DRM sysfs fall back to active polling"
 
-# SIGTERM during a real 30 s idle sleep exits promptly and restores native.
-rm -f "$state"; reset 6000; room 300 2700; : >"$SLEEPS"
+# SIGTERM during sleep exits promptly, leaves no sleep child behind, and restores native white.
+rm -f "$state" "$t/sleep-pid"; reset 6000; room 300 2700; : >"$SLEEPS"
 "$auto" --once
-[[ $(screen) == "4800" ]] || fail "seed state before 30 s sleep stop test"
+[[ $(screen) == "4800" ]] || fail "seed state before sleep stop test"
 printf 'Off\n' >"$t/drm/card1-eDP-1/dpms"
-IDLE_POLL_STUB=30 "$auto" & loop=$!
-wait_sleeps "idle sleep started with 30 s stub" 30 1
-stop_loop "SIGTERM interrupts a 30 s DPMS-off sleep immediately"
+POLL_STUB=30 SLEEP_PID_FILE="$t/sleep-pid" "$auto" & loop=$!
+wait_loop "the sleep child started" sleep_pid_progress sleep_child_running
+sleep_child=$(<"$t/sleep-pid")
+stop_loop "SIGTERM interrupts the sleep immediately"
+! kill -0 "$sleep_child" 2>/dev/null || fail "the sleep child is gone after a stop" "pid=$sleep_child"
 [[ $(screen) == "6500" && ! -e $state ]] ||
-  fail "SIGTERM during a 30 s DPMS-off sleep restores native white" "$(screen) $(cat "$state" 2>/dev/null)"
+  fail "SIGTERM during a DPMS-off sleep restores native white" "$(screen) $(cat "$state" 2>/dev/null)"
 printf 'On\n' >"$t/drm/card1-eDP-1/dpms"
-pass "SIGTERM during a DPMS-off sleep exits immediately and restores native"
+pass "SIGTERM during sleep exits immediately, kills the sleep child, and restores native"
