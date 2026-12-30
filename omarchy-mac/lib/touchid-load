@@ -9,9 +9,6 @@ modinfo=${OMARCHY_MAC_TOUCHID_MODINFO:-modinfo}
 omarchy-hw-apple-silicon || exit 1
 # shellcheck source=touchid-board.sh
 source "$helpers/touchid-board.sh" || exit 1
-microphone_requested() {
-  [[ -f ${agreed%/*}/m1-microphone ]] && compatible apple,j313 && compatible apple,t8103
-}
 [[ -e $agreed ]] || exit 1
 if ! guarded_m1; then
   if ! other_touchid_board; then
@@ -52,13 +49,20 @@ legacy_controls=0
 if grep -q '^xart_writes:' <<<"$parameters" || grep -q '^provision_keybag:' <<<"$parameters"; then
   legacy_controls=1
 fi
+# The read-only service defers to this loader while Touch ID is on.
+# Honor a separate microphone request only at boot and only on the M1 Air.
+microphone=0
+if [[ ${1:-} == "--boot" && -f ${agreed%/*}/m1-microphone ]] &&
+  compatible apple,j313 && compatible apple,t8103; then
+  microphone=1
+fi
 writable=1
 if ! "$helpers/touchid-kernel-ready" image "$image"; then
   # The M1 microphones also use SEP. On a kernel that normally autoloads
   # apple,sep (#180), keep that boot-time read-only function after a downgrade.
   [[ ${1:-} == "--boot" ]] || exit 1
   aliases=$("$modinfo" -F alias "$image") || exit 1
-  if ! grep -Fxq 'of:N*T*Capple,sep' <<<"$aliases" && ! microphone_requested; then
+  if (( ! microphone )) && ! grep -Fxq 'of:N*T*Capple,sep' <<<"$aliases"; then
     echo "Skipping Touch ID. This kernel supports neither guarded setup nor a read-only SEP autoload." >&2
     exit 0
   fi
@@ -109,6 +113,9 @@ parse_showconfig() {
         $value =~ ^[+-]?([0-9]+|0[xX][[:xdigit:]]+|0[bB][01]+|0[oO][0-7]+)$ ]] || return 1
       case $key in
         xart_writes|provision_keybag)
+          if (( microphone && legacy_controls )) && [[ $value == "0" ]]; then
+            writable=0
+          fi
           if (( ! writable )); then
             continue
           elif [[ $value == "1" ]]; then
@@ -117,6 +124,9 @@ parse_showconfig() {
           echo "Touch ID cannot override apple_sep $field." >&2
           return 1 ;;
         keystore_only)
+          if (( microphone && ! legacy_controls )) && [[ $value == "1" ]]; then
+            writable=0
+          fi
           if (( writable )); then
             if [[ $value == "0" ]]; then
               continue
@@ -165,10 +175,20 @@ managed_passive=""
 if "$helpers/touchid-options" --is-managed; then
   managed_passive=$(sed -n '3s/^options apple_sep //p' "$options")
 elif (( writable )); then
-  echo "Skipping Touch ID. The driver options are manually managed." >&2
-  [[ ${1:-} == "--boot" ]] && exit 0
-  exit 1
+  # A manual file may explicitly require read-only operation. Never
+  # discount a line from it or use it to authorize a writable load.
+  if (( microphone )); then
+    parse_showconfig "" 0 || exit 1
+  fi
+  if (( writable )); then
+    echo "Skipping Touch ID. The driver options are manually managed." >&2
+    [[ ${1:-} == "--boot" ]] && exit 0
+    exit 1
+  fi
 fi
+
+# An administrator's read-only request can still narrow the load here.
+parse_showconfig "$managed_passive" "$writable" || exit 1
 
 # insmod inserts exactly this image once, without merging options a second
 # time. Preserve other numeric apple_sep options such as the identity UUID,
@@ -186,7 +206,6 @@ else
     settings=(keystore_only=1)
   fi
 fi
-parse_showconfig "$managed_passive" "$writable" || exit 1
 settings+=("${additional[@]}")
 
 depends=$("$modinfo" -F depends "$image") || exit 1

@@ -2147,6 +2147,75 @@ for board in "apple,j313 apple,t8103" "apple,j314c apple,t6001" "apple,j316c app
       fail "7.3 $model honors admin denial ($denial)" "$out"
   done
 done
+# Only the J313 microphone opt-in can request a passive boot without an
+# autoload alias. It does not turn on Touch ID or authorize a setup load.
+microphone=$fixture/etc/m1-microphone
+mkdir -p "${microphone%/*}"
+for version in 72 73; do
+  for reason in no-guard administrator manual; do
+    machine apple,j313 apple,t8103
+    mkdir -p "$fixture/etc"
+    touch "$fixture/etc/touchid-on" "$microphone"
+    expected='xart_writes=0 provision_keybag=0'
+    denial='xart_writes=0'
+    if [[ $version == "73" ]]; then
+      sed -i '/^param=\(xart_writes\|provision_keybag\):/d' "$fixture/apple-sep.ko.zst"
+      echo 'param=keystore_only:' >>"$fixture/apple-sep.ko.zst"
+      expected='keystore_only=1'
+      denial=$expected
+    fi
+    case $reason in
+      no-guard) sed -i '/^xart_guard_pins_abi=/d' "$fixture/apple-sep.ko.zst" ;;
+      administrator) echo "options apple_sep $denial" >"$fixture/admin-options" ;;
+      manual) echo "options apple_sep $denial" >"$fixture/etc/modprobe.conf" ;;
+    esac
+    cp "$fixture/apple-sep.ko.zst" "$fixture/expected-image"
+    echo 'options apple_sep os_uuid_hi=0x1234' >>"$fixture/admin-options"
+    run touchid-load --boot && grep -Fxq "insmod $expected os_uuid_hi=0x1234" "$fixture/calls" &&
+      [[ $(grep -c '^insmod ' "$fixture/calls") == "1" && ! -e $fixture/run/touchid-guarded-build-id ]] &&
+      [[ -f $fixture/etc/touchid-on && -f $microphone ]] && ! run touchid-kernel-ready activate ||
+      fail "J313 microphone uses the read-only $version controls at boot ($reason)" "$(cat "$fixture/calls")"
+    if [[ $reason == "manual" ]]; then
+      [[ $(<"$fixture/etc/modprobe.conf") == "options apple_sep $denial" ]] ||
+        fail "the $version microphone fallback preserves manual options"
+    fi
+  done
+done
+for refusal in no-request different-board incomplete install interactive; do
+  if [[ $refusal == "different-board" ]]; then
+    machine apple,j316c apple,t6001
+  else
+    machine apple,j313 apple,t8103
+  fi
+  mkdir -p "$fixture/etc"
+  touch "$fixture/etc/touchid-on" "$microphone"
+  sed -i '/^xart_guard_pins_abi=/d' "$fixture/apple-sep.ko.zst"
+  case $refusal in
+    no-request) rm -f "$microphone" ;;
+    incomplete) sed -i '/^param=provision_keybag:/d' "$fixture/apple-sep.ko.zst" ;;
+    install) echo 'install apple_* /bin/false' >"$fixture/admin-options" ;;
+  esac
+  cp "$fixture/apple-sep.ko.zst" "$fixture/expected-image"
+  if [[ $refusal == "interactive" ]]; then
+    ! run touchid-load || fail 'a microphone opt-in cannot qualify the driver for setup'
+  elif [[ $refusal == "install" ]]; then
+    ! run touchid-load --boot || fail 'the microphone still respects the configured loader'
+  else
+    run touchid-load --boot || fail "skip the J313 microphone fallback ($refusal)"
+  fi
+  ! grep -q '^insmod ' "$fixture/calls" || fail "unexpected microphone load ($refusal)"
+done
+# A capable driver still follows the existing guarded path when the owner
+# asked for both features and no read-only rule conflicts with Touch ID.
+machine apple,j313 apple,t8103
+mkdir -p "$fixture/etc"
+touch "$fixture/etc/touchid-on" "$microphone"
+run touchid-load --boot && [[ -s $fixture/run/touchid-guarded-build-id ]] &&
+  [[ $(grep -c '^insmod ' "$fixture/calls") == "1" ]] ||
+  fail 'a microphone request leaves the normal guarded startup in place' "$(cat "$fixture/calls")"
+rm -f "$microphone"
+pass 'a J313 owner can keep the microphone when guarded Touch ID cannot start'
+
 # 7.3 incompatible kernel with SEP modalias falls back to passive keystore_only=1 at boot.
 machine apple,j316c apple,t6001 apple,arm-platform
 sep_v73
@@ -2158,38 +2227,6 @@ touch "$fixture/etc/touchid-on"
 run touchid-load --boot && grep -Fxq 'insmod keystore_only=1' "$fixture/calls" &&
   [[ ! -e $fixture/run/touchid-guarded-build-id ]] && ! run touchid-kernel-ready activate ||
   fail '7.3 incompatible autoloading kernel falls back to passive keystore_only=1' "$(cat "$fixture/calls")"
-# A microphone opt-in needs the same passive load even when this older kernel
-# has no SEP modalias. Touch ID remains unavailable until guarded setup works.
-machine apple,j313 apple,t8103 apple,arm-platform
-sep_v73
-sed -i '/^xart_guard_pins_abi=/d' "$fixture/apple-sep.ko.zst"
-cp "$fixture/apple-sep.ko.zst" "$fixture/expected-image"
-mkdir -p "$fixture/etc"
-touch "$fixture/etc/touchid-on" "$fixture/etc/m1-microphone"
-run touchid-load --boot && grep -Fxq 'insmod keystore_only=1' "$fixture/calls" &&
-  [[ ! -e $fixture/run/touchid-guarded-build-id ]] && ! run touchid-kernel-ready activate ||
-  fail 'J313 microphone opt-in loads SEP read-only without a modalias or guarded setup'
-for refusal in no-opt-in wrong-board missing-control admin-denial; do
-  case $refusal in
-    wrong-board) machine apple,j316c apple,t6001 apple,arm-platform ;;
-    *) machine apple,j313 apple,t8103 apple,arm-platform ;;
-  esac
-  sep_v73
-  sed -i '/^xart_guard_pins_abi=/d' "$fixture/apple-sep.ko.zst"
-  mkdir -p "$fixture/etc"
-  touch "$fixture/etc/touchid-on"
-  if [[ $refusal != no-opt-in ]]; then touch "$fixture/etc/m1-microphone"; fi
-  if [[ $refusal == missing-control ]]; then
-    sed -i '/^param=keystore_only:/d' "$fixture/apple-sep.ko.zst"
-  elif [[ $refusal == admin-denial ]]; then
-    echo 'install apple_* /bin/false' >"$fixture/admin-options"
-  fi
-  cp "$fixture/apple-sep.ko.zst" "$fixture/expected-image"
-  run touchid-load --boot >/dev/null 2>&1 || [[ $refusal == admin-denial ]] ||
-    fail "J313 passive fallback handles $refusal without a modalias"
-  ! grep -q '^insmod ' "$fixture/calls" ||
-    fail "J313 passive fallback does not insert without $refusal checks"
-done
 # Upgrading from 7.2 to 7.3 rewrites the managed passive line while keeping owner custom lines
 # (and preserving custom file mode), opt-out retains keystore_only=1, and both directions
 # (7.2 <-> 7.3) keep opted-out retained-default files synced across kernel transitions.

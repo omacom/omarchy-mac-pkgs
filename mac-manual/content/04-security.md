@@ -59,6 +59,8 @@ Avoid combining this option with other Secure Enclave tools. If another tool has
 
 Where Touch ID is available, turning it on takes precedence. If the driver has already started read-only, setup saves your choice and asks you to restart. Set up your fingerprint again after the restart. If you turn Touch ID off later, any read-only option you kept takes effect again at the next boot.
 
+On the 2020 M1 MacBook Air, you can ask for both Touch ID and the microphone. If the driver lacks guarded setup or your administrator requires read-only operation, the boot service can still start the driver read-only for the microphone. This requires a driver with the read-only controls. Use your password while Touch ID is unavailable.
+
 ## Resetting the Mac for a new owner
 
 _Setup > Reset Computer_ hands a Mac to its next owner, as described in [Security](https://omarchy.org/manual/security/). It works on Macs installed with the installer app. On a Mac it also re-keys the encryption for the next owner, resets the Limine menu and checks the boot files before it activates the clean system. If a check fails, it rolls back and leaves the current system in place.
