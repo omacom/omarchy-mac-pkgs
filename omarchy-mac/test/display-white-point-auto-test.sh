@@ -99,13 +99,28 @@ printf '#!/bin/bash\nexit 1\n' >"$t/bin/pgrep"
 printf '#!/bin/bash\necho "start $*" >>"$CALLS"\n' >"$t/bin/uwsm-app"
 # shellcheck disable=SC2016 # the stand-in expands $CALLS when it runs
 printf '#!/bin/bash\necho "shell $*" >>"$CALLS"\n' >"$t/bin/omarchy-shell"
-# The fade's short pauses are skipped and the loop's 3 s poll is shortened.
+# Shorten the active (3 s) and DPMS-off (30 s) sleeps and record durations.
 # shellcheck disable=SC2016 # the stand-in expands its own $1 when it runs
-printf '#!/bin/bash\n[[ $1 == 0.* ]] && exit 0\n[[ $1 == "3" ]] && set -- "${POLL_STUB:-0.01}"\nexec "$REAL_SLEEP" "$@" >/dev/null 2>&1\n' >"$t/bin/sleep"
+cat >"$t/bin/sleep" <<'SH'
+#!/bin/bash
+[[ $1 == 0.* ]] && exit 0
+[[ -n ${SLEEPS:-} ]] && printf '%s\n' "$1" >>"$SLEEPS"
+if [[ $1 == "3" ]]; then
+  set -- "${POLL_STUB:-0.01}"
+elif [[ $1 == "30" ]]; then
+  set -- "${IDLE_POLL_STUB:-0.01}"
+fi
+exec "$REAL_SLEEP" "$@" >/dev/null 2>&1
+SH
 chmod +x "$t/bin/"*
-export PATH="$t/bin:$PATH" HOME="$t/home" XDG_RUNTIME_DIR="$t/run" SCREEN="$t/screen" CALLS="$t/calls" READS="$t/reads" PAUSED="$t/paused" RELEASE="$t/release"
+export PATH="$t/bin:$PATH" HOME="$t/home" XDG_RUNTIME_DIR="$t/run" SCREEN="$t/screen" CALLS="$t/calls" READS="$t/reads" SLEEPS="$t/sleeps" PAUSED="$t/paused" RELEASE="$t/release"
 : >"$READS"
+: >"$SLEEPS"
 unset XDG_STATE_HOME
+mkdir -p "$t/drm/card1-eDP-1"
+printf 'connected\n' >"$t/drm/card1-eDP-1/status"
+printf 'On\n' >"$t/drm/card1-eDP-1/dpms"
+export OMARCHY_DRM_DEVICES_DIR="$t/drm"
 state="$t/run/omarchy-display-white-point-auto"
 toggle="$t/home/.local/state/omarchy/toggles/white-point-auto-on"
 
@@ -540,3 +555,89 @@ reset 6000
 "$auto" --once || fail "a spawned hyprsunset does not hold the lock after --once exits"
 [[ $(screen) == 4800 ]] || fail "the next --once runs after hyprsunset was started" "$(screen)"
 pass "starting hyprsunset does not leak the instance lock"
+
+# DPMS off pauses sensor/hyprctl polling and drops to the 30 s cadence.
+sleep_at_least() {
+  local count
+  count=$(grep -cxF "$1" "$SLEEPS" 2>/dev/null) || count=0
+  (( count >= $2 ))
+}
+sleep_progress() {
+  local count
+  count=$(grep -cxF "$expected_sleep" "$SLEEPS" 2>/dev/null) || count=0
+  printf '%s' "$count"
+}
+wait_sleeps() {
+  expected_sleep=$2
+  wait_loop "$1" sleep_progress sleep_at_least "$2" "$3"
+}
+
+rm -f "$state"; reset 6000; room 300 2700; : >"$SLEEPS"
+printf 'Off\n' >"$t/drm/card1-eDP-1/dpms"
+"$auto" & loop=$!
+wait_sleeps "startup while DPMS off uses the 30 s idle cadence" 30 3
+[[ ! -s $CALLS && ! -s $READS && $(screen) == "6000" ]] ||
+  fail "DPMS off skips sensor writes and hyprctl checks" "calls=$(tr '\n' ' ' <"$CALLS") reads=$(tr '\n' ' ' <"$READS")"
+! grep -qxF "3" "$SLEEPS" || fail "DPMS off never sleeps on the 3 s cadence" "$(tr '\n' ' ' <"$SLEEPS")"
+# Waking the display resumes active 3 s polling and applies the room CCT.
+printf 'On\n' >"$t/drm/card1-eDP-1/dpms"
+wait_refresh_at "waking from DPMS off warms the screen" 4800
+wait_sleeps "waking from DPMS off returns to the 3 s cadence" 3 1
+# Turning DPMS off mid-run pauses hyprctl even when room lighting changes.
+printf 'Off\n' >"$t/drm/card1-eDP-1/dpms"
+wait_sleeps "mid-run DPMS off enters the 30 s cadence" 30 1
+: >"$CALLS"; : >"$READS"; : >"$SLEEPS"
+room 1000 7000
+wait_sleeps "mid-run DPMS off stays on the 30 s cadence" 30 5
+[[ ! -s $CALLS && ! -s $READS && $(screen) == "4800" ]] ||
+  fail "mid-run DPMS off skips room changes and hyprctl rechecks" "calls=$(tr '\n' ' ' <"$CALLS") reads=$(tr '\n' ' ' <"$READS")"
+# Waking into night light immediately rechecks hyprsunset and drops ownership.
+write_screen 4000
+printf 'On\n' >"$t/drm/card1-eDP-1/dpms"
+wait_loop "waking into night light drops ownership immediately" write_progress state_cleared
+[[ $(screen) == "4000" && ! -s $CALLS ]] ||
+  fail "waking into night light leaves night light untouched" "$(screen) $(tr '\n' ' ' <"$CALLS")"
+stop_loop "stopping after DPMS wake into night light"
+pass "DPMS off pauses polling on a 30 s cadence and rechecks on wake"
+
+# Clamshell: external display on keeps active polling; both off pauses.
+mkdir -p "$t/drm/card1-DP-1"
+printf 'connected\n' >"$t/drm/card1-DP-1/status"
+printf 'On\n' >"$t/drm/card1-DP-1/dpms"
+printf 'Off\n' >"$t/drm/card1-eDP-1/dpms"
+rm -f "$state"; reset 6000; room 300 2700; : >"$SLEEPS"
+"$auto" & loop=$!
+wait_refresh_at "external display on keeps polling active in clamshell mode" 4800
+wait_sleeps "clamshell with external display on stays on the 3 s cadence" 3 1
+printf 'Off\n' >"$t/drm/card1-DP-1/dpms"
+wait_sleeps "both displays off enters the 30 s cadence" 30 1
+: >"$CALLS"; : >"$READS"; : >"$SLEEPS"
+room 1000 7000
+wait_sleeps "both displays off stays paused" 30 3
+[[ ! -s $CALLS && ! -s $READS ]] ||
+  fail "both displays off performs no hyprctl calls" "calls=$(tr '\n' ' ' <"$CALLS") reads=$(tr '\n' ' ' <"$READS")"
+stop_loop "stopping after dual-display DPMS off"
+rm -rf "$t/drm/card1-DP-1"
+printf 'On\n' >"$t/drm/card1-eDP-1/dpms"
+pass "any active connected display keeps polling; all off pauses it"
+
+# Missing DRM sysfs falls back to active polling without hiding updates.
+rm -f "$state"; reset 6000; room 300 2700; : >"$SLEEPS"
+OMARCHY_DRM_DEVICES_DIR="$t/no-drm" "$auto" & loop=$!
+wait_refresh_at "missing DRM sysfs falls back to active polling" 4800
+wait_sleeps "missing DRM sysfs uses the 3 s cadence" 3 1
+stop_loop "stopping after missing-DRM fallback test"
+pass "missing DRM sysfs falls back to active polling"
+
+# SIGTERM during a real 30 s idle sleep exits promptly and restores native.
+rm -f "$state"; reset 6000; room 300 2700; : >"$SLEEPS"
+"$auto" --once
+[[ $(screen) == "4800" ]] || fail "seed state before 30 s sleep stop test"
+printf 'Off\n' >"$t/drm/card1-eDP-1/dpms"
+IDLE_POLL_STUB=30 "$auto" & loop=$!
+wait_sleeps "idle sleep started with 30 s stub" 30 1
+stop_loop "SIGTERM interrupts a 30 s DPMS-off sleep immediately"
+[[ $(screen) == "6500" && ! -e $state ]] ||
+  fail "SIGTERM during a 30 s DPMS-off sleep restores native white" "$(screen) $(cat "$state" 2>/dev/null)"
+printf 'On\n' >"$t/drm/card1-eDP-1/dpms"
+pass "SIGTERM during a DPMS-off sleep exits immediately and restores native"

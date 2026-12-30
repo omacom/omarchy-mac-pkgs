@@ -11,6 +11,8 @@
 set -euo pipefail
 
 POLL_SECONDS=3
+# Slower cadence while every connected display has DPMS off.
+IDLE_POLL_SECONDS=30
 # Native white of the panel, and the warmest white point this loop sets.
 NATIVE_KELVIN=6500
 WARMEST_KELVIN=4800
@@ -355,26 +357,81 @@ restore_native() {
   refresh_bar
 }
 
+# True when any connected display has DPMS on, or when DRM sysfs has no
+# connected connectors to inspect (safe fallback).
+any_display_active() {
+  local drm_dir=${OMARCHY_DRM_DEVICES_DIR:-/sys/class/drm}
+  local conn status dpms saw_connected=0
+
+  for conn in "$drm_dir"/card*-*; do
+    [[ -r $conn/status ]] || continue
+    status=""
+    read -r status <"$conn/status" 2>/dev/null || [[ -n $status ]] || continue
+    [[ $status == "connected" ]] || continue
+    saw_connected=1
+    [[ -r $conn/dpms ]] || return 0
+    dpms=""
+    read -r dpms <"$conn/dpms" 2>/dev/null || [[ -n $dpms ]] || return 0
+    [[ $dpms == "On" ]] && return 0
+  done
+
+  (( saw_connected == 0 ))
+}
+
+sleep_pid=""
+
+cleanup_and_exit() {
+  if [[ -n $sleep_pid ]]; then
+    kill "$sleep_pid" 2>/dev/null || true
+  fi
+  restore_native
+  exit 0
+}
+
 exec 9>>"$LOCK_FILE"
 if ! flock -n 9; then
   echo "omarchy-display-white-point-auto is already running" >&2
   exit 75
 fi
 load_state
-trap 'restore_native; exit 0' TERM INT
-tick
+trap cleanup_and_exit TERM INT
 
 if (( once )); then
+  tick
   exit 0
 fi
 
+display_paused=0
+if any_display_active; then
+  tick
+else
+  display_paused=1
+fi
+
 while true; do
-  sleep "$POLL_SECONDS" 9>&- &
-  wait $! || true
-  polls=$(( polls + 1 ))
+  if (( display_paused )); then
+    sleep_seconds=$IDLE_POLL_SECONDS
+  else
+    sleep_seconds=$POLL_SECONDS
+  fi
+  sleep "$sleep_seconds" 9>&- &
+  sleep_pid=$!
+  wait "$sleep_pid" || true
+  sleep_pid=""
   if [[ ! -e $ON_TOGGLE ]]; then
     restore_native
     exit 0
+  fi
+  if ! any_display_active; then
+    display_paused=1
+    continue
+  fi
+  if (( display_paused )); then
+    display_paused=0
+    # Recheck hyprsunset on wake in case night light changed while dark.
+    polls=0
+  else
+    polls=$(( polls + 1 ))
   fi
   # Look for the sensor again only when it has gone (resume, a driver reload).
   if [[ ! -e $sensor/in_colortemp_input ]]; then
