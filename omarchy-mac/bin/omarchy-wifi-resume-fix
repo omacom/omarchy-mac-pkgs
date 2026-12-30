@@ -71,11 +71,14 @@ wedged() {
   ((${n_rejects:-0} >= REJECTS || ${n_kscans:-0} >= SCAN_ERRORS || ${n_uscans:-0} >= SCAN_ERRORS))
 }
 
-# Respect a deliberately disabled radio - do not fight the user or rfkill.
-if [[ $(nmcli radio wifi 2>/dev/null) == "disabled" ]]; then
-  echo "wifi radio is disabled, nothing to do"
-  exit 0
-fi
+exit_if_wifi_disabled() {
+  if [[ $(LC_ALL=C nmcli radio wifi 2>/dev/null) == "disabled" ]]; then
+    echo "wifi radio is disabled, nothing to do"
+    exit 0
+  fi
+}
+
+exit_if_wifi_disabled
 
 IFACE=$(wifi_iface)
 : "${IFACE:=wlan0}"
@@ -88,7 +91,6 @@ while ((i < WAIT_BEFORE)); do
     exit 0
   fi
   if wedged; then
-    echo "wedged firmware confirmed after ${i}s (iface=$IFACE state=${state:-none}) - reloading brcmfmac"
     break
   fi
   i=$((i + 1))
@@ -103,6 +105,9 @@ if ((i >= WAIT_BEFORE)); then
   exit 0
 fi
 
+# A journal entry can predate a radio switch during the reconnect window.
+exit_if_wifi_disabled
+echo "wedged firmware confirmed after ${i}s (iface=$IFACE state=${state:-none}) - reloading brcmfmac"
 if ! modprobe -r brcmfmac_wcc brcmfmac; then
   echo "failed to unload brcmfmac - giving up, a reboot is needed"
   exit 1
