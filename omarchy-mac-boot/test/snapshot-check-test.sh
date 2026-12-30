@@ -332,7 +332,7 @@ restored_root() {
   rm -rf "$tmp/top" "$tmp/state"
   mkdir -p "$tmp/state"
   for number in 7 12 20; do
-    mkdir -p "$restored/.snapshots/$number"
+    mkdir -p "$restored/.snapshots/$number/snapshot"
     printf '<snapshot><num>%s</num></snapshot>\n' "$number" >"$restored/.snapshots/$number/info.xml"
   done
   touch -d '-2 minutes' "$restored/.snapshots/7/info.xml" "$restored/.snapshots/20/info.xml"
@@ -438,8 +438,10 @@ run_check "--restore --no-mutex" "$snapshot_cmdline"
 # A backup that is gone is not named.
 printf '99\n' >"$tmp/state/undo"
 run_check "--restore --no-mutex" "$snapshot_cmdline"
-(( status == 0 )) && grep -Fq "Press l and pick the backup that restore made." "$tmp/out" ||
-  fail "a backup that no longer exists is not named (status $status: $(cat "$tmp/out" "$tmp/err"))"
+expect_refused "undo with a missing backup" "Do not reboot yet" "Cannot confirm the original backup"
+! grep -Eq "pick |snapshot 99" "$tmp/out" "$tmp/err" || fail "a missing backup is never offered"
+[[ ! -e $tmp/state/undoing ]] || fail "a missing backup cannot bypass the boot check"
+printf '12\n' >"$tmp/state/undo"
 limine_mac
 cp "$tmp/state/undo" "$tmp/undo"
 restored_root "linux-aurora kernel $mac_kver"
@@ -553,9 +555,18 @@ pass "the post hook reports what it cannot check, and arms no undo"
 
 printf '12\n' >"$tmp/state/undo"
 run_post "--restore --no-mutex" "$snapshot_cmdline"
-expect_refused "an undo that left no @" "no root subvolume" "Do not reboot yet" "pick the original backup"
+expect_refused "an undo that left no @" "no root subvolume" "Do not reboot yet" "Cannot confirm the original backup"
+! grep -Fq "pick " "$tmp/err" || fail "an unchecked undo does not offer an unavailable backup"
 [[ $(<"$tmp/state/undo") == "12" ]] || fail "an unchecked undo keeps the original backup"
-pass "an unchecked undo still points to the original backup without naming a missing snapshot"
+pass "an unchecked undo stops when the backup cannot be confirmed"
+
+restored_root "linux-aurora kernel from another build"
+printf '12\n' >"$tmp/state/undo"
+rmdir "$tmp/top/@/.snapshots/12/snapshot"
+run_post "--restore --no-mutex" "$snapshot_cmdline"
+expect_refused "an undo with only backup metadata" "Cannot confirm the original backup" 'Ignore the "Please reboot manually"'
+! grep -Fq "pick " "$tmp/err" || fail "backup metadata alone cannot be restored"
+pass "an undo needs the backup snapshot itself"
 
 # The UKI the restore put back must carry the restored kernel.
 limine_mac

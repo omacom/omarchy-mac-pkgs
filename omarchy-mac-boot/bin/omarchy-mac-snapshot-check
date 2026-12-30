@@ -233,6 +233,16 @@ let_through() {
   exit 0
 }
 
+backup_available() {
+  local snapshot=$top/@/.snapshots/$1
+  [[ -n $top && $1 =~ ^[0-9]+$ && -f $snapshot/info.xml && -d $snapshot/snapshot ]]
+}
+
+backup_unavailable() {
+  echo "Do not reboot yet. Cannot confirm the original backup is available." >&2
+  echo "Stop here and check your snapshots before attempting recovery." >&2
+}
+
 before_restore() {
   local mode number reason packages tree id platform=0 backup
   mode=$(restore_mode)
@@ -312,12 +322,13 @@ MESSAGE
     # checks what this restore puts back.
     if [[ -f $state/undo ]]; then
       backup=$(<"$state/undo")
-      if [[ -n $backup ]] && mount_top && [[ ! -d $top/@/.snapshots/$backup ]]; then
-        backup=""
+      if ! mount_top || ! backup_available "$backup"; then
+        backup_unavailable
+        refuse
       fi
       cat <<MESSAGE
 The original restore failed its boot checks. This restore can put the previous root back.
-Press l and pick ${backup:+snapshot $backup, }the backup that restore made.
+Press l and pick snapshot $backup, the backup that restore made.
 It is checked afterwards.
 MESSAGE
       mkdir -p "$state" 2>/dev/null && : >"$state/undoing"
@@ -514,17 +525,24 @@ sync_boot_files() {
   return 1
 }
 
-retry_undo() {
-  local backup
-  backup=$(<"$state/undo")
-  if [[ -z $top || ! -d $top/@/.snapshots/$backup ]]; then
-    backup=""
-  fi
-  cat >&2 <<MESSAGE
+explain_undo() {
+  local backup=$1
+  if ! backup_available "$backup"; then
+    backup_unavailable
+  elif [[ $2 == "retry" ]]; then
+    cat >&2 <<MESSAGE
 Do not reboot yet. Resolve the problem above before retrying the undo.
-Run omarchy-snapshot restore again, press l, and pick ${backup:+snapshot $backup, }the original backup.
-Ignore the "Please reboot manually" that limine-snapper-restore prints next.
+Run omarchy-snapshot restore again, press l, and pick snapshot $backup, the original backup.
 MESSAGE
+  else
+    cat >&2 <<MESSAGE
+Do not reboot yet.
+To put the previous root back, run omarchy-snapshot restore again, press l,
+and pick snapshot $backup, the backup this restore just made.
+To restore another snapshot, boot it from the Limine menu and restore it there.
+MESSAGE
+  fi
+  echo 'Ignore the "Please reboot manually" that limine-snapper-restore prints next.' >&2
   exit 100
 }
 
@@ -558,7 +576,7 @@ after_restore() {
       echo "The restored root was not checked against this Mac's boot files:"
       printf '  %s\n' "$unchecked"
     } >&2
-    [[ ! -f $state/undo ]] || retry_undo
+    [[ ! -f $state/undo ]] || explain_undo "$(<"$state/undo")" retry
     cat >&2 <<'MESSAGE'
 Nothing proves it boots with the boot files outside it. If the Mac does not
 boot it, pick the backup this restore made under Snapshots in the Limine menu,
@@ -578,7 +596,7 @@ MESSAGE
     fi
   elif [[ -f $state/undo ]] && ! sync -f "$boot_dir"; then
     echo "The boot partition still cannot be flushed." >&2
-    retry_undo
+    explain_undo "$(<"$state/undo")" retry
   fi
 
   if [[ -z $reason ]]; then
@@ -596,7 +614,7 @@ MESSAGE
   fi
 
   # A retry can pass the pre-check and lose "undoing". Its new backup holds the refused root.
-  [[ ! -f $state/undo ]] || retry_undo
+  [[ ! -f $state/undo ]] || explain_undo "$(<"$state/undo")" retry
 
   # The backup is the snapshot the restore wrote since the pre hook let it through.
   if [[ -f $state/started && -n $top ]]; then
@@ -605,14 +623,7 @@ MESSAGE
   fi
   mkdir -p "$state" 2>/dev/null && printf '%s\n' "$backup" >"$state/undo"
   rm -f "$state/rollback" "$state/undoing"
-  cat >&2 <<MESSAGE
-Do not reboot yet.
-To put the previous root back, run omarchy-snapshot restore again, press l,
-and pick ${backup:+snapshot $backup, }the backup this restore just made.
-To restore another snapshot, boot it from the Limine menu and restore it there.
-Ignore the "Please reboot manually" that limine-snapper-restore prints next.
-MESSAGE
-  exit 100
+  explain_undo "$backup" first
 }
 
 case $# in
