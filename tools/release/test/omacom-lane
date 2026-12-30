@@ -277,8 +277,17 @@ OMARCHY_REPO_HOST=build-host run "$release" --package linux-aurora-headers &&
   fail "advancing headers alone would also promote an unqualified kernel"
 has "cannot promote" "the split package on the real path"
 [[ ! -e $tmp/world/advance.log ]] || fail "a split output reached the build host"
-run "$release" --dry-run --package linux-aurora --package linux-aurora-headers || fail "planning the whole base failed"
+run "$release" --dry-run --package linux-aurora --package linux-aurora-headers --package linux-aurora || fail "planning the whole base failed"
 has "--package linux-aurora --skip-prod-check" "the complete base advances once"
+db edge aarch64 'linux-aurora-headers|linux-aurora|7.1.12.aurora2-9' '01|01|1-1'
+run "$release" --dry-run --package 01 --package 1 && fail "numeric package names were compared as numbers"
+has "unknown package 1" "exact package names"
+run "$release" --package linux-aurora && fail "a headers-only publication qualified the kernel"
+has "waits for:       linux-aurora 7.1.12.aurora2-9" "the missing kernel"
+has "edge does not serve master's set yet" "the partial publication"
+! grep -Eq 'set digest:|bin/repo advance' "$tmp/out" || fail "a partial base was offered for qualification"
+db edge aarch64 'omarchy-mac|omarchy-mac|1.0-1' 'omarchy-mac-boot|omarchy-mac-boot|20261008-1' \
+  'linux-aurora|linux-aurora|7.1.12.aurora2-9' 'linux-aurora-headers|linux-aurora|7.1.12.aurora2-9'
 db rc aarch64 'omarchy-mac|omarchy-mac|1.0-1' 'omarchy-mac-boot|omarchy-mac-boot|20261008-1' \
   'linux-aurora|linux-aurora|7.1.12.aurora2-9' 'linux-aurora-headers|linux-aurora|7.1.12.aurora2-9'
 echo "ok - only a complete split package can advance"
@@ -434,18 +443,24 @@ has "advance:         blocked until the above is fixed" "a blocked advance"
 run "$release" --dry-run --package linux-aurora-headers || fail "planning a fast-ring split package failed"
 has "blocked:         linux-aurora-headers: release_ring=fast builds natively for rc" "the base recipe's policy"
 recipe yaru-icon-theme 1.0-2 "$mac1" '["edge", "rc"]' ', "release_ring": "fast"'
-echo pkgbase=yaru >>"$tmp/pkgs-work/pkgbuilds/yaru-icon-theme/PKGBUILD"
+printf 'pkgbase=yaru\npkgname=(yaru-icon-theme yaru-gtk-theme)\n' >>"$tmp/pkgs-work/pkgbuilds/yaru-icon-theme/PKGBUILD"
 git -C "$tmp/pkgs-work" add pkgbuilds/yaru-icon-theme
 git -C "$tmp/pkgs-work" commit --quiet -m "output-named recipe"
 git -C "$tmp/pkgs-work" push --quiet origin master
-db edge aarch64 'yaru-icon-theme|yaru|1.0-2'
+run "$release" --dry-run --package yaru || fail "an unpublished base was rejected"
+has "waits for:       yaru-icon-theme 1.0-2" "an unpublished output"
 db rc aarch64 'yaru-icon-theme|yaru|1.0-1'
+run "$release" --dry-run --package yaru || fail "a target-only base was rejected"
+has "waits for:       yaru-gtk-theme 1.0-2" "the target-only base still waits for edge"
+db edge aarch64 'yaru-icon-theme|yaru|1.0-2' 'yaru-gtk-theme|yaru|1.0-2'
+run "$release" --dry-run --package yaru-gtk-theme || fail "planning a sibling output failed"
+has "blocked:         yaru-gtk-theme: release_ring=fast" "the sibling uses the same recipe"
 run "$release" --dry-run --package yaru-icon-theme || fail "planning an output-named recipe failed"
 has "blocked:         yaru-icon-theme: release_ring=fast builds natively for rc" "the output recipe's policy"
 run "$release" --dry-run --package yaru || fail "planning the base of an output-named recipe failed"
 has "blocked:         yaru: release_ring=fast builds natively for rc" "the whole base uses the output recipe's policy"
 recipe yaru-icon-theme 1.0-2 "$mac1" '["edge", "rc"]'
-echo pkgbase=yaru >>"$tmp/pkgs-work/pkgbuilds/yaru-icon-theme/PKGBUILD"
+printf 'pkgbase=yaru\npkgname=(yaru-icon-theme yaru-gtk-theme)\n' >>"$tmp/pkgs-work/pkgbuilds/yaru-icon-theme/PKGBUILD"
 git -C "$tmp/pkgs-work" commit --quiet -am "allow advancing the whole base"
 git -C "$tmp/pkgs-work" push --quiet origin master
 run "$release" --dry-run --package yaru-icon-theme || fail "planning a single Yaru output failed"
@@ -470,9 +485,13 @@ printf '{"source": "local", "release_ring": "fast", "pinned": true, "channels": 
 git -C "$tmp/pkgs-work" commit --quiet -am "pinned"
 git -C "$tmp/pkgs-work" push --quiet origin master
 db stable aarch64 'linux-aurora|linux-aurora|7.1.12.aurora2-7' 'linux-aurora-headers|linux-aurora|7.1.12.aurora2-7'
+run "$release" --dry-run --to stable --package linux-aurora || fail "planning with stale RC builds failed"
+has "waits for:       linux-aurora-headers 7.1.12.aurora2-9" "stale headers"
+db rc aarch64 'linux-aurora|linux-aurora|7.1.12.aurora2-9' 'linux-aurora-headers|linux-aurora|7.1.12.aurora2-9'
 run "$release" --dry-run --to stable --package linux-aurora || fail "the dry run of a pinned stable promotion failed"
 ! grep -Fq "blocked:" "$tmp/out" || fail "a pinned package was blocked from stable, where it never builds natively"
 has "advance:         bin/repo advance --from rc --to stable --arch aarch64 --package linux-aurora" "a pinned stable promotion"
+db rc aarch64 'omarchy-mac|omarchy-mac|1.0-2' 'linux-aurora|linux-aurora|7.1.12.aurora2-8' 'linux-aurora-headers|linux-aurora|7.1.12.aurora2-8'
 echo "ok - a same-version conflict and a fast-ring package are refused on the real path before any pull request or advance"
 
 # ── a narrow pin, then the rest of the same commit ─────────────────────────
