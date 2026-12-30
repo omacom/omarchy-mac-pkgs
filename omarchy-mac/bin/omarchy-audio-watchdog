@@ -40,6 +40,7 @@ STACK_LIMIT = (3, 1800.0)
 WIREPLUMBER_LIMIT = (3, 3600.0)
 HEALTHY_PROBES = 2
 SHELL_STARTS = 3
+SESSION_STATES = ('active', 'online', 'opening', 'closing')
 # --repair exit codes besides 0 (restarted) and 1 (the restart failed).
 DEFERRED = 75
 EXHAUSTED = 76
@@ -59,7 +60,9 @@ def say(message):
 class System:
     def __init__(self):
         self.runtime = Path(os.environ.get('XDG_RUNTIME_DIR', '/run/user/' + str(os.getuid())))
+        self.sessions = Path('/run/systemd/sessions')
         self.ticks = os.sysconf('SC_CLK_TCK')
+        self._cached_pids = {}
 
     def boottime(self):
         return time.clock_gettime(time.CLOCK_BOOTTIME)
@@ -92,6 +95,25 @@ class System:
         state = self.output('loginctl', 'show-session', session, '-p', 'Active', '-p', 'State', '--value')
         return state is not None and state.split() == ['yes', 'active']
 
+    def session_active_fast(self):
+        # Idle ticks read logind's state file to avoid forking loginctl every
+        # TICK; repair() still calls session_active() for a live logind query.
+        session = os.environ.get('XDG_SESSION_ID')
+        if not session:
+            return False
+        if '/' not in session and session not in ('.', '..'):
+            try:
+                lines = (self.sessions / session).read_text().splitlines()
+            except (OSError, ValueError):
+                lines = ()
+            for line in lines:
+                if line.startswith('STATE='):
+                    state = line[6:]
+                    if state in SESSION_STATES:
+                        return state == 'active'
+                    break
+        return self.session_active()
+
     def units(self):
         # 'active' all running; 'failed' one gave up (a crash loop hit its
         # start limit); 'other' stopped, masked or (re)starting, which is the
@@ -106,8 +128,21 @@ class System:
         return 'other'
 
     def main_pid(self, unit):
+        cached = self._cached_pids.get(unit)
+        if cached is not None:
+            pid, start = cached
+            info = self.stat(pid)
+            if info is not None and info[1] == start:
+                return pid
+            self._cached_pids.pop(unit, None)
         pid = self.output('systemctl', '--user', 'show', '-p', 'MainPID', '--value', unit)
-        return int(pid) if pid and pid.isdecimal() and pid != '0' else None
+        if not (pid and pid.isdecimal() and pid != '0'):
+            return None
+        pid_int = int(pid)
+        info = self.stat(pid_int)
+        if info is not None:
+            self._cached_pids[unit] = (pid_int, info[1])
+        return pid_int
 
     def stat(self, pid):
         # (cpu seconds, start seconds since boot) of a live process, or None.
@@ -389,7 +424,7 @@ class Watch:
         system = self.system
         if self.resumed():
             self.reset(settle=True)
-        if not system.session_active():
+        if not system.session_active_fast():
             say('Waiting: the login session is not active')
             self.reset(settle=True)
             return
