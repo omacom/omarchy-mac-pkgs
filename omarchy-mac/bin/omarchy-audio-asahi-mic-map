@@ -838,6 +838,9 @@ def outage_due():
         due.append(outage['since'] + OUTAGE_GRACE)
     if recheck['at'] is not None:
         if recheck['at'] <= time.monotonic():
+            # A pass can finish after the install retry it was too early to handle.
+            if recheck['at'] == installed['retry_at']:
+                due.append(recheck['at'])
             recheck['at'] = None
         else:
             due.append(recheck['at'])
