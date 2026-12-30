@@ -467,6 +467,17 @@ run "$release" --dry-run --package yaru-icon-theme || fail "planning a single Ya
 has "select --package yaru to qualify all outputs" "a single output requires the full base"
 run "$release" --dry-run --package yaru || fail "planning the complete Yaru base failed"
 has "--package yaru --skip-prod-check" "the build host receives the complete Yaru base"
+recipe hyprland 1.0-2 "$mac1" '["edge", "rc"]'
+echo 'pkgname=(hyprland hyprpm)' >>"$tmp/pkgs-work/pkgbuilds/hyprland/PKGBUILD"
+git -C "$tmp/pkgs-work" add pkgbuilds/hyprland
+git -C "$tmp/pkgs-work" commit --quiet -m "split recipe with an implicit base"
+git -C "$tmp/pkgs-work" push --quiet origin master
+db edge aarch64 'hyprland|hyprland|1.0-2' 'hyprpm|hyprland|1.0-2'
+db rc aarch64 'hyprland|hyprland|1.0-2' 'hyprpm|hyprland|1.0-1'
+run "$release" --dry-run --package hyprpm || fail "planning an implicit base's output failed"
+has "select --package hyprland" "the first output names the implicit base"
+run "$release" --dry-run --package hyprland --package hyprpm || fail "planning an implicit base failed"
+has "--package hyprland --skip-prod-check" "a newer sibling advances with its implicit base"
 db edge aarch64 'omarchy-mac|omarchy-mac|1.0-3' 'linux-aurora|linux-aurora|7.1.12.aurora2-9' 'linux-aurora-headers|linux-aurora|7.1.12.aurora2-9'
 db rc aarch64 'omarchy-mac|omarchy-mac|1.0-2' 'linux-aurora|linux-aurora|7.1.12.aurora2-8' 'linux-aurora-headers|linux-aurora|7.1.12.aurora2-8'
 recipe omarchy-mac 1.0-3 "$mac2" '["edge"]'

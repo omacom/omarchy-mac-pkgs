@@ -98,15 +98,14 @@ source_sync() {
 index_split_recipes() {
   local path directory base output names
   mkdir "$work/index"
-  git -C "$pkgs" grep -lE '^[[:space:]]*pkgbase=' "$pkgs_head" -- ':(glob)pkgbuilds/*/PKGBUILD' >"$work/split" ||
+  git -C "$pkgs" grep -lE '^[[:space:]]*(pkgbase=|pkgname\+?=\()' "$pkgs_head" -- ':(glob)pkgbuilds/*/PKGBUILD' >"$work/split" ||
     (( $? == 1 )) || die "cannot list split recipes on $omacom_branch"
   while read -r path; do
     directory=${path%/PKGBUILD}
     directory=${directory##*/}
     git -C "$pkgs" show "$path" >"$work/index/PKGBUILD"
     base=$(pkgbuild_var "$work/index" pkgbase)
-    [[ -n $base ]] || continue
-    split_recipe[$base]=$directory
+    [[ -z $base ]] || split_recipe[$base]=$directory
     read -r -a names <<<"$(pkgbuild_var "$work/index" pkgname)"
     for output in "${names[@]}"; do
       split_recipe[$output]=$directory
@@ -134,9 +133,10 @@ read_recipes() {
     pinned[$package]=$(metadata "$recipe" .pinned false)
     arches[$package]=$(pkgbuild_var "$recipe" arch)
     pkgbase[$package]=$(pkgbuild_var "$recipe" pkgbase)
-    [[ -n ${pkgbase[$package]} ]] || pkgbase[$package]=$directory
     outputs[$package]=$(pkgbuild_var "$recipe" pkgname)
     [[ -n ${outputs[$package]} ]] || die "no outputs for $package on $omacom_branch"
+    # makepkg defaults pkgbase to the first output.
+    [[ -n ${pkgbase[$package]} ]] || pkgbase[$package]=${outputs[$package]%% *}
   done
 }
 
