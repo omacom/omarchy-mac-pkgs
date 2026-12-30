@@ -192,7 +192,7 @@ kernel_older_than() {
   running=$(aurora_release) && (( running < $(release_number "$1") ))
 }
 
-# Compare dotted numeric versions ($1 >= $2). Missing trailing parts count as 0.
+# Compare dotted numeric versions ($1 >= $2); missing trailing parts are 0.
 dotted_version_at_least() {
   local -a left right
   local i count a b
@@ -293,7 +293,7 @@ evaluate_sleep_request() {
 }
 
 # The same for this Mac's row, whether or not its owner opted in.
-# If a default or opt-in row requires a newer kernel, fall through to any later
+# If a default or opt-in row needs a newer kernel, fall through to a later
 # default or opt-in row and keep the kernel refusal if none qualifies.
 evaluate_model() {
   local deep_selected=$1 boards chip cores firmware system_fw kernel state reason

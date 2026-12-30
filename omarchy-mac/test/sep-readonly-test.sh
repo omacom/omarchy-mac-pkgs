@@ -1256,9 +1256,9 @@ for sysfw_case in '27.0 mBoot-20457.1.29' '27.2 mBoot-20457.41.3' 'unknown mBoot
   grep -q '^Unplug external displays before this Mac sleeps' "$work/log" ||
     fail "J313 on 7.3.0-24 ($iboot_ver) must print display advice"
 done
-# On 7.3.0-22 and 7.3.0-23 with 27.0+ system firmware, J313's default row falls
-# through to its opt-in row: untouched without sep-deep-sleep, microphone-only
-# stays in s2idle, and manual opt-in still enables deep sleep.
+# On 7.3.0-22 and 7.3.0-23 with 27.0+ firmware, J313's default row falls
+# through to opt-in: untouched without sep-deep-sleep, microphone-only stays
+# in s2idle, and manual opt-in still enables deep sleep.
 for release in 7.3.0-22-1-ARCH 7.3.0-23-1-ARCH 7.3.0-23-9-ARCH; do
   for sysfw_case in '27.0 mBoot-20457.1.29' 'unknown mBoot-20457.61.4'; do
     read -r sysfw_label iboot_ver <<<"$sysfw_case"
@@ -1326,8 +1326,8 @@ touch "$settings/sep-deep-sleep"
 "$default_helper" >"$work/log" 2>&1
 [[ ! -s $root/calls && $(<"$mode") == '[s2idle] deep' ]] && grep -q 'needs linux-aurora 7.3.0-23 or newer' "$work/log" ||
   fail 'default J413 on 13.5 and 7.3.0-22 must keep its kernel refusal rather than hitting the catch-all not-yet row' "$(cat "$work/log")"
-# After falling through from a default row to opt-in, a kernel-selected s2idle
-# refusal on the opt-in row must not be overwritten by the deferred kernel error.
+# After falling through to opt-in, a kernel-selected s2idle refusal on the
+# opt-in row must not be overwritten by the deferred kernel error.
 default_mac t8103-j313 13.5 7.3.0-23-1-ARCH
 printf 'unknown\0' >"$tree/chosen/asahi,system-fw-version"
 printf 'mBoot-20457.61.4\0' >"$tree/chosen/asahi,iboot1-version"
@@ -1369,7 +1369,7 @@ for old_case in '26.3|iBoot-13822.81.10' '26.4|mBoot-18000.161.10' '26.4|mBoot-1
   one_load "J313 mic-only ($label: $iboot_ver)"
   [[ $(<"$mode") == "s2idle" && ! -e $root/run/omarchy-mac/sep-deep-by-default ]] ||
     fail "J313 mic-only ($label: $iboot_ver) must stay in s2idle"
-  # Manual opt-in still enables deep sleep on older/unreadable system firmware.
+  # Manual opt-in still works on older or unreadable system firmware.
   default_mac t8103-j313 13.5 7.3.0-22-1-ARCH
   if [[ $iboot_ver == "__MULTI__" ]]; then
     printf 'mBoot-20457.1.29\0extra\0' >"$tree/chosen/asahi,iboot1-version"
@@ -1381,10 +1381,9 @@ for old_case in '26.3|iBoot-13822.81.10' '26.4|mBoot-18000.161.10' '26.4|mBoot-1
   [[ $(<"$mode") == "deep" && ! -e $root/run/omarchy-mac/sep-deep-by-default ]] ||
     fail "J313 manual opt-in ($label: $iboot_ver) must still sleep deeply"
 done
-# J313 (27.0+, 7.3.0-24+) with m1-microphone keeps default deep sleep; with
-# no-deep-sleep it stays in s2idle while starting the microphone; with a
-# conflicting loader and m1-microphone it fails and leaves s2idle selected
-# (while pure default leaves deep alone).
+# Qualifying J313 with m1-microphone keeps default deep sleep, uses s2idle
+# with no-deep-sleep, and fails in s2idle on a conflicting loader; pure
+# default leaves deep alone.
 default_mac t8103-j313 13.5 7.3.0-24-1-ARCH
 printf 'mBoot-20457.41.3\0' >"$tree/chosen/asahi,iboot1-version"
 touch "$settings/m1-microphone"
@@ -1413,9 +1412,9 @@ echo 'options apple_sep trusted_keys=1' >"$root/config"
 "$helper" >"$work/log" 2>&1 || fail 'pure default J313 (27.0+, 7.3.0-24) must exit 0 on a conflicting loader' "$(cat "$work/log")"
 [[ $(<"$mode") == "deep" && ! -s $root/calls ]] ||
   fail 'pure default J313 (27.0+, 7.3.0-24) must leave deep alone on a conflicting loader' "$(<"$mode")"
-# Non-qualifying J313 (older system firmware or kernel) with only m1-microphone
-# is microphone-only: custom apple_sep config fails without changing mem_sleep,
-# while an already-preloaded driver fails and pins s2idle.
+# Non-qualifying J313 (older firmware or kernel) with only m1-microphone is
+# microphone-only: custom apple_sep config fails without changing mem_sleep,
+# while a preloaded driver fails and pins s2idle.
 default_mac t8103-j313 13.5 7.3.0-24-1-ARCH
 printf 'iBoot-13822.81.10\0' >"$tree/chosen/asahi,iboot1-version"
 touch "$settings/m1-microphone"

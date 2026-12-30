@@ -707,10 +707,9 @@ mac j293 t8103 13.5 7.3.0-22-1-ARCH opt-in
 running
 out=$("$tool" on)
 [[ $out == "Deep sleep stays on; no restart is needed." && -f $settings/sep-deep-sleep ]] || fail 'on must keep a deep sleep that would end at the restart' "$out"
-# Shipped table: J313 is on by default from kernel 7.3.0-24 and system firmware
-# 27.0 (asahi,iboot1-version >= 20457.1.29, even when asahi,system-fw-version is
-# unknown). On 7.3.0-22 and 7.3.0-23 (or older/missing/unknown system firmware),
-# J313 falls through to its opt-in row, and J293 stays opt-in.
+# Shipped table: J313 defaults on from 7.3.0-24 and system firmware 27.0+
+# (asahi,iboot1-version >= 20457.1.29). On 7.3.0-22/-23 or older/unreadable
+# system firmware it falls through to opt-in, and J293 stays opt-in.
 for sysfw_case in '27.0 mBoot-20457.1.29' '27.2 mBoot-20457.41.3' 'unknown mBoot-20457.61.4'; do
   read -r sysfw_label iboot_ver <<<"$sysfw_case"
   mac j313 t8103 13.5 7.3.0-24-1-ARCH default
