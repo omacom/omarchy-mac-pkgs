@@ -323,13 +323,44 @@ extract_initramfs() {
 
 # Ask only the Mac HID drop-in what is modular for the kernel about to boot.
 # A dependency can put a driver in the image without loading it at unlock.
-check_hid_modules() (
-  local KERNELVERSION=$kver MODULES=() module drop_in
+check_hid_modules() {
+  local drop_in module
+  local -a requested=() present=()
   drop_in=$(path /etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf)
   [[ -f $drop_in ]] || return 0
-  # shellcheck source=../files/etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf
-  source "$drop_in"
-  (( ${#MODULES[@]} )) || return 0
+  [[ -r $drop_in ]] || fail "cannot read /etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf"
+  command -v modinfo >/dev/null 2>&1 ||
+    fail "modinfo (kmod) is not installed; cannot check the HID drivers for $kver"
+  bash -O extglob -n "$drop_in" 2>/dev/null ||
+    fail "cannot parse /etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf"
+  rm -f "$workdir/hid-modules"
+  # The last line shows an early return, which a false last command does not.
+  { cat -- "$drop_in"; printf '\n_omarchy_read=1\n'; } >"$workdir/hid.conf"
+  if ! KERNELVERSION=$kver bash --noprofile --norc -O extglob -c '
+    MODULES=() _omarchy_read=
+    source "$2" >/dev/null; set +eu; set -f
+    [[ -n $_omarchy_read ]] || exit 1
+    [[ ${MODULES@a} == *a* ]] || IFS=" " read -r -a MODULES <<<"$MODULES"
+    printf "%s\n" "${MODULES[@]}" >"$1"
+  ' _ "$workdir/hid-modules" "$workdir/hid.conf" || [[ ! -f $workdir/hid-modules ]]; then
+    fail "cannot read /etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf"
+  fi
+  mapfile -t requested < <(awk 'NF { print }' "$workdir/hid-modules")
+  (( ${#requested[@]} )) || return 0
+
+  hid_missing() {
+    local conf_d conf after=0 override=""
+    conf_d=$(path /etc/mkinitcpio.conf.d)
+    while IFS= read -r -d '' conf; do
+      if (( after )) && [[ -r $conf_d/$conf ]] && grep -Eq '^[[:space:]]*MODULES=' "$conf_d/$conf"; then
+        override=/etc/mkinitcpio.conf.d/$conf
+      fi
+      [[ $conf != "92-omarchy-mac-hid.conf" ]] || after=1
+    done < <(LC_ALL=C.UTF-8 find "$conf_d" -maxdepth 1 -xtype f -name '*.conf' -print0 |
+      sed -z 's/.*\///' | LC_ALL=C.UTF-8 sort -zVu)
+    [[ -n $override ]] || fail "$1"
+    echo "Apple Silicon boot check: warning: $1 ($override replaces MODULES)" >&2
+  }
 
   awk -v prefix="usr/lib/modules/$kver/" '
     { sub(/^\.\//, "") }
@@ -339,20 +370,27 @@ check_hid_modules() (
       print
     }
   ' "$workdir/initramfs" >"$workdir/modules"
-  for module in "${MODULES[@]}"; do
-    grep -Fxq -- "${module//-/_}" "$workdir/modules" ||
-      fail "$initramfs_label does not contain $module for $kver"
+  for module in "${requested[@]}"; do
+    if grep -Fxq -- "${module//-/_}" "$workdir/modules"; then
+      present+=("$module")
+    else
+      hid_missing "$initramfs_label does not contain $module for $kver"
+    fi
   done
+  (( ${#present[@]} )) || return 0
 
   extract_initramfs
   local load_list=$initrd_dir/etc/modules-load.d/MODULES.conf
-  [[ -f $load_list ]] || fail "$initramfs_label lacks etc/modules-load.d/MODULES.conf"
+  if [[ ! -f $load_list ]]; then
+    hid_missing "$initramfs_label lacks etc/modules-load.d/MODULES.conf"
+    return 0
+  fi
   awk 'NF == 1 { gsub(/-/, "_", $1); print $1 }' "$load_list" >"$workdir/early-modules"
-  for module in "${MODULES[@]}"; do
+  for module in "${present[@]}"; do
     grep -Fxq -- "${module//-/_}" "$workdir/early-modules" ||
-      fail "$initramfs_label does not load $module before unlock (etc/modules-load.d/MODULES.conf)"
+      hid_missing "$initramfs_label does not load $module before unlock (etc/modules-load.d/MODULES.conf)"
   done
-)
+}
 
 sd_encrypt_in_initramfs() {
   local analyze

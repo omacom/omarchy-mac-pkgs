@@ -334,6 +334,7 @@ cat >"$mac_stubs/modinfo" <<'SH'
 #!/bin/bash
 case "$*" in
   "-k $TEST_TARGET -F filename dwc3-apple") [[ -e $MAC_STATE/modular ]] || exit 1; echo "/lib/modules/$TEST_TARGET/kernel/dwc3-apple.ko" ;;
+  "-k $TEST_TARGET -F filename thunderbolt_apple") [[ -e $MAC_STATE/thunderbolt ]] || exit 1; echo "/lib/modules/$TEST_TARGET/kernel/thunderbolt_apple.ko" ;;
   "-k $TEST_TARGET -F filename usbhid") echo "(builtin)" ;;
   *) exit 1 ;;
 esac
@@ -368,6 +369,115 @@ expect_refused "a driver included but not requested at unlock" "does not load dw
 printf 'dwc3_apple\n' >>"$load_list"
 verify 6.16.0-aurora9-ARCH
 expect_verified "the updated kernel's compressed driver and early load entry"
+
+# Hand-edited HID drop-ins without set -eu: failing commands, a false last line,
+# and unset variables pass as mkinitcpio accepts them.
+cp "$mac_root/$hid_conf" "$tmp/good-hid.conf"
+{
+  printf 'false\n'
+  cat "$tmp/good-hid.conf"
+  printf '[[ -e /nonexistent ]]\n'
+} >"$mac_root/$hid_conf"
+verify
+expect_verified "a HID drop-in with a failing command and a false last line"
+
+{
+  cat "$tmp/good-hid.conf"
+  printf 'MODULES+=($OWNER_UNSET_HID)\n'
+} >"$mac_root/$hid_conf"
+verify
+expect_verified "a HID drop-in that references an unset variable"
+
+cp "$tmp/good-hid.conf" "$mac_root/$hid_conf"
+MODULES=unrelated verify
+expect_verified "a MODULES variable in the caller's environment"
+
+{
+  printf 'return 1\n'
+  cat "$tmp/good-hid.conf"
+} >"$mac_root/$hid_conf"
+verify
+expect_refused "a HID drop-in that returns early" "cannot read /etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf"
+
+# A later drop-in replacing MODULES turns a missing HID driver into a warning
+# naming that file and driver; earlier drop-ins, comments, and += still refuse.
+cp "$tmp/good-hid.conf" "$mac_root/$hid_conf"
+: >"$mac_state/thunderbolt"
+printf 'MODULES=(btrfs)\n' >"$mac_root/etc/mkinitcpio.conf.d/99-local.conf"
+verify
+expect_verified "a later drop-in that replaces MODULES warns instead of refusing"
+grep -Fq "warning:" "$tmp/err" && grep -Fq "/etc/mkinitcpio.conf.d/99-local.conf" "$tmp/err" &&
+  grep -Fq "thunderbolt_apple" "$tmp/err" ||
+  fail "the warning names the overriding drop-in and missing driver" "$(cat "$tmp/err")"
+
+rm -f "$mac_root/etc/mkinitcpio.conf.d/99-local.conf"
+verify
+expect_refused "an untouched config missing thunderbolt_apple" "omarchy_linux-aurora.efi does not contain thunderbolt_apple"
+
+printf 'MODULES=(btrfs)\n' >"$mac_root/etc/mkinitcpio.conf.d/10-local.conf"
+printf '# MODULES=(btrfs)\nMODULES+=(unrelated)\n' >"$mac_root/etc/mkinitcpio.conf.d/99-local.conf"
+verify
+expect_refused "an earlier MODULES= drop-in, a comment, or a += drop-in still refuses a stale UKI" \
+  "omarchy_linux-aurora.efi does not contain thunderbolt_apple"
+rm -f "$mac_root/etc/mkinitcpio.conf.d/10-local.conf" "$mac_state/thunderbolt"
+
+# Broken or unreadable HID drop-ins fail with a clear reason.
+printf 'if true; then\n' >"$mac_root/$hid_conf"
+verify
+expect_refused "a HID drop-in with a syntax error" "cannot parse /etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf"
+cp "$tmp/good-hid.conf" "$mac_root/$hid_conf"
+
+if (( EUID != 0 )); then
+  chmod 000 "$mac_root/$hid_conf"
+  set +e
+  (
+    eval "$(limine_mac_env "$ROOT/bin")"
+    export OMARCHY_MAC_BOOT_CTXR=$tmp/ctxr-stub
+    bash "$entrypoint"
+  ) >"$tmp/out" 2>"$tmp/err"
+  status=$?
+  set -e
+  chmod 644 "$mac_root/$hid_conf"
+  expect_refused "an unreadable HID drop-in" "cannot read /etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf"
+fi
+
+# A missing modinfo fails closed instead of silently skipping the HID check.
+no_modinfo_path=$tmp/no-modinfo-path
+mkdir -p "$no_modinfo_path"
+IFS=: read -ra path_dirs <<<"$mac_stubs:$ROOT/bin:$PATH"
+for path_dir in "${path_dirs[@]}"; do
+  [[ -d $path_dir ]] || continue
+  while IFS= read -r -d '' bin_file; do
+    base=${bin_file##*/}
+    [[ $base == "modinfo" || -e $no_modinfo_path/$base ]] || ln -s "$bin_file" "$no_modinfo_path/$base"
+  done < <(find "$path_dir" -maxdepth 1 -xtype f -perm /111 -print0)
+done
+set +e
+(
+  eval "$(limine_mac_env "$ROOT/bin")"
+  export PATH=$no_modinfo_path
+  export OMARCHY_MAC_BOOT_CTXR=$tmp/ctxr-stub
+  bash "$entrypoint"
+) >"$tmp/out" 2>"$tmp/err"
+status=$?
+set -e
+expect_refused "a system without modinfo" "modinfo (kmod) is not installed; cannot check the HID drivers for $mac_kver"
+
+# Both HID and keyboard-layout checks active together share the extracted initrd.
+danish_hid=(KEYMAP=dk-latin1 XKBLAYOUT=dk XKBMODEL=pc105)
+limine_mac_keyboard "${danish_hid[@]}"
+mkdir -p "$mac_state/initrd-tree/etc/modules-load.d"
+printf 'dwc3_apple\n' >"$mac_state/initrd-tree/etc/modules-load.d/MODULES.conf"
+verify
+expect_verified "an encrypted Limine Mac passing both HID and Danish keyboard-layout checks"
+rm "$mac_state/initrd-tree/usr/share/kbd/keymaps/i386/qwerty/dk-latin1.map.gz"
+verify
+expect_refused "a UKI passing HID check but missing the Danish keymap" "missing the dk-latin1 keymap"
+: >"$mac_state/initrd-tree/usr/share/kbd/keymaps/i386/qwerty/dk-latin1.map.gz"
+: >"$mac_state/initrd-tree/etc/modules-load.d/MODULES.conf"
+verify
+expect_refused "a UKI passing keyboard-layout check but not loading dwc3-apple" "does not load dwc3-apple"
+
 unset TEST_TARGET
 pass "update-verify checks the HID drivers requested for the next kernel in the UKI"
 
