@@ -125,6 +125,7 @@ mkdir -p "$stub" "$tmp/modinfo"
 cat >"$stub/modinfo" <<'SH'
 #!/bin/sh
 module=
+kernel=
 want_filename=0
 while [ $# -gt 0 ]; do
   case $1 in
@@ -133,12 +134,14 @@ while [ $# -gt 0 ]; do
       shift 2
       ;;
     -k)
-      [ "$2" = "$EXPECTED_KERNEL" ] || exit 64
+      kernel=$2
       shift 2
       ;;
     *) module=$1; shift ;;
   esac
 done
+# The drop-in must ask for the target kernel; a lookup without -k is refused too.
+[ "$kernel" = "$EXPECTED_KERNEL" ] || exit 64
 [ -n "$MODINFO_DIR" ] && [ -f "$MODINFO_DIR/$module" ] || exit 1
 read -r filename <"$MODINFO_DIR/$module" || exit 1
 if [ "$want_filename" -eq 1 ]; then
@@ -199,6 +202,15 @@ mapfile -t sourced < <(source_hid hid_apple=/lib/modules/x/hid-apple.ko dwc3-app
 [[ ${sourced[1]} == "btrfs hid_apple" ]] ||
   fail "a built-in dwc3-apple is left out of MODULES" "MODULES=(${sourced[1]})"
 echo 'ok - built-in dwc3-apple is left out of MODULES'
+
+write_modinfo hid_apple=/lib/modules/x/hid-apple.ko
+if EXPECTED_KERNEL=fixture-target-kernel MODINFO_DIR=$tmp/modinfo "$stub/modinfo" hid_apple >/dev/null 2>&1; then
+  fail "the modinfo stub refuses a lookup without -k"
+fi
+if EXPECTED_KERNEL=fixture-target-kernel MODINFO_DIR=$tmp/modinfo "$stub/modinfo" -k other-kernel hid_apple >/dev/null 2>&1; then
+  fail "the modinfo stub refuses a -k other than the target kernel"
+fi
+echo 'ok - the modinfo stub requires the target kernel on every lookup'
 
 hook_calls=$tmp/vendorfw-hook.calls
 hook_err=$(HOOK_CALLS=$hook_calls bash -c '
