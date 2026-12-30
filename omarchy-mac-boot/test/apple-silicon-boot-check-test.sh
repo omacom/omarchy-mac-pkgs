@@ -187,6 +187,10 @@ case "$*" in
 esac
 exit 0
 SH
+cat >"$stub_bin/blkid" <<'SH'
+#!/bin/bash
+[[ $* == "-o value -s UUID /dev/mapper/root" ]] && echo r
+SH
 # The dtc tools on the fixture's device trees (magic, size, then a text body):
 # fdtoverlay appends "overlay NAME" to the body, dtc prints or accepts it, and
 # no fixture overlay names skip-if-compatible.
@@ -941,10 +945,13 @@ mkdir -p "$root/var/lib/omarchy/mac-first-boot"
 printf 'root UUID=0422663f-9969-4953-900f-b342703b7e84 none luks\n' >"$root/etc/crypttab"
 rm "$root/boot/initramfs-linux-asahi.img"
 TEST_PATH="$no_objcopy_path" run_check --boot-chain
-mv "$test_tmp/objcopy" "$stub_bin/objcopy"
 expect_pass "an encrypted Limine Mac without binutils and without /boot/initramfs"
 grep -Fq "objcopy (binutils) is not installed; not checking the initramfs inside the UKI" "$test_tmp/err" ||
   fail "a skipped encrypted initramfs check is named" "$(cat "$test_tmp/err")"
+sed -i 's/root=UUID=r/root=UUID=wrong/' "$esp/limine.conf"
+TEST_PATH="$no_objcopy_path" run_check --boot-chain
+mv "$test_tmp/objcopy" "$stub_bin/objcopy"
+expect_fail "a Limine entry naming the wrong root UUID" "does not name the filesystem on /dev/mapper/root"
 pass "the Limine entry's hash and the UKI's kernel and initramfs are checked"
 
 limine_system /boot/efi 'UUID=r / ext4 rw,relatime 0 1' 'root=UUID=r rw quiet'
@@ -1562,6 +1569,73 @@ TEST_AURORA_VER=7.3.0.aurora2-2 TEST_INSTALLED="linux-aurora mesa-aurora vulkan-
 [[ ! -s $test_tmp/mesa-hook.err ]] ||
   fail "mesa check hook stays quiet once mesa-aurora/vulkan-aurora are installed"
 pass "linux-aurora 7.3 boot check and pacman hook catch stock mesa/vulkan-asahi while allowing paired and headless installs"
+
+# On an Aurora Limine Mac, the Aurora Stage 2 path exits before the stock
+# check, so it must compare Limine, its menu and UKI against the system ESP.
+aurora_system
+mkdir -p "$root/usr/share/limine" "$esp/EFI/Linux" "$esp/EFI/BOOT" "$existing"
+: >"$root/var/lib/omarchy/limine.enabled"
+printf 'ESP_PATH="/boot/efi"\nENABLE_UKI=yes\n' >"$root/etc/default/limine"
+printf 'UUID=r / btrfs rw,subvol=/@ 0 0\n' >"$root/etc/fstab"
+printf 'LIMINE\n' >"$root/usr/share/limine/BOOTAA64.EFI"
+cp "$root/usr/share/limine/BOOTAA64.EFI" "$esp/EFI/BOOT/BOOTAA64.EFI"
+uki="$esp/EFI/Linux/omarchy_linux-aurora.efi"
+{ cat "$modules/vmlinuz"; printf 'initrd\n'; } >"$uki"
+printf '/+Omarchy\n  //linux-aurora\n    protocol: efi\n    path: boot():/EFI/Linux/omarchy_linux-aurora.efi#%s\n    cmdline: root=UUID=r rw rootflags=subvol=@ quiet\n' \
+  "$(b2sum "$uki" | cut -d' ' -f1)" >"$esp/limine.conf"
+rm -f "$root/boot/grub/grub.cfg"
+printf '%s\0' "$partuuid" >"$root/proc/device-tree/chosen/asahi,efi-system-partition"
+cp -a "$esp/." "$existing/"
+esp_mismatch="is not the one on the system ESP (PARTUUID=$partuuid), which U-Boot boots"
+for mode in --boot-chain ""; do
+  TEST_EXISTING_MOUNT="$existing" run_check ${mode:+"$mode"}
+  expect_pass "an Aurora Limine Mac whose system ESP holds the Limine files (${mode:-full check})"
+  grep -Fq "running linux-aurora $kver; installed boot files match" "$test_tmp/out" ||
+    fail "an Aurora Limine Mac reports the installed kernel identity (${mode:-full check})" "$(cat "$test_tmp/out")"
+  grep -Fq "aurora-stage2.py plan" "$calls" ||
+    fail "an Aurora Limine Mac takes the Aurora Stage 2 path (${mode:-full check})" "$(cat "$calls")"
+done
+rm -rf "$existing/EFI" "$existing/limine.conf"
+TEST_EXISTING_MOUNT="$existing" run_check --boot-chain
+expect_fail "an Aurora Limine Mac whose ESP_PATH is another ESP than the system one" "/boot/efi/EFI/BOOT/BOOTAA64.EFI $esp_mismatch"
+cp -a "$esp/EFI" "$esp/limine.conf" "$existing/"
+printf 'GRUB\n' >"$existing/EFI/BOOT/BOOTAA64.EFI"
+TEST_EXISTING_MOUNT="$existing" run_check --boot-chain
+expect_fail "an Aurora Limine Mac whose system ESP loader slot is not the checked Limine" "/boot/efi/EFI/BOOT/BOOTAA64.EFI $esp_mismatch"
+TEST_EXISTING_MOUNT="$existing" run_check
+expect_fail "an Aurora Limine Mac whose system ESP loader slot diverges in the full check" "/boot/efi/EFI/BOOT/BOOTAA64.EFI $esp_mismatch"
+cp "$esp/EFI/BOOT/BOOTAA64.EFI" "$existing/EFI/BOOT/BOOTAA64.EFI"
+printf 'older\n' >>"$existing/EFI/Linux/omarchy_linux-aurora.efi"
+TEST_EXISTING_MOUNT="$existing" run_check --boot-chain
+expect_fail "an Aurora Limine Mac whose system ESP holds another UKI" "/boot/efi/EFI/Linux/omarchy_linux-aurora.efi $esp_mismatch"
+cp "$esp/EFI/Linux/omarchy_linux-aurora.efi" "$existing/EFI/Linux/omarchy_linux-aurora.efi"
+sed -i 's/quiet$/quiet splash/' "$existing/limine.conf"
+TEST_EXISTING_MOUNT="$existing" run_check --boot-chain
+expect_fail "an Aurora Limine Mac whose system ESP holds another menu" "/boot/efi/limine.conf $esp_mismatch"
+cp "$esp/limine.conf" "$existing/limine.conf"
+cp "$test_tmp/aurora-previous.bin" "$existing/m1n1/boot-ctxr.bin"
+OMARCHY_BOOT_CHECK_ROLLBACK_ESP=1 TEST_EXISTING_MOUNT="$existing" run_check --boot-chain
+expect_pass "a snapshot restore on an Aurora Limine Mac whose system ESP holds the checked Limine files"
+grep -Fq "m1n1/boot-ctxr.bin and Limine on the system ESP are the ones that booted this snapshot" "$test_tmp/out" ||
+  fail "a snapshot restore on an Aurora Limine Mac reports the Stage 2 and Limine that booted" "$(cat "$test_tmp/out")"
+printf 'GRUB\n' >"$existing/EFI/BOOT/BOOTAA64.EFI"
+OMARCHY_BOOT_CHECK_ROLLBACK_ESP=1 TEST_EXISTING_MOUNT="$existing" run_check --boot-chain
+expect_fail "a snapshot restore on an Aurora Limine Mac whose system ESP loader diverges" "/boot/efi/EFI/BOOT/BOOTAA64.EFI $esp_mismatch"
+aurora_system
+mkdir -p "$existing"
+printf '%s\0' "$partuuid" >"$root/proc/device-tree/chosen/asahi,efi-system-partition"
+cp -a "$esp/." "$existing/"
+mkdir -p "$esp/EFI/BOOT"
+printf 'ESP_PATH="/boot/efi"\nENABLE_UKI=yes\n' >"$root/etc/default/limine"
+printf 'LIMINE\n' >"$esp/EFI/BOOT/BOOTAA64.EFI"
+printf 'menu\n' >"$esp/limine.conf"
+TEST_EXISTING_MOUNT="$existing" run_check --boot-chain
+expect_pass "an Aurora GRUB Mac without limine.enabled ignores absent Limine files on the system ESP"
+mkdir -p "$existing/EFI/BOOT"
+printf 'GRUB\n' >"$existing/EFI/BOOT/BOOTAA64.EFI"
+TEST_EXISTING_MOUNT="$existing" run_check --boot-chain
+expect_pass "an Aurora GRUB Mac without limine.enabled ignores differing Limine files on the system ESP"
+pass "an Aurora Limine Mac compares Limine, its menu and UKI against the system ESP"
 
 # Matching kernels need no redundant sha256sum pass after cmp -s, and an
 # initramfs listing that already proves sd-encrypt skips lsinitcpio -a.
