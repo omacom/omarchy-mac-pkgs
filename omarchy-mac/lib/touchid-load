@@ -9,6 +9,9 @@ modinfo=${OMARCHY_MAC_TOUCHID_MODINFO:-modinfo}
 omarchy-hw-apple-silicon || exit 1
 # shellcheck source=touchid-board.sh
 source "$helpers/touchid-board.sh" || exit 1
+microphone_requested() {
+  [[ -f ${agreed%/*}/m1-microphone ]] && compatible apple,j313 && compatible apple,t8103
+}
 [[ -e $agreed ]] || exit 1
 if ! guarded_m1; then
   if ! other_touchid_board; then
@@ -55,7 +58,7 @@ if ! "$helpers/touchid-kernel-ready" image "$image"; then
   # apple,sep (#180), keep that boot-time read-only function after a downgrade.
   [[ ${1:-} == "--boot" ]] || exit 1
   aliases=$("$modinfo" -F alias "$image") || exit 1
-  if ! grep -Fxq 'of:N*T*Capple,sep' <<<"$aliases"; then
+  if ! grep -Fxq 'of:N*T*Capple,sep' <<<"$aliases" && ! microphone_requested; then
     echo "Skipping Touch ID. This kernel supports neither guarded setup nor a read-only SEP autoload." >&2
     exit 0
   fi

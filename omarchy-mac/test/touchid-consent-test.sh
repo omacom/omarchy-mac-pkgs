@@ -2158,6 +2158,38 @@ touch "$fixture/etc/touchid-on"
 run touchid-load --boot && grep -Fxq 'insmod keystore_only=1' "$fixture/calls" &&
   [[ ! -e $fixture/run/touchid-guarded-build-id ]] && ! run touchid-kernel-ready activate ||
   fail '7.3 incompatible autoloading kernel falls back to passive keystore_only=1' "$(cat "$fixture/calls")"
+# A microphone opt-in needs the same passive load even when this older kernel
+# has no SEP modalias. Touch ID remains unavailable until guarded setup works.
+machine apple,j313 apple,t8103 apple,arm-platform
+sep_v73
+sed -i '/^xart_guard_pins_abi=/d' "$fixture/apple-sep.ko.zst"
+cp "$fixture/apple-sep.ko.zst" "$fixture/expected-image"
+mkdir -p "$fixture/etc"
+touch "$fixture/etc/touchid-on" "$fixture/etc/m1-microphone"
+run touchid-load --boot && grep -Fxq 'insmod keystore_only=1' "$fixture/calls" &&
+  [[ ! -e $fixture/run/touchid-guarded-build-id ]] && ! run touchid-kernel-ready activate ||
+  fail 'J313 microphone opt-in loads SEP read-only without a modalias or guarded setup'
+for refusal in no-opt-in wrong-board missing-control admin-denial; do
+  case $refusal in
+    wrong-board) machine apple,j316c apple,t6001 apple,arm-platform ;;
+    *) machine apple,j313 apple,t8103 apple,arm-platform ;;
+  esac
+  sep_v73
+  sed -i '/^xart_guard_pins_abi=/d' "$fixture/apple-sep.ko.zst"
+  mkdir -p "$fixture/etc"
+  touch "$fixture/etc/touchid-on"
+  if [[ $refusal != no-opt-in ]]; then touch "$fixture/etc/m1-microphone"; fi
+  if [[ $refusal == missing-control ]]; then
+    sed -i '/^param=keystore_only:/d' "$fixture/apple-sep.ko.zst"
+  elif [[ $refusal == admin-denial ]]; then
+    echo 'install apple_* /bin/false' >"$fixture/admin-options"
+  fi
+  cp "$fixture/apple-sep.ko.zst" "$fixture/expected-image"
+  run touchid-load --boot >/dev/null 2>&1 || [[ $refusal == admin-denial ]] ||
+    fail "J313 passive fallback handles $refusal without a modalias"
+  ! grep -q '^insmod ' "$fixture/calls" ||
+    fail "J313 passive fallback does not insert without $refusal checks"
+done
 # Upgrading from 7.2 to 7.3 rewrites the managed passive line while keeping owner custom lines
 # (and preserving custom file mode), opt-out retains keystore_only=1, and both directions
 # (7.2 <-> 7.3) keep opted-out retained-default files synced across kernel transitions.
