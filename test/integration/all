@@ -1,6 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+# omarchy-mac/install stages it.
+cargo build --quiet --release --locked --manifest-path ../../omarchy-mac/audio-watch/Cargo.toml
 for test in *-test.sh; do
   [[ $test == "base-test.sh" || $test == "runtime-test.sh" ]] || bash "$test"
 done

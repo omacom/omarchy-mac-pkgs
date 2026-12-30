@@ -109,7 +109,9 @@ WirePlumber's optional component `asahi-jack-autoswitch.conf` (`device/asahi-jac
 
 `omarchy-audio-watchdog` (the user unit `omarchy-audio-watchdog.service`, enabled for every user) restarts PipeWire and WirePlumber when WirePlumber crashes or wedges at full CPU after asahi-audio's DSP filter chains are torn down, as they are at every logout. It restarts only while the screen is unlocked, stopping the shell first, within a restart budget it shares with the microphone mapper's `--repair`.
 
-It is a stopgap for two WirePlumber bugs: [#1028](https://gitlab.freedesktop.org/pipewire/wireplumber/-/work_items/1028) (hide-parent never unhides a removed parent's id) and [#1029](https://gitlab.freedesktop.org/pipewire/wireplumber/-/work_items/1029) (removing a create-filter parent crashes or wedges WirePlumber). Exit criterion: remove the watchdog, its unit and its wants link once the WirePlumber that Macs install from Arch Linux ARM or asahi-alarm carries the fixes for both, and logging out and back in no longer wedges audio on an M1 and an M2.
+The unit runs `/usr/lib/omarchy-mac/audio-watch`, which `audio-watch/` builds in Rust with the standard library only, since it stays up for the whole session. `omarchy-audio-watchdog --repair` does the restart. Run `cargo build --release --locked` in `audio-watch/` before `install`; `test/all` does.
+
+It is a stopgap for two WirePlumber bugs: [#1028](https://gitlab.freedesktop.org/pipewire/wireplumber/-/work_items/1028) (hide-parent never unhides a removed parent's id) and [#1029](https://gitlab.freedesktop.org/pipewire/wireplumber/-/work_items/1029) (removing a create-filter parent crashes or wedges WirePlumber). Exit criterion: remove the watchdog, `audio-watch/`, its unit and its wants link once the WirePlumber that Macs install from Arch Linux ARM or asahi-alarm carries the fixes for both, and logging out and back in no longer wedges audio on an M1 and an M2.
 
 ## M5 display environment
 
