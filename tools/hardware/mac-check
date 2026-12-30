@@ -323,8 +323,11 @@ fi
 if (( ! have_sudo )); then
   report SKIP snapshots "needs passwordless sudo"
 elif sudo -n btrfs subvolume show "$root/.snapshots" >/dev/null 2>&1; then
-  count=$(sudo -n snapper --csvout list --columns number 2>/dev/null | tail -n +2 | grep -cvx 0)
-  report PASS snapshots "/.snapshots is a btrfs subvolume holding $count snapshots"
+  if count=$(sudo -n snapper --csvout list --columns number 2>/dev/null | awk 'NR > 1 && $0 != "0" { count++ } END { print count + 0 }'); then
+    report PASS snapshots "/.snapshots is a btrfs subvolume holding $count snapshots"
+  else
+    report FAIL snapshots "snapper cannot list snapshots"
+  fi
 else
   report FAIL snapshots "/.snapshots is not a btrfs subvolume"
 fi
