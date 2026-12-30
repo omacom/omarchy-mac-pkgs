@@ -16,6 +16,8 @@ Pick your keyboard's language in Omarchy's setup. English (UK), Dutch, French, G
 
 If you type on a PC keyboard, or set up your Mac before these layouts were added, switch under Setup > Keyboard > Layouts, which lists both versions: `gb` is the PC one and `gb:mac` the Mac one. That changes the desktop. The disk password prompt and the login screen keep the layout chosen in setup.
 
+Both need an Omarchy version that reads the Mac layouts from `omarchy-mac`. On an older one, setup gives you the PC layout and Layouts does not list the Mac one, so update Omarchy when a version with them is out.
+
 ## Touch Bar
 
 On the 13-inch M1 and M2 MacBook Pros with a Touch Bar, `tiny-dfr` (when installed) drives the bar and keeps its display and touch digitizer isolated from the desktop (`seat-touchbar`). By default, `omarchy-mac` installs `/etc/tiny-dfr/config.toml` with `MediaLayerDefault = true` and `AdaptiveBrightness = true`, so the bar shows brightness, volume and media controls directly (hold `Fn` for F1 to F12) and tracks the built-in display's brightness. Edit `/etc/tiny-dfr/config.toml` to customize the layout or set `MediaLayerDefault = false` for F1 to F12 first; `tiny-dfr` reloads edits to an existing config automatically, and updates keep your file. If `tiny-dfr` was already running before `/etc/tiny-dfr/config.toml` was first created on an upgrade, run `sudo systemctl restart tiny-dfr` or reboot so it loads the new file. On Macs without a Touch Bar, `tiny-dfr` stays inactive.
