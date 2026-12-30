@@ -35,6 +35,7 @@ sleep_refusal=""
 sleep_note=""
 sleep_default_blocked=""
 sleep_magsafe_warning=""
+touchid_fault_code=""
 model_state=""
 off_reason="it is turned off (${off#"$root"})"
 stamp_device=""
@@ -161,7 +162,7 @@ sleep_models() {
 # boards chip cores firmware sys-firmware kernel state reason
 j313 t8103 - 13.5 20457.1.29 7.3.0-24 default
 j313 t8103 - 13.5 - 7.3.0-22 opt-in
-j293 t8103 - 13.5 - 7.3.0-22 opt-in
+j293 t8103 - 13.5 20457.1.29 7.3.0-22 opt-in
 j314s t6000 8 13.5 - 7.3.0-22 opt-in
 j700 t8140 - - - - opt-in
 j815 t8142 - 27.2 - $m5_air_default_kernel default magsafe-veto
@@ -262,15 +263,29 @@ dotted_version_at_least() {
   return 0
 }
 
-# Whether the Mac's system firmware build in /chosen/asahi,iboot1-version
+# Whether the Mac's system firmware build in /chosen/{aurora,asahi},iboot1-version
 # (iBoot-... or mBoot-...) is at least $1. asahi,system-fw-version can read
 # "unknown" on macOS releases newer than the boot loader's table.
 system_firmware_at_least() {
-  local file=$tree/chosen/asahi,iboot1-version raw
-  [[ -f $file && -r $file ]] || return 1
+  local prop file="" raw
+  for prop in aurora,iboot1-version asahi,iboot1-version; do
+    if [[ -f $tree/chosen/$prop && -r $tree/chosen/$prop ]]; then
+      file=$tree/chosen/$prop
+      break
+    fi
+  done
+  [[ -n $file ]] || return 1
   raw=$(tr -d '\0' <"$file" 2>/dev/null) || return 1
   [[ $raw =~ ^(iBoot|mBoot)-([0-9]{1,9}(\.[0-9]{1,9})*)$ ]] || return 1
   dotted_version_at_least "${BASH_REMATCH[2]}" "$1"
+}
+
+system_firmware_refusal() {
+  if [[ $1 == "20457.1.29" ]]; then
+    echo "it needs system firmware 27.0 or newer; update macOS on this Mac"
+  else
+    echo "it needs system firmware build $1 or newer; update macOS on this Mac"
+  fi
 }
 
 one_of_boards() {
@@ -358,7 +373,6 @@ evaluate_model() {
     [[ $chip == "-" ]] || compatible "$tree" "$chip" || continue
     [[ $cores == "-" || $cores == "$(cpu_core_count)" ]] || continue
     [[ $firmware == "-" ]] || grep -Fzxq "$firmware" "$tree/chosen/asahi,os-fw-version" 2>/dev/null || continue
-    [[ $system_fw == "-" ]] || system_firmware_at_least "$system_fw" || continue
     if [[ -n $fallback_refusal && $state != @(opt-in|default) ]]; then
       break
     fi
@@ -369,12 +383,19 @@ evaluate_model() {
       fi
       continue
     fi
+    if [[ $state == @(opt-in|default) && $system_fw != "-" ]] && ! system_firmware_at_least "$system_fw"; then
+      fallback_state=$state fallback_refusal=$(system_firmware_refusal "$system_fw")
+      continue
+    fi
     if [[ $state == @(opt-in|default) ]] && row_has_flag "$reason" magsafe-veto && ! magsafe_charger_vetoed; then
       fallback_state=$state fallback_refusal="the device tree this Mac started with lacks the MagSafe charger fix"
       if [[ $state == "default" ]]; then
         sleep_default_blocked=$fallback_refusal
         sleep_magsafe_warning="Note: the device tree this Mac started with lacks the MagSafe charger fix; at full charge on MagSafe, the charger can drop out and wake the Mac."
       fi
+      continue
+    fi
+    if [[ $state != @(opt-in|default) && $system_fw != "-" ]] && ! system_firmware_at_least "$system_fw"; then
       continue
     fi
     model_state=$state
@@ -401,19 +422,19 @@ refuse_sleep() {
   hold_s2idle
 }
 
-# Faults that Touch ID owners' deep sleep has in kernels before the one named,
-# or in every linux-aurora so far ("-"). A ",magsafe-veto" suffix also requires
-# apple,charger-lost-in-deep-sleep on the MagSafe port in the live device tree.
-# Only a known fault belongs here: an untested Mac keeps its sleep mode.
+# Faults that Touch ID owners' deep sleep has before the named system firmware
+# or kernel, or in every linux-aurora so far ("-"). A ",magsafe-veto" suffix
+# also requires apple,charger-lost-in-deep-sleep on the MagSafe port.
 touchid_sleep_faults() {
   cat <<TABLE
-# boards chip kernel fault
-j604,j713,j715 t8132 7.3.0-22 the keyboard and trackpad can stop working after a deep sleep (aurora-silicon/linux#6746)
-j414s,j416s t6020 7.3.0-22 a charger change while falling asleep can restart it (aurora-silicon/linux#5619)
-j414c t6021 7.3.0-22 a charger change while falling asleep can restart it (aurora-silicon/linux#5619)
-j413,j415,j493 t8112 7.3.0-22 a charger change while falling asleep can restart it (aurora-silicon/linux#5619)
-j614s,j616s t6040 - the keyboard and trackpad can stop working after a deep sleep (aurora-silicon/linux#7901)
-j813,j815 t8142 $m5_air_default_kernel,magsafe-veto the charger can drop out in deep sleep on MagSafe and wake the Mac again and again
+# boards chip sys-firmware kernel fault
+j313,j293 t8103 20457.1.29 - deep sleep can fail to wake before system firmware 27.0 (aurora-silicon/linux#8329)
+j604,j713,j715 t8132 - 7.3.0-22 the keyboard and trackpad can stop working after a deep sleep (aurora-silicon/linux#6746)
+j414s,j416s t6020 - 7.3.0-22 a charger change while falling asleep can restart it (aurora-silicon/linux#5619)
+j414c t6021 - 7.3.0-22 a charger change while falling asleep can restart it (aurora-silicon/linux#5619)
+j413,j415,j493 t8112 - 7.3.0-22 a charger change while falling asleep can restart it (aurora-silicon/linux#5619)
+j614s,j616s t6040 - - the keyboard and trackpad can stop working after a deep sleep (aurora-silicon/linux#7901)
+j813,j815 t8142 - $m5_air_default_kernel,magsafe-veto the charger can drop out in deep sleep on MagSafe and wake the Mac again and again
 TABLE
 }
 
@@ -424,15 +445,21 @@ touchid_sleep_faulty() {
 }
 
 touchid_sleep_has_fault() {
-  local boards chip spec kernel req fault
-  while read -r boards chip spec fault; do
+  local boards chip system_fw spec kernel req fault
+  touchid_fault_code=kernel
+  while read -r boards chip system_fw spec fault; do
     [[ $boards != "#" ]] && one_of_boards "$boards" && compatible "$tree" "$chip" || continue
     kernel=${spec%%,*}
     req=${spec#"$kernel"}
     req=${req#,}
+    if [[ $system_fw != "-" ]] && ! system_firmware_at_least "$system_fw"; then
+      touchid_fault_code=model
+      sleep_refusal="$(system_firmware_refusal "$system_fw") ($fault)"
+      return 0
+    fi
     if [[ $kernel == "-" ]]; then
       # No update has the fix, so an owner who asks for deep by name keeps it.
-      aurora_release >/dev/null && [[ $(chosen_mode) != "deep" ]] || continue
+      [[ $system_fw == "-" ]] && aurora_release >/dev/null && [[ $(chosen_mode) != "deep" ]] || continue
       sleep_refusal="$fault, and no linux-aurora release has the fix yet"
     elif kernel_older_than "$kernel"; then
       sleep_refusal="before linux-aurora $kernel, $fault"
@@ -585,7 +612,9 @@ report_status() {
   if [[ $modes == *"[deep]"* && ! -e $off && ( -z $configured || $configured == "deep" ) ]] && enclave_running &&
     [[ ! -e $settings/no-deep-sleep && ( -e $settings/touchid-on || ! -e $probing ) ]] && ! did_not_wake; then
     if [[ -e $settings/touchid-on ]]; then
-      if touchid_sleep_unchosen; then
+      if touchid_sleep_has_fault; then
+        report unavailable "$touchid_fault_code" no "$sleep_refusal"
+      elif touchid_sleep_unchosen; then
         [[ $sleep_decision == "allow" ]] || report unavailable model no "$sleep_refusal"
         [[ -z $chosen ]] || report off command-line no "mem_sleep_default=$chosen on the kernel command line keeps it off"
         report on until-restart yes "nothing turns it on for the next start, so it ends when you restart"
@@ -611,7 +640,7 @@ report_status() {
   if [[ " ${modes//[\[\]]/} " != *" deep "* ]]; then
     report unavailable kernel no "this kernel does not offer it here"
   elif [[ -e $settings/touchid-on ]] && touchid_sleep_has_fault; then
-    report unavailable kernel no "$sleep_refusal"
+    report unavailable "$touchid_fault_code" no "$sleep_refusal"
   else
     if [[ ! -e $settings/touchid-on ]] || touchid_sleep_follows_row || compatible "$tree" t6000 ||
       [[ $modes != *"[deep]"* && ! -e $held && ! -e $gave_up && ! -s $not_started ]]; then

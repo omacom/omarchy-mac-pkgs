@@ -43,6 +43,7 @@ mac() {
   mkdir -p "$root/proc/device-tree/chosen" "$root/proc/sys/kernel" "$root/usr/lib/modules/$4" "$root/sys/power" "$root/sys/devices/system/cpu"
   printf 'apple,%s\0apple,%s\0' "$1" "$2" >"$root/proc/device-tree/compatible"
   printf '%s\0' "$3" >"$root/proc/device-tree/chosen/asahi,os-fw-version"
+  printf 'mBoot-20457.41.3\0' >"$root/proc/device-tree/chosen/asahi,iboot1-version"
   touch "$root/proc/device-tree/chosen/aurora,s2r-mailbox" "$root/proc/cmdline"
   echo 0-7 >"$root/sys/devices/system/cpu/present"
   echo "$4" >"$root/proc/sys/kernel/osrelease"
@@ -867,6 +868,8 @@ for old_case in '26.3|iBoot-13822.81.10' '26.4|mBoot-18000.161.10' 'missing|__MI
   printf '%s\0' "$label" >"$root/proc/device-tree/chosen/asahi,system-fw-version"
   if [[ $iboot_ver != "__MISSING__" ]]; then
     printf '%s\0' "$iboot_ver" >"$root/proc/device-tree/chosen/asahi,iboot1-version"
+  else
+    rm -f "$root/proc/device-tree/chosen/asahi,iboot1-version"
   fi
   echo 's2idle [deep]' >"$mode"
   expect "shipped J313 ($label: $iboot_ver) on 7.3.0-24 stays opt-in" off not-chosen no 'not turned on'
@@ -1081,3 +1084,80 @@ expect 'Touch ID on shipped J415 on 7.3.0-24 with MagSafe property keeps deep sl
 echo '[s2idle] deep' >"$mode"
 expect 'off wins on shipped J415 with Touch ID on' off turned-off no 'you turned it off'
 pass 'shipped J415 stays opt-in on 7.3.0-23 and defaults from 7.3.0-24 only with MagSafe property, and off wins'
+
+# J293 requires 27.0+ system firmware (iboot1-version >= 20457.1.29) across
+# read-only and Touch ID paths, while J313 keeps opt-in below 27.0.
+want='needs system firmware 27.0 or newer; update macOS on this Mac'
+for bad in '__MISSING__' 'unknown' 'iBoot-13822.81.10' 'mBoot-18000.161.10'; do
+  for rows in opt-in default; do
+    mac j293 t8103 13.5 7.3.0-22-1-ARCH "$rows"
+    echo 's2idle [deep]' >"$mode"
+    rm -f "$root/proc/device-tree/chosen/asahi,iboot1-version" "$root/proc/device-tree/chosen/aurora,iboot1-version"
+    [[ $bad == "__MISSING__" ]] || printf '%s\0' "$bad" >"$root/proc/device-tree/chosen/asahi,iboot1-version"
+    expect "j293 ($rows) with iboot1=$bad" unavailable model no "$want"
+    if out=$("$tool" on 2>&1); then
+      fail "on must refuse j293 ($rows) with iboot1=$bad" "$out"
+    fi
+    [[ $out == *"$want"* && ! -e $settings/sep-deep-sleep ]] ||
+      fail "on must explain refusal without writing sep-deep-sleep (j293 $rows $bad)" "$out"
+    "$tool" off >/dev/null
+    [[ -e $settings/no-deep-sleep ]] || fail "off must still write no-deep-sleep (j293 $rows $bad)"
+  done
+  mac j293 t8103 13.5 7.3.0-22-1-ARCH opt-in
+  touchid
+  rm -f "$root/proc/device-tree/chosen/asahi,iboot1-version" "$root/proc/device-tree/chosen/aurora,iboot1-version"
+  [[ $bad == "__MISSING__" ]] || printf '%s\0' "$bad" >"$root/proc/device-tree/chosen/asahi,iboot1-version"
+  expect "j293 Touch ID with iboot1=$bad" unavailable model no "$want"
+  if out=$("$tool" on 2>&1); then
+    fail "on must refuse j293 Touch ID with iboot1=$bad" "$out"
+  fi
+done
+for bad in 'iBoot-13822.81.10' '__MISSING__' '__UNREADABLE__'; do
+  mac j313 t8103 13.5 7.3.0-24-1-ARCH default
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  touchid
+  rm -f "$root/proc/device-tree/chosen/asahi,iboot1-version" "$root/proc/device-tree/chosen/aurora,iboot1-version"
+  if [[ $bad == "__UNREADABLE__" ]]; then
+    printf 'mBoot-20457.41.3\0' >"$root/proc/device-tree/chosen/asahi,iboot1-version"
+    chmod 000 "$root/proc/device-tree/chosen/asahi,iboot1-version"
+  elif [[ $bad != "__MISSING__" ]]; then
+    printf '%s\0' "$bad" >"$root/proc/device-tree/chosen/asahi,iboot1-version"
+  fi
+  expect "j313 Touch ID with iboot1=$bad" unavailable model no "$want"
+  if out=$("$tool" on 2>&1); then
+    fail "on must refuse j313 Touch ID with iboot1=$bad" "$out"
+  fi
+  [[ $out == *'linux#8329'* ]] || fail "on must cite #8329 for j313 Touch ID ($bad)" "$out"
+  if [[ $bad == "__UNREADABLE__" ]]; then chmod 644 "$root/proc/device-tree/chosen/asahi,iboot1-version"; fi
+  # Read-only J313 below 27.0 keeps #454 opt-in behavior.
+  mac j313 t8103 13.5 7.3.0-24-1-ARCH default
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  echo 's2idle [deep]' >"$mode"
+  rm -f "$root/proc/device-tree/chosen/asahi,iboot1-version" "$root/proc/device-tree/chosen/aurora,iboot1-version"
+  if [[ $bad == "__UNREADABLE__" ]]; then
+    printf 'mBoot-20457.41.3\0' >"$root/proc/device-tree/chosen/asahi,iboot1-version"
+    chmod 000 "$root/proc/device-tree/chosen/asahi,iboot1-version"
+  elif [[ $bad != "__MISSING__" ]]; then
+    printf '%s\0' "$bad" >"$root/proc/device-tree/chosen/asahi,iboot1-version"
+  fi
+  expect "j313 read-only with iboot1=$bad stays opt-in" off not-chosen no 'not turned on'
+  out=$("$tool" on 2>&1) || fail "j313 read-only with iboot1=$bad must still allow on" "$out"
+  [[ -f $settings/sep-deep-sleep ]] || fail "j313 read-only with iboot1=$bad must write sep-deep-sleep" "$out"
+  if [[ $bad == "__UNREADABLE__" ]]; then chmod 644 "$root/proc/device-tree/chosen/asahi,iboot1-version"; fi
+done
+mac j313 t8103 13.5 7.3.0-24-1-ARCH default
+export OMARCHY_MAC_SEP_HELPER=$shipped
+touchid
+printf 'mBoot-20457.1.29\0' >"$root/proc/device-tree/chosen/asahi,iboot1-version"
+expect 'j313 Touch ID on mBoot-20457.1.29 keeps deep sleep' on touch-id no "Touch ID's driver"
+mac j293 t8103 13.5 7.3.0-22-1-ARCH opt-in
+echo 's2idle [deep]' >"$mode"
+printf 'mBoot-20457.61.4\0' >"$root/proc/device-tree/chosen/asahi,iboot1-version"
+expect 'j293 opt-in on mBoot-20457.61.4' off not-chosen no 'available, but not turned on'
+out=$("$tool" on 2>&1) || fail 'on must succeed on j293 with mBoot-20457.61.4' "$out"
+[[ -f $settings/sep-deep-sleep ]] || fail 'on must write sep-deep-sleep on j293 with mBoot-20457.61.4'
+"$tool" off >/dev/null
+: >"$work/sudo"
+echo '[s2idle] deep' >"$mode"
+expect 'off wins on j293 with mBoot-20457.61.4' off turned-off no 'you turned it off'
+pass 'omarchy-mac-deep-sleep enforces 27.0+ system firmware on J293 and J313 Touch ID and keeps off winning'

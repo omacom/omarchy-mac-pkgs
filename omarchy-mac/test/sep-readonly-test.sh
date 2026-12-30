@@ -181,6 +181,7 @@ fixture() {
   printf 'apple,%s\0apple,%s\0apple,arm-platform\0' "${1:-j313}" "${2:-t8103}" >"$tree/compatible"
   enclave_nodes /soc/sep@1 okay /soc/mbox@2 absent
   printf '13.5\0' >"$tree/chosen/asahi,os-fw-version"
+  printf 'mBoot-20457.41.3\0' >"$tree/chosen/asahi,iboot1-version"
   echo 0-7 >"$root/sys/devices/system/cpu/present"
   touch "$tree/chosen/aurora,s2r-mailbox" "$root/config" "$root/calls" "$root/sleeps" "$root/proc/cmdline"
   printf '%s\n' keystore_only:byte trusted_keys:u8 filevault_api:u8 xart_guard:i8 >"$root/parameters"
@@ -1356,6 +1357,8 @@ for old_case in '26.3|iBoot-13822.81.10' '26.4|mBoot-18000.161.10' '26.4|mBoot-1
     printf 'mBoot-20457.1.29\0extra\0' >"$tree/chosen/asahi,iboot1-version"
   elif [[ $iboot_ver != "__MISSING__" ]]; then
     printf '%s\0' "$iboot_ver" >"$tree/chosen/asahi,iboot1-version"
+  else
+    rm -f "$tree/chosen/asahi,iboot1-version"
   fi
   printf '%s\0' "$label" >"$tree/chosen/asahi,system-fw-version"
   before=$(<"$mode")
@@ -1375,6 +1378,8 @@ for old_case in '26.3|iBoot-13822.81.10' '26.4|mBoot-18000.161.10' '26.4|mBoot-1
     printf 'mBoot-20457.1.29\0extra\0' >"$tree/chosen/asahi,iboot1-version"
   elif [[ $iboot_ver != "__MISSING__" ]]; then
     printf '%s\0' "$iboot_ver" >"$tree/chosen/asahi,iboot1-version"
+  else
+    rm -f "$tree/chosen/asahi,iboot1-version"
   fi
   touch "$settings/sep-deep-sleep"
   one_load "J313 opted in ($label: $iboot_ver)"
@@ -2838,3 +2843,137 @@ fi
 [[ $(<"$mode") == '[s2idle] deep' ]] ||
   fail 'Touch ID must not select deep after a failed read-only check in the same boot' "$(<"$mode") $(cat "$work/log")"
 pass 'Touch ID does not select deep after a failed read-only check in the same boot'
+
+# J293 requires system firmware 27.0+ (iboot1-version >= 20457.1.29) across
+# read-only and Touch ID paths (aurora-silicon/linux#8329).
+set_iboot1() {
+  rm -f "$tree/chosen/asahi,iboot1-version" "$tree/chosen/aurora,iboot1-version"
+  [[ $1 == "__MISSING__" ]] || printf '%s\0' "$1" >"$tree/chosen/${2:-asahi},iboot1-version"
+}
+for bad in '__MISSING__' 'unknown' '' 'iBoot-13822.81.10' 'mBoot-18000.161.10' \
+  'mBoot-20457.0.99' 'mBoot-20457.1.28' 'xBoot-20457.61.4'; do
+  mac t8103-j293 13.5 7.3.0-22-1-ARCH
+  set_iboot1 "$bad"
+  helper=$opt_in_helper
+  if loads "t8103-j293 opted in with iboot1=$bad"; then
+    fail "t8103-j293 opted in with iboot1=$bad must not load SEP for sleep"
+  fi
+  [[ $(<"$mode") == "s2idle" ]] ||
+    fail "t8103-j293 opted in with iboot1=$bad must select s2idle" "$(<"$mode")"
+  grep -q 'update macOS on this Mac' "$work/log" ||
+    fail "t8103-j293 refusal ($bad) must tell the owner to update macOS" "$(cat "$work/log")"
+  mac t8103-j293 13.5 7.3.0-22-1-ARCH
+  rm "$settings/"*
+  set_iboot1 "$bad"
+  helper=$default_helper
+  if "$helper" --needed; then
+    fail "t8103-j293 default without opt-in and iboot1=$bad must not need start"
+  fi
+  touchid_mac t8103-j293 13.5 7.3.0-22-1-ARCH
+  set_iboot1 "$bad"
+  "$shipped_helper" --needed ||
+    fail "t8103-j293 with Touch ID and iboot1=$bad must run to refuse deep sleep"
+  "$shipped_helper" >"$work/log" 2>&1 ||
+    fail "t8103-j293 Touch ID refusal ($bad) must exit 0" "$(cat "$work/log")"
+  if [[ $(<"$mode") != "s2idle" ]] || ! grep -q 'linux#8329' "$work/log"; then
+    fail "t8103-j293 with Touch ID and iboot1=$bad must select s2idle and cite #8329" "$(<"$mode") $(cat "$work/log")"
+  fi
+done
+for good in 'mBoot-20457.1.29|asahi' 'mBoot-20457.41.3|asahi' \
+  'mBoot-20457.61.4|asahi' 'mBoot-20457.61.4|aurora' 'mBoot-22000.1.0|asahi'; do
+  IFS='|' read -r ib pfx <<<"$good"
+  mac t8103-j293 13.5 7.3.0-22-1-ARCH
+  set_iboot1 "$ib" "$pfx"
+  helper=$opt_in_helper
+  one_load "t8103-j293 opted in with $pfx iboot1=$ib"
+  [[ $(<"$mode") == "deep" ]] ||
+    fail "t8103-j293 opted in with $pfx iboot1=$ib must restore deep" "$(<"$mode")"
+  touchid_mac t8103-j293 13.5 7.3.0-22-1-ARCH
+  set_iboot1 "$ib" "$pfx"
+  if "$shipped_helper" --needed; then
+    fail "t8103-j293 with Touch ID and $pfx iboot1=$ib must keep deep sleep"
+  fi
+done
+# J313 with Touch ID on also requires 27.0+ system firmware (#8329), while
+# read-only opt-in below 27.0 stays allowed as in #454.
+for bad in 'iBoot-13822.81.10' '__MISSING__' '__UNREADABLE__'; do
+  touchid_mac t8103-j313 13.5 7.3.0-24-1-ARCH
+  if [[ $bad == "__UNREADABLE__" ]]; then
+    set_iboot1 'mBoot-20457.41.3'
+    chmod 000 "$tree/chosen/asahi,iboot1-version"
+  else
+    set_iboot1 "$bad"
+  fi
+  "$shipped_helper" --needed ||
+    fail "t8103-j313 with Touch ID and iboot1=$bad must run to refuse deep sleep"
+  "$shipped_helper" >"$work/log" 2>&1 ||
+    fail "t8103-j313 Touch ID refusal ($bad) must exit 0" "$(cat "$work/log")"
+  if [[ $(<"$mode") != "s2idle" ]] || ! grep -q 'linux#8329' "$work/log"; then
+    fail "t8103-j313 with Touch ID and iboot1=$bad must select s2idle and cite #8329" "$(<"$mode") $(cat "$work/log")"
+  fi
+  echo 's2idle [deep]' >"$mode"
+  status_out=$("$shipped_helper" --status)
+  [[ $status_out == $'unavailable\tmodel\tno\tit needs system firmware 27.0 or newer; update macOS on this Mac (deep sleep can fail to wake before system firmware 27.0 (aurora-silicon/linux#8329))' ]] ||
+    fail "t8103-j313 Touch ID status ($bad) mismatch" "$status_out"
+  if [[ $bad == "__UNREADABLE__" ]]; then chmod 644 "$tree/chosen/asahi,iboot1-version"; fi
+  # Read-only opt-in below 27.0 stays unchanged from main.
+  mac t8103-j313 13.5 7.3.0-24-1-ARCH
+  if [[ $bad == "__UNREADABLE__" ]]; then
+    set_iboot1 'mBoot-20457.41.3'
+    chmod 000 "$tree/chosen/asahi,iboot1-version"
+  else
+    set_iboot1 "$bad"
+  fi
+  helper=$shipped_helper
+  one_load "t8103-j313 read-only opt-in with iboot1=$bad"
+  [[ $(<"$mode") == "deep" && ! -e $root/run/omarchy-mac/sep-deep-by-default ]] ||
+    fail "t8103-j313 read-only opt-in with iboot1=$bad must still sleep deeply" "$(<"$mode")"
+  if [[ $bad == "__UNREADABLE__" ]]; then chmod 644 "$tree/chosen/asahi,iboot1-version"; fi
+done
+for good in 'mBoot-20457.1.29|asahi' 'mBoot-20457.41.3|asahi' 'mBoot-20457.61.4|aurora'; do
+  IFS='|' read -r ib pfx <<<"$good"
+  touchid_mac t8103-j313 13.5 7.3.0-24-1-ARCH
+  set_iboot1 "$ib" "$pfx"
+  if "$shipped_helper" --needed; then
+    fail "t8103-j313 with Touch ID and $pfx iboot1=$ib must keep deep sleep"
+  fi
+  "$shipped_helper" >"$work/log" 2>&1 ||
+    fail "t8103-j313 with Touch ID and $pfx iboot1=$ib must exit 0" "$(cat "$work/log")"
+  [[ $(<"$mode") == 's2idle [deep]' ]] ||
+    fail "t8103-j313 with Touch ID and $pfx iboot1=$ib must leave deep selected" "$(<"$mode")"
+done
+# A touchid_sleep_faults row with both sys-firmware and kernel checks both.
+both_helper=$work/sep-readonly-both-fault
+sed 's|^j313,j293 t8103 20457\.1\.29 - .*|&\nj999 t8103 20457.1.29 7.3.0-24 combined sysfw and kernel fault|' \
+  "$shipped_helper" >"$both_helper"
+chmod +x "$both_helper"
+touchid_mac t8103-j313 13.5 7.3.0-24-1-ARCH
+printf 'apple,j999\0apple,t8103\0apple,arm-platform\0' >"$tree/compatible"
+set_iboot1 'iBoot-13822.81.10'
+"$both_helper" --needed || fail 'combined fault row must trigger on old system firmware'
+"$both_helper" >"$work/log" 2>&1
+[[ $(<"$mode") == "s2idle" ]] && grep -q 'combined sysfw and kernel fault' "$work/log" ||
+  fail 'combined fault row must select s2idle on old system firmware' "$(<"$mode") $(cat "$work/log")"
+echo 's2idle [deep]' >"$mode"
+status_out=$("$both_helper" --status)
+[[ $status_out == $'unavailable\tmodel\tno\t'*'combined sysfw and kernel fault'* ]] ||
+  fail 'combined fault row must report model fault on old system firmware' "$status_out"
+touchid_mac t8103-j313 13.5 7.3.0-23-1-ARCH
+printf 'apple,j999\0apple,t8103\0apple,arm-platform\0' >"$tree/compatible"
+set_iboot1 'mBoot-20457.41.3'
+"$both_helper" --needed || fail 'combined fault row must still check kernel after system firmware passes'
+"$both_helper" >"$work/log" 2>&1
+[[ $(<"$mode") == "s2idle" ]] && grep -q 'before linux-aurora 7.3.0-24, combined sysfw and kernel fault' "$work/log" ||
+  fail 'combined fault row must select s2idle on old kernel even with 27.0+ system firmware' "$(<"$mode") $(cat "$work/log")"
+echo 's2idle [deep]' >"$mode"
+status_out=$("$both_helper" --status)
+[[ $status_out == $'unavailable\tkernel\tno\tbefore linux-aurora 7.3.0-24, combined sysfw and kernel fault' ]] ||
+  fail 'combined fault row must report kernel fault on old kernel' "$status_out"
+touchid_mac t8103-j313 13.5 7.3.0-24-1-ARCH
+printf 'apple,j999\0apple,t8103\0apple,arm-platform\0' >"$tree/compatible"
+set_iboot1 'mBoot-20457.41.3'
+if "$both_helper" --needed; then
+  fail 'combined fault row must pass when both system firmware and kernel qualify'
+fi
+helper=$shipped_helper
+pass 'J293 and J313 Touch ID require 27.0+ system firmware, and combined fault rows check both'
