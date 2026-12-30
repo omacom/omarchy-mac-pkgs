@@ -13,7 +13,13 @@ stub_bin="$test_tmp/bin"
 calls="$test_tmp/calls.log"
 service="$test_tmp/etc/systemd/system/omarchy-wifi-resume-fix.service"
 reload_marker="$test_tmp/reloaded"
-mkdir -p "$stub_bin"
+poll_marker="$test_tmp/polled"
+sys="$test_tmp/sys"
+pci_device="$sys/bus/pci/devices/0000:01:00.0"
+usb_device="$sys/bus/usb/devices/1-1"
+mkdir -p "$stub_bin" "$pci_device/ieee80211/phy0" "$usb_device/ieee80211/phy1"
+ln -s "$usb_device" "$usb_device/ieee80211/phy1/device"
+ln -s "$pci_device" "$pci_device/ieee80211/phy0/device"
 
 cat >"$stub_bin/lspci" <<'SH'
 #!/bin/bash
@@ -22,7 +28,7 @@ cat >"$stub_bin/lspci" <<'SH'
 # match, so a grep -q consumer would die of SIGPIPE and pipefail would read
 # that as "no such hardware" (#6608).
 if [[ -n ${WIFI_ID:-} ]]; then
-  echo "01:00.0 Network controller [0280]: Broadcom Inc. Wireless [14e4:$WIFI_ID]"
+  echo "0000:01:00.0 Network controller [0280]: Broadcom Inc. Wireless [14e4:$WIFI_ID]"
 fi
 for _ in {1..4096}; do
   echo '02:00.0 Host bridge [0600]: Filler Device [ffff:0000]'
@@ -66,13 +72,31 @@ if [[ $* == "radio wifi" ]]; then
   exit 0
 fi
 state="${WIFI_STATE:-disconnected}"
+iface="${WIFI_IFACE:-wlan0}"
+usb_state=${USB_WIFI_STATE:-}
 if [[ -n ${RELOAD_MARKER:-} && -e ${RELOAD_MARKER:-} ]]; then
-  state="connected"
+  state="${WIFI_STATE_AFTER_RELOAD:-connected}"
+  iface="${WIFI_IFACE_AFTER_RELOAD:-$iface}"
+  usb_state="${USB_WIFI_STATE_AFTER_RELOAD:-$usb_state}"
 fi
-if [[ $* == *"DEVICE,TYPE"* ]]; then
-  echo "wlan0:wifi"
-else
-  echo "wlan0:$state"
+device_row() {
+  case "$fields" in
+    *DEVICE,TYPE,STATE) printf '%s:wifi:%s\n' "$1" "$2" ;;
+    *DEVICE,TYPE) printf '%s:wifi\n' "$1" ;;
+    *DEVICE,STATE) printf '%s:%s\n' "$1" "$2" ;;
+    *) exit 1 ;;
+  esac
+}
+fields=$*
+fields=${fields% device status}
+if [[ -n $usb_state ]]; then
+  device_row wlxusb "$usb_state"
+fi
+if [[ ${WIFI_MISSING:-0} == 1 && ! -e $RELOAD_MARKER ]]; then
+  exit 0
+fi
+if [[ ${WIFI_LATE:-0} == 0 || -e $POLL_MARKER ]]; then
+  device_row "$iface" "$state"
 fi
 SH
 
@@ -95,9 +119,10 @@ if [[ $* == *"--show-cursor"* ]]; then
   exit 0
 fi
 
-reject="wlan0: Association failed: status ${STATUS_CODE:-16}"
-kscan="ieee80211 phy0: brcmf_cfg80211_scan: scan error (${SCAN_ERR:--52})"
-uscan="wlan0: CTRL-EVENT-SCAN-FAILED ret=${SCAN_ERR:--52}"
+[[ $* == *"-o cat"* ]] || exit 1
+reject="${LOG_IFACE:-wlan0}: Association failed: status ${STATUS_CODE:-16}"
+kscan="ieee80211 ${LOG_PHY:-phy0}: brcmf_cfg80211_scan: scan error (${SCAN_ERR:--52})"
+uscan="${LOG_IFACE:-wlan0}: CTRL-EVENT-SCAN-FAILED ret=${SCAN_ERR:--52}"
 lines=()
 append_post_resume() {
   local j
@@ -156,13 +181,13 @@ SH
 cat >"$stub_bin/sleep" <<'SH'
 #!/bin/bash
 
-exit 0
+touch "$POLL_MARKER"
 SH
 
 chmod +x "$stub_bin"/*
 
 # Redirect the fixed installed gate into this isolated source tree.
-sed "s|/usr/lib/omarchy-mac/wifi-supported|$ROOT/lib/wifi-supported|" "$fix" >"$test_tmp/fix"
+sed "s|/usr/lib/omarchy-mac/wifi-supported|$ROOT/lib/wifi-supported|; s|^sys=/sys$|sys=$sys|" "$fix" >"$test_tmp/fix"
 chmod +x "$test_tmp/fix"
 fix="$test_tmp/fix"
 export PLATFORM=aarch64-apple WIFI_ID=4433
@@ -170,7 +195,15 @@ export PLATFORM=aarch64-apple WIFI_ID=4433
 # The recovery command itself: wedge detection and the decision to reload.
 run_fix() {
   : >"$calls"
-  rm -f "$reload_marker"
+  rm -f "$reload_marker" "$poll_marker"
+
+  local iface
+  for iface in "${WIFI_IFACE:-wlan0}" "${WIFI_IFACE_AFTER_RELOAD:-wlan0}"; do
+    mkdir -p "$sys/class/net/$iface"
+    ln -sfn "$pci_device/ieee80211/phy0" "$sys/class/net/$iface/phy80211"
+  done
+  mkdir -p "$sys/class/net/wlxusb"
+  ln -sfn "$usb_device/ieee80211/phy1" "$sys/class/net/wlxusb/phy80211"
 
   RADIO_STATE="${RADIO_STATE:-enabled}" WIFI_STATE="${WIFI_STATE:-disconnected}" \
     REJECT_LINES="${REJECT_LINES:-0}" KERNEL_SCAN_LINES="${KERNEL_SCAN_LINES:-0}" \
@@ -179,7 +212,7 @@ run_fix() {
     CURSOR_FAILS="${CURSOR_FAILS:-0}" STALE_REJECTS="${STALE_REJECTS:-0}" \
     STATUS_CODE="${STATUS_CODE:-16}" \
     UNLOAD_FAILS="${UNLOAD_FAILS:-0}" LOAD_FAILS="${LOAD_FAILS:-0}" \
-    RELOAD_MARKER="${RELOAD_MARKER-$reload_marker}" \
+    RELOAD_MARKER="${RELOAD_MARKER-$reload_marker}" POLL_MARKER="$poll_marker" \
     PATH="$stub_bin:$PATH" TEST_LOG="$calls" \
     "$fix"
 }
@@ -198,6 +231,45 @@ grep -q 'no reload needed' <<<"$out" ||
 [[ ! -s $calls ]] ||
   fail "a healthy resume leaves the driver untouched" "$(cat "$calls")"
 pass "wifi that comes back on its own is left alone"
+
+# An active USB adapter sorts ahead of the disconnected Broadcom device.
+out=$(WIFI_ID=4425 WIFI_IFACE=wld0 WIFI_IFACE_AFTER_RELOAD=wld1 USB_WIFI_STATE=connected KERNEL_SCAN_LINES=2 run_fix) ||
+  fail "an M1 built-in Wi-Fi wedge recovers even when USB Wi-Fi is connected" "$out"
+grep -Fxq $'modprobe\tbrcmfmac' "$calls" ||
+  fail "a connected USB adapter does not hide a wedged built-in radio" "$out"
+grep -q 'reconnected .* on wld1' <<<"$out" ||
+  fail "recovery reports the built-in interface" "$out"
+pass "a connected USB adapter does not hide a wedged BCM4378"
+
+out=$(USB_WIFI_STATE=connected LOG_IFACE=wlxusb LOG_PHY=phy1 REJECT_LINES=2 SUPPLICANT_SCAN_LINES=2 KERNEL_SCAN_LINES=2 run_fix) ||
+  fail "USB errors leave the built-in radio alone" "$out"
+[[ ! -s $calls ]] || fail "only the USB adapter reported errors" "$(cat "$calls")"
+pass "errors from another interface and phy do not trigger a reload"
+
+# The built-in device can be added after the first status query with a name
+# other than wlan0. Its connection takes priority over a recent scan error.
+out=$(WIFI_ID=4425 WIFI_IFACE=wld0 WIFI_LATE=1 WIFI_STATE=connected KERNEL_SCAN_LINES=2 run_fix) ||
+  fail "a renamed Wi-Fi interface that appears on resume exits cleanly" "$out"
+grep -q 'on wld0 - no reload needed' <<<"$out" || fail "the late interface is found" "$out"
+[[ ! -s $calls ]] || fail "a connected late interface leaves the driver alone" "$(cat "$calls")"
+pass "the built-in interface can appear under a new name after the first poll"
+
+out=$(WIFI_MISSING=1 USB_WIFI_STATE=connected KERNEL_SCAN_LINES=2 run_fix) ||
+  fail "the missing radio recovers after a reload" "$out"
+grep -q 'reconnected .* on wlan0' <<<"$out" || fail "scan errors survive a missing interface" "$out"
+pass "repeated scan failures recover a radio missing until reload"
+
+out=$(WIFI_MISSING=1 USB_WIFI_STATE=connected LOG_IFACE=wlxusb LOG_PHY=phy1 REJECT_LINES=2 KERNEL_SCAN_LINES=2 run_fix) ||
+  fail "a missing interface does not make USB errors count" "$out"
+[[ ! -s $calls ]] || fail "a missing interface alone never justifies a reload" "$(cat "$calls")"
+pass "USB errors cannot trigger a reload while the built-in radio is missing"
+
+# A USB adapter can connect while the built-in Wi-Fi is still disconnected.
+out=$(WIFI_ID=4425 KERNEL_SCAN_LINES=2 WIFI_STATE_AFTER_RELOAD=disconnected USB_WIFI_STATE_AFTER_RELOAD=connected run_fix) &&
+  fail "an unrelated USB connection does not count as successful recovery" "$out"
+grep -q 'still not connected 30s after reload (iface=wlan0 state=disconnected)' <<<"$out" ||
+  fail "a failed recovery reports the built-in device state" "$out"
+pass "successful recovery requires the built-in Wi-Fi to reconnect"
 
 # Waking out of range of any known network leaves the interface disconnected
 # with no wedge signature; the driver must be left alone instead of reloaded.

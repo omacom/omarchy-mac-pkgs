@@ -15,7 +15,8 @@
 # omarchy-mac-setup-system). Output goes to the journal:
 #   journalctl -u omarchy-wifi-resume-fix
 
-/usr/lib/omarchy-mac/wifi-supported || exit 0
+pci_address=$(/usr/lib/omarchy-mac/wifi-supported --pci-address) || exit 0
+sys=/sys
 
 WAIT_BEFORE=12 # seconds to watch for reconnect or a confirmed wedge
 WAIT_AFTER=30  # seconds to wait for reconnect after a reload
@@ -31,14 +32,24 @@ START=$(date '+%Y-%m-%d %H:%M:%S')
 # wedge. The cursor is immune to both.
 CURSOR=$(journalctl -q -n 0 --show-cursor 2>/dev/null | sed -n 's/^-- cursor: //p')
 
-wifi_iface() {
-  nmcli -t -f DEVICE,TYPE device status 2>/dev/null |
-    awk -F: '$2 == "wifi" { print $1; exit }'
-}
-
-wifi_state() {
-  nmcli -t -f DEVICE,STATE device status 2>/dev/null |
-    awk -F: -v d="$1" '$1 == d { print $2; exit }'
+wifi_status() {
+  local device type device_state radio
+  other_radios=()
+  iface=
+  state=
+  # A connected USB adapter may sort first. Follow the built-in PCI radio
+  # instead, including when udev renames its interface after wake or reload.
+  while IFS=: read -r device type device_state; do
+    [[ $type == "wifi" ]] || continue
+    if [[ $sys/class/net/$device/phy80211/device -ef $sys/bus/pci/devices/$pci_address ]]; then
+      iface=$device
+      state=$device_state
+      break
+    elif [[ -e $sys/class/net/$device/phy80211/device ]]; then
+      radio=$(readlink "$sys/class/net/$device/phy80211")
+      other_radios+=("$device:" "${radio##*/}:")
+    fi
+  done < <(LC_ALL=C nmcli -t --escape no -f DEVICE,TYPE,STATE device status 2>/dev/null)
 }
 
 # The wedged firmware rejects every association with status 16, or rejects
@@ -56,15 +67,30 @@ KERNEL_SCAN_SIGNATURE='brcmf_cfg80211_scan: scan error \(-52\)'
 SUPPLICANT_SCAN_SIGNATURE='CTRL-EVENT-SCAN-FAILED ret=-52\b'
 
 wedged() {
-  local log n_rejects n_kscans n_uscans
+  local log phy n_rejects n_kscans n_uscans
+  # Allow a late interface to reconnect before relying on the journal alone.
+  if [[ -z $iface ]] && ((i + 1 < WAIT_BEFORE)); then
+    return 1
+  fi
   if [[ -n $CURSOR ]]; then
-    log=$(journalctl -q --after-cursor "$CURSOR" -t iwd -t NetworkManager -t wpa_supplicant -t kernel --no-pager 2>/dev/null)
+    log=$(journalctl -q -o cat --after-cursor "$CURSOR" -t iwd -t NetworkManager -t wpa_supplicant -t kernel --no-pager 2>/dev/null)
   else
     # No cursor (unreadable journal), so a --since window is the best left. If
     # the clock stepped backwards across resume it comes back empty and the
     # script stands down - history from before suspend must not count.
-    log=$(journalctl -q --since "$START" -t iwd -t NetworkManager -t wpa_supplicant -t kernel --no-pager 2>/dev/null)
+    log=$(journalctl -q -o cat --since "$START" -t iwd -t NetworkManager -t wpa_supplicant -t kernel --no-pager 2>/dev/null)
   fi
+  # A crashed radio can disappear entirely. Without its name, exclude only
+  # failures known to belong to another radio.
+  phy=$(readlink "$sys/class/net/$iface/phy80211")
+  log=$(awk -v iface="$iface" -v phy="${phy##*/}" -v others=" ${other_radios[*]} " '
+    function foreign(label, expected) {
+      return expected != "" ? label != expected ":" : index(others, " " label " ")
+    }
+    /^[^ ]+: (CTRL-EVENT-|Association failed:)/ && foreign($1, iface) { next }
+    $1 == "ieee80211" && foreign($2, phy) { next }
+    { print }
+  ' <<<"$log")
   n_rejects=$(grep -cE "$REJECT_SIGNATURE" <<<"$log" || true)
   n_kscans=$(grep -cE "$KERNEL_SCAN_SIGNATURE" <<<"$log" || true)
   n_uscans=$(grep -cE "$SUPPLICANT_SCAN_SIGNATURE" <<<"$log" || true)
@@ -72,23 +98,20 @@ wedged() {
 }
 
 # Respect a deliberately disabled radio - do not fight the user or rfkill.
-if [[ $(nmcli radio wifi 2>/dev/null) == "disabled" ]]; then
+if [[ $(LC_ALL=C nmcli radio wifi 2>/dev/null) == "disabled" ]]; then
   echo "wifi radio is disabled, nothing to do"
   exit 0
 fi
 
-IFACE=$(wifi_iface)
-: "${IFACE:=wlan0}"
-
 i=0
 while ((i < WAIT_BEFORE)); do
-  state=$(wifi_state "$IFACE")
+  wifi_status
   if [[ $state == "connected" ]]; then
-    echo "wifi back after ${i}s on $IFACE - no reload needed"
+    echo "wifi back after ${i}s on $iface - no reload needed"
     exit 0
   fi
   if wedged; then
-    echo "wedged firmware confirmed after ${i}s (iface=$IFACE state=${state:-none}) - reloading brcmfmac"
+    echo "wedged firmware confirmed after ${i}s (iface=${iface:-none} state=${state:-none}) - reloading brcmfmac"
     break
   fi
   i=$((i + 1))
@@ -99,7 +122,7 @@ done
 # leaves the interface disconnected with a healthy driver, and unloading
 # brcmfmac after s2idle is disruptive (and can reset BCM4388 machines).
 if ((i >= WAIT_BEFORE)); then
-  echo "no wedge detected after ${WAIT_BEFORE}s (iface=$IFACE state=${state:-none}) - leaving brcmfmac alone"
+  echo "no wedge detected after ${WAIT_BEFORE}s (iface=${iface:-none} state=${state:-none}) - leaving brcmfmac alone"
   exit 0
 fi
 
@@ -116,16 +139,14 @@ echo "brcmfmac reloaded, waiting for NetworkManager to reconnect"
 
 i=0
 while ((i < WAIT_AFTER)); do
-  IFACE=$(wifi_iface)
-  : "${IFACE:=wlan0}"
-  state=$(wifi_state "$IFACE")
+  wifi_status
   if [[ $state == "connected" ]]; then
-    echo "reconnected ${i}s after reload on $IFACE"
+    echo "reconnected ${i}s after reload on $iface"
     exit 0
   fi
   i=$((i + 1))
   sleep 1
 done
 
-echo "still not connected ${WAIT_AFTER}s after reload (iface=$IFACE state=${state:-none})"
+echo "still not connected ${WAIT_AFTER}s after reload (iface=${iface:-none} state=${state:-none})"
 exit 1
