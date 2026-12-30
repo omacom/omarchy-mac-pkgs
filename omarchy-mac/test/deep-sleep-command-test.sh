@@ -744,17 +744,25 @@ magsafe_node() {
     *) fail "unknown magsafe_node mode: $where" ;;
   esac
 }
-# Shipped table: J815 is allowed as opt-in on 7.3.0-22/7.3.0-23 (with a warning
-# on `on`) and defaults from 7.3.0-24 only with MagSafe apple,charger-lost-in-deep-sleep.
+# Shipped table: J815 is allowed as opt-in on 7.3.0-22/7.3.0-23 (warning on `on`
+# only when the live device tree lacks the MagSafe property) and defaults from
+# 7.3.0-24 only with MagSafe apple,charger-lost-in-deep-sleep.
 for opt_kr in 7.3.0-22-1-ARCH 7.3.0-23-143-ARCH; do
+  mac j815 t8142 27.2 "$opt_kr" opt-in
+  magsafe_node t8142 none
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  echo 's2idle [deep]' >"$mode"
+  expect "shipped J815 on 27.2/$opt_kr without MagSafe property is opt-in" off not-chosen no 'not turned on'
+  out=$("$tool" on 2>&1) || fail "shipped J815 on 27.2/$opt_kr must allow on" "$out"
+  [[ -f $settings/sep-deep-sleep && $out == *"MagSafe charger fix"* ]] ||
+    fail "shipped J815 on 27.2/$opt_kr without MagSafe property must opt in and warn" "$out"
   mac j815 t8142 27.2 "$opt_kr" opt-in
   magsafe_node t8142 magsafe
   export OMARCHY_MAC_SEP_HELPER=$shipped
   echo 's2idle [deep]' >"$mode"
-  expect "shipped J815 on 27.2/$opt_kr is opt-in" off not-chosen no 'not turned on'
-  out=$("$tool" on 2>&1) || fail "shipped J815 on 27.2/$opt_kr must allow on" "$out"
-  [[ -f $settings/sep-deep-sleep && $out == *"MagSafe charger fix"* ]] ||
-    fail "shipped J815 on 27.2/$opt_kr must opt in and warn about the MagSafe fault" "$out"
+  out=$("$tool" on 2>&1) || fail "shipped J815 on 27.2/$opt_kr with MagSafe property must allow on" "$out"
+  [[ -f $settings/sep-deep-sleep && $out != *"MagSafe charger fix"* ]] ||
+    fail "shipped J815 on 27.2/$opt_kr with MagSafe property must not warn" "$out"
 done
 for dt_state in none usbc-only no-magsafe disabled-magsafe; do
   mac j815 t8142 27.2 7.3.0-24-1-ARCH default
@@ -1109,17 +1117,25 @@ for m4air in j713 j715; do
 done
 pass 'shipped J713 and J715 stay opt-in on 7.3.0-22/7.3.0-23 and default from 7.3.0-24, and off wins'
 
-# Shipped table: J813 is allowed as opt-in on 7.3.0-22/7.3.0-23 (with a warning
-# on `on`) and defaults from 7.3.0-24 only with MagSafe apple,charger-lost-in-deep-sleep.
+# Shipped table: J813 is allowed as opt-in on 7.3.0-22/7.3.0-23 (warning on `on`
+# only when the live device tree lacks the MagSafe property) and defaults from
+# 7.3.0-24 only with MagSafe apple,charger-lost-in-deep-sleep.
 for opt_kr in 7.3.0-22-1-ARCH 7.3.0-23-143-ARCH; do
+  mac j813 t8142 27.2 "$opt_kr" opt-in
+  magsafe_node t8142 none
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  echo 's2idle [deep]' >"$mode"
+  expect "shipped J813 on 27.2/$opt_kr without MagSafe property is opt-in" off not-chosen no 'not turned on'
+  out=$("$tool" on 2>&1) || fail "shipped J813 on 27.2/$opt_kr must allow on" "$out"
+  [[ -f $settings/sep-deep-sleep && $out == *"MagSafe charger fix"* ]] ||
+    fail "shipped J813 on 27.2/$opt_kr without MagSafe property must opt in and warn" "$out"
   mac j813 t8142 27.2 "$opt_kr" opt-in
   magsafe_node t8142 magsafe
   export OMARCHY_MAC_SEP_HELPER=$shipped
   echo 's2idle [deep]' >"$mode"
-  expect "shipped J813 on 27.2/$opt_kr is opt-in" off not-chosen no 'not turned on'
-  out=$("$tool" on 2>&1) || fail "shipped J813 on 27.2/$opt_kr must allow on" "$out"
-  [[ -f $settings/sep-deep-sleep && $out == *"MagSafe charger fix"* ]] ||
-    fail "shipped J813 on 27.2/$opt_kr must opt in and warn about the MagSafe fault" "$out"
+  out=$("$tool" on 2>&1) || fail "shipped J813 on 27.2/$opt_kr with MagSafe property must allow on" "$out"
+  [[ -f $settings/sep-deep-sleep && $out != *"MagSafe charger fix"* ]] ||
+    fail "shipped J813 on 27.2/$opt_kr with MagSafe property must not warn" "$out"
 done
 for dt_state in none usbc-only; do
   mac j813 t8142 27.2 7.3.0-24-1-ARCH default
@@ -1213,19 +1229,26 @@ if PLATFORM=x86 "$tool" status >"$work/out" 2>&1; then fail 'other platforms mus
 grep -q 'only be chosen on Apple Silicon' "$work/out" || fail 'say why other platforms are refused'
 pass 'the command explains itself and refuses other arguments and platforms'
 
-# Shipped table: J413 stays opt-in on 7.3.0-23 (with MagSafe warning on `on`)
-# and defaults from 7.3.0-24 (j413_default_kernel) only with MagSafe property.
+# Shipped table: J413 stays opt-in on 7.3.0-23 (warning on `on` only when the
+# live device tree lacks the MagSafe property) and defaults from 7.3.0-24
+# (j413_default_kernel) only with MagSafe property.
 j413_default_kernel=$(sed -n 's/^j413_default_kernel=//p' "$shipped")
 [[ $j413_default_kernel == "7.3.0-24" ]] ||
   fail 'shipped helper must set j413_default_kernel=7.3.0-24' "$j413_default_kernel"
 for opt_kr in 7.3.0-23-1-ARCH 7.3.0-23-143-ARCH; do
   mac j413 t8112 13.5 "$opt_kr" opt-in
-  magsafe_node t8112 magsafe
+  magsafe_node t8112 none
   export OMARCHY_MAC_SEP_HELPER=$shipped
-  expect "shipped J413 on $opt_kr is opt-in" off not-chosen no 'not turned on'
+  expect "shipped J413 on $opt_kr without MagSafe property is opt-in" off not-chosen no 'not turned on'
   out=$("$tool" on 2>&1) || fail "shipped J413 on $opt_kr must allow on" "$out"
   [[ -f $settings/sep-deep-sleep && $out == *"MagSafe charger fix"* ]] ||
-    fail "shipped J413 on $opt_kr must opt in and warn about the MagSafe fault" "$out"
+    fail "shipped J413 on $opt_kr without MagSafe property must opt in and warn" "$out"
+  mac j413 t8112 13.5 "$opt_kr" opt-in
+  magsafe_node t8112 magsafe
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  out=$("$tool" on 2>&1) || fail "shipped J413 on $opt_kr with MagSafe property must allow on" "$out"
+  [[ -f $settings/sep-deep-sleep && $out != *"MagSafe charger fix"* ]] ||
+    fail "shipped J413 on $opt_kr with MagSafe property must not warn" "$out"
 done
 for dt_state in none usbc-only; do
   mac j413 t8112 13.5 7.3.0-24-1-ARCH default
@@ -1257,19 +1280,26 @@ echo '[s2idle] deep' >"$mode"
 expect 'off wins on shipped J413 with Touch ID on' off turned-off no 'you turned it off'
 pass 'shipped J413 stays opt-in on 7.3.0-23 and defaults from 7.3.0-24 only with MagSafe property, and off wins'
 
-# Shipped table: J415 stays opt-in on 7.3.0-23 (with MagSafe warning on `on`)
-# and defaults from 7.3.0-24 (j415_default_kernel) only with MagSafe property.
+# Shipped table: J415 stays opt-in on 7.3.0-23 (warning on `on` only when the
+# live device tree lacks the MagSafe property) and defaults from 7.3.0-24
+# (j415_default_kernel) only with MagSafe property.
 j415_default_kernel=$(sed -n 's/^j415_default_kernel=//p' "$shipped")
 [[ $j415_default_kernel == "7.3.0-24" ]] ||
   fail 'shipped helper must set j415_default_kernel=7.3.0-24' "$j415_default_kernel"
 for opt_kr in 7.3.0-23-1-ARCH 7.3.0-23-143-ARCH; do
   mac j415 t8112 13.5 "$opt_kr" opt-in
-  magsafe_node t8112 magsafe
+  magsafe_node t8112 none
   export OMARCHY_MAC_SEP_HELPER=$shipped
-  expect "shipped J415 on $opt_kr is opt-in" off not-chosen no 'not turned on'
+  expect "shipped J415 on $opt_kr without MagSafe property is opt-in" off not-chosen no 'not turned on'
   out=$("$tool" on 2>&1) || fail "shipped J415 on $opt_kr must allow on" "$out"
   [[ -f $settings/sep-deep-sleep && $out == *"MagSafe charger fix"* ]] ||
-    fail "shipped J415 on $opt_kr must opt in and warn about the MagSafe fault" "$out"
+    fail "shipped J415 on $opt_kr without MagSafe property must opt in and warn" "$out"
+  mac j415 t8112 13.5 "$opt_kr" opt-in
+  magsafe_node t8112 magsafe
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  out=$("$tool" on 2>&1) || fail "shipped J415 on $opt_kr with MagSafe property must allow on" "$out"
+  [[ -f $settings/sep-deep-sleep && $out != *"MagSafe charger fix"* ]] ||
+    fail "shipped J415 on $opt_kr with MagSafe property must not warn" "$out"
 done
 for dt_state in none usbc-only; do
   mac j415 t8112 13.5 7.3.0-24-1-ARCH default

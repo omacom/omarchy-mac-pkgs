@@ -389,7 +389,7 @@ evaluate_model() {
     fi
     if [[ $state == @(opt-in|default) && $kernel != "-" ]] && ! kernel_at_least "$kernel"; then
       fallback_state=$state fallback_refusal="it needs linux-aurora $kernel or newer"
-      if [[ $state == "default" ]] && row_has_flag "$reason" magsafe-veto; then
+      if [[ $state == "default" ]] && row_has_flag "$reason" magsafe-veto && ! magsafe_charger_vetoed; then
         sleep_magsafe_warning="Note: this kernel lacks the MagSafe charger fix; at full charge on MagSafe, the charger can drop out and wake the Mac."
       fi
       continue
