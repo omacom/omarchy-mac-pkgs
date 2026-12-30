@@ -16,7 +16,7 @@ Pick your keyboard's language in Omarchy's setup. English (UK), Dutch, French, G
 
 If you type on a PC keyboard, or set up your Mac before these layouts were added, switch under Setup > Keyboard > Layouts, which lists both versions: `gb` is the PC one and `gb:mac` the Mac one. That changes the desktop. The disk password prompt and the login screen keep the layout chosen in setup.
 
-Both need an Omarchy version that reads the Mac layouts from `omarchy-mac`. On an older one, setup gives you the PC layout and Layouts does not list the Mac one, so update Omarchy when a version with them is out.
+The Mac layouts need support in both the `omarchy` and `omarchy-mac` packages. Until `omarchy update` has brought in versions of both that have it, setup gives you the PC layout, and Layouts offers a Mac one only while you are already using it.
 
 ## Touch Bar
 
