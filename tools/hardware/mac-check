@@ -91,7 +91,7 @@ done
 if (( ${#missing[@]} )); then
   report FAIL repos "missing from pacman.conf: $(joined "${missing[@]}")"
 elif grep -qx -- asahi-alarm <<<"$repos" && [[ -e $root/var/lib/omarchy/mac-drop-asahi-alarm/done ]]; then
-  report WARN repos "[asahi-alarm] is back in pacman.conf after its cleanup; omarchy-mac-drop-asahi-alarm removes it again at the next boot or pacman transaction"
+  report WARN repos "[asahi-alarm] is back in pacman.conf after its cleanup; omarchy-mac-drop-asahi-alarm removes it again at the next boot"
 elif grep -qx -- asahi-alarm <<<"$repos"; then
   report WARN repos "[asahi-alarm] cleanup pending: journalctl -u omarchy-mac-drop-asahi-alarm says why"
 else
@@ -262,7 +262,7 @@ if [[ -z $hypr_signature ]]; then
   report SKIP displays "no Hyprland session; log in at the greeter first"
 else
   mapfile -t monitors < <(XDG_RUNTIME_DIR=$runtime HYPRLAND_INSTANCE_SIGNATURE=$hypr_signature hyprctl monitors -j 2>/dev/null |
-    jq -r '.[] | "\(.name) \(.width)x\(.height)@\(.refreshRate | round)"' 2>/dev/null)
+    jq -r '.[] | select(.name != "FALLBACK") | "\(.name) \(.width)x\(.height)@\(.refreshRate | round)"' 2>/dev/null)
   if (( ${#monitors[@]} )); then
     report PASS displays "${#monitors[@]} active: $(joined "${monitors[@]}")"
   else
@@ -323,8 +323,11 @@ fi
 if (( ! have_sudo )); then
   report SKIP snapshots "needs passwordless sudo"
 elif sudo -n btrfs subvolume show "$root/.snapshots" >/dev/null 2>&1; then
-  count=$(sudo -n snapper --csvout list --columns number 2>/dev/null | tail -n +2 | grep -cvx 0)
-  report PASS snapshots "/.snapshots is a btrfs subvolume holding $count snapshots"
+  if count=$(sudo -n snapper --csvout list --columns number 2>/dev/null | awk 'NR > 1 && $0 != "0" { count++ } END { print count + 0 }'); then
+    report PASS snapshots "/.snapshots is a btrfs subvolume holding $count snapshots"
+  else
+    report FAIL snapshots "snapper cannot list snapshots"
+  fi
 else
   report FAIL snapshots "/.snapshots is not a btrfs subvolume"
 fi
