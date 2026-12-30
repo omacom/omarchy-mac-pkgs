@@ -1456,32 +1456,6 @@ fi
 mac t8103-j293 13.5 7.3.0-22-1-ARCH
 one_load 't8103-j293 opted in as shipped'
 [[ $(<"$mode") == "deep" ]] || fail 't8103-j293 opted in on 7.3.0-22 must sleep deeply'
-# Populate realistic MagSafe + USB-C usb-pd nodes in the live device tree.
-# $1: t8142 or t8112; $2: magsafe | usbc-only | no-magsafe | disabled-magsafe | none
-magsafe_node() {
-  local chip=$1 where=$2 bus mag usbc compat
-  if [[ $chip == "t8142" ]]; then
-    bus=$tree/soc/spmi@388908000 mag=usb-pd@8 usbc=usb-pd@c compat='apple,sn201202x'
-  else
-    bus=$tree/soc/i2c@235010000 mag=usb-pd@3a usbc=usb-pd@38 compat='apple,cd321x'
-  fi
-  rm -rf "$bus"
-  mkdir -p "$bus/$mag" "$bus/$usbc/connector"
-  printf '%s\0' "$compat" >"$bus/$mag/compatible"
-  printf '%s\0' "$compat" >"$bus/$usbc/compatible"
-  printf 'usb-c-connector\0' >"$bus/$usbc/connector/compatible"
-  case $where in
-    magsafe) : >"$bus/$mag/apple,charger-lost-in-deep-sleep" ;;
-    usbc-only) : >"$bus/$usbc/apple,charger-lost-in-deep-sleep" ;;
-    no-magsafe) rm -rf "$bus" ;;
-    disabled-magsafe)
-      : >"$bus/$mag/apple,charger-lost-in-deep-sleep"
-      printf 'disabled\0' >"$bus/$mag/status"
-      ;;
-    none) ;;
-    *) fail "unknown magsafe_node mode: $where" ;;
-  esac
-}
 # J815 as shipped: allowed as opt-in on 7.3.0-22/7.3.0-23 and default from
 # 7.3.0-24 (m5_air_default_kernel) ONLY when the live device tree carries
 # apple,charger-lost-in-deep-sleep on its MagSafe port (hpm5). Without that
