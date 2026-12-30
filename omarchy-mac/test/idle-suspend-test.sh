@@ -21,8 +21,8 @@ pass 'the helper starts with the desktop session, only on a Mac with a battery'
 # the change a case planned for it, and ends the helper with status 100 when a
 # case is over.
 state=$work/state
-mkdir -p "$work/bin" "$state/toggles" "$work/sys/power/suspend_stats"
-export STATE=$state OMARCHY_SYS_ROOT=$work/sys PATH="$work/bin:$PATH"
+mkdir -p "$work/bin" "$state/toggles" "$work/sys/power/suspend_stats" "$work/sys/class/drm/card1-eDP-1"
+export STATE=$state OMARCHY_SYS_ROOT=$work/sys XDG_STATE_HOME=$state/home PATH="$work/bin:$PATH"
 stub_apple_predicate "$work/bin"
 cat >"$work/bin/omarchy-hw-platform" <<'STUB'
 #!/bin/bash
@@ -38,24 +38,38 @@ echo "$minute" >"$STATE/minute"
 STUB
 cat >"$work/bin/omarchy-toggle-enabled" <<'STUB'
 #!/bin/bash
-[[ $(cat "$STATE/toggles/$1" 2>/dev/null) == "on" ]]
+exit "$(<"$STATE/toggles/$1")"
 STUB
-cat >"$work/bin/omarchy-shell" <<'STUB'
+cat >"$work/bin/omarchy-hw-external-monitors" <<'STUB'
 #!/bin/bash
-[[ $* == "idle status" ]] && cat "$STATE/idle"
+exit "$(<"$STATE/monitor")"
 STUB
-cat >"$work/bin/loginctl" <<'STUB'
+cat >"$work/bin/omarchy-notification-wait" <<'STUB'
 #!/bin/bash
-[[ $* == "show-session auto --property=Active --value" ]] && cat "$STATE/session"
+[[ ! -e $STATE/no-notifications ]]
 STUB
-cat >"$work/bin/busctl" <<'STUB'
+cat >"$work/bin/omarchy-notification-send" <<'STUB'
 #!/bin/bash
-[[ $* == *" OnExternalPower BlockInhibited BlockWeakInhibited" ]] && cat "$STATE/logind"
+[[ ! -e $STATE/notice-refused ]] || exit 1
+echo "$*" >>"$STATE/sent"
 STUB
-cat >"$work/bin/pactl" <<'STUB'
+# The queries give the answer a case set, and fail after it where a case says so.
+cat >"$work/bin/query" <<'STUB'
 #!/bin/bash
-[[ $LC_ALL == "C" && $* == "--format=json list" ]] && cat "$STATE/streams"
+case "${0##*/} $*" in
+  "omarchy-shell idle status") answer=idle ;;
+  "omarchy-shell lock isLocked") answer=locked ;;
+  "loginctl show-session auto --property=Active --value") answer=session ;;
+  "busctl "*" OnExternalPower BlockInhibited BlockWeakInhibited") answer=logind ;;
+  "pactl --format=json list") [[ $LC_ALL == "C" ]] && answer=streams || exit 1 ;;
+  *) exit 1 ;;
+esac
+cat "$STATE/$answer"
+exit "$(<"$STATE/$answer-status")"
 STUB
+for command in omarchy-shell loginctl busctl pactl; do
+  ln -s query "$work/bin/$command"
+done
 cat >"$work/bin/systemctl" <<'STUB'
 #!/bin/bash
 [[ $* == "--no-ask-password suspend" ]] || exit 1
@@ -77,8 +91,11 @@ reset() {
   echo $'b false\ns "shutdown"\ns ""' >"$state/logind"
   echo yes >"$state/session"
   echo '{"enabled":true,"idle":true}' >"$state/idle"
+  echo false >"$state/locked"
   echo "{\"sink_inputs\":[$filter,$paused],\"source_outputs\":[$paused]}" >"$state/streams"
-  echo off | tee "$state/toggles/idle-suspend-off" >"$state/toggles/suspend-off"
+  # Exit statuses: 1 is an unset switch, and no monitor.
+  echo 1 | tee "$state/toggles/idle-suspend-off" "$state/toggles/suspend-off" >"$state/monitor"
+  echo 0 | tee "$state/"{logind,session,idle,locked,streams}-status >/dev/null
 }
 
 # change_at <minute> <state file> <value>
@@ -107,10 +124,22 @@ reset
 expect 9 8 'a Mac left alone on battery suspends at the 8th check'
 reset
 PLATFORM=x86 "$helper" || fail 'another machine is left to Omarchy'
+[[ ! -e $state/sent ]] || fail 'another machine gets no notice'
 pass 'another machine is left to Omarchy'
+mv "$work/sys/class/drm/card1-eDP-1" "$work/sys/class/drm/card0-Unknown-1"
+"$helper" >"$work/log" || fail 'a Mac without its display driver is left alone'
+[[ ! -e $state/sent ]] || fail 'a Mac that never suspends by itself gets no notice'
+mv "$work/sys/class/drm/card0-Unknown-1" "$work/sys/class/drm/card1-eDP-1"
+pass 'a Mac without its display driver, where the display looks like a monitor, is left alone'
 reset
 touch "$state/refused"
-expect 17 '8 16' 'a refused suspend is asked for again 8 checks later'
+expect 185 '8 24 56 120 184' 'a refused suspend is asked for again after twice as many checks, up to 64'
+(( $(grep -c 'The suspend was refused' "$work/log") == 5 )) || fail 'each refusal is logged' "$(<"$work/log")"
+reset
+touch "$state/refused"
+change_at 10 session no
+change_at 11 session yes
+expect 19 '8 18' 'a reason to stay awake ends the longer wait after a refusal'
 reset
 change_at 5 sleep-count 1
 expect 13 13 'a sleep in between starts the count over'
@@ -144,5 +173,91 @@ holds_off logind $'b false\ns "shutdown:sleep"\ns ""' 'a program blocking sleep 
 holds_off logind $'b false\ns "idle"\ns ""' 'a program blocking idle holds off the suspend'
 holds_off logind $'b false\ns ""\ns "sleep"' 'a program weakly blocking sleep holds off the suspend'
 holds_off logind '' 'logind that does not answer holds off the suspend'
-holds_off toggles/idle-suspend-off on 'the idle-suspend-off toggle holds off the suspend'
-holds_off toggles/suspend-off on 'the suspend-off toggle holds off the suspend'
+holds_off toggles/idle-suspend-off 0 'the idle-suspend-off toggle holds off the suspend'
+holds_off toggles/suspend-off 0 'the suspend-off toggle holds off the suspend'
+holds_off toggles/idle-suspend-off 127 'an idle-suspend-off toggle that cannot be read holds off the suspend'
+holds_off toggles/suspend-off 127 'a suspend-off toggle that cannot be read holds off the suspend'
+for query in logind session idle streams; do
+  holds_off "$query-status" 1 "a failed $query query holds off the suspend, whatever it printed"
+done
+
+reset
+echo 0 >"$state/monitor"
+expect 20 '' 'an external monitor holds off the suspend'
+reset
+change_at 5 monitor 127
+change_at 6 monitor 1
+expect 30 '' 'a monitor check that fails counts as a monitor'
+
+# The monitor blanks once the lock is up and looks disconnected from then on.
+reset
+echo 0 >"$state/monitor"
+echo '{"enabled":true,"idle":false}' >"$state/idle"
+change_at 3 idle '{"enabled":true,"idle":true}'
+change_at 5 idle '{"enabled":true,"idle":false}'
+change_at 5 locked true
+change_at 5 monitor 1
+change_at 8 idle '{"enabled":true,"idle":true}'
+expect 40 '' 'a monitor that blanks behind the lock still holds off the suspend'
+
+reset
+echo 0 >"$state/monitor"
+change_at 1 monitor 1
+change_at 1 locked true
+expect 20 '' 'a monitor that blanks before the first check still holds off the suspend'
+
+# without_monitor <description> <suspended at> [<state file> <value>]: a monitor
+# goes away at minute 5, and the idle service reports activity at minute 10, when
+# the state file holds the value instead.
+without_monitor() {
+  reset
+  echo 0 >"$state/monitor"
+  change_at 5 monitor 1
+  change_at 10 idle '{"enabled":true,"idle":false}'
+  change_at 11 idle '{"enabled":true,"idle":true}'
+  if (( $# > 2 )); then
+    change_at 10 "$3" "$4"
+    change_at 11 "$3" "$(<"$state/$3")"
+  fi
+  expect 25 "$2" "$1"
+}
+without_monitor 'a monitor no longer counts once someone uses the Mac without it' 18
+without_monitor 'a monitor still counts while the Mac is idle' '' idle '{"enabled":true,"idle":true}'
+without_monitor 'a monitor still counts when Stay awake or a video ends' '' idle '{"enabled":false,"idle":false}'
+without_monitor 'a monitor still counts when the lock does not answer' '' locked ''
+without_monitor 'a monitor still counts when the lock query fails' '' locked-status 1
+without_monitor 'a monitor still counts when the idle query fails' '' idle-status 1
+
+reset
+echo 0 >"$state/monitor"
+change_at 5 monitor 1
+change_at 5 locked true
+change_at 5 sleep-count 1
+expect 14 13 'a monitor from before a sleep no longer counts'
+
+sent() { cat "$state/sent" 2>/dev/null || true; }
+reset
+expect 1 '' 'the helper starts for an owner who was not told yet'
+[[ $(sent) == *"--sticky"*"Downloads, builds and SSH stop"*"omarchy toggle idle-suspend-off on" ]] ||
+  fail 'the owner is told what stops, and how to turn it off' "$(sent)"
+expect 1 '' 'the helper starts again at the next login'
+(( $(sent | wc -l) == 1 )) || fail 'the owner is told once' "$(sent)"
+pass 'the owner is told once what stops, and how to turn it off'
+for trouble in no-notifications notice-refused; do
+  reset
+  touch "$state/$trouble"
+  expect 9 8 "a notice that cannot be shown does not stop the helper ($trouble)"
+  rm "$state/$trouble" "$state/suspended"
+  expect 1 '' "the next login starts the helper ($trouble)"
+  (( $(sent | wc -l) == 1 )) || fail 'a notice that was not shown comes at the next login' "$(sent)"
+done
+reset
+touch "$state/home"
+expect 9 8 'a notice that cannot be noted does not stop the helper'
+[[ -z $(sent) ]] || fail 'a notice that cannot be noted is not shown at every login' "$(sent)"
+for toggle in idle-suspend-off suspend-off; do
+  reset
+  echo 0 >"$state/toggles/$toggle"
+  expect 1 '' "the helper starts with $toggle on"
+  [[ -z $(sent) ]] || fail "an owner with $toggle on is told nothing" "$(sent)"
+done

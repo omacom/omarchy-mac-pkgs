@@ -9,10 +9,40 @@ omarchy-hw-apple-silicon || exit 0
 # closes the screensaver and counts as activity, and reports idle again 2.5 minutes
 # later. So 8 make it about 15 minutes.
 CHECKS=8
-sleep_count_file=${OMARCHY_SYS_ROOT:-/sys}/power/suspend_stats/success
+MAX_CHECKS=64
+sys=${OMARCHY_SYS_ROOT:-/sys}
+sleep_count_file=$sys/power/suspend_stats/success
+told=${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/mac-idle-suspend-told
+
+# On the boot loader's framebuffer the built-in display looks like an external
+# monitor, which would hold off the suspend for good.
+if ! compgen -G "$sys/class/drm/card*-eDP-*" >/dev/null; then
+  echo "The built-in display runs without its own driver, so this Mac does not suspend by itself."
+  exit 0
+fi
+
+# Only exit status 1 is a no. Any other failure is no answer.
+says_no() {
+  local status=0
+  "$@" || status=$?
+  (( status == 1 ))
+}
 
 turned_on() {
-  ! omarchy-toggle-enabled idle-suspend-off && ! omarchy-toggle-enabled suspend-off
+  says_no omarchy-toggle-enabled idle-suspend-off && says_no omarchy-toggle-enabled suspend-off
+}
+
+# Says once that work left running on battery now stops. It is noted first, so
+# one that cannot be noted does not come back at every login. A card shows
+# only two lines of text at first.
+tell_owner() {
+  [[ ! -e $told ]] && turned_on || return 0
+  if ! { omarchy-notification-wait 15 && mkdir -p "${told%/*}" && touch "$told" &&
+    omarchy-notification-send --app-name "Idle suspend" -g $'\U000f0904' --sticky "This Mac now sleeps when left alone on battery" \
+      "Downloads, builds and SSH stop then. Turn off: omarchy toggle idle-suspend-off on"; }; then
+    rm -f "$told"
+    echo "The notice about suspending on battery was not shown. It waits for the next login." >&2
+  fi
 }
 
 # On battery, and no program asked logind to hold off sleep or idle.
@@ -26,8 +56,26 @@ unplugged_and_free() {
 # The desktop does not see someone working in a text console. In the desktop, Stay
 # awake and the apps that keep the screen on for a video end idle.
 left_alone() {
-  [[ $(loginctl show-session auto --property=Active --value) == "yes" ]] &&
+  local active
+  active=$(loginctl show-session auto --property=Active --value) && [[ $active == "yes" ]] &&
     omarchy-shell idle status | jq -e '.enabled and .idle' >/dev/null
+}
+
+# The lock closing the screensaver counts as activity too, but not as use.
+in_use() {
+  local locked
+  omarchy-shell idle status | jq -e '.enabled and .idle == false' >/dev/null &&
+    locked=$(omarchy-shell lock isLocked) && [[ $locked == "false" ]]
+}
+
+# A monitor that blanks, as it does behind the lock, can look disconnected. So
+# one seen earlier counts until someone uses the Mac without it, or it sleeps.
+remember_monitor() {
+  if ! says_no omarchy-hw-external-monitors; then
+    monitor_seen=1
+  elif (( monitor_seen )) && in_use; then
+    monitor_seen=0
+  fi
 }
 
 # No app plays or records sound, as music and calls do. Only filters, such as
@@ -37,21 +85,30 @@ silent() {
     jq -e '[.sink_inputs[], .source_outputs[]] | all(.corked or .properties["node.link-group"] != null)' >/dev/null
 }
 
+monitor_seen=0
+remember_monitor
+tell_owner
 count=0
+checks_needed=$CHECKS
 sleep_count=$(<"$sleep_count_file")
 while true; do
   sleep 60
   previous_sleep_count=$sleep_count
   sleep_count=$(<"$sleep_count_file")
-  # A sleep in between starts the count over, for whoever woke the Mac.
-  if [[ $sleep_count == "$previous_sleep_count" ]] && turned_on && unplugged_and_free && left_alone && silent; then
+  # A sleep in between starts everything over, for whoever woke the Mac.
+  [[ $sleep_count == "$previous_sleep_count" ]] || monitor_seen=0
+  remember_monitor
+  if [[ $sleep_count == "$previous_sleep_count" ]] && (( ! monitor_seen )) && turned_on && unplugged_and_free && left_alone && silent; then
     (( ++count ))
   else
     count=0
+    checks_needed=$CHECKS
   fi
-  if (( count >= CHECKS )); then
+  if (( count >= checks_needed )); then
+    echo "This Mac has been idle on battery for $count checks in a row. Suspending."
+    # If it does not sleep, each further try waits twice as long, up to about an hour.
     count=0
-    echo "This Mac has been idle on battery for $CHECKS checks in a row. Suspending."
-    systemctl --no-ask-password suspend || true
+    checks_needed=$(( checks_needed * 2 < MAX_CHECKS ? checks_needed * 2 : MAX_CHECKS ))
+    systemctl --no-ask-password suspend || echo "The suspend was refused. Trying again after $checks_needed more checks." >&2
   fi
 done

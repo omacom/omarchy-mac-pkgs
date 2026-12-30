@@ -88,16 +88,21 @@ To wake it, press the power button: on M1 and M2 MacBooks a key press or trackpa
 These keep the Mac awake, and the count starts over when the last of them ends:
 
 - the charger
+- an external monitor, and one you unplug still counts until you next use the unlocked Mac or it sleeps, because a blanked monitor can look unplugged
 - _Stay awake_ (`Command + Ctrl + I`)
 - a video, or any app that plays sound or uses the microphone, so also music and calls
 - a program that asks the system not to sleep, as an Omarchy update does
 - working in a text console (`Ctrl + Alt + Fn + F3`)
 
-A download, a build in a terminal, someone working over SSH or a program that uses JACK for sound does not keep it awake. Turn on _Stay awake_ for those (over SSH, run `omarchy toggle idle stay-awake`, and `omarchy toggle idle allow-idle` when you are done), or start the program with `systemd-inhibit --what=idle <command>`.
+A download, copying to a USB drive, a build in a terminal, someone working over SSH or a program that uses JACK for sound does not keep it awake. Turn on _Stay awake_ for those (over SSH, run `omarchy toggle idle stay-awake`, and `omarchy toggle idle allow-idle` when you are done), or start the program with `systemd-inhibit --what=idle <command>`.
 
 The Mac suspends about 8 minutes after Omarchy counts it as idle. Omarchy does that after the shorter of the `screensaver` and `lock` times in `~/.config/omarchy/shell.json`, leaving out one set to `0`. When it locks, it closes the screensaver and that wait starts over, which is how the default times add up to about 15 minutes. With no screensaver to close, for example because the Mac was already locked, it takes about 10 minutes.
 
 If you change those times, the suspend moves with them. With both set to `0` the Mac never suspends by itself, and with either between 1 and 59 seconds a brief touch can go unnoticed.
+
+The first time you log in with this on, a notice says so, and stays until you close it. With _Do not disturb_ on, or behind a fullscreen window, it goes to the notification history instead.
+
+A Mac whose display runs without its own driver, on the picture the boot loader set up, never suspends by itself, because its built-in display then looks like an external monitor.
 
 To turn this off, run `omarchy toggle idle-suspend-off on`; `omarchy toggle idle-suspend-off off` turns it back on. It is also off while _Suspend_ is hidden from the system menu with `omarchy toggle suspend`. Both apply at once, and closing the lid still suspends.
 
