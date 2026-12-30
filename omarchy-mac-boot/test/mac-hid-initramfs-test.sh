@@ -132,7 +132,10 @@ while [ $# -gt 0 ]; do
       [ "$2" = filename ] && want_filename=1
       shift 2
       ;;
-    -k) shift 2 ;;
+    -k)
+      [ "$2" = "$EXPECTED_KERNEL" ] || exit 64
+      shift 2
+      ;;
     *) module=$1; shift ;;
   esac
 done
@@ -159,10 +162,11 @@ write_modinfo() {
 
 source_hid() {
   write_modinfo "$@"
-  export MODINFO_DIR=$tmp/modinfo
+  export MODINFO_DIR=$tmp/modinfo EXPECTED_KERNEL=fixture-target-kernel
   PATH="$stub:$PATH" bash -c '
     MODULES=(btrfs)
     FILES=()
+    KERNELVERSION=$EXPECTED_KERNEL
     source "$1"
     status=$?
     printf "%s\n" "$status" "${MODULES[*]}" "$(declare -p _omarchy_mac_hid_module 2>/dev/null || echo unset)"
@@ -189,6 +193,12 @@ mapfile -t sourced < <(source_hid hid_apple=/lib/modules/x/hid-apple.ko)
 [[ ${sourced[1]} == "btrfs hid_apple" ]] ||
   fail "a driver the kernel does not build is left out" "MODULES=(${sourced[1]})"
 echo 'ok - a driver the kernel does not build is left out'
+
+mapfile -t sourced < <(source_hid hid_apple=/lib/modules/x/hid-apple.ko dwc3-apple='(builtin)')
+[[ ${sourced[0]} == 0 ]] || fail "a built-in dwc3-apple still sources cleanly" "status ${sourced[0]}"
+[[ ${sourced[1]} == "btrfs hid_apple" ]] ||
+  fail "a built-in dwc3-apple is left out of MODULES" "MODULES=(${sourced[1]})"
+echo 'ok - built-in dwc3-apple is left out of MODULES'
 
 hook_calls=$tmp/vendorfw-hook.calls
 hook_err=$(HOOK_CALLS=$hook_calls bash -c '
@@ -265,7 +275,7 @@ build() {
     add_module nvme-apple?
     add_module pinctrl-apple-gpio?
     map add_module macsmc? macsmc-rtkit?
-    map add_module i2c-pasemi-platform? tps6598x? apple-dart? dwc3? dwc3-of-simple? \
+    map add_module i2c-pasemi-platform? tps6598x? sn201202x? apple-dart? dwc3? dwc3-of-simple? \
       nvmem-apple-efuses? phy-apple-atc? xhci-plat-hcd? xhci-pci? pcie-apple? gpio_macsmc?
     map add_module spi-apple? spi-hid-apple? spi-hid-apple-of?
     map add_module rtc-macsmc? simple-mfd-spmi? spmi-apple-controller? \
