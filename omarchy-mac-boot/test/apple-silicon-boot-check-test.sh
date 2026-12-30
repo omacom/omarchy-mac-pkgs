@@ -103,6 +103,12 @@ cat >"$stub_bin/lsinitcpio" <<'SH'
 #!/bin/bash
 list=$TEST_INITRAMFS_LIST
 analyze=${TEST_INITRAMFS_ANALYZE:-$TEST_INITRAMFS_LIST.analyze}
+if [[ $1 == "-x" ]]; then
+  image=${*: -1}
+  [[ -f $image ]] || exit 1
+  [[ -z ${TEST_INITRD_TREE:-} ]] || cp -a "$TEST_INITRD_TREE/." .
+  exit 0
+fi
 if [[ -f ${2:-} ]] && grep -q '^initrd of ' "$2"; then
   list=${TEST_UKI_INITRAMFS_LIST:-$list}
   analyze=${TEST_UKI_INITRAMFS_ANALYZE:-$analyze}
@@ -155,7 +161,11 @@ else
   fi
   source=$TEST_ESP_DEVICE
 fi
-cp -a "$source/." "$target/"
+if (( bind )) && [[ ${TEST_MOUNT_HARDLINK:-0} == 1 ]]; then
+  cp -al "$source/." "$target/"
+else
+  cp -a "$source/." "$target/"
+fi
 echo "$target $state" >>"$TEST_MOUNTS"
 fstab_hint
 SH
@@ -190,7 +200,7 @@ exit 0
 SH
 cat >"$stub_bin/blkid" <<'SH'
 #!/bin/bash
-[[ $* == "-o value -s UUID /dev/mapper/root" ]] && echo r
+[[ $* == "-o value -s UUID ${OMARCHY_BOOT_CHECK_ROOT:-}/dev/mapper/root" ]] && echo r
 SH
 # The dtc tools on the fixture's device trees (magic, size, then a text body):
 # fdtoverlay appends "overlay NAME" to the body, dtc prints or accepts it, and
@@ -369,6 +379,8 @@ run_check() {
     TEST_QKK_DEPMOD="${TEST_QKK_DEPMOD:-}" \
     TEST_QKK_NODB="${TEST_QKK_NODB:-}" \
     TEST_LSINITCPIO_ANALYZE_FAIL="${TEST_LSINITCPIO_ANALYZE_FAIL:-}" \
+    TEST_MOUNT_HARDLINK="${TEST_MOUNT_HARDLINK:-}" \
+    TEST_INITRD_TREE="${TEST_INITRD_TREE:-}" \
     OMARCHY_BOOT_CHECK_ROOT="$root" \
     OMARCHY_BOOT_CHECK_UNAME="${TEST_UNAME:-$kver}" \
     OMARCHY_APPLE_SILICON_CHANNEL_ROOT="$root" \
@@ -1770,3 +1782,168 @@ expect_pass "an encrypted root when lsinitcpio -a would fail but listing proves 
 ! grep -Fq 'sudo:lsinitcpio -a ' "$calls" ||
   fail "lsinitcpio -a is not called when cached listing proves sd-encrypt" "$(cat "$calls")"
 pass "boot check skips redundant vmlinuz sha256sum and lsinitcpio -a while preserving the lsinitcpio -a fallback"
+
+# limine_on_system_esp short-circuits when the checked ESP_PATH file and the
+# system ESP mount resolve to the same inode, while still comparing distinct
+# files byte-for-byte.
+limine_system /boot/efi 'UUID=r / btrfs rw,subvol=/@ 0 0' 'root=UUID=r rw rootflags=subvol=@ quiet'
+TEST_MOUNT_HARDLINK=1 run_check
+expect_pass "a Limine Mac whose system ESP bind shares inodes with ESP_PATH"
+! grep -Fq "sudo:cmp -s $esp/EFI/Linux/omarchy_linux-asahi.efi " "$calls" ||
+  fail "limine_on_system_esp skips cmp -s when ESP_PATH and system ESP share an inode" "$(cat "$calls")"
+! grep -Fq "sudo:cmp -s $esp/limine.conf " "$calls" ||
+  fail "limine_on_system_esp skips cmp -s on limine.conf when inodes match" "$(cat "$calls")"
+
+limine_on_system_esp
+TEST_EXISTING_MOUNT="$existing" run_check
+expect_pass "a Limine Mac whose system ESP has distinct inodes still compares files"
+grep -Fq "sudo:cmp -s $esp/EFI/Linux/omarchy_linux-asahi.efi " "$calls" ||
+  fail "limine_on_system_esp runs cmp -s when ESP_PATH and system ESP are distinct inodes" "$(cat "$calls")"
+printf 'different\n' >>"$existing/EFI/Linux/omarchy_linux-asahi.efi"
+TEST_EXISTING_MOUNT="$existing" run_check
+expect_fail "distinct inodes with different UKI bytes still fail" "/boot/efi/EFI/Linux/omarchy_linux-asahi.efi is not the one on the system ESP"
+pass "limine_on_system_esp short-circuits same-inode comparisons and compares distinct files"
+
+# Non-US keyboard layout check extracts only etc/vconsole.conf from a real
+# concatenated initramfs (early uncompressed cpio + gzipped main cpio) and
+# verifies loader/keymap/XKB files from the cached lsinitcpio -l listing
+# without unpacking the full archive with lsinitcpio -x.
+if command -v bsdtar >/dev/null 2>&1; then
+  build_concat_initramfs() {
+    local out=$1 vconsole_body=$2
+    local stage=$test_tmp/concat-stage
+    rm -rf "$stage"
+    mkdir -p "$stage/early/usr/share/kbd/keymaps/i386/qwerty" \
+      "$stage/main/etc" "$stage/main/usr/lib/systemd" "$stage/main/usr/bin" \
+      "$stage/main/usr/share/X11/xkb/symbols"
+    printf 'fake keymap\n' >"$stage/early/usr/share/kbd/keymaps/i386/qwerty/dk-latin1.map.gz"
+    printf '%s\n' "$vconsole_body" >"$stage/main/etc/vconsole.conf"
+    : >"$stage/main/usr/lib/systemd/systemd-vconsole-setup"
+    : >"$stage/main/usr/bin/loadkeys"
+    : >"$stage/main/usr/bin/plymouthd"
+    : >"$stage/main/usr/share/X11/xkb/symbols/dk"
+    bsdtar -cf "$stage/early.cpio" --format=newc -C "$stage/early" .
+    bsdtar -czf "$stage/main.cpio.gz" --format=newc -C "$stage/main" .
+    {
+      cat "$stage/early.cpio"
+      printf '\0\0\0\0\0\0\0\0'
+      cat "$stage/main.cpio.gz"
+    } >"$out"
+  }
+
+  system linux-aurora
+  mkdir -p "$root/etc" "$root/var/lib/omarchy/mac-first-boot" "$root/boot/omarchy"
+  printf '/dev/mapper/root / btrfs subvol=@ 0 0\n' >"$root/etc/fstab"
+  printf 'root UUID=0422663f-9969-4953-900f-b342703b7e84 none luks\n' >"$root/etc/crypttab"
+  printf 'linux /vmlinuz-linux-aurora root=/dev/mapper/root rd.luks.name=0422663f-9969-4953-900f-b342703b7e84=root rd.luks.key=0422663f-9969-4953-900f-b342703b7e84=/omarchy/luks-key:UUID=b\ninitrd /initramfs-linux-aurora.img\n' >"$root/boot/grub/grub.cfg"
+  : >"$root/var/lib/omarchy/mac-first-boot/pending"
+  printf '# host layout\nKEYMAP="dk-latin1" # comment\nXKBLAYOUT='\''dk'\''\nXKBMODEL=pc105\nFONT=ter-132n\n' >"$root/etc/vconsole.conf"
+  build_concat_initramfs "$root/boot/initramfs-linux-aurora.img" $'KEYMAP=dk-latin1\nXKBLAYOUT=dk\nXKBMODEL=pc105'
+  printf '%s\n' \
+    "usr/lib/modules/$kver/kernel/drivers/gpu/drm/apple/appledrm.ko.zst" \
+    "usr/bin/systemd-cryptsetup" \
+    "usr/lib/systemd/system-generators/systemd-cryptsetup-generator" \
+    "etc/vconsole.conf" \
+    "usr/lib/systemd/systemd-vconsole-setup" \
+    "usr/bin/loadkeys" \
+    "usr/bin/plymouthd" \
+    "usr/share/kbd/keymaps/i386/qwerty/dk-latin1.map.gz" \
+    "usr/share/X11/xkb/symbols/dk" >"$test_tmp/initramfs"
+  run_check linux-aurora
+  expect_pass "a concatenated initramfs with Danish layout checked without lsinitcpio -x"
+  ! grep -Fq 'sudo:lsinitcpio -x ' "$calls" ||
+    fail "lsinitcpio -x is skipped when etc/vconsole.conf is extracted directly" "$(cat "$calls")"
+
+  grep -v 'dk-latin1\.map\.gz$' "$test_tmp/initramfs" >"$test_tmp/initramfs.nokm"
+  mv "$test_tmp/initramfs.nokm" "$test_tmp/initramfs"
+  run_check linux-aurora
+  expect_fail "a concatenated initramfs missing its keymap in the cached listing" "missing the dk-latin1 keymap"
+  ! grep -Fq 'sudo:lsinitcpio -x ' "$calls" ||
+    fail "missing keymap is caught from the cached listing without lsinitcpio -x" "$(cat "$calls")"
+
+  printf 'usr/share/kbd/keymaps/i386/qwerty/dk-latin1.map.gz\n' >>"$test_tmp/initramfs"
+  build_concat_initramfs "$root/boot/initramfs-linux-aurora.img" $'KEYMAP=us\nXKBLAYOUT=us'
+  run_check linux-aurora
+  expect_fail "a concatenated initramfs carrying stale vconsole.conf" "does not carry the keyboard layout of /etc/vconsole.conf"
+  ! grep -Fq 'sudo:lsinitcpio -x ' "$calls" ||
+    fail "stale vconsole.conf is caught without lsinitcpio -x" "$(cat "$calls")"
+
+  # Fallback: a non-archive initramfs falls back to lsinitcpio -x.
+  printf 'not a cpio\n' >"$root/boot/initramfs-linux-aurora.img"
+  fallback_tree=$test_tmp/fallback-initrd
+  rm -rf "$fallback_tree"
+  mkdir -p "$fallback_tree/etc" "$fallback_tree/usr/lib/systemd" "$fallback_tree/usr/bin" \
+    "$fallback_tree/usr/share/kbd/keymaps/i386/qwerty" "$fallback_tree/usr/share/X11/xkb/symbols"
+  printf 'KEYMAP=dk-latin1\nXKBLAYOUT=dk\nXKBMODEL=pc105\n' >"$fallback_tree/etc/vconsole.conf"
+  : >"$fallback_tree/usr/lib/systemd/systemd-vconsole-setup"
+  : >"$fallback_tree/usr/bin/loadkeys"
+  : >"$fallback_tree/usr/bin/plymouthd"
+  : >"$fallback_tree/usr/share/kbd/keymaps/i386/qwerty/dk-latin1.map.gz"
+  : >"$fallback_tree/usr/share/X11/xkb/symbols/dk"
+  TEST_INITRD_TREE="$fallback_tree" run_check linux-aurora
+  expect_pass "a non-archive initramfs falls back to lsinitcpio -x"
+  grep -Fq 'sudo:lsinitcpio -x ' "$calls" ||
+    fail "lsinitcpio -x runs as fallback when direct vconsole extraction fails" "$(cat "$calls")"
+
+  # Symlinked etc/vconsole.conf in the cpio archive falls back to lsinitcpio -x
+  # so the symlink target inside the image is resolved.
+  sym_stage=$test_tmp/symlink-stage
+  rm -rf "$sym_stage"
+  mkdir -p "$sym_stage/etc"
+  printf 'KEYMAP=dk-latin1\nXKBLAYOUT=dk\nXKBMODEL=pc105\n' >"$sym_stage/etc/vconsole.target"
+  ln -s vconsole.target "$sym_stage/etc/vconsole.conf"
+  bsdtar -cf "$root/boot/initramfs-linux-aurora.img" --format=newc -C "$sym_stage" .
+  TEST_INITRD_TREE="$fallback_tree" run_check linux-aurora
+  expect_pass "a symlinked etc/vconsole.conf in the cpio falls back to lsinitcpio -x"
+  grep -Fq 'sudo:lsinitcpio -x ' "$calls" ||
+    fail "lsinitcpio -x runs as fallback for symlinked etc/vconsole.conf" "$(cat "$calls")"
+  pass "non-US keyboard layout check avoids lsinitcpio -x on real initramfs archives and keeps the fallback"
+fi
+
+# boot-image-layout.sh parses vconsole.conf in Bash without executing shell code.
+(
+  # shellcheck source=../lib/boot-image-layout.sh
+  source "$ROOT/lib/boot-image-layout.sh"
+  vc=$test_tmp/vconsole-parse.conf
+  printf 'KEYMAP=$(touch %s/should-not-exist)\nXKBLAYOUT="dk"\n' "$test_tmp" >"$vc"
+  [[ $(vconsole_value KEYMAP "$vc") == "\$(touch $test_tmp/should-not-exist)" ]] || exit 1
+  [[ ! -e $test_tmp/should-not-exist ]] || exit 1
+  [[ $(vconsole_value XKBLAYOUT "$vc") == "dk" ]] || exit 1
+  printf 'KEYMAP=dk-latin1 # see #123\nXKBLAYOUT=ru\t# upstream #6229\n' >"$vc"
+  [[ $(vconsole_value KEYMAP "$vc") == "dk-latin1" ]] || exit 1
+  [[ $(vconsole_value XKBLAYOUT "$vc") == "ru" ]] || exit 1
+  ! vconsole_layout_carried "$vc" || exit 1
+) || fail "boot-image-layout.sh parses vconsole.conf safely without shell execution"
+pass "boot-image-layout.sh parses vconsole.conf in pure Bash without spawning subshells"
+
+# Encrypted root UUID checks probe "$(path /dev/mapper/root)" under
+# OMARCHY_BOOT_CHECK_ROOT rather than the host's /dev/mapper/root.
+limine_system /boot/efi '/dev/mapper/root / btrfs rw,subvol=/@ 0 0' \
+  'root=UUID=r rw rootflags=subvol=@ rd.luks.name=0422663f-9969-4953-900f-b342703b7e84=root quiet'
+mkdir -p "$root/var/lib/omarchy/mac-first-boot"
+: >"$root/var/lib/omarchy/mac-first-boot/pending"
+printf 'root UUID=0422663f-9969-4953-900f-b342703b7e84 none luks\n' >"$root/etc/crypttab"
+printf 'usr/lib/modules/%s/kernel/drivers/gpu/drm/apple/appledrm.ko.zst\nusr/bin/systemd-cryptsetup\nusr/lib/systemd/system-generators/systemd-cryptsetup-generator\n' "$kver" >"$test_tmp/initramfs"
+run_check --boot-chain
+expect_pass "an encrypted Limine Mac probes OMARCHY_BOOT_CHECK_ROOT/dev/mapper/root"
+grep -Fq "sudo:blkid -o value -s UUID $root/dev/mapper/root" "$calls" ||
+  fail "Limine boot check passes OMARCHY_BOOT_CHECK_ROOT/dev/mapper/root to blkid" "$(cat "$calls")"
+sed -i 's/root=UUID=r/root=UUID=wrong/' "$esp/limine.conf"
+run_check --boot-chain
+expect_fail "a Limine entry naming another root UUID fails against the prefixed blkid probe" "does not name the filesystem on /dev/mapper/root"
+
+system linux-aurora
+mkdir -p "$root/etc" "$root/var/lib/omarchy/mac-first-boot" "$root/boot/omarchy"
+printf '/dev/mapper/root / btrfs subvol=@ 0 0\n' >"$root/etc/fstab"
+printf 'root UUID=0422663f-9969-4953-900f-b342703b7e84 none luks\n' >"$root/etc/crypttab"
+printf 'linux /vmlinuz-linux-aurora root=UUID=r rd.luks.name=0422663f-9969-4953-900f-b342703b7e84=root rd.luks.key=0422663f-9969-4953-900f-b342703b7e84=/omarchy/luks-key:UUID=b\ninitrd /initramfs-linux-aurora.img\n' >"$root/boot/grub/grub.cfg"
+: >"$root/var/lib/omarchy/mac-first-boot/pending"
+printf 'usr/lib/modules/%s/kernel/drivers/gpu/drm/apple/appledrm.ko.zst\nusr/bin/systemd-cryptsetup\nusr/lib/systemd/system-generators/systemd-cryptsetup-generator\n' "$kver" >"$test_tmp/initramfs"
+run_check linux-aurora
+expect_pass "an encrypted GRUB Mac probes OMARCHY_BOOT_CHECK_ROOT/dev/mapper/root"
+grep -Fq "sudo:blkid -o value -s UUID $root/dev/mapper/root" "$calls" ||
+  fail "GRUB boot check passes OMARCHY_BOOT_CHECK_ROOT/dev/mapper/root to blkid" "$(cat "$calls")"
+sed -i 's/root=UUID=r/root=UUID=wrong/' "$root/boot/grub/grub.cfg"
+run_check linux-aurora
+expect_fail "a GRUB entry naming another root UUID fails against the prefixed blkid probe" "does not name the filesystem on /dev/mapper/root"
+pass "encrypted root UUID checks probe OMARCHY_BOOT_CHECK_ROOT/dev/mapper/root"
