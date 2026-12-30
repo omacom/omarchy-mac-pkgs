@@ -96,6 +96,7 @@ end
 local input = {}
 hl = setmetatable({
   dsp = proxy(),
+  plugin = { load = function() end },
   config = function(config)
     for _, key in ipairs({ "kb_layout", "kb_variant", "kb_model", "kb_options", "kb_rules", "kb_file" }) do
       if config.input and config.input[key] ~= nil then

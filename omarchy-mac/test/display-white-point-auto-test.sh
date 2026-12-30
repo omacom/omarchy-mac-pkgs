@@ -6,7 +6,11 @@ source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/base-test.sh"
 t=$(mktemp -d)
 loop=""
 cleanup() {
-  [[ -z $loop ]] || kill "$loop" 2>/dev/null || true
+  if [[ -n $loop ]] && kill -0 "$loop" 2>/dev/null; then
+    kill "$loop" 2>/dev/null || true
+    "$REAL_SLEEP" 0.1
+    kill -KILL "$loop" 2>/dev/null || true
+  fi
   rm -rf "$t"
 }
 trap cleanup EXIT
@@ -67,12 +71,14 @@ case $2 in
       echo false >"$SCREEN.identity"
       echo "$3" >"$SCREEN"; echo "temperature $3" >>"$CALLS"
       if [[ ${PAUSE_AT:-} == "$3" ]]; then
-        : >"$PAUSED"
+        printf '%s\n' "$$" >"$PAUSED.tmp" && mv -f "$PAUSED.tmp" "$PAUSED"
         while [[ ! -e $RELEASE ]]; do "$REAL_SLEEP" 0.05; done
       fi
       echo ok
     else
-      cat "$SCREEN"
+      temperature=$(<"$SCREEN")
+      [[ -n ${READS:-} ]] && echo "$temperature" >>"$READS"
+      echo "$temperature"
     fi
     ;;
   identity)
@@ -95,9 +101,10 @@ printf '#!/bin/bash\necho "start $*" >>"$CALLS"\n' >"$t/bin/uwsm-app"
 printf '#!/bin/bash\necho "shell $*" >>"$CALLS"\n' >"$t/bin/omarchy-shell"
 # The fade's short pauses are skipped and the loop's 3 s poll is shortened.
 # shellcheck disable=SC2016 # the stand-in expands its own $1 when it runs
-printf '#!/bin/bash\n[[ $1 == 0.* ]] && exit 0\n[[ $1 == 3 ]] && set -- "${POLL_STUB:-0.01}"\nexec "$REAL_SLEEP" "$@"\n' >"$t/bin/sleep"
+printf '#!/bin/bash\n[[ $1 == 0.* ]] && exit 0\n[[ $1 == "3" ]] && set -- "${POLL_STUB:-0.01}"\nexec "$REAL_SLEEP" "$@" >/dev/null 2>&1\n' >"$t/bin/sleep"
 chmod +x "$t/bin/"*
-export PATH="$t/bin:$PATH" HOME="$t/home" XDG_RUNTIME_DIR="$t/run" SCREEN="$t/screen" CALLS="$t/calls" PAUSED="$t/paused" RELEASE="$t/release"
+export PATH="$t/bin:$PATH" HOME="$t/home" XDG_RUNTIME_DIR="$t/run" SCREEN="$t/screen" CALLS="$t/calls" READS="$t/reads" PAUSED="$t/paused" RELEASE="$t/release"
+: >"$READS"
 unset XDG_STATE_HOME
 state="$t/run/omarchy-display-white-point-auto"
 toggle="$t/home/.local/state/omarchy/toggles/white-point-auto-on"
@@ -135,7 +142,114 @@ pass "--available needs an ambient light sensor with a colour temperature channe
 export OMARCHY_IIO_DEVICES_DIR="$t/iio"
 
 screen() { cat "$SCREEN"; }
-reset() { echo "$1" >"$SCREEN"; echo false >"$SCREEN.identity"; : >"$CALLS"; }
+write_screen() { printf '%s\n' "$1" >"$SCREEN.tmp" && mv -f "$SCREEN.tmp" "$SCREEN"; }
+reset() { write_screen "$1"; echo false >"$SCREEN.identity"; : >"$CALLS"; : >"$READS"; }
+screen_is() { [[ $(screen 2>/dev/null || true) == "$1" ]]; }
+refreshed_at() {
+  local tail_lines line_one line_two
+  tail_lines=$(tail -n 2 "$CALLS" 2>/dev/null || true)
+  line_one=${tail_lines%%$'\n'*}
+  line_two=${tail_lines#*$'\n'}
+  [[ $tail_lines == *$'\n'* && $line_one == "temperature $1" && $line_two == "shell -q nightlight refresh" ]] &&
+    screen_is "$1"
+}
+settled_between() {
+  local tail_lines line_one line_two temperature
+  tail_lines=$(tail -n 2 "$CALLS" 2>/dev/null || true)
+  line_one=${tail_lines%%$'\n'*}
+  line_two=${tail_lines#*$'\n'}
+  if [[ $tail_lines == *$'\n'* && $line_two == "shell -q nightlight refresh" && $line_one =~ ^temperature\ ([0-9]+)$ ]]; then
+    temperature=${BASH_REMATCH[1]}
+    (( temperature >= $1 && temperature <= $2 )) && screen_is "$temperature"
+  else
+    return 1
+  fi
+}
+read_at_least() {
+  local count
+  count=$(grep -cxF "$1" "$READS" 2>/dev/null) || count=0
+  (( count >= $2 ))
+}
+state_cleared() { [[ ! -e $state ]]; }
+fade_paused() {
+  local pause_pid=""
+  [[ -s $PAUSED ]] || return 1
+  pause_pid=$(<"$PAUSED")
+  if [[ $pause_pid =~ ^[0-9]+$ ]] && kill -0 "$pause_pid" 2>/dev/null; then
+    return 0
+  else
+    fail "the fade pause expired before it was observed" "$(screen 2>/dev/null || echo missing)"
+  fi
+}
+write_progress() {
+  printf '%s:%s' "$(screen 2>/dev/null || true)" "$(wc -l <"$CALLS" 2>/dev/null || echo 0)"
+}
+read_progress() {
+  local count
+  count=$(grep -cxF "$expected_read" "$READS" 2>/dev/null) || count=0
+  printf '%s' "$count"
+}
+# Wait for a condition while the loop stays alive and advances the chosen progress signal.
+wait_loop() {
+  local label=$1 progress_function=$2
+  shift 2
+  local idle=0 total=0 progress="" current_progress=""
+  while true; do
+    if ! kill -0 "$loop" 2>/dev/null; then
+      fail "$label (loop exited)" "screen=$(screen 2>/dev/null || echo missing)"
+    fi
+    if "$@"; then
+      if kill -0 "$loop" 2>/dev/null; then
+        return 0
+      else
+        fail "$label (loop exited)" "screen=$(screen 2>/dev/null || echo missing)"
+      fi
+    fi
+    current_progress=$("$progress_function")
+    if [[ $current_progress != "$progress" ]]; then
+      progress=$current_progress
+      idle=0
+    else
+      idle=$(( idle + 1 ))
+    fi
+    total=$(( total + 1 ))
+    if (( idle >= 80 || total >= 1200 )); then
+      fail "$label (stalled)" "screen=$(screen 2>/dev/null || echo missing) calls=$(wc -l <"$CALLS" 2>/dev/null || echo 0)"
+    fi
+    "$REAL_SLEEP" 0.1
+  done
+}
+wait_refresh_at() { wait_loop "$1" write_progress refreshed_at "$2"; }
+wait_reads() {
+  expected_read=$2
+  wait_loop "$1" read_progress read_at_least "$2" "$3"
+}
+wait_exit() {
+  local label=$1 idle=0 total=0 progress="" current_progress="" status=0
+  while kill -0 "$loop" 2>/dev/null; do
+    current_progress=$(write_progress)
+    if [[ $current_progress != "$progress" ]]; then
+      progress=$current_progress
+      idle=0
+    else
+      idle=$(( idle + 1 ))
+    fi
+    total=$(( total + 1 ))
+    if (( idle >= 80 || total >= 600 )); then
+      fail "$label (stalled)" "screen=$(screen 2>/dev/null || echo missing)"
+    fi
+    "$REAL_SLEEP" 0.1
+  done
+  wait "$loop" || status=$?
+  loop=""
+  if (( status != 0 )); then
+    fail "$label (exit $status)" "screen=$(screen 2>/dev/null || echo missing)"
+  fi
+}
+stop_loop() {
+  kill -TERM "$loop"
+  wait_exit "$1"
+}
 
 reset 6000; room 300 2700
 "$auto" --once
@@ -222,54 +336,54 @@ pass "the state file is cleared when night light takes over without a fade"
 # is toggled again or the room shifts.
 reset 6000; room 300 2700; rm -f "$state"
 "$auto" & loop=$!
-for _ in $(seq 50); do [[ $(screen) == 4800 ]] && break; "$REAL_SLEEP" 0.1; done
-[[ $(screen) == 4800 ]] || fail "the loop warms the screen" "$(screen)"
-for _ in $(seq 50); do grep -q "^shell" "$CALLS" && break; "$REAL_SLEEP" 0.1; done
-: >"$CALLS"; echo 6500 >"$SCREEN"
-"$REAL_SLEEP" 2
-[[ $(screen) == 6500 && ! -s $CALLS ]] || fail "a toggle to native white is held" "$(screen) $(tr '\n' ' ' <"$CALLS")"
-echo 4000 >"$SCREEN"; "$REAL_SLEEP" 1
-[[ $(screen) == 4000 && ! -s $CALLS ]] || fail "night light on is left alone" "$(screen) $(tr '\n' ' ' <"$CALLS")"
-echo 6500 >"$SCREEN"
-for _ in $(seq 60); do [[ $(screen) == 4800 ]] && break; "$REAL_SLEEP" 0.1; done
-[[ $(screen) == 4800 ]] || fail "night light turned off lets the room's white point back" "$(screen)"
-echo 6500 >"$SCREEN"; "$REAL_SLEEP" 1
-[[ $(screen) == 6500 ]] || fail "native white is held again after the next toggle" "$(screen)"
+wait_refresh_at "the loop warms the screen" 4800
+[[ $(screen) == "4800" ]] || fail "the loop warms the screen" "$(screen)"
+: >"$CALLS"; : >"$READS"; write_screen 6500
+wait_reads "a toggle to native white is held" 6500 3
+[[ $(screen) == "6500" && ! -s $CALLS && ! -e $state ]] || fail "a toggle to native white is held" "$(screen) $(tr '\n' ' ' <"$CALLS")"
+: >"$READS"; write_screen 4000
+wait_reads "night light on is left alone" 4000 3
+[[ $(screen) == "4000" && ! -s $CALLS ]] || fail "night light on is left alone" "$(screen) $(tr '\n' ' ' <"$CALLS")"
+write_screen 6500
+wait_refresh_at "night light turned off lets the room's white point back" 4800
+[[ $(screen) == "4800" ]] || fail "night light turned off lets the room's white point back" "$(screen)"
+: >"$CALLS"; : >"$READS"; write_screen 6500
+wait_reads "native white is held again after the next toggle" 6500 3
+[[ $(screen) == "6500" && ! -s $CALLS && ! -e $state ]] || fail "native white is held again after the next toggle" "$(screen)"
 room 300 4000
-for _ in $(seq 100); do (( $(screen) < 6500 )) && break; "$REAL_SLEEP" 0.1; done
-"$REAL_SLEEP" 3
+wait_loop "the room shifting ends the step aside" write_progress settled_between 5500 5650
 (( $(screen) >= 5500 && $(screen) <= 5650 )) || fail "the room shifting ends the step aside" "$(screen)"
-kill -TERM "$loop"; wait "$loop" || true; loop=""
-[[ $(screen) == 6500 ]] || fail "stopping restores native white" "$(screen)"
+stop_loop "stopping restores native white"
+[[ $(screen) == "6500" ]] || fail "stopping restores native white" "$(screen)"
 pass "an unowned native white is held until night light is toggled again or the room shifts"
 
 rm -f "$SCREEN"; : >"$CALLS"; room 300 2700; "$auto" --once
-for _ in $(seq 30); do grep -q '^start' "$CALLS" && break; "$REAL_SLEEP" 0.1; done
+for _ in $(seq 100); do grep -q '^start' "$CALLS" && break; "$REAL_SLEEP" 0.1; done
 grep -q '^start -- hyprsunset' "$CALLS" || fail "a missing hyprsunset is started" "$(tr '\n' ' ' <"$CALLS")"
 pass "hyprsunset is started when it does not answer"
 
 # The loop: turning the toggle off, or stopping the unit, puts native white back.
 reset 6000; room 300 2700; rm -f "$state"
 "$auto" & loop=$!
-for _ in $(seq 50); do [[ $(screen) == 4800 ]] && break; "$REAL_SLEEP" 0.1; done
-[[ $(screen) == 4800 ]] || fail "the loop warms the screen" "$(screen)"
+wait_refresh_at "the loop warms the screen" 4800
+[[ $(screen) == "4800" ]] || fail "the loop warms the screen" "$(screen)"
 rm -f "$toggle"
-for _ in $(seq 60); do kill -0 "$loop" 2>/dev/null || break; "$REAL_SLEEP" 0.1; done
-kill -0 "$loop" 2>/dev/null && fail "the loop stops when the toggle goes"
-loop=""
-[[ $(screen) == 6500 ]] || fail "turning it off restores native white" "$(screen)"
+wait_exit "the loop stops when the toggle goes"
+[[ $(screen) == "6500" ]] || fail "turning it off restores native white" "$(screen)"
 grep -qx identity "$CALLS" || fail "turning it off puts the identity matrix back"
 pass "removing the toggle stops the loop and restores native white"
 
 : >"$toggle"; reset 6000
 "$auto" & loop=$!
-for _ in $(seq 50); do [[ $(screen) == 4800 ]] && break; "$REAL_SLEEP" 0.1; done
-kill -TERM "$loop"; wait "$loop" || true; loop=""
-[[ $(screen) == 6500 ]] || fail "stopping the unit restores native white" "$(screen)"
-echo 4000 >"$SCREEN"; echo 4800 >"$state"
+wait_refresh_at "the loop warms the screen before stop" 4800
+[[ $(screen) == "4800" ]] || fail "the loop warms the screen before stop" "$(screen)"
+stop_loop "stopping the unit restores native white"
+[[ $(screen) == "6500" ]] || fail "stopping the unit restores native white" "$(screen)"
+reset 4000; echo 4800 >"$state"
 "$auto" & loop=$!
-"$REAL_SLEEP" 0.5; kill -TERM "$loop"; wait "$loop" || true; loop=""
-[[ $(screen) == 4000 ]] || fail "stopping leaves night light alone" "$(screen)"
+wait_loop "the loop notices night light before stop" write_progress state_cleared
+stop_loop "stopping leaves night light alone"
+[[ $(screen) == "4000" ]] || fail "stopping leaves night light alone" "$(screen)"
 pass "stopping the unit restores native white, but never undoes night light"
 
 # A fade is paused after one of its writes (PAUSE_AT) and released by the test.
@@ -278,8 +392,7 @@ pause_fade() {
   export PAUSE_AT=$1
 }
 wait_paused() {
-  for _ in $(seq 100); do [[ -e $PAUSED ]] && return 0; "$REAL_SLEEP" 0.05; done
-  fail "the fade reached its pause"
+  wait_loop "the fade reached its pause" write_progress fade_paused
 }
 release_fade() {
   unset PAUSE_AT
@@ -293,7 +406,7 @@ pause_fade 6180
 wait_paused
 kill -TERM "$loop"
 release_fade
-wait "$loop" || true; loop=""
+wait_exit "stopping mid-fade exits cleanly"
 [[ $(screen) == 6500 && ! -e $state ]] || fail "stopping mid-fade restores native white and clears the record" "$(screen) $(cat "$state" 2>/dev/null)"
 grep -qx identity "$CALLS" || fail "stopping mid-fade puts the identity matrix back"
 pass "a stop part-way through a fade, even before its first poll, puts native white back"
@@ -320,9 +433,9 @@ for foreign in 4000 6500; do
   pause_fade 6100
   "$auto" --once & loop=$!
   wait_paused
-  echo "$foreign" >"$SCREEN"; : >"$CALLS"
+  write_screen "$foreign"; : >"$CALLS"
   release_fade
-  wait "$loop" || true; loop=""
+  wait_exit "the interrupted fade exits cleanly"
   grep -q '^temperature' "$CALLS" && fail "a fade does not write over $foreign K" "$(tr '\n' ' ' <"$CALLS")"
   [[ $(screen) == "$foreign" && ! -e $state ]] || fail "the fade steps aside for $foreign K and claims nothing" "$(screen) $(cat "$state" 2>/dev/null)"
 done
@@ -341,20 +454,21 @@ reset 6000; rm -f "$state"; "$auto" --once || fail "a failing omarchy-shell does
 printf '#!/bin/bash\necho "shell $*" >>"$CALLS"\n' >"$t/bin/omarchy-shell"
 reset 6000; rm -f "$state"
 "$auto" & loop=$!
-for _ in $(seq 50); do [[ $(screen) == 4800 ]] && break; "$REAL_SLEEP" 0.1; done
-for _ in $(seq 50); do grep -q "^shell" "$CALLS" && break; "$REAL_SLEEP" 0.1; done
-: >"$CALLS"; kill -TERM "$loop"; wait "$loop" || true; loop=""
-[[ $(screen) == 6500 && $(tail -n 1 "$CALLS") == "shell -q nightlight refresh" ]] || fail "the bar is refreshed after native white is restored" "$(tr '\n' ' ' <"$CALLS")"
+wait_refresh_at "the loop warms the screen before bar refresh stop test" 4800
+[[ $(screen) == "4800" ]] || fail "the loop warms the screen" "$(screen)"
+: >"$CALLS"
+stop_loop "the bar is refreshed after native white is restored"
+[[ $(screen) == "6500" && $(tail -n 1 "$CALLS") == "shell -q nightlight refresh" ]] || fail "the bar is refreshed after native white is restored" "$(tr '\n' ' ' <"$CALLS")"
 pass "the bar's night light indicator is refreshed after a fade and after native white is restored"
 
 # Stopping while night light holds the screen leaves it alone and drops the record, so a later night light
 # at the old value is not claimed. The long poll keeps the loop from noticing before it is stopped.
 reset 6000; room 300 2700; rm -f "$state"
-POLL_STUB=5 "$auto" & loop=$!
-for _ in $(seq 50); do grep -q "^shell" "$CALLS" && break; "$REAL_SLEEP" 0.1; done
-[[ $(screen) == 4800 && $(<"$state") == 4800 ]] || fail "the loop warms the screen and records it" "$(screen) $(cat "$state" 2>/dev/null)"
-echo 4000 >"$SCREEN"; : >"$CALLS"
-kill -TERM "$loop"; wait "$loop" || true; loop=""
+POLL_STUB=30 "$auto" & loop=$!
+wait_refresh_at "the loop warms the screen and records it" 4800
+[[ $(screen) == "4800" && $(<"$state") == "4800" ]] || fail "the loop warms the screen and records it" "$(screen) $(cat "$state" 2>/dev/null)"
+write_screen 4000; : >"$CALLS"
+stop_loop "stopping over night light exits cleanly"
 [[ $(screen) == 4000 && ! -s $CALLS ]] || fail "stopping leaves night light alone" "$(screen) $(tr '\n' ' ' <"$CALLS")"
 [[ ! -e $state ]] || fail "stopping over night light clears the record" "$(<"$state")"
 reset 4800; room 1000 7000; "$auto" --once
@@ -388,18 +502,18 @@ rm -f "$state"; reset 6500; room 300 2700
 pause_fade 6100
 "$auto" & loop=$!
 wait_paused
-echo 6200 >"$SCREEN"
+write_screen 6200
 release_fade
-for _ in $(seq 100); do [[ $(screen) == 4800 ]] && break; "$REAL_SLEEP" 0.1; done
-[[ $(screen) == 4800 ]] || fail "a foreign 6200 K seen mid-fade is faded from at the next check" "$(screen)"
-kill -TERM "$loop"; wait "$loop" || true; loop=""
+wait_refresh_at "a foreign 6200 K seen mid-fade is faded from at the next check" 4800
+[[ $(screen) == "4800" ]] || fail "a foreign 6200 K seen mid-fade is faded from at the next check" "$(screen)"
+stop_loop "stopping after foreign 6200 K recovery"
 pass "a foreign 6000 to 6499 K seen mid-fade is not held as native white"
 
 # --once while the loop is running must not race on the state file or hyprsunset, and must not break ownership.
 rm -f "$state"; reset 6000; room 300 2700
-POLL_STUB=5 "$auto" & loop=$!
-for _ in $(seq 50); do grep -q "^shell" "$CALLS" && break; "$REAL_SLEEP" 0.1; done
-[[ $(screen) == 4800 && $(<"$state") == 4800 ]] || fail "the loop warms the screen before the lock check" "$(screen) $(cat "$state" 2>/dev/null)"
+POLL_STUB=30 "$auto" & loop=$!
+wait_refresh_at "the loop warms the screen before the lock check" 4800
+[[ $(screen) == "4800" && $(<"$state") == "4800" ]] || fail "the loop warms the screen before the lock check" "$(screen) $(cat "$state" 2>/dev/null)"
 : >"$CALLS"; room 300 4000
 if "$auto" --once 2>"$t/lock-err"; then fail "--once should fail while the loop is running"; fi
 status=0
@@ -410,7 +524,7 @@ grep -q 'already running' "$t/lock-err" || fail "--once says another instance is
   fail "a refused --once writes nothing and leaves ownership intact" "$(screen) $(cat "$state" 2>/dev/null) $(tr '\n' ' ' <"$CALLS")"
 "$auto" --available || fail "--available still works while the loop is running"
 [[ $("$auto" --map-cct 2700) == 4800 ]] || fail "--map-cct still works while the loop is running"
-kill -TERM "$loop"; wait "$loop" || true; loop=""
+stop_loop "stopping the loop still restores native white after a refused --once"
 [[ $(screen) == 6500 && ! -e $state ]] || fail "stopping the loop still restores native white after a refused --once" "$(screen) $(cat "$state" 2>/dev/null)"
 "$auto" --once || fail "--once succeeds once the loop has exited"
 [[ $(screen) == 5600 && $(<"$state") == 5600 ]] || fail "--once warms the screen once the lock is free" "$(screen) $(cat "$state" 2>/dev/null)"

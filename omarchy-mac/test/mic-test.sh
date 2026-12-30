@@ -691,6 +691,23 @@ with tempfile.TemporaryDirectory() as temporary:
     start = time.monotonic(); result = sub.wait(); elapsed = time.monotonic() - start
     assert result is False and elapsed < 0.5 and sub.process is not None, ('a new subscription is followed by a pass', result, elapsed)
     sub.stop()
+    # pactl can miss a device between the immediate pass and registration.
+    # With no events, confirm once after subscribing, then use the backstop.
+    clock = [100.0]
+    waits = []
+    def silence(read, write, errors, timeout):
+        waits.append(timeout)
+        clock[0] += timeout
+        return [], [], []
+    with (mock.patch.object(m.subprocess, 'Popen'),
+          mock.patch.object(m.time, 'monotonic', lambda: clock[0]),
+          mock.patch.object(m.select, 'select', silence)):
+        sub = m.Subscription()
+        assert sub.wait() is False and not waits
+        assert sub.wait() is False and waits == [1.0], waits
+        assert sub.wait() is False
+        assert waits == [1.0, sub.backstop], waits
+        sub.stop()
     order = []
     class Recorded:
         def __init__(self, **options): order.append(('subscription', options.get('stale')))
@@ -1150,10 +1167,12 @@ with tempfile.TemporaryDirectory() as temporary:
         pass_(audio)
         assert audio.restarts == 0 and m.installed['pending'] and m.outage_due() == 5.0, 'no restart while pacman runs'
     audio.busy = False
-    with mock.patch.object(m.time, 'monotonic', return_value=103.0):
+    with mock.patch.object(m.time, 'monotonic', return_value=104.99):
         pass_(audio)
         assert audio.restarts == 0, 'nor before the retry time'
     with mock.patch.object(m.time, 'monotonic', return_value=105.0):
+        assert m.outage_due() == 0.1, 'a confirmation pass that crossed the retry deadline must wake again'
+        assert m.outage_due() is None, 'a failed pass must not leave the watcher polling'
         pass_(audio)
         assert audio.restarts == 1 and m.installed['pending'] and json.loads(record.read_text())['retry_at'] == 135.0
     reset()

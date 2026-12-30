@@ -21,19 +21,26 @@ exit 3
 SH
 cat >"$stub_bin/ssh" <<'SH'
 #!/bin/bash
+# SSH forwards stdin even if the remote command never reads it.
+[[ $2 == "cat >"* ]] || cat >/dev/null
 [[ $1 == "test-mac" ]] || exit 255
 printf '%s\n' "$2" >>"$TEST_LOG"
-command=${2//\/tmp\//$REMOTE_TMP/}
+# mktemp already returns the scratch path. Leave it intact on later calls.
+command=${2/#mktemp \/tmp\//mktemp "$REMOTE_TMP"/}
 HOME=$REMOTE_TMP exec bash -c "$command"
 SH
 chmod +x "$stub_bin/ssh"
 
 status=0
+exec 3<<<"next-mac"
 TEST_LOG="$test_tmp/ssh.log" REMOTE_TMP="$remote_tmp" PATH="$stub_bin:$PATH" \
-  bash "$tools/remote-check" test-mac >"$test_tmp/out" 2>"$test_tmp/err" || status=$?
+  bash "$tools/remote-check" test-mac <&3 >"$test_tmp/out" 2>"$test_tmp/err" || status=$?
 
 (( status == 3 )) || fail "remote-check exits with the check's status" "status $status: $(cat "$test_tmp/out" "$test_tmp/err")"
 pass "remote-check exits with the check's status"
+read -r next <&3 && [[ $next == "next-mac" ]] || fail "remote-check leaves the next host for its caller"
+exec 3<&-
+pass "remote-check leaves the next host for its caller"
 
 head -n1 "$test_tmp/out" | grep -Eq '^Hardware check of test-mac from omarchy-mac [^ ]+, [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} [+-][0-9]{4}$' ||
   fail "the report is headed by host, revision and time" "$(cat "$test_tmp/out")"
