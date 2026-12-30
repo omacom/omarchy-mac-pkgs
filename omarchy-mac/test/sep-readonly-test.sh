@@ -3105,3 +3105,102 @@ if "$both_helper" --needed; then
 fi
 helper=$shipped_helper
 pass 'J293 and J313 Touch ID require 27.0+ system firmware, and combined fault rows check both'
+
+# With Touch ID on, [s2idle] deep, apple_sleep.deep=1, sep-deep-sleep, a ready
+# enclave and no held/probing markers, touchid_may_select_deep() must never
+# select deep while touchid_sleep_has_fault is active, and healthy cases must
+# still select deep.
+touchid_s2idle_deep_optin() {
+  touchid_mac "$@"
+  touch "$settings/sep-deep-sleep"
+  echo '[s2idle] deep' >"$mode"
+  mkdir -p "$root/sys/module/apple_sleep/parameters"
+  echo Y >"$root/sys/module/apple_sleep/parameters/deep"
+}
+for kr in 7.3.0-22-1-ARCH 7.3.0-24-1-ARCH; do
+  for bad in 'iBoot-13822.81.10' 'mBoot-20457.1.28' '__MISSING__'; do
+    for t8103 in t8103-j313 t8103-j293; do
+      touchid_s2idle_deep_optin "$t8103" 13.5 "$kr"
+      set_iboot1 "$bad"
+      if "$shipped_helper" --needed; then
+        fail "$t8103 ($kr, iboot1=$bad) with Touch ID fault must not need start to select deep"
+      fi
+      "$shipped_helper" >"$work/log" 2>&1 ||
+        fail "$t8103 ($kr, iboot1=$bad) with Touch ID fault must exit 0" "$(cat "$work/log")"
+      [[ $(<"$mode") == '[s2idle] deep' && ! -s $root/calls ]] ||
+        fail "$t8103 ($kr, iboot1=$bad) with Touch ID fault must not select deep" "$(<"$mode") $(cat "$work/log")"
+      [[ $("$shipped_helper" --status) == $'unavailable\tmodel\tno\t'*'linux#8329'* ]] ||
+        fail "$t8103 ($kr, iboot1=$bad) status must report unavailable (#8329)" "$("$shipped_helper" --status)"
+    done
+  done
+  for t8103 in t8103-j313 t8103-j293; do
+    touchid_s2idle_deep_optin "$t8103" 13.5 "$kr"
+    set_iboot1 'mBoot-20457.1.29'
+    "$shipped_helper" --needed ||
+      fail "healthy $t8103 ($kr, 27.0+) with Touch ID and apple_sleep.deep=1 must need start"
+    "$shipped_helper" >"$work/log" 2>&1 ||
+      fail "healthy $t8103 ($kr, 27.0+) with Touch ID and apple_sleep.deep=1 must exit 0" "$(cat "$work/log")"
+    [[ $(<"$mode") == "deep" && ! -s $root/calls ]] ||
+      fail "healthy $t8103 ($kr, 27.0+) with Touch ID and apple_sleep.deep=1 must select deep" "$(<"$mode") $(cat "$work/log")"
+  done
+done
+for m5air in t8142-j813 t8142-j815; do
+  for kr in 7.3.0-22-1-ARCH 7.3.0-23-1-ARCH; do
+    for dt_state in none magsafe; do
+      touchid_s2idle_deep_optin "$m5air" 27.2 "$kr"
+      magsafe_node t8142 "$dt_state"
+      if "$shipped_helper" --needed; then
+        fail "$m5air ($kr, dt=$dt_state) with Touch ID fault must not need start to select deep"
+      fi
+      "$shipped_helper" >"$work/log" 2>&1 ||
+        fail "$m5air ($kr, dt=$dt_state) with Touch ID fault must exit 0" "$(cat "$work/log")"
+      [[ $(<"$mode") == '[s2idle] deep' && ! -s $root/calls ]] ||
+        fail "$m5air ($kr, dt=$dt_state) with Touch ID fault must not select deep" "$(<"$mode") $(cat "$work/log")"
+      [[ $("$shipped_helper" --status) == $'unavailable\tkernel\tno\t'*'before linux-aurora 7.3.0-24'* ]] ||
+        fail "$m5air ($kr, dt=$dt_state) status must report unavailable" "$("$shipped_helper" --status)"
+    done
+  done
+  for dt_state in none usbc-only; do
+    touchid_s2idle_deep_optin "$m5air" 27.2 7.3.0-24-1-ARCH
+    magsafe_node t8142 "$dt_state"
+    if "$shipped_helper" --needed; then
+      fail "$m5air (7.3.0-24, dt=$dt_state) without live MagSafe property must not need start to select deep"
+    fi
+    "$shipped_helper" >"$work/log" 2>&1 ||
+      fail "$m5air (7.3.0-24, dt=$dt_state) without live MagSafe property must exit 0" "$(cat "$work/log")"
+    [[ $(<"$mode") == '[s2idle] deep' && ! -s $root/calls ]] ||
+      fail "$m5air (7.3.0-24, dt=$dt_state) without live MagSafe property must not select deep" "$(<"$mode") $(cat "$work/log")"
+    [[ $("$shipped_helper" --status) == $'unavailable\tkernel\tno\t'*'lacks the MagSafe charger fix'* ]] ||
+      fail "$m5air (7.3.0-24, dt=$dt_state) status must report missing MagSafe fix" "$("$shipped_helper" --status)"
+  done
+  touchid_s2idle_deep_optin "$m5air" 27.2 7.3.0-24-1-ARCH
+  magsafe_node t8142 magsafe
+  "$shipped_helper" --needed ||
+    fail "healthy $m5air (7.3.0-24, magsafe) with Touch ID and apple_sleep.deep=1 must need start"
+  "$shipped_helper" >"$work/log" 2>&1 ||
+    fail "healthy $m5air (7.3.0-24, magsafe) with Touch ID and apple_sleep.deep=1 must exit 0" "$(cat "$work/log")"
+  [[ $(<"$mode") == "deep" && ! -s $root/calls ]] ||
+    fail "healthy $m5air (7.3.0-24, magsafe) with Touch ID and apple_sleep.deep=1 must select deep" "$(<"$mode") $(cat "$work/log")"
+done
+for m4pro in t6040-j614s t6040-j616s; do
+  for fw in 26.6.2 27.2; do
+    touchid_s2idle_deep_optin "$m4pro" "$fw" 7.3.0-23-1-ARCH
+    if "$shipped_helper" --needed; then
+      fail "$m4pro ($fw, 7.3.0-23) with Touch ID fault must not need start to select deep"
+    fi
+    "$shipped_helper" >"$work/log" 2>&1 ||
+      fail "$m4pro ($fw, 7.3.0-23) with Touch ID fault must exit 0" "$(cat "$work/log")"
+    [[ $(<"$mode") == '[s2idle] deep' && ! -s $root/calls ]] ||
+      fail "$m4pro ($fw, 7.3.0-23) with Touch ID fault must not select deep" "$(<"$mode") $(cat "$work/log")"
+    [[ $("$shipped_helper" --status) == $'unavailable\tkernel\tno\t'*'linux#7901'* ]] ||
+      fail "$m4pro ($fw, 7.3.0-23) status must report unavailable (#7901)" "$("$shipped_helper" --status)"
+    touchid_s2idle_deep_optin "$m4pro" "$fw" 7.3.0-24-1-ARCH
+    "$shipped_helper" --needed ||
+      fail "healthy $m4pro ($fw, 7.3.0-24) with Touch ID and apple_sleep.deep=1 must need start"
+    "$shipped_helper" >"$work/log" 2>&1 ||
+      fail "healthy $m4pro ($fw, 7.3.0-24) with Touch ID and apple_sleep.deep=1 must exit 0" "$(cat "$work/log")"
+    [[ $(<"$mode") == "deep" && ! -s $root/calls ]] ||
+      fail "healthy $m4pro ($fw, 7.3.0-24) with Touch ID and apple_sleep.deep=1 must select deep" "$(<"$mode") $(cat "$work/log")"
+  done
+done
+pass 'touchid_may_select_deep refuses deep sleep while a Touch ID fault is active and still selects deep on healthy Macs'

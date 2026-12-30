@@ -534,7 +534,7 @@ touchid_cleared_fault_hold() {
 # offers. Its driver is already running; the failure hook's choice stays,
 # and so does an s2idle left by a read-only start before Touch ID was turned on.
 touchid_may_select_deep() {
-  ! mem_sleep_is_deep && driver_bound && [[ ! -e $held && ! -e $probing ]] || return 1
+  ! mem_sleep_is_deep && driver_bound && [[ ! -e $held && ! -e $probing ]] && ! touchid_sleep_has_fault || return 1
   evaluate_sleep_request 1
   [[ $sleep_decision == "allow" ]] && may_select_deep "$sleep_note"
 }
