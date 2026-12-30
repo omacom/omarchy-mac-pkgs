@@ -262,7 +262,7 @@ if [[ -z $hypr_signature ]]; then
   report SKIP displays "no Hyprland session; log in at the greeter first"
 else
   mapfile -t monitors < <(XDG_RUNTIME_DIR=$runtime HYPRLAND_INSTANCE_SIGNATURE=$hypr_signature hyprctl monitors -j 2>/dev/null |
-    jq -r '.[] | "\(.name) \(.width)x\(.height)@\(.refreshRate | round)"' 2>/dev/null)
+    jq -r '.[] | select(.name != "FALLBACK") | "\(.name) \(.width)x\(.height)@\(.refreshRate | round)"' 2>/dev/null)
   if (( ${#monitors[@]} )); then
     report PASS displays "${#monitors[@]} active: $(joined "${monitors[@]}")"
   else

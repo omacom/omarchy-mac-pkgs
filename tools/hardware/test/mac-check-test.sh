@@ -119,7 +119,11 @@ SH
 stub hyprctl <<'SH'
 #!/bin/bash
 [[ $HYPRLAND_INSTANCE_SIGNATURE == instance1 ]] || exit 1
-echo '[{"name":"eDP-1","width":3456,"height":2160,"refreshRate":120.0},{"name":"USB-1","width":3440,"height":1440,"refreshRate":59.973}]'
+if [[ -n ${TEST_MONITORS:-} ]]; then
+  echo "$TEST_MONITORS"
+else
+  echo '[{"name":"eDP-1","width":3456,"height":2160,"refreshRate":120.0},{"name":"USB-1","width":3440,"height":1440,"refreshRate":59.973}]'
+fi
 SH
 stub wpctl <<'SH'
 #!/bin/bash
@@ -335,6 +339,13 @@ for id in boot-check boot-file snapshots; do
 done
 ! grep -q boot-check "$test_tmp/calls.log" || fail "the boot check does not run without sudo"
 pass "root checks are skipped without passwordless sudo"
+
+if TEST_MONITORS='[{"name":"FALLBACK","width":1920,"height":1080,"refreshRate":60}]' run_check; then
+  fail "the fallback output alone is not an active display" "$(cat "$test_tmp/out")"
+fi
+grep -Fxq "FAIL  displays         Hyprland reports no active display" "$test_tmp/out" ||
+  fail "the display check fails with only a fallback output" "$(cat "$test_tmp/out")"
+pass "the display check ignores Hyprland's fallback output"
 
 rm -rf "$fixture/run/user/$uid"
 run_check || fail "no session is not a failure" "$(cat "$test_tmp/out")"
