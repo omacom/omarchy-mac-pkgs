@@ -202,6 +202,8 @@ pass "a disabled radio exits without touching the driver"
 
 out=$(WIFI_ID=4425 DISABLE_DURING_POLL=1 KERNEL_SCAN_LINES=2 run_fix) ||
   fail "turning Wi-Fi off during resume exits cleanly" "$out"
+grep -q 'radio is disabled' <<<"$out" ||
+  fail "turning Wi-Fi off during resume reports the disabled radio" "$out"
 [[ -e $calls.radio-off && ! -s $calls ]] ||
   fail "turning Wi-Fi off during resume prevents a driver reload" "$(cat "$calls")"
 pass "turning Wi-Fi off during resume leaves the driver alone"
