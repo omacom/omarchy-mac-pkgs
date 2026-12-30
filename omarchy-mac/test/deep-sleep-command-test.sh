@@ -856,6 +856,56 @@ for m4pro in j614s j616s; do
   : >"$root/proc/device-tree/soc/sleep@502888000/apple,sleep-default-s2idle"
   expect "1A: $m4pro with sleep@*/apple,sleep-default-s2idle never promises restart" unavailable kernel no 'suspend-to-idle is already selected'
   if out=$("$tool" on 2>&1); then fail "1A: on must refuse $m4pro when sleep@* selects s2idle" "$out"; fi
+  # On a real Mac /proc/device-tree is a symlink, which find skips by default.
+  mkdir -p "$root/sys/firmware/devicetree"
+  mv "$root/proc/device-tree" "$root/sys/firmware/devicetree/base"
+  ln -s ../sys/firmware/devicetree/base "$root/proc/device-tree"
+  expect "1A: $m4pro through a symlinked /proc/device-tree never promises restart" unavailable kernel no 'suspend-to-idle is already selected'
+  if out=$("$tool" on 2>&1); then fail "1A: on must refuse $m4pro through a symlinked /proc/device-tree" "$out"; fi
+  rm "$root/proc/device-tree"
+  mv "$root/sys/firmware/devicetree/base" "$root/proc/device-tree"
+  # 1A-fail: a failed device-tree traversal must fail closed (never promise a
+  # restart even when no apple,sleep-default-s2idle property was seen).
+  mac "$m4pro" t6040 26.6.2 7.3.0-24-1-ARCH default
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  touchid
+  echo '[s2idle] deep' >"$mode"
+  mkdir -p "$root/sys/firmware/devicetree" "$work/fail-find"
+  mv "$root/proc/device-tree" "$root/sys/firmware/devicetree/base"
+  ln -s ../sys/firmware/devicetree/base "$root/proc/device-tree"
+  expect "1A-fail: healthy symlinked /proc/device-tree on $m4pro still asks for restart" off not-running yes 'restart this Mac'
+  cat >"$work/fail-find/find" <<'STUB'
+#!/bin/bash
+if [[ ${1:-} == "-H" ]]; then exit 1; fi
+exec /usr/bin/find "$@"
+STUB
+  chmod +x "$work/fail-find/find"
+  PATH="$work/fail-find:$PATH" expect "1A-fail: failed find on $m4pro never promises restart" unavailable kernel no 'suspend-to-idle is already selected'
+  if out=$(PATH="$work/fail-find:$PATH" "$tool" on 2>&1); then fail "1A-fail: on must refuse $m4pro when find fails" "$out"; fi
+  if (( EUID != 0 )); then
+    mkdir -p "$root/sys/firmware/devicetree/base/soc/unreadable"
+    chmod 000 "$root/sys/firmware/devicetree/base/soc/unreadable"
+    line=$("$tool" status 2>&1) || {
+      chmod 755 "$root/sys/firmware/devicetree/base/soc/unreadable"
+      fail "1A-fail: unreadable DT dir status on $m4pro must exit cleanly" "$line"
+    }
+    json=$("$tool" status --json 2>&1) || {
+      chmod 755 "$root/sys/firmware/devicetree/base/soc/unreadable"
+      fail "1A-fail: unreadable DT dir status --json on $m4pro must exit cleanly" "$json"
+    }
+    if [[ $line != "Deep sleep is not available on this Mac: "*"suspend-to-idle is already selected"* ]] ||
+      [[ $json != *'"state":"unavailable","code":"kernel","restart_needed":false,'* ]]; then
+      chmod 755 "$root/sys/firmware/devicetree/base/soc/unreadable"
+      fail "1A-fail: unreadable DT dir on $m4pro must fail closed" "$line | $json"
+    fi
+    if out=$("$tool" on 2>&1); then
+      chmod 755 "$root/sys/firmware/devicetree/base/soc/unreadable"
+      fail "1A-fail: on must refuse $m4pro when DT traversal hits EACCES" "$out"
+    fi
+    chmod 755 "$root/sys/firmware/devicetree/base/soc/unreadable"
+  fi
+  rm -rf "$work/fail-find" "$root/proc/device-tree"
+  mv "$root/sys/firmware/devicetree/base" "$root/proc/device-tree"
   # 1B: missing /chosen/aurora,s2r-mailbox (old boot loader).
   mac "$m4pro" t6040 26.6.2 7.3.0-24-1-ARCH default
   export OMARCHY_MAC_SEP_HELPER=$shipped
