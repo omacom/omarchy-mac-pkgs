@@ -233,9 +233,14 @@ fixture j316s t6000 10 13.5
 mkdir "$driver/396400000.sep"
 echo 'mem_sleep_default=s2idle mem_sleep_default=deep' >"$root/proc/cmdline"
 check_opt_in 'deep sleep last' 'stub'
+fixture j316s t6000 10 13.5
+mkdir "$driver/396400000.sep"
+echo 'mem_sleep_default=deep mem_sleep_default=' >"$root/proc/cmdline"
+check_opt_in 'an empty value leaves the earlier deep setting in effect' 'stub'
 pass 'the last mem_sleep_default selects the sleep mode'
 
 for command_line in 'mem_sleep_default=deep mem-sleep-default=s2idle' \
+  'mem_sleep_default=deep mem_sleep_default=s2dle' \
   'mem_sleep_default=s2idle -- mem_sleep_default=deep' \
   'mem_sleep_default=deep mem_sleep_default="s2idle' \
   '"mem_sleep_default="deep""' \
