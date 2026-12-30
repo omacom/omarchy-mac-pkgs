@@ -23,7 +23,8 @@ cat >"$stub_bin/ssh" <<'SH'
 #!/bin/bash
 [[ $1 == "test-mac" ]] || exit 255
 printf '%s\n' "$2" >>"$TEST_LOG"
-command=${2//\/tmp\//$REMOTE_TMP/}
+# mktemp already returns the scratch path. Leave it intact on later calls.
+command=${2/#mktemp \/tmp\//mktemp "$REMOTE_TMP"/}
 HOME=$REMOTE_TMP exec bash -c "$command"
 SH
 chmod +x "$stub_bin/ssh"
