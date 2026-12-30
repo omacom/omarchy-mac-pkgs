@@ -133,7 +133,8 @@ if [[ -z $arg_root && -d $run_systemd && -f $marker && ! -L $marker ]]; then
     ! systemd-detect-virt --quiet --chroot &&
     command -v systemd-notify >/dev/null 2>&1 &&
     systemd-notify --booted; then
-    if ! systemctl is-active --quiet "$unit" && { (( newly_enabled )) || skipped_at_boot; }; then
+    active_state=$(systemctl show -p ActiveState --value "$unit" 2>/dev/null || true)
+    if [[ $active_state == "inactive" ]] && { (( newly_enabled )) || skipped_at_boot; }; then
       systemctl daemon-reload || true
       systemctl start --no-block "$unit" || echo "Warning: the CPU frequency floor did not start." >&2
     fi

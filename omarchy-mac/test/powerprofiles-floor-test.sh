@@ -281,7 +281,10 @@ if [[ ${1:-} == --root=* ]]; then
 fi
 printf '%s\n' "$*" >>"$ENABLE_CALLS"
 case "$*" in
-  "is-active --quiet omarchy-mac-powerprofiles-floor.service") exit "${ACTIVE_RC:-3}" ;;
+  "show -p ActiveState --value omarchy-mac-powerprofiles-floor.service")
+    printf '%s\n' "${UNIT_ACTIVE_STATE:-inactive}"
+    exit 0
+    ;;
   "show -p Result,ConditionResult,ConditionTimestampMonotonic omarchy-mac-powerprofiles-floor.service")
     printf 'Result=%s\nConditionResult=%s\nConditionTimestampMonotonic=%s\n' \
       "${UNIT_RESULT:-success}" "${UNIT_COND_RESULT:-no}" "${UNIT_COND_TS:-0}"
@@ -382,9 +385,9 @@ SH
 
   # Repeat runs are idempotent and never restart an active or stopped unit once marked.
   : >"$enable_calls"
-  ACTIVE_RC=0 run_live_enable >/dev/null
+  UNIT_ACTIVE_STATE=active run_live_enable >/dev/null
   [[ $(readlink "$live_enable_wants") == "/usr/lib/systemd/system/$unit" && -f $live_enable_marker ]] &&
-    ! grep -Eq '^(show |daemon-reload|start )' "$enable_calls" ||
+    ! grep -Eq '^(show -p Result|daemon-reload|start )' "$enable_calls" ||
     fail 'repeat enable helper runs do not reload or start an active unit once marked' "$(cat "$enable_calls")"
   : >"$enable_calls"
   UNIT_RESULT=success UNIT_COND_RESULT=yes UNIT_COND_TS=12345 run_live_enable >/dev/null
@@ -474,7 +477,7 @@ SH
   # Pre-enabled unit whose boot skipped via ExecCondition= starts once smallest-core arrives.
   rm -f "$live_enable_marker"
   : >"$enable_calls"
-  UNIT_RESULT=exec-condition UNIT_COND_RESULT=no UNIT_COND_TS=12345 run_live_enable >/dev/null
+  UNIT_RESULT=exec-condition UNIT_COND_RESULT=yes UNIT_COND_TS=12345 run_live_enable >/dev/null
   [[ $(readlink "$live_enable_wants") == "/usr/lib/systemd/system/$unit" && -f $live_enable_marker ]] &&
     grep -Fxq 'daemon-reload' "$enable_calls" &&
     grep -Fxq "start --no-block $unit" "$enable_calls" ||
@@ -488,12 +491,15 @@ SH
     fail 'already-marked unit skipped by ConditionPathExists= starts once supported' "$(cat "$enable_calls")"
   rm -f "$live_enable_wants" "$live_enable_marker"
 
-  # Already-active unit newly enabled is preset and marked without calling start again.
-  : >"$enable_calls"
-  ACTIVE_RC=0 run_live_enable >/dev/null
-  [[ $(readlink "$live_enable_wants") == "/usr/lib/systemd/system/$unit" && -f $live_enable_marker ]] &&
-    ! grep -Eq '^(daemon-reload|start )' "$enable_calls" ||
-    fail 'already-active unit is not started again by enable helper' "$(cat "$enable_calls")"
+  # Non-inactive units (active, activating, failed) are preset and marked without starting.
+  for active_state in active activating failed; do
+    rm -f "$live_enable_wants" "$live_enable_marker"
+    : >"$enable_calls"
+    UNIT_ACTIVE_STATE="$active_state" run_live_enable >/dev/null
+    [[ $(readlink "$live_enable_wants") == "/usr/lib/systemd/system/$unit" && -f $live_enable_marker ]] &&
+      ! grep -Eq '^(daemon-reload|start )' "$enable_calls" ||
+      fail "non-inactive ($active_state) unit is not started by enable helper" "$(cat "$enable_calls")"
+  done
 
   # Failed live start warns without failing the helper.
   rm -f "$live_enable_wants" "$live_enable_marker"
@@ -513,7 +519,7 @@ SH
     $output == *"preserving unexpected"* ]] ||
     fail 'directory at marker path is rejected without creating null or enabling' "$output"
   rmdir "$live_enable_marker"
-  ln -s /tmp/unused-marker-target "$live_enable_marker"
+  ln -s "$work/unused-marker-target" "$live_enable_marker"
   : >"$enable_calls"
   output=$(run_live_enable)
   [[ -L $live_enable_marker && ! -L $live_enable_wants && ! -e $live_enable_wants && ! -s $enable_calls &&
