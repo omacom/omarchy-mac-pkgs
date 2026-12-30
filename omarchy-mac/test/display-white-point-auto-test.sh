@@ -34,28 +34,9 @@ if command -v systemd-analyze >/dev/null 2>&1; then
   systemd-analyze --root="$t/stage" cat-config systemd/user/omarchy-display-white-point-auto.service 2>/dev/null |
     grep -qxF 'ExecStart=/usr/bin/omarchy-display-white-point-auto' ||
     fail "systemd cat-config reads the staged unit"
-  # As in gpu-check-test.sh: verify under --root, and accept a container where even a trivial unit cannot verify.
-  verify_root="$t/verify-root"
-  stub_systemd_boot_targets "$verify_root"
-  mkdir -p "$verify_root/usr/lib/systemd/system/graphical-session.target.wants" "$verify_root/usr/bin"
-  cp "$unit" "$verify_root/usr/lib/systemd/system/omarchy-display-white-point-auto.service"
-  ln -sfn ../omarchy-display-white-point-auto.service \
-    "$verify_root/usr/lib/systemd/system/graphical-session.target.wants/omarchy-display-white-point-auto.service"
-  printf '[Unit]\nDescription=Graphical Session\nDefaultDependencies=no\n' >"$verify_root/usr/lib/systemd/system/graphical-session.target"
-  printf '[Service]\nExecStart=/usr/bin/omarchy-hw-apple-silicon\n' >"$verify_root/usr/lib/systemd/system/probe.service"
-  cp "$auto" "$verify_root/usr/bin/omarchy-display-white-point-auto"
-  printf '#!/bin/bash\nexit 0\n' >"$verify_root/usr/bin/omarchy-hw-apple-silicon"
-  chmod +x "$verify_root/usr/bin/"*
-  if verify_out=$(systemd-analyze --root="$verify_root" verify --man=no /usr/lib/systemd/system/omarchy-display-white-point-auto.service 2>&1) && [[ -z $verify_out ]]; then
-    pass "the staged unit passes systemd-analyze verify"
-  elif probe_out=$(systemd-analyze --root="$verify_root" verify --man=no /usr/lib/systemd/system/probe.service 2>&1) && [[ -z $probe_out ]]; then
-    fail "systemd-analyze verifies the staged unit" "$verify_out"
-  else
-    pass "the staged unit is read by systemd (systemd-analyze verify unsupported in this container)"
-  fi
-else
-  pass "the white point loop is staged with its user unit (systemd-analyze unavailable here)"
 fi
+verify_staged_unit "$t/stage" omarchy-display-white-point-auto.service /usr/bin/omarchy-display-white-point-auto omarchy-hw-apple-silicon
+pass "the white point loop is staged with its user unit"
 
 mkdir -p "$t/bin" "$t/home" "$t/run"
 printf '#!/bin/bash\nexit 0\n' >"$t/bin/omarchy-hw-apple-silicon"

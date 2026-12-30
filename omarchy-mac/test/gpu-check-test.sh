@@ -22,32 +22,9 @@ if command -v systemd-analyze >/dev/null 2>&1; then
   systemd-analyze --root="$work/stage" cat-config systemd/user/omarchy-mac-gpu-check.service 2>/dev/null |
     grep -qx 'ExecStart=/usr/bin/omarchy-mac-gpu-check --notify' ||
     fail 'systemd cat-config reads staged omarchy-mac-gpu-check.service'
-
-  # systemd-analyze forbids --user with a non-root --root, so verify the staged
-  # unit and wants graph under --root in a self-contained staging tree. Match
-  # battery-test.sh: any verify warning fails unless a trivial probe unit also
-  # fails (as in emulated containers where RESOLVE_IN_ROOT returns EINVAL).
-  verify_root="$work/verify-root"
-  stub_systemd_boot_targets "$verify_root"
-  mkdir -p "$verify_root/usr/lib/systemd/system/graphical-session.target.wants" "$verify_root/usr/bin"
-  cp "$unit" "$verify_root/usr/lib/systemd/system/omarchy-mac-gpu-check.service"
-  ln -sfn ../omarchy-mac-gpu-check.service \
-    "$verify_root/usr/lib/systemd/system/graphical-session.target.wants/omarchy-mac-gpu-check.service"
-  printf '[Unit]\nDescription=Graphical Session\nDefaultDependencies=no\n' >"$verify_root/usr/lib/systemd/system/graphical-session.target"
-  printf '[Service]\nExecStart=/usr/bin/omarchy-hw-apple-silicon\n' >"$verify_root/usr/lib/systemd/system/probe.service"
-  cp "$tool" "$verify_root/usr/bin/omarchy-mac-gpu-check"
-  printf '#!/bin/bash\nexit 0\n' >"$verify_root/usr/bin/omarchy-hw-apple-silicon"
-  chmod +x "$verify_root/usr/bin/omarchy-hw-apple-silicon" "$verify_root/usr/bin/omarchy-mac-gpu-check"
-  if verify_out=$(systemd-analyze --root="$verify_root" verify --man=no /usr/lib/systemd/system/omarchy-mac-gpu-check.service 2>&1) && [[ -z $verify_out ]]; then
-    pass 'staging installs the diagnostic CLI and systemd-analyze verified the staged unit'
-  elif probe_out=$(systemd-analyze --root="$verify_root" verify --man=no /usr/lib/systemd/system/probe.service 2>&1) && [[ -z $probe_out ]]; then
-    fail 'systemd-analyze verifies staged omarchy-mac-gpu-check.service' "$verify_out"
-  else
-    pass 'staging installs the diagnostic CLI and systemd cat-config reads the unit (systemd-analyze verify unsupported in this container)'
-  fi
-else
-  pass 'staging installs the diagnostic CLI and graphical-session user unit (systemd-analyze unavailable here)'
 fi
+verify_staged_unit "$work/stage" omarchy-mac-gpu-check.service /usr/bin/omarchy-mac-gpu-check omarchy-hw-apple-silicon
+pass 'staging installs the diagnostic CLI and its user unit'
 
 mkdir -p "$work/bin" "$work/empty-bin"
 cat >"$work/bin/omarchy-hw-apple-silicon" <<'STUB'

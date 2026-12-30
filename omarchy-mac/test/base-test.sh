@@ -25,8 +25,8 @@ stub_systemd_boot_targets() {
 }
 
 # verify_staged_unit <stage> <user unit> <helper> <command>...: runs systemd-analyze
-# on a staged session unit, with its /usr/bin commands stubbed, and says whether
-# it could: a container may be unable to verify even the plainest unit.
+# on a staged session unit, as a system unit because --user refuses --root, with
+# its /usr/bin commands stubbed. A container may not verify even the plain probe.
 verify_staged_unit() {
   local stage=$1 unit=$2 helper=$3 root command output probe
   shift 3
@@ -40,7 +40,7 @@ verify_staged_unit() {
   cp "$stage/usr/lib/systemd/user/$unit" "$root/usr/lib/systemd/system/$unit"
   cp "$stage$helper" "$root$helper"
   printf '[Unit]\nDescription=Graphical Session\nDefaultDependencies=no\n' >"$root/usr/lib/systemd/system/graphical-session.target"
-  printf '[Service]\nExecStart=%s\n' "$helper" >"$root/usr/lib/systemd/system/probe.service"
+  printf '[Service]\nExecStart=/usr/bin/%s\n' "$1" >"$root/usr/lib/systemd/system/probe.service"
   for command in "$@"; do
     printf '#!/bin/bash\nexit 0\n' >"$root/usr/bin/$command"
     chmod +x "$root/usr/bin/$command"
