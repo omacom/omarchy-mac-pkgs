@@ -94,9 +94,13 @@ source_sync() {
     die "$commit is not on $source_repo $source_branch"
 }
 
+supports_mac_arch() {
+  [[ " $1 " == *" $mac_arch "* || " $1 " == *" any "* ]]
+}
+
 # A split recipe can live under one output's name before any channel publishes it.
 index_split_recipes() {
-  local path directory base output names
+  local path directory base output names architectures package_names
   mkdir "$work/index"
   git -C "$pkgs" grep -lE '^[[:space:]]*(pkgbase=|pkgname\+?=\()' "$pkgs_head" -- ':(glob)pkgbuilds/*/PKGBUILD' >"$work/split" ||
     (( $? == 1 )) || die "cannot list split recipes on $omacom_branch"
@@ -104,9 +108,12 @@ index_split_recipes() {
     directory=${path%/PKGBUILD}
     directory=${directory##*/}
     git -C "$pkgs" show "$path" >"$work/index/PKGBUILD"
+    architectures=$(pkgbuild_var "$work/index" arch)
+    supports_mac_arch "$architectures" || continue
     base=$(pkgbuild_var "$work/index" pkgbase)
+    package_names=$(pkgbuild_var "$work/index" pkgname)
     [[ -z $base ]] || split_recipe[$base]=$directory
-    read -r -a names <<<"$(pkgbuild_var "$work/index" pkgname)"
+    read -r -a names <<<"$package_names"
     for output in "${names[@]}"; do
       split_recipe[$output]=$directory
     done
@@ -119,19 +126,22 @@ read_recipes() {
   local -A split_recipe=()
   declare -gA present=() version=() channels=() ring=() pinned=() arches=() pkgbase=() outputs=()
   for package in "${packages[@]}"; do
-    directory=$package
-    if ! recipe_exists "$directory"; then
+    if recipe_exists "$package"; then
+      recipe_dir "$package"
+      arches[$package]=$(pkgbuild_var "$recipe" arch)
+    fi
+    if ! supports_mac_arch "${arches[$package]:-}"; then
       [[ -d $work/index ]] || index_split_recipes
       directory=${split_recipe[$package]:-}
       [[ -n $directory ]] || continue
+      recipe_dir "$directory"
+      arches[$package]=$(pkgbuild_var "$recipe" arch)
     fi
-    recipe_dir "$directory"
     present[$package]=$recipe
     version[$package]=$(pkgbuild_var "$recipe" version)
     channels[$package]=$(recipe_channels "$recipe")
     ring[$package]=$(metadata "$recipe" .release_ring "")
     pinned[$package]=$(metadata "$recipe" .pinned false)
-    arches[$package]=$(pkgbuild_var "$recipe" arch)
     pkgbase[$package]=$(pkgbuild_var "$recipe" pkgbase)
     outputs[$package]=$(pkgbuild_var "$recipe" pkgname)
     [[ -n ${outputs[$package]} ]] || die "no outputs for $package on $omacom_branch"

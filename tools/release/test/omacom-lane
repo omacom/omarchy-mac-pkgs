@@ -459,7 +459,7 @@ run "$release" --dry-run --package yaru-icon-theme || fail "planning an output-n
 has "blocked:         yaru-icon-theme: release_ring=fast builds natively for rc" "the output recipe's policy"
 run "$release" --dry-run --package yaru || fail "planning the base of an output-named recipe failed"
 has "blocked:         yaru: release_ring=fast builds natively for rc" "the whole base uses the output recipe's policy"
-recipe yaru-icon-theme 1.0-2 "$mac1" '["edge", "rc"]'
+recipe yaru-icon-theme 1.0-2 "$mac1" '["edge"]'
 printf 'pkgbase=yaru\npkgname=(yaru-icon-theme yaru-gtk-theme)\n' >>"$tmp/pkgs-work/pkgbuilds/yaru-icon-theme/PKGBUILD"
 git -C "$tmp/pkgs-work" commit --quiet -am "allow advancing the whole base"
 git -C "$tmp/pkgs-work" push --quiet origin master
@@ -496,8 +496,10 @@ printf '{"source": "local", "release_ring": "fast", "pinned": true, "channels": 
 git -C "$tmp/pkgs-work" commit --quiet -am "pinned"
 git -C "$tmp/pkgs-work" push --quiet origin master
 db stable aarch64 'linux-aurora|linux-aurora|7.1.12.aurora2-7' 'linux-aurora-headers|linux-aurora|7.1.12.aurora2-7'
-run "$release" --dry-run --to stable --package linux-aurora || fail "planning with stale RC builds failed"
+db rc aarch64 'linux-aurora|linux-aurora|7.1.12.aurora2-9' 'linux-aurora-headers|linux-aurora|7.1.12.aurora2-8'
+run "$release" --dry-run --to stable --package linux-aurora || fail "planning with stale RC headers failed"
 has "waits for:       linux-aurora-headers 7.1.12.aurora2-9" "stale headers"
+! grep -Eq 'set digest:|bin/repo advance' "$tmp/out" || fail "stale headers qualified with a current kernel"
 db rc aarch64 'linux-aurora|linux-aurora|7.1.12.aurora2-9' 'linux-aurora-headers|linux-aurora|7.1.12.aurora2-9'
 run "$release" --dry-run --to stable --package linux-aurora || fail "the dry run of a pinned stable promotion failed"
 ! grep -Fq "blocked:" "$tmp/out" || fail "a pinned package was blocked from stable, where it never builds natively"
@@ -557,6 +559,41 @@ git -C "$tmp/pkgs-work" push --quiet origin master
 run "$release" --dry-run --package omarchy-mac "$mac3" || fail "the dry run of a correct pinned recipe failed"
 has "pin:             nothing to move" "a recipe pinned as its commit gives it"
 echo "ok - a recipe that already pins the commit with a stale pkgver or checksum blocks the pin"
+
+# The host takes the base, but widening edits the output-named directory.
+db edge aarch64 'yaru-icon-theme|yaru|1.0-2' 'yaru-gtk-theme|yaru|1.0-2'
+db rc aarch64 'yaru-icon-theme|yaru|1.0-1'
+run "$release" --dry-run --package yaru || fail "planning Yaru widening failed"
+digest=$(sed -n 's/.*set digest:      \([0-9a-f]\{64\}\).*/\1/p' "$tmp/out")
+printf 'format=1\nset_sha256=%s\nstatus=accepted\n' "$digest" >"$tmp/vm"
+run "$release" --package yaru --vm-evidence "$tmp/vm" && fail "Yaru did not stop for widening"
+has "widening yaru-icon-theme to rc" "the output-named directory"
+widen=$(git -C "$tmp/pkgs.git" for-each-ref --format='%(refname:short)' "refs/heads/mac-release/widen-rc-${digest:0:12}-*")
+[[ $(git -C "$tmp/pkgs.git" diff --name-only master "$widen") == "pkgbuilds/yaru-icon-theme/.omarchy/package.json" ]] ||
+  fail "widening Yaru changed the wrong recipe"
+merge "$widen"
+OMARCHY_REPO_HOST=build-host run "$release" --package yaru --vm-evidence "$tmp/vm" || fail "advancing Yaru failed"
+has "promoted yaru to rc/aarch64 (set $digest)" "both Yaru outputs"
+echo "ok - a split base widens its recipe directory and advances as one base"
+
+recipe glibc 2.0-3 "$mac1" '["edge", "rc"]'
+printf 'arch=(x86_64)\npkgbase=glibc\npkgname=(glibc lib32-glibc glibc-locales)\n' >>"$tmp/pkgs-work/pkgbuilds/glibc/PKGBUILD"
+recipe glibc-aarch64 2.0-2 "$mac1" '["edge", "rc"]'
+printf 'pkgbase=glibc-aarch64\npkgname=(glibc glibc-locales)\n' >>"$tmp/pkgs-work/pkgbuilds/glibc-aarch64/PKGBUILD"
+git -C "$tmp/pkgs-work" add pkgbuilds/glibc pkgbuilds/glibc-aarch64
+git -C "$tmp/pkgs-work" commit --quiet -m "split packages with architecture-specific bases"
+git -C "$tmp/pkgs-work" push --quiet origin master
+db edge aarch64 'glibc|glibc-aarch64|2.0-2' 'glibc-locales|glibc-aarch64|2.0-2'
+db rc aarch64 'glibc|glibc-aarch64|2.0-1'
+for output in glibc glibc-locales; do
+  run "$release" --dry-run --package "$output" || fail "planning $output failed"
+  has "select --package glibc-aarch64" "the aarch64 base for $output"
+done
+run "$release" --dry-run --package glibc-aarch64 --package glibc --package glibc-locales || fail "planning glibc failed"
+has "--package glibc-aarch64 --skip-prod-check" "only the complete aarch64 base"
+run "$release" --dry-run --package lib32-glibc && fail "an x86-only package was accepted"
+has "unknown package lib32-glibc" "the x86-only output"
+echo "ok - direct and indexed outputs resolve only to recipes for the target architecture"
 
 # ── mac-aurora-pin on omacom ────────────────────────────────────────────────
 run "$pin" pin --dry-run --archive-sha256 "$(printf 'a%.0s' {1..64})" && fail "a pin to the pinned head was accepted"
