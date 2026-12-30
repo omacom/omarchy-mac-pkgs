@@ -25,6 +25,9 @@ bundle() {
 
 rows=$work/rows
 grep -Ev '^[[:space:]]*(#|$)' "$stage/usr/share/omarchy-platform/keymaps" >"$rows"
+# The layouts the Mac manual says are the Mac versions.
+[[ $(awk '{print $1}' "$rows" | LC_ALL=C sort | xargs) == "de-latin1 de_CH-latin1 dk-latin1 fr-latin1 fr_CH-latin1 is-latin1 nl pt-latin1 uk" ]] ||
+  fail "the platform file names the layouts the manual lists, and no others" "$(<"$rows")"
 while read -r pc mac _ variant extra; do
   [[ -n $variant && -z $extra && $mac == "apple-$pc" ]] || fail "each line names a keymap, its apple- keymap, an XKB layout and a variant" "$pc"
   pc_file=$(find "$keymaps/i386" -name "$pc.map.gz")
