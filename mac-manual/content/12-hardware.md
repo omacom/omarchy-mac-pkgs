@@ -83,7 +83,7 @@ Everything below the desktop is the Asahi Linux project's work, and the authorit
 
 On some MacBooks the kernel can select `deep` but fall back to suspend-to-idle because the Secure Enclave did not prepare for sleep. On the M1 MacBook Air the built-in microphone can also record silence until the enclave starts. With Touch ID off, Omarchy can [start the enclave read-only]({{page:security}}#read-only-secure-enclave-startup) for both.
 
-**On four models deep sleep is on by default:** the 2020 M1 MacBook Air (with system firmware 27.0 or newer), the 14-inch M1 Max, the 14-inch M2 Pro and the 14-inch M4 MacBook Pro, with the OS firmware and kernel in the table. It uses much less battery with the lid closed. On a 2020 M1 MacBook Air with older system firmware, and on the other models in the table, it is off until you turn it on.
+**On four models deep sleep is on by default:** the 2020 M1 MacBook Air (with system firmware 27.0 or newer), the 14-inch M1 Max, the 14-inch M2 Pro and the 14-inch M4 MacBook Pro, with the OS firmware and kernel in the table. It uses much less battery with the lid closed. On a 2020 M1 MacBook Air with older system firmware or kernel 7.3.0-22 or 7.3.0-23, and on the other models in the table, it is off until you turn it on.
 
 **What the risk is:** deep sleep on Linux is new. A Mac that fails to wake restarts, and unsaved work is lost. After that it uses light sleep, as described below, so it doesn't happen at every lid close. Deep sleep also starts the Secure Enclave, whose records Linux and macOS share. Omarchy checks at startup that writing to them is disabled, but if a bug ever damaged them, macOS could lose data. **Back up macOS**, and turn deep sleep off if you can't.
 
@@ -91,7 +91,8 @@ If you turned deep sleep on earlier by creating `/etc/omarchy-mac/sep-deep-sleep
 
 | Mac | OS firmware | System firmware | Kernel, `uname -r` | Deep sleep |
 | --- | --- | --- | --- | --- |
-| 2020 M1 MacBook Air (`apple,j313`) | 13.5 | 27.0 or newer | 7.3.0-22 or newer | **On by default** |
+| 2020 M1 MacBook Air (`apple,j313`) | 13.5 | 27.0 or newer | 7.3.0-24 or newer | **On by default** |
+| 2020 M1 MacBook Air (`apple,j313`) | 13.5 | 27.0 or newer | 7.3.0-22 or 7.3.0-23 | Off until you turn it on |
 | 2020 M1 MacBook Air (`apple,j313`) | 13.5 | Older or unknown | 7.3.0-22 or newer | Off until you turn it on |
 | 13-inch M1 MacBook Pro (`apple,j293`) | 13.5 | Any | 7.3.0-22 or newer | Off until you turn it on |
 | 14-inch 8-core M1 Pro (`apple,j314s`) | 13.5 | Any | 7.3.0-22 or newer | Off until you turn it on |
@@ -109,7 +110,7 @@ If you turned deep sleep on earlier by creating `/etc/omarchy-mac/sep-deep-sleep
 | 16-inch M4 Max (`apple,j616c`) | 26.6.2 or 27.2 | Any | 7.3.0-22 or newer | Off until you turn it on |
 | MacBook Neo (`apple,j700`) | Any | Any | Any | Off until you turn it on |
 
-A Mac that would sleep deeply by default keeps its own sleep mode if its OS firmware, system firmware or kernel isn't the one in the table, or if you use another Secure Enclave loader or your own `apple_sep` settings. On a Mac whose OS firmware, system firmware and kernel do qualify for default deep sleep, if `/etc/omarchy-mac/m1-microphone` is also present, a conflicting loader or custom `apple_sep` setting makes startup fail and leaves `s2idle` selected instead. On a 2020 M1 MacBook Air that does not qualify for default deep sleep (for example with older system firmware) and has only `/etc/omarchy-mac/m1-microphone` set, with deep sleep neither turned on nor turned off, a conflicting loader configuration or custom `apple_sep` setting fails startup without changing the sleep mode unless another loader has already loaded the driver. On any other Mac, OS firmware or kernel, asking for deep sleep loads nothing and selects suspend-to-idle, and the service's journal says why:
+A Mac that would sleep deeply by default keeps its own sleep mode if its OS firmware, system firmware or kernel isn't the one in the table, or if you use another Secure Enclave loader or your own `apple_sep` settings. On a Mac whose OS firmware, system firmware and kernel do qualify for default deep sleep, if `/etc/omarchy-mac/m1-microphone` is also present, a conflicting loader or custom `apple_sep` setting makes startup fail and leaves `s2idle` selected instead. On a 2020 M1 MacBook Air that does not qualify for default deep sleep (for example with older system firmware or an earlier kernel) and has only `/etc/omarchy-mac/m1-microphone` set, with deep sleep neither turned on nor turned off, a conflicting loader configuration or custom `apple_sep` setting fails startup without changing the sleep mode unless another loader has already loaded the driver. On any other Mac, OS firmware or kernel, asking for deep sleep loads nothing and selects suspend-to-idle, and the service's journal says why:
 
 - **Not yet:** the 14-inch and 16-inch M4 Pro, whose keyboard and trackpad can stop working after a deep sleep until the Mac restarts ([aurora-silicon/linux#7901](https://github.com/aurora-silicon/linux/pull/7901)), which no Omarchy kernel fixes yet; the 13-inch M2 MacBook Pro, and the M2 MacBook Airs on other OS firmware, which have not been tested enough; and the 16-inch M1 Max, 16-inch M2 Max, 14-inch M3, 14-inch M3 Pro, 14-inch M3 Max and 14-core M3 Max models, whose kernel support is unfinished.
 - **Never:** 10-core M1 Pro models, which have restarted entering deep sleep, and desktop Macs.
