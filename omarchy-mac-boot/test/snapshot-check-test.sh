@@ -466,6 +466,18 @@ expect_allowed "the previous root put back"
 [[ ! -e $tmp/state/undo ]] || fail "a restored root that matches ends the undo"
 pass "a refused restore can be undone through the hooks"
 
+# A failed restore is already on disk. If its backup number cannot be
+# recorded, another restore would not know which backup to keep.
+limine_mac
+restored_root "linux-aurora kernel from another build"
+mkdir "$tmp/state/undo"
+run_post "--restore --no-mutex" "$snapshot_cmdline"
+expect_refused "a backup that cannot be recorded" "Do not reboot yet" "Cannot record snapshot 12" \
+  "Stop here" 'Ignore the "Please reboot manually"'
+! grep -Fq "omarchy-snapshot restore" "$tmp/err" || fail "an unrecorded backup never prompts another restore"
+[[ -z $(ls -A "$tmp/state/undo") ]] || fail "the backup record did not land inside a directory"
+pass "an unrecorded backup is named without offering an unsafe retry"
+
 # File syncs succeed, but the boot partition rejects the renamed pair.
 mkdir -p "$tmp/failing-sync"
 cat >"$tmp/failing-sync/sync" <<'SH'

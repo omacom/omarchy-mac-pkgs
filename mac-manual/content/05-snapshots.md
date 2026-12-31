@@ -25,6 +25,8 @@ A snapshot from before a kernel, m1n1, U-Boot or Limine update can still be rest
 
 If the boot partition fails to save the restored kernel and initramfs, the restore tries to put the previous pair back and stops before offering a reboot. Do not reboot. Resolve the disk error and follow the prompt to restore the backup. If the undo fails a boot check or the boot partition still fails to flush, resolve the reported problem first. Retry with the original backup. The newer backup holds the root you were trying to leave. If the restore cannot confirm the original backup is available, stop and check your snapshots before attempting recovery.
 
+If Omarchy finds the backup but cannot record its number after a failed restore, write down the snapshot number it reports. Do not reboot or start another restore. Check your snapshots before attempting recovery.
+
 The check runs from the snapshot you booted, so a snapshot taken before your Mac had this version follows the rules of the version it holds. It may refuse the restore, or restore unchecked, so compare its packages with the current ones first.
 
 A Mac that still boots GRUB, from before the move to Limine, has no snapshot menu, and Omarchy has no other way to restore a snapshot there. The move to Limine makes later snapshots restorable. Scheduled Snapper cleanup still prunes old snapshots on that Mac; it skips the Limine menu update until Limine is activated. A successful cleanup does not mean those snapshots can be booted or restored through GRUB.

@@ -537,10 +537,27 @@ sync_boot_files() {
   return 1
 }
 
+# A partial snapshot number could name an older backup. Publish it only
+# after the whole number has been written.
+record_backup() {
+  local backup=$1 staged
+  mkdir -p "$state" || return 1
+  staged=$(mktemp "$state/.undo.XXXXXX") || return 1
+  if ! printf '%s\n' "$backup" >"$staged" || ! mv -fT "$staged" "$state/undo"; then
+    rm -f "$staged"
+    return 1
+  fi
+}
+
 explain_undo() {
   local backup=$1
   if ! backup_available "$backup"; then
     backup_unavailable
+  elif [[ $2 == "unrecorded" ]]; then
+    cat >&2 <<MESSAGE
+Do not reboot yet. Cannot record snapshot $backup as the original backup in $state.
+Write down its number. Stop here and check your snapshots before attempting recovery.
+MESSAGE
   elif [[ $2 == "retry" ]]; then
     cat >&2 <<MESSAGE
 Do not reboot yet. Resolve the problem above before retrying the undo.
@@ -559,7 +576,7 @@ MESSAGE
 }
 
 after_restore() {
-  local lock restored="" reason="" unchecked="" backup="" platform=0
+  local lock restored="" reason="" unchecked="" backup="" platform=0 action=first
   [[ $(restore_mode) == restore ]] || exit 0
   # Only a lock the hook's own user owns: /tmp is anyone's.
   for lock in "${restore_locks[@]}"; do
@@ -633,9 +650,9 @@ MESSAGE
     backup=$(find "$top/@/.snapshots" -mindepth 2 -maxdepth 2 -name info.xml -newer "$state/started" -printf '%h\n' 2>/dev/null |
       sed 's|.*/||' | grep -E '^[0-9]+$' | sort -n | tail -n 1)
   fi
-  mkdir -p "$state" 2>/dev/null && printf '%s\n' "$backup" >"$state/undo"
+  record_backup "$backup" || action=unrecorded
   rm -f "$state/rollback" "$state/undoing"
-  explain_undo "$backup" first
+  explain_undo "$backup" "$action"
 }
 
 case $# in
