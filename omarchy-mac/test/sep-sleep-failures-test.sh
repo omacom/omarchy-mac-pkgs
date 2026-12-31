@@ -573,3 +573,120 @@ echo '09' >"$root/sys/power/suspend_stats/fail"
 [[ $(<"$mode") == "s2idle" && -e $root/run/omarchy-mac/sep-sleep-gave-up ]] ||
   fail 'leading-zero 3rd failure must select s2idle and record gave-up' "$(<"$mode")"
 pass 'leading-zero failure counts use base-10 arithmetic'
+
+# Helper to configure kernel identity (pkgbase or /proc/version fallback) for
+# deep-sleep-started enclave checks.
+set_kernel() {
+  local kr=$1 pkg=${2:-} ver=${3:-}
+  echo "$kr" >"$root/proc/sys/kernel/osrelease"
+  rm -rf "$root/usr/lib/modules" "$root/proc/version"
+  if [[ -n $pkg ]]; then
+    mkdir -p "$root/usr/lib/modules/$kr"
+    echo "$pkg" >"$root/usr/lib/modules/$kr/pkgbase"
+  fi
+  if [[ -n $ver ]]; then
+    echo "$ver" >"$root/proc/version"
+  fi
+}
+
+# On linux-aurora 7.3.0-22+, every Apple Silicon SoC vetoes deep sleep to s2idle
+# before freeze when apple_sep is not bound and attached, so pre-sleep skips
+# deep-sleep-started (including when real sysfs bind/unbind/uevent/module entries
+# exist in the driver folder without any *.sep device).
+for kr_case in \
+  '7.3.0-22-1-ARCH|linux-aurora|' \
+  '7.3.0-23-1-ARCH|linux-aurora|' \
+  '7.4.0-2-1-ARCH|linux-aurora|' \
+  '7.3.0-23-1-ARCH||Linux version 7.3.0-23-1-ARCH (linux-aurora@archlinux)'; do
+  IFS='|' read -r kr pkg ver <<<"$kr_case"
+  for state in unbound module-only driver-sysfs-only attach-failed; do
+    fixture
+    set_kernel "$kr" "$pkg" "$ver"
+    case $state in
+      unbound) ;;
+      module-only) mkdir -p "$root/sys/module/apple_sep" ;;
+      driver-sysfs-only)
+        mkdir -p "$root/sys/bus/platform/drivers/apple_sep"
+        touch "$root/sys/bus/platform/drivers/apple_sep"/{bind,unbind,uevent}
+        mkdir -p "$root/sys/bus/platform/drivers/apple_sep/module"
+        ;;
+      attach-failed)
+        mkdir -p "$root/sys/bus/platform/drivers/apple_sep/396400000.sep/diag" "$root/sys/bus/platform/drivers/apple_sep/module"
+        touch "$root/sys/bus/platform/drivers/apple_sep"/{bind,unbind,uevent}
+        echo failed >"$root/sys/bus/platform/drivers/apple_sep/396400000.sep/diag/attach"
+        ;;
+    esac
+    "$hook" pre suspend 2>"$work/log" || fail "pre suspend ($kr $state) must exit 0" "$(cat "$work/log")"
+    [[ ! -e $started ]] || fail "pre suspend on $kr without bound enclave ($state) must not write deep-sleep-started" "$(cat "$started" 2>/dev/null || true)"
+    restart second
+    "$hook" pre suspend 2>"$work/log" || fail "next boot after light sleep power loss ($kr $state) must exit 0" "$(cat "$work/log")"
+    [[ $(<"$mode") == 's2idle [deep]' && ! -e $started ]] ||
+      fail "next boot after light sleep power loss ($kr $state) must not force s2idle" "$(<"$mode")"
+  done
+done
+# When apple_sep is bound and attached (or has no diag/attach, or diag/sleep=failed),
+# pre-sleep always records deep-sleep-started on linux-aurora 7.3.0-22+.
+for state in bound-no-diag bound-attached bound-sleep-failed; do
+  fixture
+  set_kernel 7.3.0-22-1-ARCH linux-aurora ''
+  mkdir -p "$root/sys/bus/platform/drivers/apple_sep/396400000.sep" "$root/sys/bus/platform/drivers/apple_sep/module"
+  touch "$root/sys/bus/platform/drivers/apple_sep"/{bind,unbind,uevent}
+  case $state in
+    bound-attached)
+      mkdir -p "$root/sys/bus/platform/drivers/apple_sep/396400000.sep/diag"
+      echo attached >"$root/sys/bus/platform/drivers/apple_sep/396400000.sep/diag/attach"
+      ;;
+    bound-sleep-failed)
+      mkdir -p "$root/sys/bus/platform/drivers/apple_sep/396400000.sep/diag"
+      echo attached >"$root/sys/bus/platform/drivers/apple_sep/396400000.sep/diag/attach"
+      echo failed >"$root/sys/bus/platform/drivers/apple_sep/396400000.sep/diag/sleep"
+      ;;
+  esac
+  "$hook" pre suspend 2>"$work/log" || fail "pre suspend with bound enclave ($state) must exit 0" "$(cat "$work/log")"
+  [[ $(<"$started") == "first 7.3.0-22-1-ARCH" ]] || fail "pre suspend with bound enclave ($state) must write deep-sleep-started" "$(cat "$started" 2>/dev/null || true)"
+  restart second
+  "$hook" pre suspend 2>"$work/log" || fail "next boot after deep sleep restart ($state) must exit 0" "$(cat "$work/log")"
+  [[ $(<"$mode") == "s2idle" ]] || fail "next boot after deep sleep restart ($state) must hold s2idle" "$(<"$mode")"
+done
+# Pre-veto (< 7.3.0-22) and unidentifiable/other kernels may enter deep sleep
+# unbound and reset (such as T6000 or T6040 before 7.3.0-22), so pre-sleep must
+# still record deep-sleep-started whenever unbound or attach-failed.
+for kr_case in \
+  '7.3.0-21-1-ARCH|linux-aurora|' \
+  '7.3.0-1-92-ARCH|linux-aurora|' \
+  '7.3.0-23-1-ARCH|linux-other|' \
+  '7.3.0-23-1-ARCH||Linux version 7.3.0-23-1-ARCH (custom@host)' \
+  '7.3.0-custom|linux-aurora|'; do
+  IFS='|' read -r kr pkg ver <<<"$kr_case"
+  for state in unbound driver-sysfs-only attach-failed; do
+    fixture
+    set_kernel "$kr" "$pkg" "$ver"
+    case $state in
+      unbound) ;;
+      driver-sysfs-only)
+        mkdir -p "$root/sys/bus/platform/drivers/apple_sep/module"
+        touch "$root/sys/bus/platform/drivers/apple_sep"/{bind,unbind,uevent}
+        ;;
+      attach-failed)
+        mkdir -p "$root/sys/bus/platform/drivers/apple_sep/396400000.sep/diag"
+        echo failed >"$root/sys/bus/platform/drivers/apple_sep/396400000.sep/diag/attach"
+        ;;
+    esac
+    "$hook" pre suspend 2>"$work/log" || fail "pre suspend on pre-veto/unknown kernel ($kr $state) must exit 0" "$(cat "$work/log")"
+    [[ $(<"$started") == "first $kr" ]] ||
+      fail "pre-veto/unknown kernel ($kr $state) must still record deep-sleep-started" "$(cat "$started" 2>/dev/null || true)"
+    restart second
+    "$hook" pre suspend 2>"$work/log" || fail "next boot on pre-veto/unknown kernel ($kr $state) must exit 0" "$(cat "$work/log")"
+    [[ $(<"$mode") == "s2idle" ]] ||
+      fail "next boot after crash on pre-veto/unknown kernel ($kr $state) must hold s2idle" "$(<"$mode")"
+  done
+done
+# Off switch still wins with a bound enclave on linux-aurora 7.3.0-22+.
+fixture
+set_kernel 7.3.0-23-1-ARCH linux-aurora ''
+mkdir -p "$root/sys/bus/platform/drivers/apple_sep/396400000.sep/diag"
+echo attached >"$root/sys/bus/platform/drivers/apple_sep/396400000.sep/diag/attach"
+touch "$root/etc/omarchy-mac/no-deep-sleep"
+"$hook" pre suspend 2>"$work/log" || fail 'off switch with bound enclave must exit 0' "$(cat "$work/log")"
+[[ $(<"$mode") == "s2idle" && ! -e $started ]] || fail 'off switch with bound enclave must hold s2idle without noting deep sleep' "$(<"$mode")"
+pass 'pre-sleep skips deep-sleep-started only on linux-aurora 7.3.0-22+ without a bound attached enclave, failing safe on older or unknown kernels'

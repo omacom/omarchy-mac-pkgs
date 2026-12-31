@@ -84,7 +84,7 @@ if ! run_hooks pre; then
 fi
 rm -rf "$OMARCHY_SNAPSHOT_TOP/@"
 cp -a "${LSS_PICK:-$BOOTED}" "$OMARCHY_SNAPSHOT_TOP/@"
-mkdir -p "$OMARCHY_SNAPSHOT_TOP/@/.snapshots/13"
+mkdir -p "$OMARCHY_SNAPSHOT_TOP/@/.snapshots/13/snapshot"
 echo '<snapshot><num>13</num></snapshot>' >"$OMARCHY_SNAPSHOT_TOP/@/.snapshots/13/info.xml"
 for image in "$OMARCHY_SNAPSHOT_TOP"/@/usr/lib/modules/*/vmlinuz; do
   { cat "$image"; printf 'initrd\n'; } >"$MAC_UKI"

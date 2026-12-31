@@ -103,6 +103,7 @@ else
   # root-only /etc/modules-load.d files and modprobe errors cannot be bypassed.
   if [[ $state == "on" && $code != "until-restart" && ! -e $off && ! -e $started ]]; then
     echo "Deep sleep is on; no restart is needed."
+    "$helper" --sleep-warning 2>/dev/null || true
     exit 0
   fi
   # shellcheck disable=SC2016
@@ -123,4 +124,5 @@ else
   else
     echo "Deep sleep is turned on. Restart this Mac to start it."
   fi
+  "$helper" --sleep-warning 2>/dev/null || true
 fi

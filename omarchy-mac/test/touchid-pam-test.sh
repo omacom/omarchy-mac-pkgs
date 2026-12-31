@@ -281,6 +281,42 @@ sync && [[ $(grep -Fxc -- "$module" "$work/pam.d/greetd") == 1 ]] ||
   fail 'restoring a regular greetd-greeter restores the block in greetd'
 pass 'greetd checks its omarchy-login and greetd-greeter wrappers before keeping the block'
 
+cat >"$work/greeter-only" <<'EOF'
+#%PAM-1.0
+auth      required  pam_permit.so
+account   include   greetd
+session   include   greetd
+session   optional  pam_exec.so quiet quiet_log type=open_session /bin/sh /usr/share/omarchy/default/splash/stop --login
+session   optional  pam_exec.so quiet /usr/bin/rm -f /run/omarchy-splash-progress /run/omarchy-splash-scale
+EOF
+cp "$work/greeter-only" "$work/pam.d/greetd-greeter"
+sync && [[ $(grep -Fxc -- "$module" "$work/pam.d/greetd") == 1 ]] &&
+  ! grep -Fq 'greetd-greeter has auth lines outside' "$work/out" ||
+  fail 'the greeter-only pam_permit stack keeps the block in greetd' "$(cat "$work/out")"
+for unsafe_greeter in \
+  $'auth required pam_permit.so\nauth required pam_permit.so\naccount include greetd' \
+  $'auth required pam_permit.so\nauth required pam_u2f.so\naccount include greetd' \
+  $'auth optional pam_permit.so\naccount include greetd' \
+  $'auth required pam_permit.so\nauth include greetd\naccount include greetd' \
+  $'auth requisite pam_permit.so\naccount include greetd' \
+  $'auth required pam_permit.so\naccount include greetd\nsession include greetd\nbogus line' ; do
+  printf '%s\n' "$unsafe_greeter" >"$work/pam.d/greetd-greeter"
+  sync && cmp -s "$work/greetd" "$work/pam.d/greetd" && grep -Fq 'greetd-greeter has auth lines outside' "$work/out" &&
+    [[ $(grep -Fxc -- "$module" "$work/pam.d/login") == 1 ]] ||
+    fail 'a greeter stack beyond its single pam_permit line withdraws the block from greetd while keeping login' "$unsafe_greeter"$'\n'"$(cat "$work/out")"
+done
+cp "$work/greeter-only" "$work/pam.d/greetd-greeter"
+sync && [[ $(grep -Fxc -- "$module" "$work/pam.d/greetd") == 1 ]] ||
+  fail 'restoring the greeter-only stack restores the block in greetd'
+cp "$work/greeter-only" "$work/pam.d/omarchy-login"
+sync && cmp -s "$work/greetd" "$work/pam.d/greetd" && grep -Fq 'omarchy-login has auth lines outside' "$work/out" ||
+  fail 'the greeter-only allowance is not extended to omarchy-login' "$(cat "$work/out")"
+cp "$work/omarchy-login" "$work/pam.d/omarchy-login"
+cp "$work/greetd-greeter" "$work/pam.d/greetd-greeter"
+sync && [[ $(grep -Fxc -- "$module" "$work/pam.d/greetd") == 1 ]] ||
+  fail 'restoring the original wrappers restores the block in greetd'
+pass 'the greeter-only pam_permit greetd-greeter keeps the re-arm, and only as that single line'
+
 # Turning Touch ID off or passing --remove cleans greetd and login back to pristine.
 sync --remove && cmp -s "$work/greetd" "$work/pam.d/greetd" && cmp -s "$work/login" "$work/pam.d/login" ||
   fail '--remove takes the block out of greetd and login'
