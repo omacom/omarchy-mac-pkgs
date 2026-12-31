@@ -582,3 +582,76 @@ for key in PATH Path image_path IMAGE_PATH; do
 done
 if probe_menu "  path: boot():/EFI/Linux/a.efi"; then fail "a UKI path without a hash does not match"; fi
 pass "menus are checked against every active UKI path form"
+
+# grub_add_rd_luks_key handles double-quoted, single-quoted and unquoted
+# GRUB_CMDLINE_LINUX values, replaces existing rd.luks.key= tokens, and never
+# edits comments.
+probe_grub() {
+  local file=$probe/grub
+  printf '%s\n' "$@" >"$file"
+  (
+    # shellcheck disable=SC2034 # read by the sourced modules
+    MAC_BOOT_ROOT=$root
+    source "$root/usr/lib/omarchy-mac/boot/provision.sh"
+    source "$root/usr/lib/omarchy-mac/boot/factory-reset.sh"
+    grub_add_rd_luks_key "$file" "$luks_uuid"
+  )
+}
+grub_cmdline_eval() {
+  bash -n "$1" && (
+    GRUB_CMDLINE_LINUX=""
+    # shellcheck disable=SC1090
+    source "$1"
+    printf '%s' "$GRUB_CMDLINE_LINUX"
+  )
+}
+
+probe_grub "GRUB_CMDLINE_LINUX=\"quiet rd.luks.name=$luks_uuid=root\"" 'GRUB_CMDLINE_LINUX_DEFAULT="splash"' ||
+  fail "double-quoted GRUB_CMDLINE_LINUX accepts rd.luks.key="
+[[ $(grub_cmdline_eval "$probe/grub") == "quiet rd.luks.name=$luks_uuid=root $token" ]] &&
+  grep -Fxq 'GRUB_CMDLINE_LINUX_DEFAULT="splash"' "$probe/grub" ||
+  fail "double-quoted GRUB_CMDLINE_LINUX keeps existing args and defaults" "$(cat "$probe/grub")"
+
+probe_grub "GRUB_CMDLINE_LINUX='quiet rd.luks.name=$luks_uuid=root'" ||
+  fail "single-quoted GRUB_CMDLINE_LINUX accepts rd.luks.key="
+[[ $(grub_cmdline_eval "$probe/grub") == "quiet rd.luks.name=$luks_uuid=root $token" ]] &&
+  grep -Fxq "GRUB_CMDLINE_LINUX='quiet rd.luks.name=$luks_uuid=root $token'" "$probe/grub" ||
+  fail "single-quoted GRUB_CMDLINE_LINUX preserves single quotes" "$(cat "$probe/grub")"
+
+probe_grub "GRUB_CMDLINE_LINUX=quiet" ||
+  fail "unquoted GRUB_CMDLINE_LINUX accepts rd.luks.key="
+[[ $(grub_cmdline_eval "$probe/grub") == "quiet $token" ]] &&
+  grep -Fxq "GRUB_CMDLINE_LINUX=\"quiet $token\"" "$probe/grub" ||
+  fail "unquoted GRUB_CMDLINE_LINUX is quoted when adding rd.luks.key=" "$(cat "$probe/grub")"
+
+probe_grub "GRUB_CMDLINE_LINUX=\"quiet rd.luks.key=old=/omarchy/luks-key:UUID=old splash\"" ||
+  fail "double-quoted GRUB_CMDLINE_LINUX replaces existing rd.luks.key="
+[[ $(grub_cmdline_eval "$probe/grub") == "quiet splash $token" ]] &&
+  ! grep -Fq 'rd.luks.key=old=' "$probe/grub" ||
+  fail "double-quoted existing rd.luks.key= is replaced cleanly" "$(cat "$probe/grub")"
+
+probe_grub "GRUB_CMDLINE_LINUX='quiet rd.luks.key=old=/omarchy/luks-key:UUID=old'" ||
+  fail "single-quoted GRUB_CMDLINE_LINUX replaces existing rd.luks.key="
+[[ $(grub_cmdline_eval "$probe/grub") == "quiet $token" ]] &&
+  ! grep -Fq 'rd.luks.key=old=' "$probe/grub" ||
+  fail "single-quoted existing rd.luks.key= keeps valid single quotes" "$(cat "$probe/grub")"
+
+comment_line='# GRUB_CMDLINE_LINUX="quiet rd.luks.key=old=/omarchy/luks-key:UUID=old"'
+probe_grub "$comment_line" "GRUB_CMDLINE_LINUX=\"quiet rd.luks.name=$luks_uuid=root\"" ||
+  fail "commented rd.luks.key= with active GRUB_CMDLINE_LINUX succeeds"
+grep -Fxq -- "$comment_line" "$probe/grub" &&
+  [[ $(grub_cmdline_eval "$probe/grub") == "quiet rd.luks.name=$luks_uuid=root $token" ]] ||
+  fail "commented rd.luks.key= stays untouched while active GRUB_CMDLINE_LINUX gets token" "$(cat "$probe/grub")"
+
+probe_grub "$comment_line" ||
+  fail "commented rd.luks.key= without active GRUB_CMDLINE_LINUX appends active line"
+grep -Fxq -- "$comment_line" "$probe/grub" &&
+  [[ $(grub_cmdline_eval "$probe/grub") == "$token" ]] ||
+  fail "commented-only file stays untouched and gets active GRUB_CMDLINE_LINUX" "$(cat "$probe/grub")"
+
+if probe_grub 'GRUB_CMDLINE_LINUX="unterminated'; then
+  fail "unterminated GRUB_CMDLINE_LINUX quote is refused"
+fi
+grep -Fxq 'GRUB_CMDLINE_LINUX="unterminated' "$probe/grub" ||
+  fail "refused malformed GRUB_CMDLINE_LINUX leaves the file unchanged" "$(cat "$probe/grub")"
+pass "grub_add_rd_luks_key handles double-quoted, single-quoted, unquoted, existing and commented rd.luks.key="

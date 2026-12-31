@@ -115,17 +115,85 @@ grub_add_rd_luks_key() {
   local token="rd.luks.key=${uuid}=/omarchy/luks-key:UUID=$BOOT_UUID"
   local tmp status=0
   [[ -f $file ]] || return 1
-  # Check every step and replace the defaults only with a complete, verified
-  # copy.
+  # Rewrite only the active GRUB_CMDLINE_LINUX= line (double-quoted,
+  # single-quoted or unquoted), leaving comments untouched, and replace the
+  # defaults only with a complete, verified copy.
   tmp=$(mktemp "$file.XXXXXX") || return 1
-  if grep -q 'rd.luks.key=' "$file"; then
-    sed -E "s|[[:space:]]*rd\\.luks\\.key=[^[:space:]\"]+| ${token}|g" "$file" >"$tmp" || status=1
-  elif grep -q '^GRUB_CMDLINE_LINUX=' "$file"; then
-    sed -E "s|^(GRUB_CMDLINE_LINUX=\"[^\"]*)\"|\\1 ${token}\"|" "$file" >"$tmp" || status=1
-  else
-    { cat "$file" && printf 'GRUB_CMDLINE_LINUX="%s"\n' "$token"; } >"$tmp" || status=1
-  fi
-  if (( status == 0 )) && grep -Fq -- "$token" "$tmp" && chmod --reference="$file" "$tmp" && mv -f "$tmp" "$file"; then
+  TOKEN=$token awk '
+    function parse_value(raw, out,    len, idx, ch, quote, close_idx, suffix) {
+      len = length(raw)
+      if (len == 0) {
+        out["quote"] = "\""
+        out["val"] = ""
+        out["suffix"] = ""
+        return 1
+      }
+      ch = substr(raw, 1, 1)
+      if (ch == "\"" || ch == "\047") {
+        quote = ch
+        close_idx = 0
+        for (idx = 2; idx <= len; idx++) {
+          ch = substr(raw, idx, 1)
+          if (quote == "\"" && ch == "\\" && idx < len) {
+            idx++
+            continue
+          }
+          if (ch == quote) {
+            close_idx = idx
+            break
+          }
+        }
+        if (close_idx == 0) return 0
+        suffix = substr(raw, close_idx + 1)
+        if (suffix !~ /^[ \t]*(#.*)?$/) return 0
+        out["quote"] = quote
+        out["val"] = substr(raw, 2, close_idx - 2)
+        out["suffix"] = suffix
+        return 1
+      }
+      suffix = ""
+      if (match(raw, /[ \t]+#.*$/) || match(raw, /[ \t]+$/)) {
+        suffix = substr(raw, RSTART)
+        raw = substr(raw, 1, RSTART - 1)
+      }
+      if (raw ~ /[ \t"\047]/) return 0
+      out["quote"] = "\""
+      out["val"] = raw
+      out["suffix"] = suffix
+      return 1
+    }
+    FNR == NR {
+      if (/^[[:space:]]*GRUB_CMDLINE_LINUX=/) last_line = FNR
+      next
+    }
+    FNR == last_line {
+      match($0, /^[[:space:]]*/)
+      indent = substr($0, 1, RLENGTH)
+      raw = substr($0, RLENGTH + length("GRUB_CMDLINE_LINUX=") + 1)
+      if (!parse_value(raw, parsed)) {
+        bad = 1
+        exit 1
+      }
+      val = " " parsed["val"] " "
+      while (gsub(/[ \t]+rd\.luks\.key=[^ \t]+/, "", val) > 0) {}
+      sub(/^[ \t]+/, "", val)
+      sub(/[ \t]+$/, "", val)
+      new_val = (val == "" ? ENVIRON["TOKEN"] : val " " ENVIRON["TOKEN"])
+      print indent "GRUB_CMDLINE_LINUX=" parsed["quote"] new_val parsed["quote"] parsed["suffix"]
+      next
+    }
+    { print }
+    END {
+      if (bad) exit 1
+      if (last_line == 0) print "GRUB_CMDLINE_LINUX=\"" ENVIRON["TOKEN"] "\""
+    }
+  ' "$file" "$file" >"$tmp" || status=1
+  if (( status == 0 )) &&
+    TOKEN=$token awk '
+      /^[[:space:]]*GRUB_CMDLINE_LINUX=/ { last = $0 }
+      END { exit !(index(last, ENVIRON["TOKEN"]) > 0) }
+    ' "$tmp" &&
+    chmod --reference="$file" "$tmp" && mv -f "$tmp" "$file"; then
     return 0
   fi
   rm -f "$tmp"
