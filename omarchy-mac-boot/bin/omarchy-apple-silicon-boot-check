@@ -588,32 +588,29 @@ if (( limine_mac )); then
   else
     echo "Apple Silicon boot check: objcopy (binutils) is not installed; not checking the kernel inside the UKI" >&2
   fi
-  # A drop-in can append another root. Check the last kernel argument,
-  # excluding similarly named options and arguments passed to init.
-  limine_root="" limine_rootflags="" word=""
-  read -r -a limine_args <<<"$limine_cmdline"
-  for index in "${!limine_args[@]}"; do
-    # Linux splits on spaces outside double quotes. A value can contain
-    # apparent root options or even a separator meant as plain text.
-    word+="${word:+ }${limine_args[index]}"
-    quotes=${word//[^\"]/}
-    (( ${#quotes} % 2 && index + 1 < ${#limine_args[@]} )) && continue
-    arg=$word word=""
-    if [[ $arg == \"* ]]; then
-      arg=${arg#\"}
-      arg=${arg%\"}
+  # The systemd initrd reads the entire line, even after --. It unquotes
+  # words, keeps the last root= and joins all rootflags= with commas.
+  limine_root="" limine_rootflags="" word="" quote=""
+  while IFS= read -r -N 1 char; do
+    if [[ -n $quote ]]; then
+      if [[ $char == "$quote" ]]; then
+        quote=""
+      else
+        word+=$char
+      fi
+    elif [[ $char == '"' || $char == "'" ]]; then
+      quote=$char
+    elif [[ $char == [[:space:]] ]]; then
+      case $word in
+        root=*) limine_root=$word ;;
+        rootflags=*) limine_rootflags+="${limine_rootflags:+,}${word#rootflags=}" ;;
+      esac
+      word=""
+    else
+      word+=$char
     fi
-    value=${arg#*=}
-    if [[ $value == \"* ]]; then
-      value=${value#\"}
-      value=${value%\"}
-    fi
-    case $arg in
-      --) break ;;
-      root=*) limine_root="root=$value" ;;
-      rootflags=*) limine_rootflags=$value ;;
-    esac
-  done
+  done <<<"$limine_cmdline"
+  [[ -z $quote ]] || fail "the Limine $kernel entry has an unclosed quote on its command line"
   [[ $limine_root == root=UUID=?* ]] || fail "the Limine $kernel entry does not set root=UUID="
   # The root filesystem as omarchy-mac-limine-cmdline reads it: fstab's row,
   # else the mounted root, and a snapshot boot's overlay (no fstab row) is

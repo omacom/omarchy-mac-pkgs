@@ -1029,9 +1029,24 @@ expect_pass "a corrected root UUID at the end of the kernel command line"
 limine_system /boot/efi '' 'rootflags=subvol=@ backup_root=UUID=r'
 run_check
 expect_fail "a snapshot entry without a root argument" "does not set root=UUID="
-limine_system /boot/efi 'UUID=r / btrfs rw,subvol=/@ 0 0' 'root="UUID=r" "rootflags=subvol=@" note="ignore root=UUID=old here" -- root=UUID=old'
+limine_system /boot/efi 'UUID=r / btrfs rw,subvol=/@ 0 0' 'root="UUID=r" "rootflags=subvol=@" note="ignore root=UUID=old here"'
 run_check
-expect_pass "quoted root arguments, words inside another option and arguments to init"
+expect_pass "quoted root arguments and words inside another option"
+limine_system /boot/efi 'UUID=r / btrfs rw,subvol=/@ 0 0' 'root=UUID=r rootflags=subvol=@ -- root=UUID=old'
+run_check
+expect_fail "a later root seen by the initrd after --" "does not name the root filesystem in /etc/fstab"
+limine_system /boot/efi 'UUID=r / btrfs rw,subvol=/@ 0 0' "root=UUID='r' note='ignore root=UUID=old here' rootflags=subvol=@ rootflags=compress=zstd"
+run_check
+expect_pass "a second rootflags that leaves the selected subvolume alone"
+limine_system /boot/efi 'UUID=r / ext4 rw 0 1' 'root=UUID=r rootflags=subvol=@ rootflags=noatime'
+run_check
+expect_fail "a later rootflags cannot hide an invalid ext4 option" "selects rootflags=subvol=@, but the root filesystem is ext4"
+limine_system /boot/efi 'UUID=r / btrfs rw,subvol=/@ 0 0' "root=UUID=r rootflags=subvol=@ -- rootflags='subvol=@old'"
+run_check
+expect_fail "a quoted subvolume override after --" "does not select rootflags=subvol=@"
+limine_system /boot/efi 'UUID=r / btrfs rw,subvol=/@ 0 0' 'root=UUID=r rootflags=subvol=@ note="unterminated root=UUID=old'
+run_check
+expect_fail "an incomplete quoted option" "unclosed quote"
 limine_system /boot/efi 'UUID=r / ext4 rw 0 1' 'root=UUID=r note="a -- b" "root=UUID=old"'
 run_check
 expect_fail "a quoted stale UUID after a separator inside a value" "does not name the root filesystem in /etc/fstab"

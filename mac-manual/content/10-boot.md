@@ -57,7 +57,7 @@ Conversion stages, command exit status and non-progress diagnostics are retained
 
 After an update that touches the boot path, `omarchy-mac-boot` checks the kernel, the initramfs hooks, the device trees, the m1n1 payload and the Limine entries against what the installed packages say they should be. A mismatch stops the update before it offers a reboot. Hand-editing any of those files makes the next check fail, which is the point.
 
-If `/etc/fstab` names the root filesystem by UUID, the last `root=` argument on the Limine kernel line must name that UUID. Check your drop-ins in `/etc/limine-entry-tool.d/` if the update reports a different root.
+If `/etc/fstab` names the root filesystem by UUID, the last `root=` argument on the Limine kernel line must name that UUID. The initramfs reads the whole line, even after `--`, and combines repeated `rootflags=` options. Check your drop-ins in `/etc/limine-entry-tool.d/` if the update reports a different root or subvolume.
 
 On a Mac with stock `update-m1n1`, Omarchy builds stage 2 with just your Mac's device tree when it finds a single match and no overlay targets it. On T8132 Macs, stage 1 can run out of space loading all the trees. If the first upgrade leaves the old image in place, the boot check asks you to rebuild it before rebooting. Run the commands it prints to refresh `boot.bin` and, where present, `boot-ctxr.bin`, then run `omarchy update` again.
 
