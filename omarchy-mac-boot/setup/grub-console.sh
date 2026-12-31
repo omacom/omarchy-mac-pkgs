@@ -125,6 +125,41 @@ omarchy-hw-apple-silicon || return 0
     printf '%s' 'apple_dart.j713_dcp=1 apple_dart.j713_display=1'
   }
 
+  # MTE stays off on the M5 (T8142) until qualified there; M5 Pro and Max
+  # (T6050) reserve tag storage via aura and boot without arm64.nomte.
+  grub_console_t8142_nomte() {
+    local compatible=${OMARCHY_DEVICE_TREE_COMPATIBLE:-/proc/device-tree/compatible}
+    local word present=0
+    local -a line
+    [[ -d ${OMARCHY_SYSTEMD_RUN:-/run/systemd/system} ]] || return 0
+    ! systemd-detect-virt --quiet --chroot 2>/dev/null || return 0
+    [[ -r $compatible ]] && grep -Fxq 'apple,t8142' < <(tr '\0' '\n' <"$compatible") || return 0
+    read -ra line <<<"$wanted_cmdline"
+    for word in "${line[@]}"; do
+      [[ $word != "arm64.nomte" ]] || present=1
+      # The arm64 feature parser stops at the first --.
+      if [[ $word == "--" ]]; then
+        (( present )) || wanted_cmdline="arm64.nomte $wanted_cmdline"
+        return 0
+      fi
+    done
+    (( present )) || wanted_cmdline="${wanted_cmdline:+$wanted_cmdline }arm64.nomte"
+
+    # Recovery omits _DEFAULT. Move only the standalone flag, leaving quoted values and init arguments alone.
+    local rest=$wanted_default prefix="" token="^([[:space:]]*)(([^[:space:]\"']|\"[^\"]*\"|'[^']*')+)(.*)$"
+    while [[ $rest =~ $token ]]; do
+      word=${BASH_REMATCH[2]}
+      rest=${BASH_REMATCH[4]}
+      [[ $word != "--" ]] || break
+      if [[ $word == "arm64.nomte" ]]; then
+        wanted_default="${prefix}${rest}"
+        wanted_default=${wanted_default# }
+        break
+      fi
+      prefix+=${BASH_REMATCH[1]}$word
+    done
+  }
+
   # Match systemd-cryptsetup's safe_atou() (base-0 uint32: 0b/0o, -0/-0x0, or optional +).
   grub_console_has_valid_tries() {
     local item val digits
@@ -332,12 +367,14 @@ omarchy-hw-apple-silicon || return 0
   fi
   display=$(grub_console_t8132_display "$cmdline $wanted_default")
   wanted_cmdline="$wanted_cmdline${wanted_cmdline:+${display:+ }}$display"
+  grub_console_t8142_nomte
   # Words unchanged: the line stays as the Mac wrote it, spacing and all.
   [[ $wanted_cmdline == "${words[*]}" ]] && wanted_cmdline=$cmdline
+  # Save the shared flag before removing a normal-only copy.
+  grub_console_set GRUB_CMDLINE_LINUX "$wanted_cmdline" || exit 1
   if [[ $wanted_default != "$default_cmdline" ]]; then
     grub_console_set GRUB_CMDLINE_LINUX_DEFAULT "$wanted_default" || exit 1
   fi
-  grub_console_set GRUB_CMDLINE_LINUX "$wanted_cmdline" || exit 1
 
   if (( changed )); then
     if omarchy-mac-limine-active; then

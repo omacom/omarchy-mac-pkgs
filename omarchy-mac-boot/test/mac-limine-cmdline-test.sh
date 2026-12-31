@@ -27,10 +27,19 @@ KERNEL_CMDLINE[default]=""
 BOOT_ORDER="linux-aurora, *, Snapshots"
 CONF
 
+mkdir -p "$test_tmp/run-systemd" "$test_tmp/default-bin"
+printf '#!/bin/bash\nexit "${TEST_CHROOT:-1}"\n' >"$test_tmp/default-bin/systemd-detect-virt"
+chmod +x "$test_tmp/default-bin/systemd-detect-virt"
+
+unset OMARCHY_DEVICE_TREE_COMPATIBLE OMARCHY_SYSTEMD_RUN TEST_CHROOT
+
 run() {
-  OMARCHY_GRUB_DEFAULT="$grub" OMARCHY_LIMINE_DEFAULT="$limine" OMARCHY_FSTAB="$fstab" OMARCHY_LIMINE_DROPINS="$dropins" \
+  PATH="$test_tmp/default-bin:$PATH" \
+    OMARCHY_GRUB_DEFAULT="$grub" OMARCHY_LIMINE_DEFAULT="$limine" OMARCHY_FSTAB="$fstab" OMARCHY_LIMINE_DROPINS="$dropins" \
     OMARCHY_CRYPTTAB_INITRAMFS="${crypttab_initramfs:-$test_tmp/crypttab.initramfs}" \
-    OMARCHY_CRYPTTAB="${crypttab_file:-$test_tmp/crypttab}" bash "$cmdline"
+    OMARCHY_CRYPTTAB="${crypttab_file:-$test_tmp/crypttab}" \
+    OMARCHY_DEVICE_TREE_COMPATIBLE="$test_tmp/compatible" \
+    OMARCHY_SYSTEMD_RUN="${OMARCHY_SYSTEMD_RUN:-$test_tmp/run-systemd}" bash "$cmdline"
 }
 
 run || fail "omarchy-mac-limine-cmdline succeeds"
@@ -575,3 +584,110 @@ if command -v limine-entry-tool >/dev/null && unshare -rm true 2>/dev/null &&
 else
   printf 'skip - %s\n' "limine-entry-tool, a user namespace or its config paths are unavailable; its command line is not checked here"
 fi
+
+# M5 (apple,t8142): omarchy-mac-limine-cmdline ensures arm64.nomte on booted
+# T8142 Macs even before setup-boot reruns, without duplicating or affecting
+# M1-M4 or M5 Pro/Max (apple,t6050).
+printf 'UUID=%s / btrfs subvol=@ 0 0\n' "$root_uuid" >"$fstab"
+printf 'GRUB_CMDLINE_LINUX="zswap.enabled=0"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n' >"$grub"
+printf 'ESP_PATH="/boot/efi"\nKERNEL_CMDLINE[default]=""\n' >"$limine"
+for board in apple,j813 apple,j815 apple,j704; do
+  printf '%s\0apple,t8142\0apple,arm-platform\0' "$board" >"$test_tmp/compatible"
+  run || fail "Limine cmdline derivation on $board succeeds"
+  grep -Fxq "KERNEL_CMDLINE[default]+=\"root=UUID=$root_uuid rw rootflags=subvol=@ zswap.enabled=0 quiet splash arm64.nomte\"" "$limine" ||
+    fail "booted $board (apple,t8142) gets arm64.nomte in Limine" "$(cat "$limine")"
+  cp "$limine" "$test_tmp/before-m5"
+  run || fail "second Limine cmdline derivation on $board succeeds"
+  cmp -s "$limine" "$test_tmp/before-m5" || fail "Limine cmdline derivation on $board is idempotent" "$(cat "$limine")"
+  [[ $(grep -o 'arm64\.nomte' "$limine" | wc -l) == 1 ]] || fail "arm64.nomte appears once in Limine for $board"
+done
+printf 'GRUB_CMDLINE_LINUX="zswap.enabled=0 arm64.nomte"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n' >"$grub"
+run || fail "Limine cmdline derivation with existing arm64.nomte succeeds"
+[[ $(grep -o 'arm64\.nomte' "$limine" | wc -l) == 1 ]] || fail "existing arm64.nomte in GRUB_CMDLINE_LINUX is not duplicated in Limine" "$(cat "$limine")"
+printf 'GRUB_CMDLINE_LINUX="zswap.enabled=0"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet arm64.nomte splash"\n' >"$grub"
+run || fail "Limine cmdline derivation with arm64.nomte in _DEFAULT succeeds"
+[[ $(grep -o 'arm64\.nomte' "$limine" | wc -l) == 1 ]] || fail "existing arm64.nomte in GRUB_CMDLINE_LINUX_DEFAULT is not duplicated in Limine" "$(cat "$limine")"
+
+printf 'GRUB_CMDLINE_LINUX="zswap.enabled=0"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n' >"$grub"
+for non_t8142 in 'apple,j274\0apple,t8103\0apple,arm-platform\0' 'apple,j716s\0apple,t6050\0apple,arm-platform\0' 'apple,j813\0apple,t8142x\0apple,arm-platform\0'; do
+  printf '%b' "$non_t8142" >"$test_tmp/compatible"
+  run || fail "Limine cmdline derivation on non-T8142 succeeds"
+  ! grep -Fq 'arm64.nomte' "$limine" || fail "non-T8142 compatible gets no arm64.nomte in Limine" "$(cat "$limine")"
+done
+printf 'apple,j813\0apple,t8142\0apple,arm-platform\0' >"$test_tmp/compatible"
+TEST_CHROOT=0 run || fail "Limine cmdline derivation in chroot succeeds"
+! grep -Fq 'arm64.nomte' "$limine" || fail "a chroot on T8142 gets no arm64.nomte in Limine" "$(cat "$limine")"
+OMARCHY_SYSTEMD_RUN="$test_tmp/no-systemd" run || fail "Limine cmdline derivation without systemd succeeds"
+! grep -Fq 'arm64.nomte' "$limine" || fail "an unbooted root on T8142 gets no arm64.nomte in Limine" "$(cat "$limine")"
+rm -f "$test_tmp/compatible"
+pass "omarchy-mac-limine-cmdline adds arm64.nomte once on booted T8142 and leaves other SoCs and chroots untouched"
+
+run || fail "Limine cmdline derivation without a device tree succeeds"
+! grep -Fq 'arm64.nomte' "$limine" || fail "a missing device tree gets no arm64.nomte"
+printf 'apple,j815\0apple,t8142\0apple,arm-platform\0' >"$test_tmp/compatible"
+printf 'GRUB_CMDLINE_LINUX_DEFAULT="quiet -- rescue"\n' >"$grub"
+run || fail "Limine cmdline derivation with init arguments succeeds"
+grep -Eq ' arm64\.nomte ([^ ]+ )*-- rescue"$' "$limine" ||
+  fail "Limine passes arm64.nomte to the kernel before the init arguments" "$(cat "$limine")"
+
+# Offline and chroot rebuilds never probe the host device tree, yet keep an
+# arm64.nomte flag already recorded before -- in /etc/default/limine.
+printf 'GRUB_CMDLINE_LINUX="zswap.enabled=0"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n' >"$grub"
+cp "$grub" "$test_tmp/grub-before-offline"
+printf 'ESP_PATH="/boot/efi"\nKERNEL_CMDLINE[default]=""\n' >"$limine"
+printf 'apple,j813\0apple,t8142\0apple,arm-platform\0' >"$test_tmp/compatible"
+TEST_CHROOT=0 run || fail "fresh image build in chroot on T8142 host succeeds"
+! grep -Fq 'arm64.nomte' "$limine" || fail "a fresh image in chroot gets no arm64.nomte from host DT" "$(cat "$limine")"
+run || fail "live T8142 rebuild before setup-boot succeeds"
+grep -Fxq "KERNEL_CMDLINE[default]+=\"root=UUID=$root_uuid rw rootflags=subvol=@ zswap.enabled=0 quiet splash arm64.nomte\"" "$limine" ||
+  fail "live T8142 rebuild records arm64.nomte in Limine" "$(cat "$limine")"
+rm -f "$test_tmp/compatible"
+run || fail "rebuild without a readable device tree succeeds"
+grep -Fq ' arm64.nomte"' "$limine" || fail "unavailable device tree preserves the recorded guard"
+TEST_CHROOT=0 run 2>"$test_tmp/err" || fail "chroot rebuild after live T8142 rebuild succeeds"
+grep -Fxq "KERNEL_CMDLINE[default]+=\"root=UUID=$root_uuid rw rootflags=subvol=@ zswap.enabled=0 quiet splash arm64.nomte\"" "$limine" &&
+  cmp -s "$grub" "$test_tmp/grub-before-offline" && [[ ! -s $test_tmp/err ]] ||
+  fail "chroot rebuild preserves arm64.nomte without mutating GRUB or warning" "$(cat "$limine" "$test_tmp/err")"
+OMARCHY_SYSTEMD_RUN="$test_tmp/no-systemd" run 2>"$test_tmp/err" || fail "unbooted-root rebuild after live T8142 rebuild succeeds"
+grep -Fxq "KERNEL_CMDLINE[default]+=\"root=UUID=$root_uuid rw rootflags=subvol=@ zswap.enabled=0 quiet splash arm64.nomte\"" "$limine" &&
+  cmp -s "$grub" "$test_tmp/grub-before-offline" && [[ ! -s $test_tmp/err ]] ||
+  fail "unbooted-root rebuild preserves arm64.nomte without mutating GRUB or warning" "$(cat "$limine" "$test_tmp/err")"
+
+# Offline preservation keeps arm64.nomte ahead of -- and avoids duplicates.
+printf 'GRUB_CMDLINE_LINUX="zswap.enabled=0"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet -- rescue"\n' >"$grub"
+TEST_CHROOT=0 run 2>"$test_tmp/err" || fail "chroot rebuild with init arguments succeeds"
+grep -Eq ' arm64\.nomte ([^ ]+ )*-- rescue"$' "$limine" && [[ ! -s $test_tmp/err ]] ||
+  fail "chroot rebuild places preserved arm64.nomte ahead of --" "$(cat "$limine" "$test_tmp/err")"
+OMARCHY_SYSTEMD_RUN="$test_tmp/no-systemd" run 2>"$test_tmp/err" || fail "unbooted-root rebuild with init arguments succeeds"
+grep -Eq ' arm64\.nomte ([^ ]+ )*-- rescue"$' "$limine" && [[ ! -s $test_tmp/err ]] ||
+  fail "unbooted-root rebuild keeps preserved arm64.nomte ahead of --" "$(cat "$limine" "$test_tmp/err")"
+printf 'GRUB_CMDLINE_LINUX="zswap.enabled=0 arm64.nomte"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n' >"$grub"
+TEST_CHROOT=0 run 2>"$test_tmp/err" || fail "chroot rebuild with arm64.nomte in both files succeeds"
+(( $(grep -o 'arm64\.nomte' "$limine" | wc -l) == 1 )) && [[ ! -s $test_tmp/err ]] ||
+  fail "chroot preservation never duplicates arm64.nomte from GRUB" "$(cat "$limine" "$test_tmp/err")"
+
+# Tokens after --, substrings, quoted values, and separate owner lines do not
+# synthesize arm64.nomte on the Mac line in a chroot.
+printf 'GRUB_CMDLINE_LINUX="zswap.enabled=0"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n' >"$grub"
+for non_flag in \
+  "root=UUID=$root_uuid rw quiet -- arm64.nomte" \
+  "root=UUID=$root_uuid rw quiet foo=arm64.nomte arm64.nomte=1" \
+  "root=UUID=$root_uuid rw quiet note=\\\"a arm64.nomte b\\\""; do
+  printf 'ESP_PATH="/boot/efi"\nKERNEL_CMDLINE[default]+="%s"\n' "$non_flag" >"$limine"
+  TEST_CHROOT=0 run || fail "chroot rebuild over non-flag Limine line succeeds"
+  ! grep -Fq 'arm64.nomte' "$limine" || fail "non-flag token ($non_flag) must not trigger arm64.nomte preservation" "$(cat "$limine")"
+done
+rm -rf "$dropins"
+printf 'ESP_PATH="/boot/efi"\nKERNEL_CMDLINE[default]+="root=UUID=%s rw quiet"\nKERNEL_CMDLINE[default]+=" arm64.nomte"\n' "$root_uuid" >"$limine"
+TEST_CHROOT=0 run 2>/dev/null || fail "chroot rebuild with separate owner arm64.nomte line succeeds"
+! grep -Fq 'arm64.nomte' "$limine" && grep -Fxq 'KERNEL_CMDLINE[default]+=" arm64.nomte"' "$dropins/90-owner-cmdline.conf" ||
+  fail "a separate owner arm64.nomte line moves to the drop-in without duplicating into the Mac line" "$(cat "$limine" "$dropins/90-owner-cmdline.conf" 2>&1)"
+rm -rf "$dropins"
+
+# Booted live on non-T8142 hardware, stale arm64.nomte in Limine is dropped.
+printf 'ESP_PATH="/boot/efi"\nKERNEL_CMDLINE[default]+="root=UUID=%s rw quiet arm64.nomte"\n' "$root_uuid" >"$limine"
+printf 'apple,j716s\0apple,t6050\0apple,arm-platform\0' >"$test_tmp/compatible"
+run || fail "live non-T8142 rebuild over stale Limine arm64.nomte succeeds"
+! grep -Fq 'arm64.nomte' "$limine" || fail "live non-T8142 host does not keep stale Limine arm64.nomte" "$(cat "$limine")"
+rm -f "$test_tmp/compatible"
+pass "offline and chroot rebuilds preserve recorded arm64.nomte ahead of -- without affecting fresh images or live non-T8142 hosts"
