@@ -2804,6 +2804,19 @@ for mode in --migrate --sync; do
     'options apple_sep keystore_only=0' >"$fixture/etc/modprobe.conf"
   run touchid-options "$mode" && [[ $(tail -n +2 "$fixture/etc/modprobe.conf") == "$passive_v73"$'\noptions apple_sep keystore_only=0' ]] &&
     ! run touchid-options --is-managed || fail "$mode replaces legacy writable defaults but preserves a conflicting owner line"
+
+  # On an upgrade, refresh only the package's read-only prefix. The owner's
+  # conflicting line has no final newline and must still block activation.
+  printf '%s\n%s\n%s\n%s' "$legacy_header" 'blacklist apple_sep' \
+    'options apple_sep xart_writes=0 provision_keybag=0' 'options apple_sep xart_writes=1' >"$fixture/etc/modprobe.conf"
+  chmod 0600 "$fixture/etc/modprobe.conf"
+  printf '%s\n%s\n%s' "$legacy_header" "$passive_v73" 'options apple_sep xart_writes=1' >"$work/expected-options"
+  run touchid-options "$mode" && [[ $(stat -c %a "$fixture/etc/modprobe.conf") == "600" ]] &&
+    cmp -s "$work/expected-options" "$fixture/etc/modprobe.conf" &&
+    ! run touchid-options --is-managed && ! run touchid-options --write >/dev/null 2>&1 &&
+    run touchid-load --boot >/dev/null 2>&1 && [[ ! -s $fixture/calls ]] &&
+    cmp -s "$work/expected-options" "$fixture/etc/modprobe.conf" ||
+    fail "$mode refreshes 7.2 defaults and keeps the conflicting owner line" "$(cat "$fixture/etc/modprobe.conf")"
 done
 for board in "apple,j313 apple,t8103" "apple,j314c apple,t6001" "apple,j316c apple,t6001"; do
   read -r model chip <<<"$board"
