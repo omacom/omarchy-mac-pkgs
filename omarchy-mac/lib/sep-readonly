@@ -314,13 +314,6 @@ microphone_requested() {
   [[ -f $settings/m1-microphone ]] && compatible "$tree" j313 && compatible "$tree" t8103
 }
 
-# The owner's mem_sleep_default=, if any. The kernel uses the last one.
-chosen_mode() {
-  local chosen
-  chosen=$(grep -oE '(^|[[:space:]])mem_sleep_default=[^[:space:]]*' "$root/proc/cmdline" 2>/dev/null | tail -n 1) || true
-  echo "${chosen#*=}"
-}
-
 # Whether to select deep sleep although s2idle is selected; sleep_refusal says
 # why not. The kernel can leave a deep sleep that works for its owner to choose
 # (a may-select row, or apple_sleep.deep=1), but it also avoids one it knows it
@@ -506,26 +499,24 @@ touchid_sleep_unchosen() {
   fi
 }
 
-# An M4 Pro upgraded in place from omarchy-mac 0.2.14-6 can still be in
-# [s2idle] deep from that package's un-marked #7901 fault hold. Once the
-# default row passes (mailbox present, 26.6.2, 7.3.0-24+) and no available
-# sleep node sets apple,sleep-default-s2idle, a restart selects deep sleep.
+# An M4 Pro upgraded from 0.2.14-6 can still have its unmarked light sleep hold.
+# A restart helps only if the device tree itself doesn't select light sleep.
 touchid_cleared_fault_hold() {
-  local prop node
+  local node
   [[ -e $settings/touchid-on && $model_state == "default" ]] || return 1
   compatible "$tree" t6040 && one_of_boards j614s,j616s || return 1
-  while IFS= read -r -d '' prop; do
-    node=${prop%/apple,sleep-default-s2idle}
-    available "$node" && return 1
-  done < <(find "$tree" -name 'apple,sleep-default-s2idle' -print0 2>/dev/null || true)
-  return 0
+  [[ -d $tree ]] || return 1
+  find -H "$tree" -name 'apple,sleep-default-s2idle' -printf '%h\0' 2>/dev/null |
+    while IFS= read -r -d '' node; do
+      if available "$node"; then return 1; fi
+    done
 }
 
 # Whether a Mac with Touch ID on should use a deep sleep that the kernel only
 # offers. Its driver is already running; the failure hook's choice stays,
 # and so does an s2idle left by a read-only start before Touch ID was turned on.
 touchid_may_select_deep() {
-  ! mem_sleep_is_deep && driver_bound && [[ ! -e $held && ! -e $probing ]] || return 1
+  ! mem_sleep_is_deep && driver_bound && [[ ! -e $held && ! -e $probing ]] && ! touchid_sleep_has_fault || return 1
   evaluate_sleep_request 1
   [[ $sleep_decision == "allow" ]] && may_select_deep "$sleep_note"
 }
@@ -648,19 +639,18 @@ report_status() {
       report on touch-id no "Touch ID's driver runs the Secure Enclave"
     elif [[ ! -e $stamp ]]; then
       report on other-loader no "another tool started the Secure Enclave"
-    elif sleep_opted_in; then
-      report on chosen no "you turned it on"
     fi
     evaluate_model 1
-    if sleep_is_default; then
-      report on default no "it is the default on this Mac"
-    elif [[ $sleep_decision == "allow" ]]; then
-      if [[ ! -e $settings/touchid-on ]] && find_policy_conflict "$policy_mode"; then
-        report unavailable other-loader no "$policy_conflict"
-      fi
-      report on until-restart yes "nothing turns it on for the next start, so it ends when you restart"
-    else
+    if [[ $sleep_decision != "allow" ]]; then
       report unavailable model no "$sleep_refusal"
+    elif sleep_opted_in; then
+      report on chosen no "you turned it on"
+    elif sleep_is_default; then
+      report on default no "it is the default on this Mac"
+    elif find_policy_conflict "$policy_mode"; then
+      report unavailable other-loader no "$policy_conflict"
+    else
+      report on until-restart yes "nothing turns it on for the next start, so it ends when you restart"
     fi
   fi
   if [[ " ${modes//[\[\]]/} " != *" deep "* ]]; then
@@ -1130,6 +1120,16 @@ check_locked_request() {
   fi
 }
 
+# A warning only reads the model table. Handle it before anything can change the sleep mode.
+if [[ ${1:-} == "--sleep-warning" ]]; then
+  omarchy-hw-apple-silicon || exit 0
+  evaluate_model 1
+  if [[ $sleep_decision == "allow" && -n $sleep_magsafe_warning ]]; then
+    echo "$sleep_magsafe_warning"
+  fi
+  exit 0
+fi
+
 # Apply the owner's off switch before loading any helper, so a missing,
 # unreadable or half-upgraded sleep-config can never let deep sleep through.
 if [[ ${1:-} != "--needed" && ${1:-} != "--status" && -e $off ]] && omarchy-hw-apple-silicon && mem_sleep_is_deep; then
@@ -1147,7 +1147,8 @@ else
 fi
 if [[ -r $sleep_config ]] && bash -n "$sleep_config" 2>/dev/null; then
   # shellcheck source=sleep-config
-  if source "$sleep_config" && declare -F systemd_mode >/dev/null && declare -F did_not_wake >/dev/null && declare -F write_deep_mode >/dev/null; then
+  if source "$sleep_config" && declare -F chosen_mode >/dev/null && declare -F systemd_mode >/dev/null &&
+    declare -F did_not_wake >/dev/null && declare -F write_deep_mode >/dev/null; then
     sleep_config_loaded=1
   fi
 fi
@@ -1212,15 +1213,6 @@ if [[ ${1:-} == "--status" ]]; then
   [[ ${2:-} != "without-off" ]] || off=""
   [[ ${3:-} != "strict" ]] || policy_mode=strict-status
   report_status
-fi
-# One-line note for omarchy-mac-deep-sleep on when opting in on a kernel or
-# device tree that lacks the MagSafe charger fix.
-if [[ ${1:-} == "--sleep-warning" ]]; then
-  evaluate_model 1
-  if [[ $sleep_decision == "allow" && -n $sleep_magsafe_warning ]]; then
-    echo "$sleep_magsafe_warning"
-  fi
-  exit 0
 fi
 # lib/touchid-enable asks for this alone, just before it loads the driver, and
 # 90-omarchy-mac-touchid-sleep.hook after an update.

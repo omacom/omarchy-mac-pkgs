@@ -1,6 +1,44 @@
 #!/bin/bash
-# Shared systemd sleep.conf, failed-wake, and deep-sleep write helpers for
-# lib/sep-readonly and vendor/systemd/system-sleep/omarchy-mac-sep-sleep.
+# Shared sleep policy for the Mac startup helpers and the systemd sleep hook.
+
+# Linux treats dashes and underscores alike and leaves everything after --
+# to init. Ignore words inside a quoted option, even a quoted -- or deep
+# sleep setting. An unfinished quote can never opt a Mac in to deep sleep.
+chosen_mode() {
+  local index argument name raw value chosen="" quotes quoted=0
+  local -a arguments
+  [[ -r $root/proc/cmdline ]] || return 0
+  IFS=$' \t\v\f\r' read -ra arguments <"$root/proc/cmdline" || (( ${#arguments[@]} )) || return 0
+  for index in "${!arguments[@]}"; do
+    argument=${arguments[index]}
+    quotes=${argument//[^\"]/}
+    if (( quoted )); then
+      quoted=$((1 - ${#quotes} % 2))
+      continue
+    fi
+    quoted=$((${#quotes} % 2))
+    if (( quoted && index + 1 < ${#arguments[@]} )); then
+      continue
+    fi
+    raw=${argument#*=}
+    if [[ $argument == \"* || $argument == *=\"* ]]; then
+      argument=${argument#\"}
+      argument=${argument%\"}
+    fi
+    [[ $argument != "--" ]] || break
+    name=${argument%%=*}
+    [[ ${name//-/_} == "mem_sleep_default" && $argument == *=* ]] || continue
+    value=${argument#*=}
+    value=${value#\"}
+    case "$value" in
+      s2idle | shallow) chosen=$value ;;
+      deep) (( quoted )) || chosen=deep ;;
+      # Preserve unexpected values for the sleep status diagnostic.
+      *) [[ -z $value ]] || chosen=$raw ;;
+    esac
+  done
+  printf '%s\n' "$chosen"
+}
 
 # Resolve a config path within ${root:-}, following symlinks up to 16 hops so
 # both live roots and test --root fixtures behave like systemd.

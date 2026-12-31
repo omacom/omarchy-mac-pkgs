@@ -93,6 +93,35 @@ PY
   [[ $(find "$root" -printf '%p %T@ %s\n' | sort) == "$before" && ! -s $work/sudo ]] || fail "$1: status must change nothing and need no root"
 }
 
+# An upgrade can leave deep selected under the previous firmware rules.
+mac j293 t8103 13.5 7.3.0-22-1-ARCH opt-in
+running
+mkdir -p "$settings"
+touch "$settings/sep-deep-sleep"
+printf 'iBoot-13822.81.10\0' >"$root/proc/device-tree/chosen/asahi,iboot1-version"
+expect 'J293 opted in before the upgrade' unavailable model no 'needs system firmware 27.0'
+if "$tool" on >/dev/null 2>&1; then fail 'on must recheck a running J293 opt-in'; fi
+
+mac j415 t8112 13.5 7.3.0-23-1-ARCH opt-in
+running
+mkdir -p "$settings"
+touch "$settings/no-deep-sleep"
+"$shipped" --sleep-warning >/dev/null
+rm "$settings/no-deep-sleep"
+OMARCHY_MAC_SLEEP_CONFIG=$work/missing "$shipped" --sleep-warning >/dev/null
+[[ $(<"$mode") == "s2idle [deep]" && ! -e ${stamp%/*}/sep-held-deep && ! -e ${stamp%/*}/sep-not-started ]] ||
+  fail 'reading a sleep warning must leave the mode and startup records alone'
+
+mac j815 t8142 27.2 7.3.0-24-1-ARCH opt-in
+export OMARCHY_MAC_SEP_HELPER=$shipped
+running
+mkdir -p "$settings"
+touch "$settings/sep-deep-sleep"
+out=$("$tool" on)
+[[ $out == *"MagSafe charger fix"* && ! -s $work/sudo ]] || fail 'on must warn about MagSafe for an existing opt-in without asking for sudo' "$out"
+magsafe_node t8142 magsafe
+[[ $("$tool" on) != *"MagSafe charger fix"* ]] || fail 'a running Mac with the charger fix needs no warning'
+
 j604 opt-in; expect 'an opt-in Mac' off not-chosen no 'available, but not turned on'
 j604 default; expect 'a default Mac not started yet' off not-running yes 'restart this Mac to start it'
 j604 default; running; expect 'a default Mac' on default no 'the default on this Mac'
@@ -720,93 +749,69 @@ if (( EUID != 0 )); then
   [[ $(<"$mode") == 's2idle [deep]' && ! -e $settings/no-deep-sleep && ! -s $work/out ]] || fail 'a canceled password must change nothing'
   printf '#!/bin/bash\necho "$*" >>"%s/sudo"\nexec "$@"\n' "$work" >"$work/bin/sudo"
 fi
-magsafe_node() {
-  local chip=$1 where=$2 bus mag usbc compat
-  if [[ $chip == "t8142" ]]; then
-    bus=$root/proc/device-tree/soc/spmi@388908000 mag=usb-pd@8 usbc=usb-pd@c compat='apple,sn201202x'
-  else
-    bus=$root/proc/device-tree/soc/i2c@235010000 mag=usb-pd@3a usbc=usb-pd@38 compat='apple,cd321x'
-  fi
-  rm -rf "$bus"
-  mkdir -p "$bus/$mag" "$bus/$usbc/connector"
-  printf '%s\0' "$compat" >"$bus/$mag/compatible"
-  printf '%s\0' "$compat" >"$bus/$usbc/compatible"
-  printf 'usb-c-connector\0' >"$bus/$usbc/connector/compatible"
-  case $where in
-    magsafe) : >"$bus/$mag/apple,charger-lost-in-deep-sleep" ;;
-    usbc-only) : >"$bus/$usbc/apple,charger-lost-in-deep-sleep" ;;
-    no-magsafe) rm -rf "$bus" ;;
-    disabled-magsafe)
-      : >"$bus/$mag/apple,charger-lost-in-deep-sleep"
-      printf 'disabled\0' >"$bus/$mag/status"
-      ;;
-    none) ;;
-    *) fail "unknown magsafe_node mode: $where" ;;
-  esac
-}
-# Shipped table: J815 is allowed as opt-in on 7.3.0-22/7.3.0-23 (warning on `on`
-# only when the live device tree lacks the MagSafe property) and defaults from
-# 7.3.0-24 only with MagSafe apple,charger-lost-in-deep-sleep.
-for opt_kr in 7.3.0-22-1-ARCH 7.3.0-23-143-ARCH; do
-  mac j815 t8142 27.2 "$opt_kr" opt-in
-  magsafe_node t8142 none
-  export OMARCHY_MAC_SEP_HELPER=$shipped
-  echo 's2idle [deep]' >"$mode"
-  expect "shipped J815 on 27.2/$opt_kr without MagSafe property is opt-in" off not-chosen no 'not turned on'
-  out=$("$tool" on 2>&1) || fail "shipped J815 on 27.2/$opt_kr must allow on" "$out"
-  [[ -f $settings/sep-deep-sleep && $out == *"MagSafe charger fix"* ]] ||
-    fail "shipped J815 on 27.2/$opt_kr without MagSafe property must opt in and warn" "$out"
-  mac j815 t8142 27.2 "$opt_kr" opt-in
+# Both M5 Airs require the live MagSafe fix for default deep sleep.
+for air in j815 j813; do
+  for opt_kr in 7.3.0-22-1-ARCH 7.3.0-23-143-ARCH; do
+    mac "$air" t8142 27.2 "$opt_kr" opt-in
+    magsafe_node t8142 none
+    export OMARCHY_MAC_SEP_HELPER=$shipped
+    echo 's2idle [deep]' >"$mode"
+    expect "shipped ${air^^} on 27.2/$opt_kr without MagSafe property is opt-in" off not-chosen no 'not turned on'
+    out=$("$tool" on 2>&1) || fail "shipped ${air^^} on 27.2/$opt_kr must allow on" "$out"
+    [[ -f $settings/sep-deep-sleep && $out == *"MagSafe charger fix"* ]] ||
+      fail "shipped ${air^^} on 27.2/$opt_kr without MagSafe property must opt in and warn" "$out"
+    mac "$air" t8142 27.2 "$opt_kr" opt-in
+    magsafe_node t8142 magsafe
+    export OMARCHY_MAC_SEP_HELPER=$shipped
+    echo 's2idle [deep]' >"$mode"
+    out=$("$tool" on 2>&1) || fail "shipped ${air^^} on 27.2/$opt_kr with MagSafe property must allow on" "$out"
+    [[ -f $settings/sep-deep-sleep && $out != *"MagSafe charger fix"* ]] ||
+      fail "shipped ${air^^} on 27.2/$opt_kr with MagSafe property must not warn" "$out"
+  done
+  for dt_state in none usbc-only no-magsafe disabled-magsafe; do
+    mac "$air" t8142 27.2 7.3.0-24-1-ARCH default
+    magsafe_node t8142 "$dt_state"
+    export OMARCHY_MAC_SEP_HELPER=$shipped
+    echo 's2idle [deep]' >"$mode"
+    expect "shipped ${air^^} on 27.2/7.3.0-24 without MagSafe property ($dt_state)" off not-chosen no 'the device tree this Mac started with lacks the MagSafe charger fix'
+    out=$("$tool" on 2>&1) || fail "shipped ${air^^} on 7.3.0-24 ($dt_state) must allow opt-in" "$out"
+    [[ -f $settings/sep-deep-sleep && $out == *"the device tree this Mac started with lacks the MagSafe charger fix"* ]] ||
+      fail "shipped ${air^^} on 7.3.0-24 ($dt_state) must warn about missing MagSafe fix on opt-in" "$out"
+  done
+  mac "$air" t8142 27.2 7.3.0-24-1-ARCH default
   magsafe_node t8142 magsafe
   export OMARCHY_MAC_SEP_HELPER=$shipped
   echo 's2idle [deep]' >"$mode"
-  out=$("$tool" on 2>&1) || fail "shipped J815 on 27.2/$opt_kr with MagSafe property must allow on" "$out"
-  [[ -f $settings/sep-deep-sleep && $out != *"MagSafe charger fix"* ]] ||
-    fail "shipped J815 on 27.2/$opt_kr with MagSafe property must not warn" "$out"
-done
-for dt_state in none usbc-only no-magsafe disabled-magsafe; do
-  mac j815 t8142 27.2 7.3.0-24-1-ARCH default
-  magsafe_node t8142 "$dt_state"
+  expect "shipped ${air^^} on 27.2/7.3.0-24 with MagSafe property is default" off not-running yes 'restart this Mac'
+  "$tool" off >/dev/null
+  : >"$work/sudo"
+  echo '[s2idle] deep' >"$mode"
+  expect "off wins on shipped ${air^^} default" off turned-off no 'you turned it off'
+  out=$("$tool" on 2>&1) || fail "on must re-enable ${air^^} default on 7.3.0-24 with MagSafe property" "$out"
+  [[ $out != *"MagSafe charger fix"* ]] || fail 'on must not print MagSafe fault warning when fix is present' "$out"
+  mac "$air" t8142 27.2 7.3.0-24-1-ARCH default
+  magsafe_node t8142 magsafe
   export OMARCHY_MAC_SEP_HELPER=$shipped
-  echo 's2idle [deep]' >"$mode"
-  expect "shipped J815 on 27.2/7.3.0-24 without MagSafe property ($dt_state)" off not-chosen no 'the device tree this Mac started with lacks the MagSafe charger fix'
-  out=$("$tool" on 2>&1) || fail "shipped J815 on 7.3.0-24 ($dt_state) must allow opt-in" "$out"
-  [[ -f $settings/sep-deep-sleep && $out == *"the device tree this Mac started with lacks the MagSafe charger fix"* ]] ||
-    fail "shipped J815 on 7.3.0-24 ($dt_state) must warn about missing MagSafe fix on opt-in" "$out"
+  touchid
+  expect "Touch ID on shipped ${air^^} on 7.3.0-24 with MagSafe property keeps deep sleep" on touch-id no "Touch ID's driver"
+  "$tool" off >/dev/null
+  : >"$work/sudo"
+  echo '[s2idle] deep' >"$mode"
+  expect "off wins on shipped ${air^^} with Touch ID on" off turned-off no 'you turned it off'
+  mac "$air" t8142 27.2 7.3.0-23-143-ARCH default
+  magsafe_node t8142 none
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  touchid
+  echo '[s2idle] deep' >"$mode"
+  expect "Touch ID on shipped ${air^^} before 7.3.0-24 reports MagSafe fault" unavailable kernel no 'charger can drop out in deep sleep on MagSafe'
+  mac "$air" t8142 27.2 7.3.0-24-1-ARCH default
+  magsafe_node t8142 none
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  touchid
+  echo '[s2idle] deep' >"$mode"
+  expect "Touch ID on shipped ${air^^} on 7.3.0-24 without MagSafe property reports missing MagSafe fix" unavailable kernel no 'the device tree this Mac started with lacks the MagSafe charger fix'
+  pass "shipped ${air^^} is opt-in on 7.3.0-22/7.3.0-23 and defaults from 7.3.0-24 only with MagSafe property, and Touch ID/off behave safely"
 done
-mac j815 t8142 27.2 7.3.0-24-1-ARCH default
-magsafe_node t8142 magsafe
-export OMARCHY_MAC_SEP_HELPER=$shipped
-echo 's2idle [deep]' >"$mode"
-expect 'shipped J815 on 27.2/7.3.0-24 with MagSafe property is default' off not-running yes 'restart this Mac'
-"$tool" off >/dev/null
-: >"$work/sudo"
-echo '[s2idle] deep' >"$mode"
-expect 'off wins on shipped J815 default' off turned-off no 'you turned it off'
-out=$("$tool" on 2>&1) || fail 'on must re-enable J815 default on 7.3.0-24 with MagSafe property' "$out"
-[[ $out != *"MagSafe charger fix"* ]] || fail 'on must not print MagSafe fault warning when fix is present' "$out"
-mac j815 t8142 27.2 7.3.0-24-1-ARCH default
-magsafe_node t8142 magsafe
-export OMARCHY_MAC_SEP_HELPER=$shipped
-touchid
-expect 'Touch ID on shipped J815 on 7.3.0-24 with MagSafe property keeps deep sleep' on touch-id no "Touch ID's driver"
-"$tool" off >/dev/null
-: >"$work/sudo"
-echo '[s2idle] deep' >"$mode"
-expect 'off wins on shipped J815 with Touch ID on' off turned-off no 'you turned it off'
-mac j815 t8142 27.2 7.3.0-23-143-ARCH default
-magsafe_node t8142 none
-export OMARCHY_MAC_SEP_HELPER=$shipped
-touchid
-echo '[s2idle] deep' >"$mode"
-expect 'Touch ID on shipped J815 before 7.3.0-24 reports MagSafe fault' unavailable kernel no 'charger can drop out in deep sleep on MagSafe'
-mac j815 t8142 27.2 7.3.0-24-1-ARCH default
-magsafe_node t8142 none
-export OMARCHY_MAC_SEP_HELPER=$shipped
-touchid
-echo '[s2idle] deep' >"$mode"
-expect 'Touch ID on shipped J815 on 7.3.0-24 without MagSafe property reports missing MagSafe fix' unavailable kernel no 'the device tree this Mac started with lacks the MagSafe charger fix'
-pass 'shipped J815 is opt-in on 7.3.0-22/7.3.0-23 and defaults from 7.3.0-24 only with MagSafe property, and Touch ID/off behave safely'
 
 # Shipped table: J614s and J616s default on 26.6.2 from 7.3.0-24, allow 27.2 as
 # opt-in from 7.3.0-24, and allow no opt-in below 7.3.0-24 (#7901).
@@ -856,6 +861,56 @@ for m4pro in j614s j616s; do
   : >"$root/proc/device-tree/soc/sleep@502888000/apple,sleep-default-s2idle"
   expect "1A: $m4pro with sleep@*/apple,sleep-default-s2idle never promises restart" unavailable kernel no 'suspend-to-idle is already selected'
   if out=$("$tool" on 2>&1); then fail "1A: on must refuse $m4pro when sleep@* selects s2idle" "$out"; fi
+  # On a real Mac /proc/device-tree is a symlink, which find skips by default.
+  mkdir -p "$root/sys/firmware/devicetree"
+  mv "$root/proc/device-tree" "$root/sys/firmware/devicetree/base"
+  ln -s ../sys/firmware/devicetree/base "$root/proc/device-tree"
+  expect "1A: $m4pro through a symlinked /proc/device-tree never promises restart" unavailable kernel no 'suspend-to-idle is already selected'
+  if out=$("$tool" on 2>&1); then fail "1A: on must refuse $m4pro through a symlinked /proc/device-tree" "$out"; fi
+  rm "$root/proc/device-tree"
+  mv "$root/sys/firmware/devicetree/base" "$root/proc/device-tree"
+  # 1A-fail: a failed device-tree traversal must fail closed (never promise a
+  # restart even when no apple,sleep-default-s2idle property was seen).
+  mac "$m4pro" t6040 26.6.2 7.3.0-24-1-ARCH default
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  touchid
+  echo '[s2idle] deep' >"$mode"
+  mkdir -p "$root/sys/firmware/devicetree" "$work/fail-find"
+  mv "$root/proc/device-tree" "$root/sys/firmware/devicetree/base"
+  ln -s ../sys/firmware/devicetree/base "$root/proc/device-tree"
+  expect "1A-fail: healthy symlinked /proc/device-tree on $m4pro still asks for restart" off not-running yes 'restart this Mac'
+  cat >"$work/fail-find/find" <<'STUB'
+#!/bin/bash
+if [[ ${1:-} == "-H" ]]; then exit 1; fi
+exec /usr/bin/find "$@"
+STUB
+  chmod +x "$work/fail-find/find"
+  PATH="$work/fail-find:$PATH" expect "1A-fail: failed find on $m4pro never promises restart" unavailable kernel no 'suspend-to-idle is already selected'
+  if out=$(PATH="$work/fail-find:$PATH" "$tool" on 2>&1); then fail "1A-fail: on must refuse $m4pro when find fails" "$out"; fi
+  if (( EUID != 0 )); then
+    mkdir -p "$root/sys/firmware/devicetree/base/soc/unreadable"
+    chmod 000 "$root/sys/firmware/devicetree/base/soc/unreadable"
+    line=$("$tool" status 2>&1) || {
+      chmod 755 "$root/sys/firmware/devicetree/base/soc/unreadable"
+      fail "1A-fail: unreadable DT dir status on $m4pro must exit cleanly" "$line"
+    }
+    json=$("$tool" status --json 2>&1) || {
+      chmod 755 "$root/sys/firmware/devicetree/base/soc/unreadable"
+      fail "1A-fail: unreadable DT dir status --json on $m4pro must exit cleanly" "$json"
+    }
+    if [[ $line != "Deep sleep is not available on this Mac: "*"suspend-to-idle is already selected"* ]] ||
+      [[ $json != *'"state":"unavailable","code":"kernel","restart_needed":false,'* ]]; then
+      chmod 755 "$root/sys/firmware/devicetree/base/soc/unreadable"
+      fail "1A-fail: unreadable DT dir on $m4pro must fail closed" "$line | $json"
+    fi
+    if out=$("$tool" on 2>&1); then
+      chmod 755 "$root/sys/firmware/devicetree/base/soc/unreadable"
+      fail "1A-fail: on must refuse $m4pro when DT traversal hits EACCES" "$out"
+    fi
+    chmod 755 "$root/sys/firmware/devicetree/base/soc/unreadable"
+  fi
+  rm -rf "$work/fail-find" "$root/proc/device-tree"
+  mv "$root/sys/firmware/devicetree/base" "$root/proc/device-tree"
   # 1B: missing /chosen/aurora,s2r-mailbox (old boot loader).
   mac "$m4pro" t6040 26.6.2 7.3.0-24-1-ARCH default
   export OMARCHY_MAC_SEP_HELPER=$shipped
@@ -1117,70 +1172,6 @@ for m4air in j713 j715; do
 done
 pass 'shipped J713 and J715 stay opt-in on 7.3.0-22/7.3.0-23 and default from 7.3.0-24, and off wins'
 
-# Shipped table: J813 is allowed as opt-in on 7.3.0-22/7.3.0-23 (warning on `on`
-# only when the live device tree lacks the MagSafe property) and defaults from
-# 7.3.0-24 only with MagSafe apple,charger-lost-in-deep-sleep.
-for opt_kr in 7.3.0-22-1-ARCH 7.3.0-23-143-ARCH; do
-  mac j813 t8142 27.2 "$opt_kr" opt-in
-  magsafe_node t8142 none
-  export OMARCHY_MAC_SEP_HELPER=$shipped
-  echo 's2idle [deep]' >"$mode"
-  expect "shipped J813 on 27.2/$opt_kr without MagSafe property is opt-in" off not-chosen no 'not turned on'
-  out=$("$tool" on 2>&1) || fail "shipped J813 on 27.2/$opt_kr must allow on" "$out"
-  [[ -f $settings/sep-deep-sleep && $out == *"MagSafe charger fix"* ]] ||
-    fail "shipped J813 on 27.2/$opt_kr without MagSafe property must opt in and warn" "$out"
-  mac j813 t8142 27.2 "$opt_kr" opt-in
-  magsafe_node t8142 magsafe
-  export OMARCHY_MAC_SEP_HELPER=$shipped
-  echo 's2idle [deep]' >"$mode"
-  out=$("$tool" on 2>&1) || fail "shipped J813 on 27.2/$opt_kr with MagSafe property must allow on" "$out"
-  [[ -f $settings/sep-deep-sleep && $out != *"MagSafe charger fix"* ]] ||
-    fail "shipped J813 on 27.2/$opt_kr with MagSafe property must not warn" "$out"
-done
-for dt_state in none usbc-only; do
-  mac j813 t8142 27.2 7.3.0-24-1-ARCH default
-  magsafe_node t8142 "$dt_state"
-  export OMARCHY_MAC_SEP_HELPER=$shipped
-  echo 's2idle [deep]' >"$mode"
-  expect "shipped J813 on 27.2/7.3.0-24 without MagSafe property ($dt_state)" off not-chosen no 'the device tree this Mac started with lacks the MagSafe charger fix'
-  out=$("$tool" on 2>&1) || fail "shipped J813 on 7.3.0-24 ($dt_state) must allow opt-in" "$out"
-  [[ -f $settings/sep-deep-sleep && $out == *"the device tree this Mac started with lacks the MagSafe charger fix"* ]] ||
-    fail "shipped J813 on 7.3.0-24 ($dt_state) must warn about missing MagSafe fix on opt-in" "$out"
-done
-mac j813 t8142 27.2 7.3.0-24-1-ARCH default
-magsafe_node t8142 magsafe
-export OMARCHY_MAC_SEP_HELPER=$shipped
-echo 's2idle [deep]' >"$mode"
-expect 'shipped J813 on 27.2/7.3.0-24 with MagSafe property is default' off not-running yes 'restart this Mac'
-"$tool" off >/dev/null
-: >"$work/sudo"
-echo '[s2idle] deep' >"$mode"
-expect 'off wins on shipped J813 default' off turned-off no 'you turned it off'
-out=$("$tool" on 2>&1) || fail 'on must re-enable J813 default on 7.3.0-24 with MagSafe property' "$out"
-[[ $out != *"MagSafe charger fix"* ]] || fail 'on must not print MagSafe fault warning when fix is present' "$out"
-mac j813 t8142 27.2 7.3.0-24-1-ARCH default
-magsafe_node t8142 magsafe
-export OMARCHY_MAC_SEP_HELPER=$shipped
-touchid
-expect 'Touch ID on shipped J813 on 7.3.0-24 with MagSafe property keeps deep sleep' on touch-id no "Touch ID's driver"
-"$tool" off >/dev/null
-: >"$work/sudo"
-echo '[s2idle] deep' >"$mode"
-expect 'off wins on shipped J813 with Touch ID on' off turned-off no 'you turned it off'
-mac j813 t8142 27.2 7.3.0-23-143-ARCH default
-magsafe_node t8142 none
-export OMARCHY_MAC_SEP_HELPER=$shipped
-touchid
-echo '[s2idle] deep' >"$mode"
-expect 'Touch ID on shipped J813 before 7.3.0-24 reports MagSafe fault' unavailable kernel no 'charger can drop out in deep sleep on MagSafe'
-mac j813 t8142 27.2 7.3.0-24-1-ARCH default
-magsafe_node t8142 none
-export OMARCHY_MAC_SEP_HELPER=$shipped
-touchid
-echo '[s2idle] deep' >"$mode"
-expect 'Touch ID on shipped J813 on 7.3.0-24 without MagSafe property reports missing MagSafe fix' unavailable kernel no 'the device tree this Mac started with lacks the MagSafe charger fix'
-pass 'shipped J813 is opt-in on 7.3.0-22/7.3.0-23 and defaults from 7.3.0-24 only with MagSafe property, and Touch ID/off behave safely'
-
 # Shipped table: J616c and J614c default on 27.2 from 7.3.0-24 while 26.6.2 and
 # 7.3.0-22/7.3.0-23 stay opt-in; off wins with Touch ID on or off.
 for m4max in j616c j614c; do
@@ -1229,107 +1220,58 @@ if PLATFORM=x86 "$tool" status >"$work/out" 2>&1; then fail 'other platforms mus
 grep -q 'only be chosen on Apple Silicon' "$work/out" || fail 'say why other platforms are refused'
 pass 'the command explains itself and refuses other arguments and platforms'
 
-# Shipped table: J413 stays opt-in on 7.3.0-23 (warning on `on` only when the
-# live device tree lacks the MagSafe property) and defaults from 7.3.0-24
-# (j413_default_kernel) only with MagSafe property.
 j413_default_kernel=$(sed -n 's/^j413_default_kernel=//p' "$shipped")
 [[ $j413_default_kernel == "7.3.0-24" ]] ||
   fail 'shipped helper must set j413_default_kernel=7.3.0-24' "$j413_default_kernel"
-for opt_kr in 7.3.0-23-1-ARCH 7.3.0-23-143-ARCH; do
-  mac j413 t8112 13.5 "$opt_kr" opt-in
-  magsafe_node t8112 none
-  export OMARCHY_MAC_SEP_HELPER=$shipped
-  expect "shipped J413 on $opt_kr without MagSafe property is opt-in" off not-chosen no 'not turned on'
-  out=$("$tool" on 2>&1) || fail "shipped J413 on $opt_kr must allow on" "$out"
-  [[ -f $settings/sep-deep-sleep && $out == *"MagSafe charger fix"* ]] ||
-    fail "shipped J413 on $opt_kr without MagSafe property must opt in and warn" "$out"
-  mac j413 t8112 13.5 "$opt_kr" opt-in
-  magsafe_node t8112 magsafe
-  export OMARCHY_MAC_SEP_HELPER=$shipped
-  out=$("$tool" on 2>&1) || fail "shipped J413 on $opt_kr with MagSafe property must allow on" "$out"
-  [[ -f $settings/sep-deep-sleep && $out != *"MagSafe charger fix"* ]] ||
-    fail "shipped J413 on $opt_kr with MagSafe property must not warn" "$out"
-done
-for dt_state in none usbc-only; do
-  mac j413 t8112 13.5 7.3.0-24-1-ARCH default
-  magsafe_node t8112 "$dt_state"
-  export OMARCHY_MAC_SEP_HELPER=$shipped
-  expect "shipped J413 on 7.3.0-24 without MagSafe property ($dt_state)" off not-chosen no 'the device tree this Mac started with lacks the MagSafe charger fix'
-  out=$("$tool" on 2>&1) || fail "shipped J413 on 7.3.0-24 ($dt_state) must allow opt-in" "$out"
-  [[ -f $settings/sep-deep-sleep && $out == *"the device tree this Mac started with lacks the MagSafe charger fix"* ]] ||
-    fail "shipped J413 on 7.3.0-24 ($dt_state) must warn about missing MagSafe fix on opt-in" "$out"
-done
-mac j413 t8112 13.5 7.3.0-24-1-ARCH default
-magsafe_node t8112 magsafe
-export OMARCHY_MAC_SEP_HELPER=$shipped
-expect 'shipped J413 on 7.3.0-24 with MagSafe property is default' off not-running yes 'restart this Mac'
-"$tool" off >/dev/null
-: >"$work/sudo"
-echo '[s2idle] deep' >"$mode"
-expect 'off wins on shipped J413 default' off turned-off no 'you turned it off'
-out=$("$tool" on 2>&1) || fail 'on must re-enable J413 default on 7.3.0-24 with MagSafe property' "$out"
-[[ $out != *"MagSafe charger fix"* ]] || fail 'on must not print MagSafe fault warning when fix is present' "$out"
-mac j413 t8112 13.5 7.3.0-24-1-ARCH default
-magsafe_node t8112 magsafe
-export OMARCHY_MAC_SEP_HELPER=$shipped
-touchid
-expect 'Touch ID on shipped J413 on 7.3.0-24 with MagSafe property keeps deep sleep' on touch-id no "Touch ID's driver"
-"$tool" off >/dev/null
-: >"$work/sudo"
-echo '[s2idle] deep' >"$mode"
-expect 'off wins on shipped J413 with Touch ID on' off turned-off no 'you turned it off'
-pass 'shipped J413 stays opt-in on 7.3.0-23 and defaults from 7.3.0-24 only with MagSafe property, and off wins'
-
-# Shipped table: J415 stays opt-in on 7.3.0-23 (warning on `on` only when the
-# live device tree lacks the MagSafe property) and defaults from 7.3.0-24
-# (j415_default_kernel) only with MagSafe property.
 j415_default_kernel=$(sed -n 's/^j415_default_kernel=//p' "$shipped")
 [[ $j415_default_kernel == "7.3.0-24" ]] ||
   fail 'shipped helper must set j415_default_kernel=7.3.0-24' "$j415_default_kernel"
-for opt_kr in 7.3.0-23-1-ARCH 7.3.0-23-143-ARCH; do
-  mac j415 t8112 13.5 "$opt_kr" opt-in
-  magsafe_node t8112 none
-  export OMARCHY_MAC_SEP_HELPER=$shipped
-  expect "shipped J415 on $opt_kr without MagSafe property is opt-in" off not-chosen no 'not turned on'
-  out=$("$tool" on 2>&1) || fail "shipped J415 on $opt_kr must allow on" "$out"
-  [[ -f $settings/sep-deep-sleep && $out == *"MagSafe charger fix"* ]] ||
-    fail "shipped J415 on $opt_kr without MagSafe property must opt in and warn" "$out"
-  mac j415 t8112 13.5 "$opt_kr" opt-in
+for air in j413 j415; do
+  for opt_kr in 7.3.0-23-1-ARCH 7.3.0-23-143-ARCH; do
+    mac "$air" t8112 13.5 "$opt_kr" opt-in
+    magsafe_node t8112 none
+    export OMARCHY_MAC_SEP_HELPER=$shipped
+    expect "shipped ${air^^} on $opt_kr without MagSafe property is opt-in" off not-chosen no 'not turned on'
+    out=$("$tool" on 2>&1) || fail "shipped ${air^^} on $opt_kr must allow on" "$out"
+    [[ -f $settings/sep-deep-sleep && $out == *"MagSafe charger fix"* ]] ||
+      fail "shipped ${air^^} on $opt_kr without MagSafe property must opt in and warn" "$out"
+    mac "$air" t8112 13.5 "$opt_kr" opt-in
+    magsafe_node t8112 magsafe
+    export OMARCHY_MAC_SEP_HELPER=$shipped
+    out=$("$tool" on 2>&1) || fail "shipped ${air^^} on $opt_kr with MagSafe property must allow on" "$out"
+    [[ -f $settings/sep-deep-sleep && $out != *"MagSafe charger fix"* ]] ||
+      fail "shipped ${air^^} on $opt_kr with MagSafe property must not warn" "$out"
+  done
+  for dt_state in none usbc-only; do
+    mac "$air" t8112 13.5 7.3.0-24-1-ARCH default
+    magsafe_node t8112 "$dt_state"
+    export OMARCHY_MAC_SEP_HELPER=$shipped
+    expect "shipped ${air^^} on 7.3.0-24 without MagSafe property ($dt_state)" off not-chosen no 'the device tree this Mac started with lacks the MagSafe charger fix'
+    out=$("$tool" on 2>&1) || fail "shipped ${air^^} on 7.3.0-24 ($dt_state) must allow opt-in" "$out"
+    [[ -f $settings/sep-deep-sleep && $out == *"the device tree this Mac started with lacks the MagSafe charger fix"* ]] ||
+      fail "shipped ${air^^} on 7.3.0-24 ($dt_state) must warn about missing MagSafe fix on opt-in" "$out"
+  done
+  mac "$air" t8112 13.5 7.3.0-24-1-ARCH default
   magsafe_node t8112 magsafe
   export OMARCHY_MAC_SEP_HELPER=$shipped
-  out=$("$tool" on 2>&1) || fail "shipped J415 on $opt_kr with MagSafe property must allow on" "$out"
-  [[ -f $settings/sep-deep-sleep && $out != *"MagSafe charger fix"* ]] ||
-    fail "shipped J415 on $opt_kr with MagSafe property must not warn" "$out"
-done
-for dt_state in none usbc-only; do
-  mac j415 t8112 13.5 7.3.0-24-1-ARCH default
-  magsafe_node t8112 "$dt_state"
+  expect "shipped ${air^^} on 7.3.0-24 with MagSafe property is default" off not-running yes 'restart this Mac'
+  "$tool" off >/dev/null
+  : >"$work/sudo"
+  echo '[s2idle] deep' >"$mode"
+  expect "off wins on shipped ${air^^} default" off turned-off no 'you turned it off'
+  out=$("$tool" on 2>&1) || fail "on must re-enable ${air^^} default on 7.3.0-24 with MagSafe property" "$out"
+  [[ $out != *"MagSafe charger fix"* ]] || fail 'on must not print MagSafe fault warning when fix is present' "$out"
+  mac "$air" t8112 13.5 7.3.0-24-1-ARCH default
+  magsafe_node t8112 magsafe
   export OMARCHY_MAC_SEP_HELPER=$shipped
-  expect "shipped J415 on 7.3.0-24 without MagSafe property ($dt_state)" off not-chosen no 'the device tree this Mac started with lacks the MagSafe charger fix'
-  out=$("$tool" on 2>&1) || fail "shipped J415 on 7.3.0-24 ($dt_state) must allow opt-in" "$out"
-  [[ -f $settings/sep-deep-sleep && $out == *"the device tree this Mac started with lacks the MagSafe charger fix"* ]] ||
-    fail "shipped J415 on 7.3.0-24 ($dt_state) must warn about missing MagSafe fix on opt-in" "$out"
+  touchid
+  expect "Touch ID on shipped ${air^^} on 7.3.0-24 with MagSafe property keeps deep sleep" on touch-id no "Touch ID's driver"
+  "$tool" off >/dev/null
+  : >"$work/sudo"
+  echo '[s2idle] deep' >"$mode"
+  expect "off wins on shipped ${air^^} with Touch ID on" off turned-off no 'you turned it off'
+  pass "shipped ${air^^} stays opt-in on 7.3.0-23 and defaults from 7.3.0-24 only with MagSafe property, and off wins"
 done
-mac j415 t8112 13.5 7.3.0-24-1-ARCH default
-magsafe_node t8112 magsafe
-export OMARCHY_MAC_SEP_HELPER=$shipped
-expect 'shipped J415 on 7.3.0-24 with MagSafe property is default' off not-running yes 'restart this Mac'
-"$tool" off >/dev/null
-: >"$work/sudo"
-echo '[s2idle] deep' >"$mode"
-expect 'off wins on shipped J415 default' off turned-off no 'you turned it off'
-out=$("$tool" on 2>&1) || fail 'on must re-enable J415 default on 7.3.0-24 with MagSafe property' "$out"
-[[ $out != *"MagSafe charger fix"* ]] || fail 'on must not print MagSafe fault warning when fix is present' "$out"
-mac j415 t8112 13.5 7.3.0-24-1-ARCH default
-magsafe_node t8112 magsafe
-export OMARCHY_MAC_SEP_HELPER=$shipped
-touchid
-expect 'Touch ID on shipped J415 on 7.3.0-24 with MagSafe property keeps deep sleep' on touch-id no "Touch ID's driver"
-"$tool" off >/dev/null
-: >"$work/sudo"
-echo '[s2idle] deep' >"$mode"
-expect 'off wins on shipped J415 with Touch ID on' off turned-off no 'you turned it off'
-pass 'shipped J415 stays opt-in on 7.3.0-23 and defaults from 7.3.0-24 only with MagSafe property, and off wins'
 
 # J293 requires 27.0+ system firmware (iboot1-version >= 20457.1.29) across
 # read-only and Touch ID paths, while J313 keeps opt-in below 27.0.
@@ -1358,6 +1300,10 @@ for bad in '__MISSING__' 'unknown' 'iBoot-13822.81.10' 'mBoot-18000.161.10'; do
     fail "on must refuse j293 Touch ID with iboot1=$bad" "$out"
   fi
 done
+# Let mode 000 make the firmware unreadable even when the test runs as root.
+if (( EUID == 0 )); then
+  sed -i '1c#!/usr/bin/env -S setpriv --bounding-set=-dac_override,-dac_read_search /bin/bash' "$shipped"
+fi
 for bad in 'iBoot-13822.81.10' '__MISSING__' '__UNREADABLE__'; do
   mac j313 t8103 13.5 7.3.0-24-1-ARCH default
   export OMARCHY_MAC_SEP_HELPER=$shipped
