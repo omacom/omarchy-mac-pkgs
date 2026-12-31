@@ -427,7 +427,7 @@ omarchy_mac_encrypt_extent() {
                 size=${line##*:}
                 size=${size//$'\t'/}
                 size=${size// /}
-                [[ $size =~ ^[0-9]+$ ]] || return 1
+                [[ $size =~ ^[1-9][0-9]*$ ]] || return 1
                 printf '%s\n' "$size"
                 return 0
                 ;;
@@ -436,8 +436,6 @@ omarchy_mac_encrypt_extent() {
     return 1
 }
 
-# LUKS --reduce-device-size needs 32 MiB of filesystem space, not spare
-# partition space. Always measure the PRE-shrink extent and always shrink.
 omarchy_mac_encrypt_collect_root_mounts() {
     local target t resolved source
     resolved=$(readlink -f "$ROOT_DEV")
@@ -525,7 +523,7 @@ omarchy_mac_encrypt_measure_shrunk() {
         "could not unmount plaintext btrfs; refusing to encrypt a mounted filesystem"
     local part
     part=$(lsblk -bndo SIZE "$ROOT_DEV" 2>/dev/null | awk 'NF { print $1; exit }' || true)
-    [[ $part =~ ^[0-9]+$ ]] || omarchy_mac_encrypt_fail "could not read the size of $ROOT_DEV"
+    [[ $part =~ ^[1-9][0-9]*$ ]] || omarchy_mac_encrypt_fail "could not read the size of $ROOT_DEV"
     if (( fs + REDUCE_BYTES > part )); then
         omarchy_mac_encrypt_say "btrfs extent ${fs} bytes leaves no room for the LUKS header on ${part} bytes"
         omarchy_mac_encrypt_shrink
@@ -1154,6 +1152,8 @@ omarchy_mac_encrypt_open_continue() {
     omarchy_mac_encrypt_say "phase=$STATE_PHASE without a usable throwaway key; leaving unlock to sd-encrypt"
 }
 
+# The first attempt always shrinks by 32 MiB, even with spare partition space.
+# Only a retry can be resuming a shrink that already reached disk.
 omarchy_mac_encrypt_start() {
     STATE_PARTITION=$(omarchy_mac_encrypt_partuuid "$ROOT_DEV")
     LUKS_UUID=""

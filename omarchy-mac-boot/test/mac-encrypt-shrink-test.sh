@@ -88,6 +88,7 @@ boot() {
       mkdir() { [[ ${*: -1} == /run/omarchy-mac-encrypt/* ]] || command mkdir "$@"; }
       omarchy_mac_encrypt_resolve_root() { ROOT_DEV=/dev/omarchy-test-root; }
       omarchy_mac_encrypt_check_root_device() { :; }
+      omarchy_mac_encrypt_boot_keydev() { :; }
       omarchy_mac_encrypt_fresh_image() { :; }
       omarchy_mac_encrypt_finish() { omarchy_mac_encrypt_write_state configured; }
       omarchy_mac_encrypt_point_sysroot() { :; }
@@ -114,11 +115,13 @@ converted() {
   grep -Fxq "reencrypt $SHRUNK" "$tmp/calls" || fail "$1: cryptsetup gets the shrunk extent"
 }
 
-reset $FULL
-boot || fail "a first boot converts"
-converted "first boot"
-[[ $(resizes) == 1 ]] || fail "a first boot shrinks once"
-echo 'ok - an uninterrupted first boot shrinks once and converts'
+for partition in "$FULL" "$((FULL + 64 * 1024 * 1024))"; do
+  reset "$FULL" "" "$partition"
+  boot || fail "first boot converts on a $partition-byte partition"
+  converted "first boot on a $partition-byte partition"
+  [[ $(resizes) == 1 ]] || fail "a first boot shrinks once"
+done
+echo 'ok - first boot shrinks once and converts with or without spare partition space'
 
 reset $FULL
 echo error >"$tmp/resize-mode"
@@ -169,7 +172,12 @@ converted "retried conversion"
 [[ $(resizes) == 0 ]] || fail "a retried conversion must not shrink again"
 echo 'ok - a conversion that failed before its header restarts from the shrunk extent'
 
-reset $FULL shrunk unknown
-if boot; then fail "an unreadable partition size stops the boot"; fi
-[[ $(phase) == shrunk && ! -s $tmp/calls ]] || fail "nothing changes without the partition size"
-echo 'ok - an unreadable partition size changes nothing'
+for partition in unknown 0; do
+  reset "$FULL" shrunk "$partition"
+  if boot; then fail "partition size $partition must stop the boot"; fi
+  [[ $(phase) == "shrunk" && ! -s $tmp/calls ]] || fail "nothing changes with partition size $partition"
+done
+reset 0 shrunk
+if boot; then fail "a zero filesystem size must stop the boot"; fi
+[[ $(phase) == "shrunk" && ! -s $tmp/calls ]] || fail "nothing changes with a zero filesystem size"
+echo 'ok - invalid partition or filesystem sizes stop the retry before resize or conversion'
