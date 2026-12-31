@@ -192,10 +192,9 @@ class System:
             return None
         return len(instances) if isinstance(instances, list) else None
 
-    def stop_shell(self):
+    def stop_shell(self, count):
         # 'none' no shell ran, 'stopped', 'failed' (one is still there), or
         # 'unknown' (Quickshell cannot tell, so nothing was touched).
-        count = self.shell_instances()
         if count is None:
             return 'unknown'
         if count == 0:
@@ -330,8 +329,12 @@ def bring_back_shell(system, suspended_from):
         say('The screen could not be locked after a suspend during the audio restart')
 
 
-def repair(system, kind, reason, manual=False):
+def repair(system, kind, reason, manual=False, probe_offset=None):
     # 0 restarted, 1 the restart failed, DEFERRED or EXHAUSTED not restarted.
+    # The microphone mapper requests a repair in a separate process.
+    # Start checking for suspend here when there is no earlier probe.
+    if probe_offset is None and not manual:
+        probe_offset = system.boottime() - system.monotonic()
     # A manual repair (the user clicked a notice) skips the budget and the
     # unit states only.
     with repair_lock(system) as held:
@@ -354,11 +357,16 @@ def repair(system, kind, reason, manual=False):
         if why and not manual:
             say('Not restarting audio: ' + why)
             return code
+        suspended_from = system.boottime() - system.monotonic()
+        count = system.shell_instances()
+        # The final service and shell queries can also span suspend. Discard
+        # the watchdog's stale result before recording a restart or acting.
+        if probe_offset is not None and system.boottime() - system.monotonic() - probe_offset > RESUME_JUMP:
+            return DEFERRED
         # Every attempt counts against the budget, even one the shell stops,
         # so nothing kills and restarts the shell over and over.
         record(system, kind, now)
-        suspended_from = system.boottime() - system.monotonic()
-        shell = system.stop_shell()
+        shell = system.stop_shell(count)
         if shell == 'unknown':
             say('Not restarting audio: the shell state is unknown')
             return DEFERRED
@@ -449,6 +457,11 @@ class Watch:
                     self.stuck = False
                 self.next_probe = now + PROBE_INTERVAL
                 return
+        # The service query or confirmation probe can straddle suspend. Its
+        # failure belongs to the old session state, even on this same tick.
+        if self.resumed():
+            self.reset(settle=True)
+            return
         self.healthy = 0
         self.failures += 1
         self.next_probe = now + TICK
@@ -456,8 +469,11 @@ class Watch:
         # server (or their own restart) resets that.
         if self.failures < 2 or self.stuck:
             return
-        result = repair(system, 'stack', 'the audio server stopped responding' if units == 'active' else 'an audio service keeps failing')
-        if result == 0:
+        reason = 'the audio server stopped responding' if units == 'active' else 'an audio service keeps failing'
+        result = repair(system, 'stack', reason, probe_offset=self.offset)
+        if result in (DEFERRED, EXHAUSTED) and self.resumed():
+            self.reset(settle=True)
+        elif result == 0:
             system.notify('Audio restarted', 'Sound stopped responding and was restarted')
             self.reset(settle=True)
         elif result == EXHAUSTED:

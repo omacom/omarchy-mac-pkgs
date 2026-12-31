@@ -46,9 +46,11 @@ class Fake(w.System):
     def probe(self):
         self.probes += 1
         return self.healthy
-    def stop_shell(self):
+    def shell_instances(self): return int(self.shell_running)
+    def stop_shell(self, count):
+        if count is None: return 'unknown'
         self.order.append('stop shell')
-        if not self.shell_running: return 'none'
+        if not count: return 'none'
         if not self.shell_stops: return 'failed'
         self.shell_running = False
         return 'stopped'
@@ -115,7 +117,7 @@ assert w.repair(fake, 'stack', 'test') == w.DEFERRED and fake.stack_restarts == 
 assert fake.order == ['stop shell', 'start shell'] and (fake.runtime / 'omarchy-audio-repairs').exists()
 fake.boot += 5
 assert w.repair(fake, 'stack', 'test') == w.DEFERRED and fake.order == ['stop shell', 'start shell'], 'a failed stop counts: the shell is not killed again at once'
-fake = Fake(); fake.stop_shell = lambda: 'unknown'
+fake = Fake(); fake.shell_instances = lambda: None
 assert w.repair(fake, 'stack', 'test') == w.DEFERRED and fake.stack_restarts == 0 and not fake.order, 'an unknown shell is not touched'
 fake = Fake(); fake.shell_result = False
 assert w.repair(fake, 'stack', 'test') == 0 and fake.shell_starts == w.SHELL_STARTS, 'a shell that does not come back is tried again'
@@ -200,6 +202,64 @@ run(watch, 20)
 assert fake.stack_restarts == 0, 'a resumed session settles first'
 print('ok - a suspend in between forgets old failures')
 
+# The confirmation probe can itself be in flight while the Mac sleeps.
+fake = Fake(); watch = w.Watch(fake); run(watch, 60)
+fake.healthy = False; run(watch, 10)
+assert watch.failures == 1
+def sleeping_probe():
+    fake.boot += 300
+    return False
+with mock.patch.object(fake, 'probe', sleeping_probe):
+    watch.step()
+assert not fake.order and not w.history(fake), 'a probe spanning sleep must not stop the shell or spend a restart'
+assert watch.failures == 0
+run(watch, 30)
+assert not fake.order, 'the stack gets its full settling time after wake'
+run(watch, 20)
+assert fake.stack_restarts == 1, 'a fresh pair of failures can still trigger a repair'
+print('ok - an audio probe spanning suspend cannot trigger a repair on wake')
+
+
+# repair() checks the units again and counts shells before the first stop.
+for check in ('units', 'shell_instances'):
+    fake = Fake(); watch = w.Watch(fake); run(watch, 60)
+    fake.healthy = False; run(watch, 10)
+    w.record(fake, 'stack', fake.boot - 300)
+    before = w.history(fake)
+    def replies():
+        if check == 'units':
+            yield 'active'  # Watch.step()
+        fake.boot += 300
+        yield 'active' if check == 'units' else 1  # repair()
+    with mock.patch.object(fake, check, side_effect=replies()):
+        watch.step()
+    assert not fake.order and not fake.notices and w.history(fake) == before, check
+    assert watch.failures == 0 and not watch.stuck
+    with w.repair_lock(fake) as held:
+        assert held, 'a deferred repair releases the lock'
+    run(watch, 30)
+    assert not fake.order, 'wait for audio to settle after the final query'
+    run(watch, 20)
+    assert fake.stack_restarts == 1 and len(w.history(fake)) == 2, 'one new repair after two fresh failures'
+print('ok - sleep during a final service or shell query leaves the restart budget alone')
+
+
+# The microphone mapper requests a repair in a new process, without the
+# watcher's probe time. Its final checks can still span suspend.
+for check in ('units', 'shell_instances'):
+    fake = Fake()
+    def wake():
+        fake.boot += 300
+        return 'active' if check == 'units' else 1
+    with mock.patch.object(fake, check, wake):
+        assert w.repair(fake, 'wireplumber', 'missing microphone') == w.DEFERRED, check
+    assert not fake.order and not w.history(fake), 'leave the shell and restart budget alone'
+    fake.sleep(30)
+    assert w.repair(fake, 'wireplumber', 'still missing') == 0
+    assert fake.wp_restarts == 1 and len(w.history(fake)) == 1, 'a fresh request still works'
+print('ok - a microphone repair spanning sleep waits for a fresh request')
+
+
 # WirePlumber busy for a while only brings the next probe forward; its DSP
 # threads may legitimately be busy. A wedged one fails the probes too.
 fake = Fake(); watch = w.Watch(fake); run(watch, 40)
@@ -280,7 +340,7 @@ with mock.patch.dict(os.environ, {'OMARCHY_PATH': '/usr/share/omarchy'}):
                 return None if listing is None else subprocess.CompletedProcess(args, 0, listing, '')
             return subprocess.CompletedProcess(args, 0, '', '')
         with mock.patch.object(w.System, 'run', run):
-            assert system.stop_shell() == result, (listings, result)
+            assert system.stop_shell(system.shell_instances()) == result, (listings, result)
         assert sum(call[1] == 'kill' for call in calls) == kills, (listings, calls)
         assert all(call[2:4] == ('-p', '/usr/share/omarchy/shell') for call in calls)
 # The commands run under C.UTF-8: under C, Quickshell 0.3.2 prints Qt's
