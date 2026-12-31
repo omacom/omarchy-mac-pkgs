@@ -69,7 +69,7 @@ pass "91- and 92- initramfs hooks split Mac boot and settings triggers cleanly"
 (( EUID != 0 )) || { pass 'fixture roots are ignored as root; behaviour cases skipped'; exit 0; }
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'chmod -R u+rwx "$tmp" 2>/dev/null || true; rm -rf "$tmp"' EXIT
 
 fake_root=$tmp/root
 calls=$tmp/calls
@@ -909,3 +909,61 @@ chmod 644 "$fake_root/etc/vconsole.conf"
 [[ $(cat "$calls") == "install" ]] || fail "unreadable vconsole.conf triggers rebuild instead of hashing empty input"
 [[ ! -e $state ]] || fail "unreadable vconsole.conf leaves state uncertified"
 pass "unreadable watched inputs fail safe to rebuild without certifying state"
+
+# 8. Read-only /var/lib with missing state directory degrades cleanly: logs a
+# warning, runs mkinitcpio install (and its post hook), rebuilds /boot, and
+# exits 0 without failing on state cache writes.
+ro_stderr=$tmp/ro-stderr
+state_dir=$(dirname "$state")
+rm -rf "$state_dir"
+mkdir -p "$fake_root/var/lib"
+printf 'stale-before-ro-missing\n' >"$fake_root/boot/initramfs-linux-aurora.img"
+printf 'HOOKS=(base systemd plymouth)\n' >"$fake_root/etc/mkinitcpio.conf.d/00-omarchy-hooks.conf"
+chmod 0555 "$fake_root/var/lib"
+: >"$calls"
+: >"$ro_stderr"
+ro_status=0
+run_hook 2>"$ro_stderr" || ro_status=$?
+record_status=0
+OMARCHY_MAC_BOOT_ROOT=$fake_root \
+  OMARCHY_MAC_BOOT_INITRAMFS_STATE=$state \
+  bash "$script" --record-output "/boot/initramfs-linux-aurora.img" || record_status=$?
+chmod 0755 "$fake_root/var/lib"
+(( ro_status == 0 )) || fail "missing state dir under read-only /var/lib exits 0" "$(cat "$ro_stderr")"
+(( record_status == 0 )) || fail "--record-output exits 0 when state dir parent is read-only"
+grep -Fq "is not writable; rebuilding without state cache" "$ro_stderr" ||
+  fail "missing state dir under read-only /var/lib logs unwritable warning" "$(cat "$ro_stderr")"
+[[ $(cat "$calls") == "install" ]] || fail "missing state dir under read-only /var/lib invokes mkinitcpio install"
+[[ -s $fake_root/boot/initramfs-linux-aurora.img &&
+   $(cat "$fake_root/boot/initramfs-linux-aurora.img") != "stale-before-ro-missing" ]] ||
+  fail "missing state dir under read-only /var/lib rebuilds /boot initramfs"
+[[ ! -e $state_dir ]] || fail "missing state dir remains absent when parent is read-only"
+pass "missing state directory under read-only /var/lib rebuilds cleanly"
+
+# 9. Pre-existing state directory and state file on read-only state_dir (0555)
+# where rm -f "$state" fails with EACCES degrades cleanly, logs a warning,
+# rebuilds /boot, and exits 0.
+: >"$calls"
+run_hook || fail "baseline rebuild populates state before read-only state_dir test"
+[[ -s $state ]] || fail "baseline rebuild created populated state file"
+before_ro_img=$(cat "$fake_root/boot/initramfs-linux-aurora.img")
+printf 'HOOKS=(base systemd plymouth sd-encrypt)\n' >"$fake_root/etc/mkinitcpio.conf.d/00-omarchy-hooks.conf"
+chmod 0555 "$state_dir"
+: >"$calls"
+: >"$ro_stderr"
+ro_status=0
+run_hook 2>"$ro_stderr" || ro_status=$?
+record_status=0
+OMARCHY_MAC_BOOT_ROOT=$fake_root \
+  OMARCHY_MAC_BOOT_INITRAMFS_STATE=$state \
+  bash "$script" --record-output "/boot/initramfs-linux-aurora.img" || record_status=$?
+chmod 0755 "$state_dir"
+(( ro_status == 0 )) || fail "pre-existing state on read-only state_dir exits 0" "$(cat "$ro_stderr")"
+(( record_status == 0 )) || fail "--record-output exits 0 when state_dir is read-only"
+grep -Fq "is not writable; rebuilding without state cache" "$ro_stderr" ||
+  fail "pre-existing state on read-only state_dir logs unwritable warning" "$(cat "$ro_stderr")"
+[[ $(cat "$calls") == "install" ]] || fail "pre-existing state on read-only state_dir invokes mkinitcpio install"
+[[ -s $fake_root/boot/initramfs-linux-aurora.img &&
+   $(cat "$fake_root/boot/initramfs-linux-aurora.img") != "$before_ro_img" ]] ||
+  fail "pre-existing state on read-only state_dir rebuilds /boot initramfs"
+pass "pre-existing state on read-only state directory rebuilds cleanly"

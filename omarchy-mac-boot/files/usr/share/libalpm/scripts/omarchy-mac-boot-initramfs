@@ -420,7 +420,7 @@ record_outputs() {
 
   (( ${#new_rows[@]} > 0 )) || return 0
 
-  if [[ -f $state ]]; then
+  if [[ -f $state && -r $state ]]; then
     while IFS=$'\t' read -r row_hash row_stamp row_path; do
       [[ -n $row_hash && -n $row_stamp && -n $row_path ]] || continue
       if [[ -z ${new_rows[$row_path]:-} ]]; then
@@ -434,14 +434,23 @@ record_outputs() {
   done
 
   dir=$(dirname "$state")
-  install -d -m 0755 "$dir"
-  tmp=$(mktemp "$dir/.initramfs.sha256.XXXXXX")
-  while IFS= read -r norm_out; do
-    [[ -n $norm_out ]] || continue
-    printf '%s\n' "${merged_rows[$norm_out]}"
-  done < <(printf '%s\n' "${!merged_rows[@]}" | LC_ALL=C sort) >"$tmp"
-  chmod 0644 "$tmp"
-  mv -f "$tmp" "$state"
+  if [[ ! -d $dir ]] && ! install -d -m 0755 "$dir" 2>/dev/null; then
+    return 0
+  fi
+  if ! tmp=$(mktemp "$dir/.initramfs.sha256.XXXXXX" 2>/dev/null); then
+    return 0
+  fi
+  if ! {
+    while IFS= read -r norm_out; do
+      [[ -n $norm_out ]] || continue
+      printf '%s\n' "${merged_rows[$norm_out]}"
+    done < <(printf '%s\n' "${!merged_rows[@]}" | LC_ALL=C sort)
+  } >"$tmp" 2>/dev/null ||
+     ! chmod 0644 "$tmp" 2>/dev/null ||
+     ! mv -f "$tmp" "$state" 2>/dev/null; then
+    rm -f "${tmp:-}" 2>/dev/null || true
+    return 0
+  fi
 }
 
 outputs_match_state() {
@@ -511,22 +520,40 @@ fi
 
 # Invalidate cached state before invoking mkinitcpio so only outputs certified
 # by the post hook during a zero-exit rebuild are promoted into state.
-state_dir=$(dirname "$state")
-install -d -m 0755 "$state_dir"
-stage_state="${state}.stage.$$"
-trap 'rm -f "$stage_state"' EXIT
-rm -f "$state" "$stage_state"
-
 if [[ -z $targets ]]; then
   targets="etc/mkinitcpio.conf.d/00-omarchy-hooks.conf"
 fi
-if ! printf '%s\n' "$targets" | OMARCHY_MAC_BOOT_STAGE_TOKEN="$$" "$mkinitcpio_hook" install; then
-  rm -f "$stage_state" "$state"
-  exit 1
+
+state_dir=$(dirname "$state")
+stage_state="${state}.stage.$$"
+state_writable=0
+probe_file=""
+if { [[ -d $state_dir ]] || install -d -m 0755 "$state_dir" 2>/dev/null; } &&
+   rm -f "$state" "$stage_state" 2>/dev/null &&
+   probe_file=$(mktemp "$state_dir/.initramfs.probe.XXXXXX" 2>/dev/null) &&
+   rm -f "$probe_file" 2>/dev/null; then
+  state_writable=1
+else
+  if [[ -n $probe_file ]]; then
+    rm -f "$probe_file" 2>/dev/null || true
+  fi
 fi
 
-if (( hash_ok )) && [[ -f $stage_state ]]; then
-  mv -f "$stage_state" "$state"
+if (( ! state_writable )); then
+  echo "omarchy-mac-boot-initramfs: warning: state directory $state_dir is not writable; rebuilding without state cache" >&2
+  status=0
+  printf '%s\n' "$targets" | env -u OMARCHY_MAC_BOOT_STAGE_TOKEN "$mkinitcpio_hook" install || status=$?
+  exit "$status"
 else
-  rm -f "$stage_state" "$state"
+  trap 'rm -f "$stage_state" 2>/dev/null || true' EXIT
+  if ! printf '%s\n' "$targets" | OMARCHY_MAC_BOOT_STAGE_TOKEN="$$" "$mkinitcpio_hook" install; then
+    rm -f "$stage_state" "$state" 2>/dev/null || true
+    exit 1
+  fi
+
+  if (( hash_ok )) && [[ -f $stage_state ]]; then
+    mv -f "$stage_state" "$state" 2>/dev/null || rm -f "$stage_state" "$state" 2>/dev/null || true
+  else
+    rm -f "$stage_state" "$state" 2>/dev/null || true
+  fi
 fi
