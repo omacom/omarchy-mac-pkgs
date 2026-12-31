@@ -590,13 +590,28 @@ if (( limine_mac )); then
   fi
   # A drop-in can append another root. Check the last kernel argument,
   # excluding similarly named options and arguments passed to init.
-  limine_root="" limine_rootflags=""
+  limine_root="" limine_rootflags="" word=""
   read -r -a limine_args <<<"$limine_cmdline"
-  for arg in "${limine_args[@]}"; do
+  for index in "${!limine_args[@]}"; do
+    # Linux splits on spaces outside double quotes. A value can contain
+    # apparent root options or even a separator meant as plain text.
+    word+="${word:+ }${limine_args[index]}"
+    quotes=${word//[^\"]/}
+    (( ${#quotes} % 2 && index + 1 < ${#limine_args[@]} )) && continue
+    arg=$word word=""
+    if [[ $arg == \"* ]]; then
+      arg=${arg#\"}
+      arg=${arg%\"}
+    fi
+    value=${arg#*=}
+    if [[ $value == \"* ]]; then
+      value=${value#\"}
+      value=${value%\"}
+    fi
     case $arg in
       --) break ;;
-      root=*) limine_root=$arg ;;
-      rootflags=*) limine_rootflags=${arg#rootflags=} ;;
+      root=*) limine_root="root=$value" ;;
+      rootflags=*) limine_rootflags=$value ;;
     esac
   done
   [[ $limine_root == root=UUID=?* ]] || fail "the Limine $kernel entry does not set root=UUID="
