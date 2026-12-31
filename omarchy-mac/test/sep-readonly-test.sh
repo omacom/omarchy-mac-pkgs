@@ -1143,13 +1143,15 @@ for scenario in offered explicit explicit-last deep-last not-owner not-offered n
 done
 # The Macs whose kernel may keep s2idle as the default from 7.3.0-23.
 for name in t8112-j413 t8112-j415 t6001-j314c; do
-  for scenario in offered explicit old-kernel gave-up; do
+  for scenario in offered explicit dashed init-argument old-kernel gave-up; do
     mac "$name" 13.5 7.3.0-23-1-ARCH
     echo '[s2idle] deep' >"$mode"
     expected='[s2idle] deep'
     case $scenario in
       offered) expected=deep ;;
       explicit) echo 'mem_sleep_default=s2idle' >"$root/proc/cmdline" ;;
+      dashed) echo 'mem_sleep_default=deep mem-sleep-default=s2idle' >"$root/proc/cmdline" ;;
+      init-argument) echo 'mem_sleep_default=s2idle -- mem_sleep_default=deep' >"$root/proc/cmdline" ;;
       old-kernel) kernel 7.3.0-22-1-ARCH ;;
       gave-up)
         mkdir -p "$root/run/omarchy-mac"
