@@ -109,6 +109,9 @@ pass "apple: a wrong device tree, a stale m1n1 or a missing UKI fails the update
 
 limine_mac
 limine_mac_luks
+# The check needs a modinfo command, which a test host without kmod lacks.
+printf '#!/bin/bash\nexit 1\n' >"$mac_stubs/modinfo"
+chmod +x "$mac_stubs/modinfo"
 mkdir -p "$mac_root/etc/mkinitcpio.conf.d"
 printf 'MODULES+=(usbhid)\n' >"$mac_root/etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf"
 blocked "a UKI missing a requested keyboard driver" "omarchy_linux-aurora.efi does not contain usbhid"

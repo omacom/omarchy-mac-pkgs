@@ -321,6 +321,50 @@ extract_initramfs() {
     fail "$initramfs_label cannot be extracted"
 }
 
+# Read mkinitcpio's configuration in its own order and list each requested
+# driver that is gone at the end, with the file that dropped it.
+hid_dropped() {
+  local conf_d conf
+  local -a files=()
+  conf_d=$(path /etc/mkinitcpio.conf.d)
+  conf=$(path /etc/mkinitcpio.conf)
+  [[ ! -e $conf ]] || files+=("$conf")
+  while IFS= read -r -d '' conf; do
+    files+=("$conf_d/$conf")
+  done < <(LC_ALL=C.UTF-8 find "$conf_d" -maxdepth 1 -xtype f -name '*.conf' -print0 |
+    sed -z 's/.*\///' | LC_ALL=C.UTF-8 sort -zVu)
+  rm -f "$workdir/hid-dropped.new"
+  KERNELVERSION=$kver _omarchy_root=$(path /) bash --noprofile --norc -O extglob -c '
+    readonly _omarchy_out=$1 _omarchy_count=$2 _omarchy_root
+    readonly -a _omarchy_requested=("${@:3:$2}") _omarchy_files=("${@:3+$2}")
+    declare -A _omarchy_seen=() _omarchy_dropped=()
+    MODULES=()
+    for _omarchy_file in "${_omarchy_files[@]}"; do
+      # mkinitcpio joins these files, so a broken or early return ends its build
+      # or the files after it. Neither shows that the driver was dropped.
+      bash -O extglob -n "$_omarchy_file" || exit 1
+      _omarchy_read=
+      source <(cat -- "$_omarchy_file"; printf "\n_omarchy_read=1\n") >/dev/null
+      set +eu; set +f
+      [[ -n $_omarchy_read ]] || exit 1
+      _omarchy_list=" ${MODULES[*]//-/_} "
+      _omarchy_list=${_omarchy_list//\?/}
+      for _omarchy_module in "${_omarchy_requested[@]//-/_}"; do
+        if [[ $_omarchy_list == *" $_omarchy_module "* ]]; then
+          _omarchy_seen[$_omarchy_module]=1
+          unset "_omarchy_dropped[$_omarchy_module]"
+        elif [[ -n ${_omarchy_seen[$_omarchy_module]:-} && -z ${_omarchy_dropped[$_omarchy_module]:-} ]]; then
+          _omarchy_dropped[$_omarchy_module]=/${_omarchy_file#"${_omarchy_root%/}/"}
+        fi
+      done
+    done
+    for _omarchy_module in "${!_omarchy_dropped[@]}"; do
+      printf "%s\t%s\n" "$_omarchy_module" "${_omarchy_dropped[$_omarchy_module]}"
+    done >"$_omarchy_out"
+  ' _ "$workdir/hid-dropped.new" "$#" "$@" "${files[@]}" 2>/dev/null || return 1
+  [[ -f $workdir/hid-dropped.new ]] && mv "$workdir/hid-dropped.new" "$workdir/hid-dropped"
+}
+
 # Ask only the Mac HID drop-in what is modular for the kernel about to boot.
 # A dependency can put a driver in the image without loading it at unlock.
 check_hid_modules() {
@@ -348,18 +392,14 @@ check_hid_modules() {
   mapfile -t requested < <(awk 'NF { print }' "$workdir/hid-modules")
   (( ${#requested[@]} )) || return 0
 
+  # Warn only about a driver that a later file really took out of MODULES.
+  # A stale image, or a config that can't be read, still fails.
   hid_missing() {
-    local conf_d conf after=0 override=""
-    conf_d=$(path /etc/mkinitcpio.conf.d)
-    while IFS= read -r -d '' conf; do
-      if (( after )) && [[ -r $conf_d/$conf ]] && grep -Eq '^[[:space:]]*MODULES=' "$conf_d/$conf"; then
-        override=/etc/mkinitcpio.conf.d/$conf
-      fi
-      [[ $conf != "92-omarchy-mac-hid.conf" ]] || after=1
-    done < <(LC_ALL=C.UTF-8 find "$conf_d" -maxdepth 1 -xtype f -name '*.conf' -print0 |
-      sed -z 's/.*\///' | LC_ALL=C.UTF-8 sort -zVu)
-    [[ -n $override ]] || fail "$1"
-    echo "Apple Silicon boot check: warning: $1 ($override replaces MODULES)" >&2
+    local module=${1//-/_} dropped=""
+    [[ -f $workdir/hid-dropped ]] || hid_dropped "${requested[@]}" || : >"$workdir/hid-dropped"
+    dropped=$(awk -F '\t' -v module="$module" '$1 == module { print $2 }' "$workdir/hid-dropped")
+    [[ -n $dropped ]] || fail "$2"
+    echo "Apple Silicon boot check: warning: $2 ($dropped takes it out of MODULES)" >&2
   }
 
   awk -v prefix="usr/lib/modules/$kver/" '
@@ -374,7 +414,7 @@ check_hid_modules() {
     if grep -Fxq -- "${module//-/_}" "$workdir/modules"; then
       present+=("$module")
     else
-      hid_missing "$initramfs_label does not contain $module for $kver"
+      hid_missing "$module" "$initramfs_label does not contain $module for $kver"
     fi
   done
   (( ${#present[@]} )) || return 0
@@ -382,13 +422,15 @@ check_hid_modules() {
   extract_initramfs
   local load_list=$initrd_dir/etc/modules-load.d/MODULES.conf
   if [[ ! -f $load_list ]]; then
-    hid_missing "$initramfs_label lacks etc/modules-load.d/MODULES.conf"
+    for module in "${present[@]}"; do
+      hid_missing "$module" "$initramfs_label lacks etc/modules-load.d/MODULES.conf"
+    done
     return 0
   fi
   awk 'NF == 1 { gsub(/-/, "_", $1); print $1 }' "$load_list" >"$workdir/early-modules"
   for module in "${present[@]}"; do
     grep -Fxq -- "${module//-/_}" "$workdir/early-modules" ||
-      hid_missing "$initramfs_label does not load $module before unlock (etc/modules-load.d/MODULES.conf)"
+      hid_missing "$module" "$initramfs_label does not load $module before unlock (etc/modules-load.d/MODULES.conf)"
   done
 }
 

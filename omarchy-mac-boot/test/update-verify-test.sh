@@ -399,7 +399,7 @@ expect_verified "a MODULES variable in the caller's environment"
 verify
 expect_refused "a HID drop-in that returns early" "cannot read /etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf"
 
-# A later drop-in replacing MODULES turns a missing HID driver into a warning
+# A later drop-in that takes a driver out of MODULES turns a missing HID driver into a warning
 # naming that file and driver; earlier drop-ins, comments, and += still refuse.
 cp "$tmp/good-hid.conf" "$mac_root/$hid_conf"
 : >"$mac_state/thunderbolt"
@@ -419,6 +419,28 @@ printf '# MODULES=(btrfs)\nMODULES+=(unrelated)\n' >"$mac_root/etc/mkinitcpio.co
 verify
 expect_refused "an earlier MODULES= drop-in, a comment, or a += drop-in still refuses a stale UKI" \
   "omarchy_linux-aurora.efi does not contain thunderbolt_apple"
+
+# Only the list mkinitcpio ends up with counts, not how a line looks.
+for owner_conf in \
+  'MODULES=(btrfs "${MODULES[@]}")' \
+  'if false; then MODULES=(btrfs); fi' \
+  $'if false; then\n  MODULES=(btrfs)\nfi' \
+  $'MODULES=(btrfs)\nMODULES+=(thunderbolt-apple)' \
+  $'MODULES=(btrfs)\nexit 0' \
+  $'MODULES=(btrfs)\nreturn 0' \
+  $'MODULES=(btrfs)\nif true; then'; do
+  printf '%s\n' "$owner_conf" >"$mac_root/etc/mkinitcpio.conf.d/99-local.conf"
+  verify
+  expect_refused "a stale UKI with a later drop-in that keeps the driver or can't be read ($owner_conf)" \
+    "omarchy_linux-aurora.efi does not contain thunderbolt_apple"
+done
+printf 'unset MODULES\nMODULES=(btrfs)\n' >"$mac_root/etc/mkinitcpio.conf.d/98-owner.conf"
+printf 'MODULES+=(unrelated)\n' >"$mac_root/etc/mkinitcpio.conf.d/99-local.conf"
+verify
+expect_verified "a drop-in that takes the drivers out, followed by one that adds another"
+grep -Fq "/etc/mkinitcpio.conf.d/98-owner.conf" "$tmp/err" && ! grep -Fq "99-local.conf" "$tmp/err" ||
+  fail "the warning names the file that dropped the driver" "$(cat "$tmp/err")"
+rm -f "$mac_root/etc/mkinitcpio.conf.d/98-owner.conf" "$mac_root/etc/mkinitcpio.conf.d/99-local.conf"
 rm -f "$mac_root/etc/mkinitcpio.conf.d/10-local.conf" "$mac_state/thunderbolt"
 
 # Broken or unreadable HID drop-ins fail with a clear reason.
