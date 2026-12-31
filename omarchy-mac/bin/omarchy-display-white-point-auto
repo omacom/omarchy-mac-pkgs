@@ -1,8 +1,8 @@
 #!/bin/bash
 
 # omarchy:summary=Follow the colour of the room light with the display white point
-# omarchy:args=[--once|--available|--map-cct KELVIN]
-# omarchy:examples=omarchy display white-point auto --once | omarchy display white-point auto --map-cct 2700
+# omarchy:args=[on|off|status|--once|--available|--map-cct KELVIN]
+# omarchy:examples=omarchy display white point auto on | omarchy display white point auto status | omarchy display white point auto off
 
 # Reads the room's colour temperature from the ambient light sensor and moves hyprsunset's white
 # point part of the way towards it: warm light warms the screen, daylight leaves it at native white.
@@ -39,8 +39,22 @@ available_only=0
 map_cct=""
 
 usage() {
-  echo "Usage: omarchy-display-white-point-auto [--once|--available|--map-cct KELVIN]"
+  cat <<'USAGE'
+Usage: omarchy-display-white-point-auto [on|off|status|--once|--available|--map-cct KELVIN]
+
+  on      Follow the room light now and at each login.
+  off     Stop following the room light.
+  status  Show the saved setting and whether the service is running.
+
+With no arguments the user service runs the white point loop.
+USAGE
 }
+
+control=""
+if (( $# == 1 )) && [[ $1 == @(on|off|status) ]]; then
+  control=$1
+  shift
+fi
 
 while (($#)); do
   case "$1" in
@@ -76,7 +90,7 @@ done
 if ! omarchy-hw-apple-silicon 2>/dev/null; then
   if (( available_only )); then
     exit 1
-  elif [[ -n $map_cct ]]; then
+  elif [[ -n $map_cct || -n $control ]]; then
     echo "omarchy-display-white-point-auto only works on Apple Silicon" >&2
     exit 1
   else
@@ -124,6 +138,52 @@ find_sensor() {
 }
 
 sensor=$(find_sensor || true)
+
+service=omarchy-display-white-point-auto.service
+if [[ $control == "status" ]]; then
+  if [[ ! -e $ON_TOGGLE ]]; then
+    echo "Automatic white point is off."
+  elif [[ -z $sensor ]]; then
+    echo "Automatic white point is on, but no colour sensor is available."
+  elif systemctl --user is-active --quiet "$service"; then
+    echo "Automatic white point is on and running."
+  else
+    echo "Automatic white point is on, but the service is not running or could not be reached."
+  fi
+  exit 0
+elif [[ $control == "on" && -z $sensor ]]; then
+  echo "The ambient light sensor must report a colour temperature." >&2
+  exit 1
+fi
+
+if [[ -n $control ]]; then
+  # Serialize changes separately from the lock the service holds while running.
+  mkdir -p "${ON_TOGGLE%/*}"
+  exec 8<"${ON_TOGGLE%/*}"
+  flock 8
+  if [[ $control == "off" ]]; then
+    rm -f "$ON_TOGGLE"
+    if ! systemctl --user stop "$service"; then
+      echo "Automatic white point is off, but the service could not be stopped." >&2
+      exit 1
+    fi
+    echo "Automatic white point is off."
+  else
+    created=0
+    if [[ ! -e $ON_TOGGLE ]]; then
+      (set -C; : >"$ON_TOGGLE")
+      created=1
+    fi
+    # A skipped condition also makes systemctl start succeed.
+    if ! systemctl --user start "$service" || ! systemctl --user is-active --quiet "$service"; then
+      (( created == 0 )) || rm -f "$ON_TOGGLE"
+      echo "Could not start automatic white point. Try again in your graphical session." >&2
+      exit 1
+    fi
+    echo "Automatic white point is on and running."
+  fi
+  exit 0
+fi
 
 if (( available_only )); then
   # The session can start before the ambient light sensor appears.

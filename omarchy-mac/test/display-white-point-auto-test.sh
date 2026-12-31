@@ -118,6 +118,34 @@ toggle="$t/home/.local/state/omarchy/toggles/white-point-auto-on"
 "$auto" --map-cct warm >/dev/null 2>&1 && fail "map-cct with a word should fail"
 pass "a room's colour temperature maps to a white point between 4800 K and native 6500 K"
 
+# A skipped systemd condition can return success from start without running the unit.
+cat >"$t/bin/systemctl" <<'SH'
+#!/bin/bash
+set -eu
+unit=omarchy-display-white-point-auto.service
+toggle="$HOME/.local/state/omarchy/toggles/white-point-auto-on"
+active="$XDG_RUNTIME_DIR/active"
+echo "$*" >>"$XDG_RUNTIME_DIR/service-calls"
+case "$*" in
+  "--user start $unit")
+    [[ -f $toggle ]] || exit 1
+    case ${START_RESULT:-} in
+      fail) exit 1 ;;
+      skip) exit 0 ;;
+      *) touch "$active" ;;
+    esac
+    ;;
+  "--user is-active --quiet $unit") [[ -e $active ]] ;;
+  "--user stop $unit")
+    [[ ! -e $toggle && -z ${STOP_FAIL:-} ]] || exit 1
+    rm -f "$active"
+    ;;
+  *) exit 2 ;;
+esac
+SH
+chmod +x "$t/bin/systemctl"
+unset START_RESULT STOP_FAIL
+
 # The M1 Air's sensor, an older kernel's sensor without colour channels, and the lid angle sensor alone.
 mkdir -p "$t/iio/iio:device0" "$t/old/iio:device0" "$t/lid/iio:device0"
 printf 'aop-sensors-als\n' >"$t/iio/iio:device0/name"
@@ -137,6 +165,9 @@ if map_out=$("$auto" --map-cct 2700 2>"$t/map-err"); then fail "--map-cct off Ap
 [[ -z $map_out ]] || fail "--map-cct off Apple Silicon prints nothing" "$map_out"
 grep -q 'Apple Silicon' "$t/map-err" || fail "--map-cct off Apple Silicon says why" "$(<"$t/map-err")"
 "$auto" --once || fail "the loop off Apple Silicon has nothing to do and exits 0"
+for action in on off status; do
+  if OMARCHY_IIO_DEVICES_DIR="$t/iio" "$auto" "$action" >/dev/null 2>&1; then fail "$action off Apple Silicon"; fi
+done
 printf '#!/bin/bash\nexit 0\n' >"$t/bin/omarchy-hw-apple-silicon"
 pass "--available needs an ambient light sensor with a colour temperature channel"
 export OMARCHY_IIO_DEVICES_DIR="$t/iio"
@@ -254,8 +285,36 @@ stop_loop() {
 reset 6000; room 300 2700
 "$auto" --once
 [[ ! -s $CALLS && $(screen) == 6000 ]] || fail "without the on toggle nothing is written" "$(tr '\n' ' ' <"$CALLS")"
-mkdir -p "${toggle%/*}"; : >"$toggle"
 pass "the loop does nothing until its toggle is created"
+
+[[ $("$auto" status) == *"is off"* ]] || fail "off by default"
+if "$auto" on --once >/dev/null 2>&1; then fail "on takes no options"; fi
+if "$auto" --once off >/dev/null 2>&1; then fail "off cannot be combined with the loop"; fi
+if OMARCHY_IIO_DEVICES_DIR="$t/old" "$auto" on >/dev/null 2>&1; then fail "on without a colour sensor"; fi
+[[ ! -e $toggle && ! -e $t/run/service-calls ]] || fail "unsupported controls leave settings and services alone"
+pass "the controls require Apple Silicon and on requires a colour sensor"
+
+for result in fail skip; do
+  if START_RESULT=$result "$auto" on >/dev/null 2>&1; then fail "start reported success after $result"; fi
+  [[ ! -e $toggle ]] || fail "a failed first start left the toggle on"
+done
+echo saved >"$toggle"
+if START_RESULT=fail "$auto" on >/dev/null 2>&1; then fail "failed start with a previous opt-in"; fi
+[[ $(<"$toggle") == saved && $("$auto" status) == *"not running"* ]] || fail "keep a previous opt-in and report an inactive unit"
+pass "a failed or skipped start rolls back only a new opt-in"
+
+"$auto" on >/dev/null
+[[ -e $t/run/active && $("$auto" status) == *"is on and running"* ]] || fail "start the user service"
+[[ $(OMARCHY_IIO_DEVICES_DIR="$t/old" "$auto" status) == *"sensor"* ]] || fail "report a missing sensor"
+OMARCHY_IIO_DEVICES_DIR="$t/old" "$auto" off >/dev/null
+[[ ! -e $toggle && ! -e $t/run/active ]] || fail "off stops the unit even if the sensor is gone"
+"$auto" on >/dev/null
+if STOP_FAIL=1 "$auto" off >/dev/null 2>&1; then fail "report failure to stop"; fi
+[[ ! -e $toggle ]] || fail "the running loop must still see the off request"
+"$auto" off >/dev/null
+"$auto" on >/dev/null
+[[ -f $toggle && ! -s $CALLS && ! -s $READS && ! -e $state ]] || fail "only the loop touches the display and night light state"
+pass "on and off manage the user's service and leave night light to the loop"
 
 mkdir "$t/late"
 ( "$REAL_SLEEP" 0.2; ln -s "$sensor" "$t/late/iio:device0" ) &
