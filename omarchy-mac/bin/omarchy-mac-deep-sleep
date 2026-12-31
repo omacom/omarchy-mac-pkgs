@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # omarchy:summary=Turn deep sleep on or off, check its status or inspect the last suspend
-# omarchy:args=[on|off|status|last]
+# omarchy:args=[[--help] | on | off | last | status [--json]]
 # omarchy:subcommand=on — Turn deep sleep on at the next restart
 # omarchy:subcommand=off — Turn deep sleep off now
 # omarchy:subcommand=status [--json] — Show the configured sleep mode and why (default)
