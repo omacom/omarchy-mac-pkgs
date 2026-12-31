@@ -100,9 +100,11 @@ XDG_DATA_HOME="$data_home" "$pre" steam
 printf '[Desktop Entry]\nExec=omarchy-launch-steam %%U\n\n[Desktop Action Other]\nX-Omarchy-Steam-FEX=true\n' >"$custom_desktop"
 XDG_DATA_HOME="$data_home" "$pre" steam
 [[ -f $custom_desktop ]] || fail 'a marker in a desktop action does not identify the main entry'
-printf '[Desktop Entry]\nX-Omarchy-Steam-FEX=true\nExec=my-steam %%U\nExec=omarchy-launch-steam %%U\n' >"$custom_desktop"
-XDG_DATA_HOME="$data_home" "$pre" steam
-[[ -f $custom_desktop ]] || fail 'an ambiguous main command stays'
+for extra in 'Exec=my-steam %U' 'Exec = my-steam %U' 'X-Omarchy-Steam-FEX=false' '[Desktop Entry]'; do
+  printf '[Desktop Entry]\n%s\nX-Omarchy-Steam-FEX=true\nExec=omarchy-launch-steam %%U\n' "$extra" >"$custom_desktop"
+  XDG_DATA_HOME="$data_home" "$pre" steam
+  [[ -f $custom_desktop ]] || fail "an ambiguous launcher with an extra $extra stays"
+done
 mv "$custom_desktop" "$work/target"
 printf '[Desktop Entry]\nExec=omarchy-launch-steam %%U\nX-Omarchy-Steam-FEX=true\n' >"$work/target"
 ln -s "$work/target" "$custom_desktop"
