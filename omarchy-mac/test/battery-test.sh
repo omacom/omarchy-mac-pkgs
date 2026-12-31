@@ -47,6 +47,10 @@ battery="$work/sys/macsmc-battery"
 saved="$work/etc/udev/macsmc-battery.conf"
 mkdir -p "$battery" "${saved%/*}" "$work/bin"
 export BATTERY="$battery" SAVED="$saved" SUDO_LOG="$work/sudo.log"
+export HOME="$work/home" XDG_STATE_HOME="$work/state home" SHELL_LOG="$work/shell.log"
+unset OMARCHY_BATTERY_STATE_DIR
+once=$XDG_STATE_HOME/omarchy/battery/top-up-once
+mkdir -p "$HOME" "${once%/*}"
 
 # Exercise the terminal sudo path even when the suite runs as root, against a
 # fixture battery and saved-limit file.
@@ -70,6 +74,11 @@ fi
 echo "${PLATFORM:-aarch64-apple}"
 STUB
 stub_apple_predicate "$work/bin"
+cat >"$work/bin/omarchy-shell" <<'STUB'
+#!/bin/bash
+printf '%s\n' "$*" >>"$SHELL_LOG"
+exit 1
+STUB
 # The SMC derives the start threshold from the end threshold.
 cat >"$work/bin/sudo" <<'STUB'
 #!/bin/bash
@@ -103,26 +112,34 @@ reads() {
   [[ $(<"$battery/charge_control_start_threshold") == $1 && $(<"$battery/charge_control_end_threshold") == $2 ]]
 }
 smc 100 100
+printf '12345\n' >"$once"
 
 [[ $("$command") == "Charge limit: 100% (restart charging at 100%)" ]] || fail 'reports the active limit'
 [[ ! -e $SUDO_LOG && ! -e $saved ]] || fail 'status needs no privilege and saves nothing'
+[[ -f $once && ! -e $SHELL_LOG ]] || fail 'status leaves an ongoing top-up alone'
 pass 'reports the active Apple Silicon charge thresholds'
 
 [[ $("$command" 80) == "Charge limit set to 80% (restart charging at 75%)." ]] || fail 'reports the 80% cap'
 reads 75 80 || fail 'sets the 80% cap and five point hysteresis'
 [[ $(<"$saved") == "CHARGE_CONTROL_END_THRESHOLD=80" ]] || fail 'saves the 80% cap for the next boot'
+[[ ! -e $once ]] || fail 'selecting the cap cancels the one-time top-up'
+printf '12346\n' >"$once"
 "$command" 100 >/dev/null
 reads 100 100 || fail 'restores full charging'
 [[ $(<"$saved") == "CHARGE_CONTROL_END_THRESHOLD=100" ]] || fail 'saves full charging for the next boot'
+[[ ! -e $once ]] || fail 'permanent full charging cancels the one-time top-up'
+[[ $(grep -Fxc -- '-q battery refreshChargeLimit' "$SHELL_LOG") == 2 ]] || fail 'each cancellation refreshes the shell'
 (( $(grep -c charge_control_end_threshold "$SUDO_LOG") == 2 && $(grep -c -v charge_control_end_threshold "$SUDO_LOG") == 2 )) || fail 'writes only the end threshold and the saved limit once per change'
 pass 'sets and clears the limit and saves it for the next boot'
 
+printf '12347\n' >"$once"
 if SUDO_FAIL=1 "$command" 80 >/dev/null 2>&1; then fail 'reports a failed threshold update'; fi
 reads 100 100 && [[ $(<"$saved") == "CHARGE_CONTROL_END_THRESHOLD=100" ]] || fail 'a failed write changes nothing'
 if SUDO_IGNORE=1 "$command" 80 >/dev/null 2>&1; then fail 'reports an update that did not stick'; fi
 [[ $(<"$saved") == "CHARGE_CONTROL_END_THRESHOLD=100" ]] || fail 'an update that did not stick is not saved'
 if SAVE_FAIL=1 "$command" 80 >/dev/null 2>"$work/err"; then fail 'reports a limit that could not be saved'; fi
 grep -Fq 'could not be saved' "$work/err" || fail 'says the limit was not saved'
+[[ $(<"$once") == 12347 ]] || fail 'failed changes leave the one-time top-up alone'
 "$command" 100 >/dev/null
 pass 'checks the driver readback and reports failed writes and saves'
 
@@ -130,8 +147,10 @@ pass 'checks the driver readback and reports failed writes and saves'
 sed 's/(( 1 == 0 ))/(( 0 == 0 ))/' "$command" >"$work/root-command"
 chmod +x "$work/root-command"
 : >"$SUDO_LOG"
+printf '12348\n' >"$once"
 smc 75 100
 "$work/root-command" 80 >/dev/null || fail 'root sets the limit'
+[[ -f $once ]] || fail 'root leaves the user state alone'
 reads 75 80 && [[ $(<"$saved") == "CHARGE_CONTROL_END_THRESHOLD=80" && ! -s $SUDO_LOG ]] || fail 'root writes the threshold and saved limit without sudo'
 "$command" 100 >/dev/null
 pass 'root sets and saves the limit without sudo'
