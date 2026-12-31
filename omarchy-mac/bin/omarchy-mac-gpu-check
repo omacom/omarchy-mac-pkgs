@@ -54,7 +54,7 @@ M1_M2_M3_SOCS = frozenset(
         "t6034",
     }
 )
-BASE_GPU_DISABLE_MODULES = frozenset({"asahi", "aurora", "apple_drm"})
+BASE_GPU_DISABLE_MODULES = frozenset({"asahi", "aurora", "apple_drm", "appledrm"})
 
 
 def relevant_gpu_modules(soc):
