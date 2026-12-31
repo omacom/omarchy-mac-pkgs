@@ -1,6 +1,6 @@
 #!/usr/bin/python3 -I
 # omarchy:summary=Show or set Touch Bar brightness on a 13-inch M1 or M2 MacBook Pro
-# omarchy:args=[status|auto|N%|+N%|N%-]
+# omarchy:args=[status|auto] | <N%> | <+N%> | <N%->
 # omarchy:examples=omarchy mac touchbar brightness 40% | omarchy mac touchbar brightness +5% | omarchy mac touchbar brightness auto
 
 import argparse
@@ -64,9 +64,11 @@ def brightness(setting, source):
         sys.exit("Invalid tiny-dfr brightness settings.")
 
     level = round(active * 100 / 255)
+    # A downward step must not raise a custom tiny-dfr level below 1%.
+    at_floor = setting.endswith("-") and level <= 1
     if setting == "auto":
         adaptive = True
-    elif setting != "status":
+    elif setting != "status" and not at_floor:
         amount = int(setting.strip("+%-"))
         if setting.startswith("+"):
             level = min(100, level + amount)

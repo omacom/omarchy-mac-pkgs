@@ -68,7 +68,7 @@ sed -i -e "s|\"/usr/bin/|\"$stage/usr/bin/|g" \
   -e 's/os.geteuid()/int(os.environ.get("FIXTURE_UID", "1000"))/' "$tool"
 
 [[ $("$tool") == *"50% maximum"* && ! -e $SUDO_LOG ]] || fail 'status reads the merged tiny-dfr defaults without sudo'
-for invalid in 0% 101% +5%- -5 2.5% abc; do
+for invalid in 0% 101% +5%- -5 2.5% N% +N% N%- abc; do
   if "$tool" "$invalid" >/dev/null 2>&1; then fail "rejects $invalid"; fi
 done
 if PLATFORM=x86 "$tool" 40% >/dev/null 2>&1; then fail 'requires Apple Silicon'; fi
@@ -98,6 +98,16 @@ BOARD=j493
 [[ $("$tool" auto) == *"1% maximum"* && $("$tool" +100%) == *"100% maximum"* ]] || fail 'automatic mode steps the maximum through 100 percent'
 grep -Fxq 'ActiveBrightness = 255' "$config" || fail '100 percent is the maximum tiny-dfr level'
 pass 'fixed and automatic Touch Bar levels preserve layout, comments and permissions'
+
+for adaptive in true false; do
+  for raw in 0 1 2; do
+    printf 'AdaptiveBrightness = %s\nActiveBrightness = %s # custom level\n' "$adaptive" "$raw" >"$config"
+    cp "$config" "$work/expected-low"
+    "$tool" 1%- >/dev/null
+    cmp -s "$config" "$work/expected-low" || fail "dimming must not raise a custom level of $raw (adaptive=$adaptive)"
+  done
+done
+pass 'a downward step leaves custom levels below one percent alone'
 
 for bad in 'ActiveBrightness = 800' 'ActiveBrightness = true' 'AdaptiveBrightness = "true"' 'broken = ['; do
   echo "$bad" >"$config"
