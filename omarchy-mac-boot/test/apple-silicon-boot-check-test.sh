@@ -1693,13 +1693,18 @@ TEST_EXISTING_MOUNT="$existing" run_check --boot-chain
 expect_fail "an Aurora Limine Mac whose system ESP holds another menu" "/boot/efi/limine.conf $esp_mismatch"
 cp "$esp/limine.conf" "$existing/limine.conf"
 cp "$test_tmp/aurora-previous.bin" "$existing/m1n1/boot-ctxr.bin"
+printf 'older Limine package\n' >"$root/usr/share/limine/BOOTAA64.EFI"
 OMARCHY_BOOT_CHECK_ROLLBACK_ESP=1 TEST_EXISTING_MOUNT="$existing" run_check --boot-chain
-expect_pass "a snapshot restore on an Aurora Limine Mac whose system ESP holds the checked Limine files"
+expect_pass "a snapshot restore that keeps the working Limine on the ESP despite an older package"
 grep -Fq "m1n1/boot-ctxr.bin and Limine on the system ESP are the ones that booted this snapshot" "$test_tmp/out" ||
   fail "a snapshot restore on an Aurora Limine Mac reports the Stage 2 and Limine that booted" "$(cat "$test_tmp/out")"
 printf 'GRUB\n' >"$existing/EFI/BOOT/BOOTAA64.EFI"
 OMARCHY_BOOT_CHECK_ROLLBACK_ESP=1 TEST_EXISTING_MOUNT="$existing" run_check --boot-chain
 expect_fail "a snapshot restore on an Aurora Limine Mac whose system ESP loader diverges" "/boot/efi/EFI/BOOT/BOOTAA64.EFI $esp_mismatch"
+: >"$esp/EFI/BOOT/BOOTAA64.EFI"
+: >"$existing/EFI/BOOT/BOOTAA64.EFI"
+OMARCHY_BOOT_CHECK_ROLLBACK_ESP=1 TEST_EXISTING_MOUNT="$existing" run_check --boot-chain
+expect_fail "a snapshot restore with an empty loader on the system ESP" "BOOTAA64.EFI is missing or empty"
 aurora_system
 mkdir -p "$existing"
 printf '%s\0' "$partuuid" >"$root/proc/device-tree/chosen/asahi,efi-system-partition"

@@ -95,6 +95,13 @@ run() {
 
 }
 
+# The pacman hook runs the deploy helper without the activation leaf.
+deploy() {
+  TEST_ESP="$esp" OMARCHY_ESP="$esp" OMARCHY_LIMINE_EFI="$test_tmp/share/limine/BOOTAA64.EFI" \
+  OMARCHY_LIMINE_GATE="$test_tmp/limine.enabled" OMARCHY_LIMINE_DEFAULT="$etc/limine" \
+  PATH="$stub_bin:$PATH" omarchy-mac-limine-deploy
+}
+
 # No gate: a GRUB Mac stays one.
 : >"$calls"
 run || fail "the leaf returns cleanly without the gate"
@@ -114,6 +121,15 @@ fi
   fail "without the menu template nothing changes" "$(cat "$calls")"
 grep -q 'menu template' "$test_tmp/err" || fail "the missing template is reported" "$(cat "$test_tmp/err")"
 pass "no menu template, no activation"
+
+# A zero-byte package file must never replace the Mac's working loader.
+: >"$test_tmp/share/limine/BOOTAA64.EFI"
+if run 2>"$test_tmp/err"; then fail "an empty Limine package file stops activation"; fi
+grep -Fq "BOOTAA64.EFI is empty" "$test_tmp/err" || fail "activation names the empty loader"
+[[ ! -s $calls && ! -e $etc/limine && $(<"$esp/EFI/BOOT/BOOTAA64.EFI") == "GRUB image" ]] ||
+  fail "an empty Limine loader stops activation before any changes"
+printf 'LIMINE v1\n' >"$test_tmp/share/limine/BOOTAA64.EFI"
+pass "an empty Limine package file leaves the previous boot setup alone"
 
 # Writes through a linked destination would escape the rollback backup.
 printf 'unmanaged defaults\n' >"$test_tmp/linked-defaults"
@@ -202,6 +218,13 @@ run || fail "the leaf runs after a Limine upgrade"
 [[ $(cat "$esp/EFI/BOOT/BOOTAA64.EFI") == "LIMINE v2" ]] || fail "the ESP gets the new Limine"
 [[ ! -e $esp/EFI/BOOT/grub-aa64.efi ]] || fail "no GRUB image appears on the ESP after a Limine upgrade"
 pass "a Limine upgrade only replaces the U-Boot slot"
+
+: >"$test_tmp/share/limine/BOOTAA64.EFI"
+if deploy 2>"$test_tmp/err"; then fail "an empty Limine package file stops the loader update"; fi
+grep -Fq "BOOTAA64.EFI is empty" "$test_tmp/err" || fail "the update names the empty loader"
+[[ $(<"$esp/EFI/BOOT/BOOTAA64.EFI") == "LIMINE v2" ]] || fail "an empty loader cannot replace the installed Limine"
+printf 'LIMINE v2\n' >"$test_tmp/share/limine/BOOTAA64.EFI"
+pass "the standalone loader update refuses an empty package file"
 
 # A menu another identity wrote (the image's, or the one before a factory
 # reset) starts over, and that identity's history goes with it. The staging
