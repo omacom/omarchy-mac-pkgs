@@ -78,6 +78,16 @@ assert data["repositories"] == ["omarchy", "other", "core", "extra", "alarm"]
 PY
 pass 'M1 Max report separates running kernel, installed packages and firmware and omits private fields'
 
+printf 'Apple iMac (J833ct)\0' >"$tree/model"
+printf 'apple,j833ctz\0apple,j833ct.private\0apple,t8152\0apple,j833ct\0apple,arm-platform\0' >"$tree/compatible"
+info --json >"$work/json"
+python3 - "$work/json" <<'PY'
+import json, pathlib, sys
+data = json.loads(pathlib.Path(sys.argv[1]).read_text())
+assert data["board"] == "apple,j833ct" and data["soc"] == "apple,t8152"
+PY
+pass 'the board keeps both suffix letters and ignores malformed compatible entries'
+
 printf 'apple,j313\0apple,t8103\0' >"$tree/compatible"
 printf 'invalid\nprivate\0' >"$tree/model"
 printf 'private\033[31m\0' >"$tree/chosen/aurora,os-fw-version"

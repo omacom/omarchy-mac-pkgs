@@ -232,7 +232,9 @@ On a J716s already running Omarchy, `omarchy-mac` offers experimental Touch ID s
 
 Open an issue on [omacom/omarchy-mac-pkgs](https://github.com/omacom/omarchy-mac-pkgs/issues), or on [omacom/omarchy-mac-installer](https://github.com/omacom/omarchy-mac-installer/issues) for the macOS installer app. For a desktop stuck on software rendering (`llvmpipe` or `softpipe`), include the output of `omarchy-mac-gpu-check` (or `sudo omarchy-mac-gpu-check` if kernel logs require root).
 
-On an installed Mac, run `omarchy-mac-info` and review the output before you paste it into the issue. It shows the model, board, chip, platform, channel, firmware, running kernel and installed package versions. The running kernel can differ from the installed one until you restart. The report lists custom repositories as `other`, needs no administrator access and stays on your Mac. Use `omarchy-mac-info --json` for the same details in JSON.
+On an installed Mac, run `omarchy-mac-info` and review the output before you paste it into the issue. It shows the model, board, chip, platform, channel, firmware, running kernel and installed package versions. Keep the full board code, including any trailing letters. They distinguish models such as `apple,j316s` (M1 Pro) and `apple,j316c` (M1 Max). The running kernel can differ from the installed one until you restart.
+
+The report lists custom repositories as `other`, needs no administrator access and stays on your Mac. Use `omarchy-mac-info --json` for the same details in JSON.
 
 If your package predates the command, collect the details with these commands and remove any private repository names before sharing them.
 

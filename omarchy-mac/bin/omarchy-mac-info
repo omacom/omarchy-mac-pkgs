@@ -68,7 +68,7 @@ def report(platform):
 
     return {
         "model": model if re.fullmatch(r'Apple [a-zA-Z0-9.,()" +/-]{1,100}', model) else None,
-        "board": next((item for item in compatible if re.fullmatch(r"apple,[jk][0-9]{3}[a-z]?", item)), None),
+        "board": next((item for item in compatible if re.fullmatch(r"apple,[jk][0-9]{3}[a-z]{0,2}", item)), None),
         "soc": next((item for item in compatible if re.fullmatch(r"apple,t[0-9]{4}", item)), None),
         "platform": platform,
         "channel": channel if channel in ("stable", "rc", "edge", "dev") else None,
