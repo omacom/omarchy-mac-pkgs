@@ -646,19 +646,18 @@ report_status() {
       report on touch-id no "Touch ID's driver runs the Secure Enclave"
     elif [[ ! -e $stamp ]]; then
       report on other-loader no "another tool started the Secure Enclave"
-    elif sleep_opted_in; then
-      report on chosen no "you turned it on"
     fi
     evaluate_model 1
-    if sleep_is_default; then
-      report on default no "it is the default on this Mac"
-    elif [[ $sleep_decision == "allow" ]]; then
-      if [[ ! -e $settings/touchid-on ]] && find_policy_conflict "$policy_mode"; then
-        report unavailable other-loader no "$policy_conflict"
-      fi
-      report on until-restart yes "nothing turns it on for the next start, so it ends when you restart"
-    else
+    if [[ $sleep_decision != "allow" ]]; then
       report unavailable model no "$sleep_refusal"
+    elif sleep_opted_in; then
+      report on chosen no "you turned it on"
+    elif sleep_is_default; then
+      report on default no "it is the default on this Mac"
+    elif find_policy_conflict "$policy_mode"; then
+      report unavailable other-loader no "$policy_conflict"
+    else
+      report on until-restart yes "nothing turns it on for the next start, so it ends when you restart"
     fi
   fi
   if [[ " ${modes//[\[\]]/} " != *" deep "* ]]; then
@@ -1128,6 +1127,16 @@ check_locked_request() {
   fi
 }
 
+# A warning only reads the model table. Handle it before anything can change the sleep mode.
+if [[ ${1:-} == "--sleep-warning" ]]; then
+  omarchy-hw-apple-silicon || exit 0
+  evaluate_model 1
+  if [[ $sleep_decision == "allow" && -n $sleep_magsafe_warning ]]; then
+    echo "$sleep_magsafe_warning"
+  fi
+  exit 0
+fi
+
 # Apply the owner's off switch before loading any helper, so a missing,
 # unreadable or half-upgraded sleep-config can never let deep sleep through.
 if [[ ${1:-} != "--needed" && ${1:-} != "--status" && -e $off ]] && omarchy-hw-apple-silicon && mem_sleep_is_deep; then
@@ -1210,15 +1219,6 @@ if [[ ${1:-} == "--status" ]]; then
   [[ ${2:-} != "without-off" ]] || off=""
   [[ ${3:-} != "strict" ]] || policy_mode=strict-status
   report_status
-fi
-# One-line note for omarchy-mac-deep-sleep on when opting in on a kernel or
-# device tree that lacks the MagSafe charger fix.
-if [[ ${1:-} == "--sleep-warning" ]]; then
-  evaluate_model 1
-  if [[ $sleep_decision == "allow" && -n $sleep_magsafe_warning ]]; then
-    echo "$sleep_magsafe_warning"
-  fi
-  exit 0
 fi
 # lib/touchid-enable asks for this alone, just before it loads the driver, and
 # 90-omarchy-mac-touchid-sleep.hook after an update.

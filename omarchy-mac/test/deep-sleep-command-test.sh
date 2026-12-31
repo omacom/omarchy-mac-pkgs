@@ -93,6 +93,25 @@ PY
   [[ $(find "$root" -printf '%p %T@ %s\n' | sort) == "$before" && ! -s $work/sudo ]] || fail "$1: status must change nothing and need no root"
 }
 
+# An upgrade can leave deep selected under the previous firmware rules.
+mac j293 t8103 13.5 7.3.0-22-1-ARCH opt-in
+running
+mkdir -p "$settings"
+touch "$settings/sep-deep-sleep"
+printf 'iBoot-13822.81.10\0' >"$root/proc/device-tree/chosen/asahi,iboot1-version"
+expect 'J293 opted in before the upgrade' unavailable model no 'needs system firmware 27.0'
+if "$tool" on >/dev/null 2>&1; then fail 'on must recheck a running J293 opt-in'; fi
+
+mac j415 t8112 13.5 7.3.0-23-1-ARCH opt-in
+running
+mkdir -p "$settings"
+touch "$settings/no-deep-sleep"
+"$shipped" --sleep-warning >/dev/null
+rm "$settings/no-deep-sleep"
+OMARCHY_MAC_SLEEP_CONFIG=$work/missing "$shipped" --sleep-warning >/dev/null
+[[ $(<"$mode") == "s2idle [deep]" && ! -e ${stamp%/*}/sep-held-deep && ! -e ${stamp%/*}/sep-not-started ]] ||
+  fail 'reading a sleep warning must leave the mode and startup records alone'
+
 j604 opt-in; expect 'an opt-in Mac' off not-chosen no 'available, but not turned on'
 j604 default; expect 'a default Mac not started yet' off not-running yes 'restart this Mac to start it'
 j604 default; running; expect 'a default Mac' on default no 'the default on this Mac'
