@@ -337,18 +337,19 @@ hid_dropped() {
     readonly _omarchy_out=$1 _omarchy_root
     readonly -a _omarchy_requested=("${@:3:$2}") _omarchy_files=("${@:3+$2}")
     declare -A _omarchy_seen=() _omarchy_dropped=()
-    MODULES=()
+    MODULES=() _omarchy_status=0
     for _omarchy_file in "${_omarchy_files[@]}"; do
       # mkinitcpio concatenates files verbatim. A missing newline can turn
       # the next assignment into part of a comment.
       [[ $_omarchy_file == "${_omarchy_files[-1]}" || -z $(tail -c 1 -- "$_omarchy_file") ]] || exit 1
       bash -O extglob -n "$_omarchy_file" || exit 1
       _omarchy_read=
+      # A comments-only file leaves the preceding command as the last one.
+      (exit "$_omarchy_status")
       source <(cat -- "$_omarchy_file" && printf "\n_omarchy_read=\$?\n") >/dev/null
       set +eu; set +f
       [[ -n $_omarchy_read ]] || exit 1
-      # Only the final status decides whether mkinitcpio accepts the config.
-      [[ $_omarchy_file != "${_omarchy_files[-1]}" || $_omarchy_read == "0" ]] || exit 1
+      _omarchy_status=$_omarchy_read
       # Compare whole entries: a file may leave its own IFS behind.
       declare -A _omarchy_listed=()
       _omarchy_entries=("${MODULES[@]}")
@@ -366,6 +367,7 @@ hid_dropped() {
         fi
       done
     done
+    (( _omarchy_status == 0 )) || exit 1
     for _omarchy_module in "${!_omarchy_dropped[@]}"; do
       printf "%s\t%s\n" "$_omarchy_module" "${_omarchy_dropped[$_omarchy_module]}"
     done >"$_omarchy_out"

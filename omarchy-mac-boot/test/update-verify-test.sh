@@ -449,6 +449,11 @@ for owner_conf in \
   expect_refused "a stale UKI with a later drop-in that keeps the driver or can't be read ($owner_conf)" \
     "omarchy_linux-aurora.efi does not contain thunderbolt_apple"
 done
+printf 'MODULES=(btrfs)\nfalse\n' >"$mac_root/etc/mkinitcpio.conf.d/98-owner.conf"
+printf '# no commands here\n' >"$mac_root/etc/mkinitcpio.conf.d/99-local.conf"
+verify
+expect_refused "a failed replacement followed only by comments" "omarchy_linux-aurora.efi does not contain thunderbolt_apple"
+
 printf 'unset MODULES\nMODULES=(btrfs)\n' >"$mac_root/etc/mkinitcpio.conf.d/98-owner.conf"
 printf 'MODULES+=(unrelated)\n' >"$mac_root/etc/mkinitcpio.conf.d/99-local.conf"
 verify
