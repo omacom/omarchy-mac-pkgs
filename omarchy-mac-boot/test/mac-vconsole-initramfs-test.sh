@@ -48,7 +48,7 @@ vconsole() {
 after() {
   local files=$1
   shift
-  XKBLAYOUT=ru bash -c '
+  XKBLAYOUT=ru XKBVARIANT=latin bash -c '
     HOOKS=("${@:2}")
     FILES=()
     for f in $1; do source "$f" || exit 1; done
@@ -91,6 +91,35 @@ vconsole KEYMAP=gr XKBLAYOUT=gr
 mapfile -t out < <(after "$dropin" "${stock[@]}")
 [[ ${out[1]} != *sd-vconsole* && -z ${out[2]} ]] || fail "Greek stays out too" "HOOKS=(${out[1]}) FILES=(${out[2]})"
 echo 'ok - a non-Latin layout keeps the passphrase prompt on the US map (upstream #6229 guard)'
+
+# kbd ships sr-latin as an alias of slovene. The stock sd-vconsole hook
+# searches only regular files, so it misses the link and its includes.
+source "$ROOT/lib/boot-image-layout.sh"
+keys=$tmp/serbian/usr/share/kbd/keymaps/i386
+mkdir -p "$keys/qwertz" "$keys/include" "$tmp/serbian/usr/lib/systemd" "$tmp/serbian/usr/bin"
+touch "$keys/qwertz/slovene.map.gz" "$keys/include/qwertz-layout.inc" \
+  "$tmp/serbian/usr/lib/systemd/systemd-vconsole-setup" "$tmp/serbian/usr/bin/loadkeys"
+ln -s slovene.map.gz "$keys/qwertz/sr-latin.map.gz"
+sed "s|/usr/share/kbd/keymaps/i386|$keys|g" "$dropin" >"$tmp/serbian.conf"
+vconsole KEYMAP=sr-latin XKBLAYOUT=rs,us XKBVARIANT=latin,
+mapfile -t out < <(after "$tmp/serbian.conf" "${stock[@]}")
+[[ ${out[1]} == "${stock[*]}" && ${out[2]} == "$vconsole_conf $keys/qwertz/sr-latin.map.gz $keys/include/qwertz-layout.inc" ]] ||
+  fail "Serbian Latin keeps sd-vconsole, its keymap alias and includes" "HOOKS=(${out[1]}) FILES=(${out[2]})"
+[[ -z ${out[3]} ]] || fail "the Serbian keymap settings do not leak" "${out[3]}"
+vconsole_layout_carried "$vconsole_conf" || fail "the boot check must check Serbian Latin"
+[[ -z $(boot_image_layout_missing "$tmp/serbian" "$vconsole_conf" 0) ]] || fail "a working keymap alias is accepted"
+rm "$keys/qwertz/slovene.map.gz"
+[[ $(boot_image_layout_missing "$tmp/serbian" "$vconsole_conf" 0) == "the sr-latin keymap" ]] || fail "a dangling alias is missing"
+touch "$tmp/outside.map.gz"
+ln -s "$tmp/outside.map.gz" "$keys/qwertz/slovene.map.gz"
+[[ $(boot_image_layout_missing "$tmp/serbian" "$vconsole_conf" 0) == "the sr-latin keymap" ]] || fail "a keymap outside the image is missing"
+for variant in "" latinunicode latinunicodeyz ,latin; do
+  vconsole KEYMAP=sr-cy XKBLAYOUT=rs,us ${variant:+"XKBVARIANT=$variant"}
+  mapfile -t out < <(after "$tmp/serbian.conf" "${stock[@]}")
+  [[ ${out[1]} != *sd-vconsole* && -z ${out[2]} ]] || fail "rs($variant) stays out of the image"
+  if vconsole_layout_carried "$vconsole_conf"; then fail "rs($variant) keeps the US fallback"; fi
+done
+echo 'ok - Serbian Latin reaches the console, while Cyrillic and Latin Unicode keep the US fallback'
 
 vconsole
 mapfile -t out < <(after "$dropin" "${stock[@]}")
@@ -171,7 +200,6 @@ chroot "$tmp/danish" /usr/bin/loadkeys -b dk-latin1 >/dev/null 2>&1 ||
 echo 'ok - a Danish image carries vconsole.conf, the dk-latin1 keymap and loadkeys, and the keymap resolves'
 
 # The check owner setup runs on the image it rebuilt, on this real one.
-source "$ROOT/lib/boot-image-layout.sh"
 missing=$(boot_image_layout_missing "$tmp/danish" /etc/vconsole.conf 0)
 [[ -z $missing ]] || fail "the boot image check finds everything the Danish layout needs" "$missing"
 loads=$(boot_image_layout_loads "$tmp/danish" /etc/vconsole.conf) ||
@@ -183,6 +211,14 @@ fi
 [[ $loads == "the XKB layout XKBLAYOUT=dk XKBMODEL=pc105 XKBOPTIONS=terminate:ctrl_alt_bksp" || $loads == "the XKB layout XKBMODEL=pc105 XKBLAYOUT=dk XKBOPTIONS=terminate:ctrl_alt_bksp" ]] ||
   fail "the failure names the XKB layout" "$loads"
 echo 'ok - the boot image check proves a real Danish image loads its keymap and XKB layout from its own files'
+
+vconsole KEYMAP=sr-latin XKBLAYOUT=rs XKBVARIANT=latin
+build serbian-latin
+missing=$(boot_image_layout_missing "$tmp/serbian-latin" /etc/vconsole.conf 0)
+[[ -z $missing ]] || fail "the image carries the Serbian Latin keymap" "$missing"
+loads=$(boot_image_layout_loads "$tmp/serbian-latin" /etc/vconsole.conf) ||
+  fail "the Serbian Latin keymap and XKB layout load from the image's own files" "$loads"
+echo 'ok - the Serbian Latin image loads the console keymap and Plymouth layout'
 
 # Arch's plymouth hook bundles a non-empty /etc/vconsole.conf by itself, so the
 # Russian image is built without it to check what the drop-in leaves out.
