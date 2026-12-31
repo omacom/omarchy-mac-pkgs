@@ -83,7 +83,12 @@ case $2 in
     ;;
   identity)
     if [[ ${3:-} == get ]]; then
-      cat "$SCREEN.identity"
+      identity=$(<"$SCREEN.identity")
+      if [[ -e $SCREEN.during-read ]]; then
+        mv "$SCREEN.during-read" "$SCREEN"
+        echo false >"$SCREEN.identity"
+      fi
+      echo "$identity"
     elif [[ -e $SCREEN.fail-identity ]]; then
       mv "$SCREEN.fail-identity" "$SCREEN"
       exit 4
@@ -497,6 +502,17 @@ echo true >"$SCREEN.identity"
 "$auto" --once
 [[ ! -s $CALLS ]] || fail "the next check leaves the applied white point alone"
 pass "the reported temperature of the identity profile does not mask a warm target"
+
+# Night light is switched on while the daylight profile query is in flight.
+for identity in true false; do
+  rm -f "$state"; reset 6000; room 300 4000
+  echo "$identity" >"$SCREEN.identity"
+  echo 4000 >"$SCREEN.during-read"
+  "$auto" --once
+  [[ $(screen) == 4000 && ! -e $state ]] || fail "night light before the first step must win" "$(screen)"
+  grep -q '^temperature' "$CALLS" && fail "no temperature write follows a stale daylight profile"
+done
+pass "night light takes priority while the daylight profile is queried"
 
 # A white point of 6000 to 6499 K that the loop did not write is faded from where it is, not from 6500 K.
 for start in 6000 6200; do

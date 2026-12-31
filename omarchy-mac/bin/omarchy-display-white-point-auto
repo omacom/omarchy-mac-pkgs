@@ -206,16 +206,13 @@ refresh_bar() {
   timeout 3 omarchy-shell -q nightlight refresh >/dev/null 2>&1 || true
 }
 
-# Writes the steps from one white point to the next, each recorded as it is written. Before every
-# step after the first it reads the temperature back; another writer's value stops the fade (status 2).
+# Check before every step, including the first. Night light may have taken
+# over while the daylight profile was queried (status 2).
 fade_to() {
-  local step=$1 to=$2 expected=$current first=1
+  local step=$1 to=$2 expected=$current
   while (( step != to )); do
-    if (( ! first )); then
-      read_current || return 1
-      [[ $current == "$expected" ]] || return 2
-    fi
-    first=0
+    read_current || return 1
+    [[ $current == "$expected" ]] || return 2
     if (( to > step )); then
       step=$(( step + FADE_STEP_KELVIN ))
       (( step > to )) && step=$to
