@@ -54,8 +54,8 @@ grub_drop_rd_luks_key() {
   # Runs under `||`, where errexit is off: check every step and replace the
   # defaults durably, never truncating them on a failed write.
   tmp=$(mktemp "$file.XXXXXX") || return 1
-  if sed -E 's/[[:space:]]*rd\.luks\.key=[^[:space:]"]+//g' "$file" >"$tmp" &&
-    ! grep -q 'rd.luks.key=' "$tmp" && grep -q '^GRUB_CMDLINE_LINUX' "$tmp" &&
+  if sed -E 's/[[:space:]]*rd\.luks\.key=[^[:space:]"'\'']+//g' "$file" >"$tmp" &&
+    ! grep -q 'rd.luks.key=' "$tmp" && grep -Eq '^[[:space:]]*GRUB_CMDLINE_LINUX' "$tmp" &&
     chmod --reference="$file" "$tmp" && sync "$tmp" && mv -f "$tmp" "$file"; then
     sync "$(dirname "$file")"
     return
@@ -67,13 +67,21 @@ grub_drop_rd_luks_key() {
 # While the boot-partition key exists, GRUB's command line names it, as
 # omarchy-mac-encrypt wrote it, so sd-encrypt unlocks unattended too.
 grub_restore_rd_luks_key() {
-  local uuid tmp
+  local uuid tmp token
+  local name='^([[:space:]]*GRUB_CMDLINE_LINUX=' rest='([[:space:]]+(#.*)?)?$'
   [[ -f $GRUB_DEFAULT ]] && ! grep -q 'rd.luks.key=' "$GRUB_DEFAULT" || return 0
   uuid=$(encrypt_state_get luks_uuid || true)
   [[ $uuid =~ ^[0-9a-fA-F-]+$ ]] || return 1
+  token="rd.luks.key=$uuid=/omarchy/luks-key:UUID=$BOOT_UUID"
   tmp=$(mktemp "$GRUB_DEFAULT.XXXXXX") || return 1
-  if sed -E "s|^(GRUB_CMDLINE_LINUX=\"[^\"]*)\"|\\1 rd.luks.key=$uuid=/omarchy/luks-key:UUID=$BOOT_UUID\"|" "$GRUB_DEFAULT" >"$tmp" &&
-    grep -q 'rd.luks.key=' "$tmp" && chmod --reference="$GRUB_DEFAULT" "$tmp" && sync "$tmp" &&
+  # Double-quoted, single-quoted, then unquoted, which gains quotes. Only a
+  # comment may follow the value. The shell reads the last assignment, so that
+  # one must carry the token.
+  if sed -E -e "s~$name\"([^\"\\\\]|\\\\.)*)\"$rest~\\1 $token\"\\3~" \
+    -e "s~$name'[^']*)'$rest~\\1 $token'\\2~" \
+    -e "s~$name)([^\"'\\\\;[:space:]]*)$rest~\\1\"\\2 $token\"\\3~" "$GRUB_DEFAULT" >"$tmp" &&
+    grep -E '^[[:space:]]*GRUB_CMDLINE_LINUX=' "$tmp" | tail -n 1 | grep -Fq -- "$token" &&
+    chmod --reference="$GRUB_DEFAULT" "$tmp" && sync "$tmp" &&
     mv -f "$tmp" "$GRUB_DEFAULT"; then
     sync "$(dirname "$GRUB_DEFAULT")"
     return
