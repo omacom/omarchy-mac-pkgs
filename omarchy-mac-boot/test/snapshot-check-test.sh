@@ -606,6 +606,24 @@ run_post "--restore --no-mutex" "$snapshot_cmdline"
 expect_undo "a restore that put back a UKI with another kernel" "does not carry the restored root's $mac_kver kernel"
 pass "the post hook checks the UKI the restore put back"
 
+# A restore can replace the UKI after the pre-hook checked it. A matching
+# kernel alone does not tell us what the UKI's initramfs can load.
+limine_mac
+restored_root "linux-aurora kernel $mac_kver"
+printf 'usr/lib/modules/6.16.0-aurora9-ARCH/kernel/apple-dcp.ko.zst\n' >"$mac_state/uki-initramfs"
+run_post "--restore --no-mutex" "$snapshot_cmdline"
+expect_undo "a restored UKI with another kernel's modules" "initramfs" "$mac_kver modules"
+restored_root "linux-aurora kernel $mac_kver"
+: >"$mac_state/uki-initramfs"
+run_post "--restore --no-mutex" "$snapshot_cmdline"
+expect_undo "an empty module list for the restored UKI" "initramfs" "$mac_kver modules"
+restored_root "linux-aurora kernel $mac_kver"
+printf './usr/lib/modules/%s/kernel/apple-dcp.ko.zst\n' "$mac_kver" >"$mac_state/uki-initramfs"
+rm "$mac_root/boot/initramfs-linux-aurora.img"
+run_post "--restore --no-mutex" "$snapshot_cmdline"
+expect_allowed "a restored UKI with matching modules and no separate initramfs"
+pass "the post hook checks the restored UKI's initramfs against the restored kernel"
+
 # A rollback across a kernel update: /boot holds the next kernel, the restore put
 # the snapshot's back in the UKI and rewrote the menu, and the ESP's m1n1 is newer.
 rollback_mac() {

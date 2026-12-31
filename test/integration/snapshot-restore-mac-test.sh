@@ -90,6 +90,9 @@ for image in "$OMARCHY_SNAPSHOT_TOP"/@/usr/lib/modules/*/vmlinuz; do
   { cat "$image"; printf 'initrd\n'; } >"$MAC_UKI"
   sed -i -E "s/(omarchy_linux-aurora\.efi#)[0-9a-f]+/\1$(b2sum "$MAC_UKI" | cut -d' ' -f1)/" "${MAC_UKI%/EFI/*}/limine.conf"
 done
+if [[ -n ${LSS_INITRAMFS_KERNEL:-} ]]; then
+  printf 'usr/lib/modules/%s/kernel/apple-dcp.ko.zst\n' "$LSS_INITRAMFS_KERNEL" >"$MAC_STATE/uki-initramfs"
+fi
 echo restored >"$OMARCHY_SNAPSHOT_RESTORE_LOCK"
 echo restored >>"$CALLS"
 if run_hooks post; then
@@ -189,6 +192,15 @@ cmp -s "$mac_root/boot/vmlinuz-linux-aurora" "$mac_root/usr/lib/modules/$mac_kve
   fail "the restored kernel is on /boot, with the marker for the next update"
 rm -rf "$tmp/state"
 pass "a Limine Mac rolls back across a kernel update through limine-snapper-restore"
+
+# The replacement UKI holds the same kernel but another release's modules.
+limine_mac
+LSS_INITRAMFS_KERNEL=6.16.0-aurora9-ARCH run_restore aarch64-apple limine "$tmp/hooks"
+if ! grep -Fxq restored "$tmp/calls" || grep -Fq "Reboot now" "$tmp/out" ||
+  ! grep -Fq "$mac_kver modules" "$tmp/err" || ! grep -Fq "pick snapshot 13" "$tmp/err"; then
+  fail "a stale restored initramfs stops the reboot and names the backup" "$(cat "$tmp/out" "$tmp/err")"
+fi
+pass "a restore with another kernel's initramfs is stopped before the reboot prompt"
 
 # Booted into snapshot 7, but another snapshot picked from limine-snapper-restore's
 # own list: the pre hook checked 7, so the post hook checks what came back.

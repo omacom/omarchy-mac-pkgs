@@ -432,7 +432,7 @@ fstab_root() {
 # undo puts back the root the live boot files were built for, so only those
 # files, not the running root, say what it must hold.
 restored_mismatch() {
-  local restored=$1 kernel esp uki size linux image tree
+  local restored=$1 kernel esp uki size section image tree
   # As the pre hook refuses a booted root from before the Limine activation.
   if [[ ! -f $restored/var/lib/omarchy/limine.enabled || ! -f $restored/etc/default/limine || ! -x $restored/usr/bin/limine-update ]]; then
     echo "The restored root is from before Limine was activated on this Mac; it would bring back a system that boots through GRUB."
@@ -489,18 +489,29 @@ restored_mismatch() {
     echo "The restore left no Limine UKI at ${esp:-the ESP}/EFI/Linux/omarchy_$kernel.efi."
     return 0
   fi
-  if ! linux=$(mktemp); then
+  if ! section=$(mktemp); then
     echo "Cannot make a scratch file to read the restored UKI."
     return 0
   fi
   size=$(stat -c %s "$image")
-  if ! objcopy -O binary --only-section=.linux "$uki" "$linux" 2>/dev/null ||
-    (( $(stat -c %s "$linux") < size )) || ! cmp -s -n "$size" "$image" "$linux"; then
+  if ! objcopy -O binary --only-section=.linux "$uki" "$section" 2>/dev/null ||
+    (( $(stat -c %s "$section") < size )) || ! cmp -s -n "$size" "$image" "$section"; then
     echo "The UKI the restore put on the ESP does not carry the restored root's $boot_kver kernel."
-    rm -f "$linux"
+    rm -f "$section"
     return 0
   fi
-  rm -f "$linux"
+  # The restore replaces the UKI after the pre-hook checked it. A rollback
+  # across a boot update checks its initramfs later in sync_boot_files.
+  if [[ -z $rollback_kver ]]; then
+    if ! : >"$section" || ! objcopy -O binary --only-section=.initrd "$uki" "$section" 2>/dev/null ||
+      [[ ! -s $section ]] || ! lsinitcpio -l "$section" 2>/dev/null |
+        awk -v prefix="usr/lib/modules/$boot_kver/" '{ sub(/^\.\//, "") } index($0, prefix) == 1 { found = 1 } END { exit !found }'; then
+      echo "The initramfs in the restored UKI does not hold the $boot_kver modules."
+      rm -f "$section"
+      return 0
+    fi
+  fi
+  rm -f "$section"
   return 1
 }
 
