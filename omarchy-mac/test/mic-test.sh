@@ -2731,7 +2731,12 @@ with tempfile.TemporaryDirectory() as temporary:
             assert m.outage_due() == 30.0
         assert audio.restarts == 1 and not m.wp_upgrade['done'] and m.wp_upgrade['retry_at'] == 3030.0
         assert audio.default == m.MAPPING, 'legacy fallback keeps working while WirePlumber restart is deferred'
+        with mock.patch.object(m.time, 'monotonic', return_value=3029.99):
+            m.reconcile(audio, wp_state_path('wp-upgrade-defer'))
+            assert audio.restarts == 1, 'an event just before the upgrade retry must not restart audio early'
         with mock.patch.object(m.time, 'monotonic', return_value=3030.0):
+            assert m.outage_due() == 0.1, 'a pass finishing at the upgrade deadline must wake the watcher again'
+            assert m.outage_due() is None, 'a missed deadline wakes the watcher only once'
             m.reconcile(audio, wp_state_path('wp-upgrade-defer2'))
             assert m.wp_upgrade['retry_at'] == 3060.0 and m.outage_due() == 30.0, 'consecutive deferral must advance recheck past expired deadline'
         # When omarchy-asahi-mic.lua IS loaded in WP (wp_state present with loopback=False),
