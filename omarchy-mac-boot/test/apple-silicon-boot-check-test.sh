@@ -1020,6 +1020,17 @@ mv "$test_tmp/objcopy" "$stub_bin/objcopy"
 expect_fail "a Limine entry naming the wrong root UUID" "does not name the filesystem on /dev/mapper/root"
 pass "the Limine entry's hash and the UKI's kernel and initramfs are checked"
 
+limine_system /boot/efi 'UUID=r / btrfs rw,subvol=/@ 0 0' 'root=UUID=r rw rootflags=subvol=@ root=UUID=old'
+run_check --boot-chain
+expect_fail "a stale root UUID appended to the kernel command line" "does not name the root filesystem in /etc/fstab"
+limine_system /boot/efi 'UUID=r / btrfs rw,subvol=/@ 0 0' 'root=UUID=old rw rootflags=subvol=@ root=UUID=r'
+run_check
+expect_pass "a corrected root UUID at the end of the kernel command line"
+limine_system /boot/efi '' 'rootflags=subvol=@ backup_root=UUID=r'
+run_check
+expect_fail "a snapshot entry without a root argument" "does not set root=UUID="
+pass "the last Limine root argument names the filesystem in fstab when it gives a UUID"
+
 limine_system /boot/efi 'UUID=r / ext4 rw,relatime 0 1' 'root=UUID=r rw quiet'
 run_check
 expect_pass "an ext4 root with no subvolume flag"

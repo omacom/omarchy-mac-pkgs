@@ -588,14 +588,27 @@ if (( limine_mac )); then
   else
     echo "Apple Silicon boot check: objcopy (binutils) is not installed; not checking the kernel inside the UKI" >&2
   fi
-  limine_root=$(grep -Eo 'root=[^[:space:]]+' <<<"$limine_cmdline" | tail -n 1 || true)
-  [[ $limine_root == root=UUID=* ]] || fail "the Limine $kernel entry does not set root=UUID="
+  # A drop-in can append another root. Check the last kernel argument,
+  # excluding similarly named options and arguments passed to init.
+  limine_root="" limine_rootflags=""
+  read -r -a limine_args <<<"$limine_cmdline"
+  for arg in "${limine_args[@]}"; do
+    case $arg in
+      --) break ;;
+      root=*) limine_root=$arg ;;
+      rootflags=*) limine_rootflags=${arg#rootflags=} ;;
+    esac
+  done
+  [[ $limine_root == root=UUID=?* ]] || fail "the Limine $kernel entry does not set root=UUID="
   # The root filesystem as omarchy-mac-limine-cmdline reads it: fstab's row,
   # else the mounted root, and a snapshot boot's overlay (no fstab row) is
   # Omarchy's btrfs @. btrfs boots the subvolume fstab mounts; any other
   # filesystem refuses subvol= and drops to the emergency shell.
-  root_fstype="" root_options=""
-  read -r root_fstype root_options < <(awk '$1 !~ /^#/ && $2 == "/" { print $3, $4; exit }' "$(path /etc/fstab)" 2>/dev/null) || true
+  root_source="" root_fstype="" root_options=""
+  read -r root_source root_fstype root_options < <(awk '$1 !~ /^#/ && $2 == "/" { print $1, $3, $4; exit }' "$(path /etc/fstab)" 2>/dev/null) || true
+  if [[ $root_source == UUID=?* && $limine_root != "root=$root_source" ]]; then
+    fail "the Limine $kernel entry root=UUID= does not name the root filesystem in /etc/fstab"
+  fi
   if [[ -z $root_fstype && -z $root ]]; then
     read -r root_fstype root_options < <(findmnt -no FSTYPE,OPTIONS / 2>/dev/null) || true
   fi
@@ -611,8 +624,7 @@ if (( limine_mac )); then
   }
   want_selector=""
   [[ $root_fstype != btrfs ]] || want_selector=$(subvolume_selector "$root_options")
-  limine_rootflags=$(grep -Eo '(^|[[:space:]])rootflags=[^[:space:]]+' <<<"$limine_cmdline" | tail -n 1 || true)
-  limine_selector=$(subvolume_selector "${limine_rootflags#*rootflags=}")
+  limine_selector=$(subvolume_selector "$limine_rootflags")
   if [[ $limine_selector != "$want_selector" ]]; then
     if [[ -n $want_selector ]]; then
       fail "the Limine $kernel entry does not select rootflags=$want_selector"
