@@ -71,6 +71,12 @@ This is the status on the reference Macs. <span class="status ok">works</span> i
 | Fourth external display after HDMI unplug | <span class="status wip">known issue</span> | A stale DisplayPort link on the M2 Max after unplugging HDMI; replug or reboot |
 | Text console between Plymouth and the greeter | <span class="status wip">known issue</span> | Cosmetic, a few seconds |
 
+### Built-in microphone on the four-port M1 iMac
+
+On the 2021 four-port M1 iMac (`apple,j456`), run `omarchy-audio-asahi-mic-map --status` in your desktop session. It checks for the raw three-channel array, a processed Asahi microphone source and Omarchy's stereo mapping. WirePlumber can report a processed source even when it hides that source from apps.
+
+The current audio package has no microphone processing profile for this iMac. Seeing the raw array alone doesn't mean dictation will work. The command reads metadata without recording sound or changing audio settings. It can't tell which input an app uses or whether it receives sound.
+
 ## What Asahi supports on your chip
 
 Everything below the desktop is the Asahi Linux project's work, and the authoritative, current list of what each Apple chip supports is theirs:

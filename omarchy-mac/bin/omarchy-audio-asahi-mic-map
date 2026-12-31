@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 # omarchy:summary=Reconcile the Asahi microphone stereo mapping
 # omarchy:group=audio
-# omarchy:args=[--watch|--save-state]
+# omarchy:args=[--watch|--save-state|--status]
 # omarchy:hidden=true
 
 import argparse
@@ -1890,14 +1890,81 @@ def supervise(operation, wait=None, program=None, changed=None):
             subscription.stop()
 
 
+def j456_raw_array(props):
+    # The low-power developer PCM can also have three channels.
+    if str(props.get('alsa.device', 0)) != '0' or props.get('api.alsa.pcm.id') == 'lpai':
+        return False
+    if str(props.get('audio.channels')) != '3':
+        return False
+    # Platform numbers can change. Aurora also renames the node to RawMics.
+    card = props.get('alsa.id')
+    path = props.get('api.alsa.path')
+    cards = ('AppleJ456HPAI', 'AppleJ456Mic')
+    if not path or re.fullmatch(r'hw:[0-9]+,0', str(path)):
+        return card in cards
+    return any(card in (None, name) and path == f'hw:{name},0' for name in cards)
+
+
+def j456_status():
+    try:
+        compatible = MODEL.with_name('compatible').read_bytes().split(b'\0')
+    except OSError:
+        compatible = []
+    if b'apple,j456' not in compatible:
+        print('Microphone status is available on the four-port M1 iMac (J456) only.', file=sys.stderr)
+        return 1
+
+    audio = Audio()
+    try:
+        # Avoid socket-activating an idle PipeWire service just to inspect it.
+        audio.run('systemctl', '--user', 'is-active', '--quiet', 'pipewire.service')
+        graph = audio.graph()
+        nodes = [obj.get('info', {}).get('props', {}) for obj in graph if obj.get('type', '').endswith(':Node')]
+        sources = [props for props in nodes if props.get('media.class') == 'Audio/Source']
+        state = wp_dsp_state(graph)
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, TypeError, AttributeError):
+        print('Could not read the running PipeWire session.', file=sys.stderr)
+        return 1
+
+    dsp = 'effect_output.j456-mic'
+    reported = state and state['name'] == dsp
+
+    def visibility(matches, absent='not visible'):
+        count = sum(matches)
+        if not count:
+            return absent
+        return 'visible' if count == 1 else 'ambiguous'
+
+    raw = visibility(j456_raw_array(props) for props in sources)
+    processed = visibility((props.get('node.name') == dsp for props in sources),
+                           'reported by WirePlumber' if reported else 'not visible')
+    # A previous loopback can linger after WirePlumber switches microphones.
+    mapped = 'not visible'
+    if reported and state['loopback'] and state['generation'] is not None:
+        mapped = visibility(owned_wp_source(dict(name=props.get('node.name'), properties=props), dsp, state['generation'])
+                            for props in sources)
+    print('M1 iMac (J456) microphone sources')
+    print('Raw three-channel array: ' + raw)
+    print('Asahi processed source: ' + processed)
+    print('Current Omarchy mapping: ' + mapped)
+    print('No audio was recorded. This does not test routing or dictation.')
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--watch', action='store_true')
     mode.add_argument('--save-state', action='store_true')
+    mode.add_argument('--status', action='store_true', help='inspect microphone sources on a four-port M1 iMac (J456)')
     args = parser.parse_args()
     if subprocess.run(['omarchy-hw-apple-silicon']).returncode:
+        if args.status:
+            print('Microphone status requires Apple Silicon.', file=sys.stderr)
+            return 1
         return 0
+    if args.status:
+        return j456_status()
     runtime = Path(os.environ.get('XDG_RUNTIME_DIR', '/run/user/' + str(os.getuid())))
     state = Path(os.environ.get('XDG_STATE_HOME', str(Path.home() / '.local/state'))) / 'omarchy/asahi-mic-gain.json'
     checked = set()
