@@ -1,7 +1,13 @@
 #!/bin/bash
 
 # omarchy:summary=Follow the colour of the room light with the display white point
-# omarchy:args=[on|off|status] | --once | --available | --map-cct <kelvin>
+# omarchy:args=[on|off|status|--once|--available|--map-cct]
+# omarchy:subcommand=on — Follow the room light now and at each login
+# omarchy:subcommand=off — Stop following the room light
+# omarchy:subcommand=status — Show the saved setting and whether the service is running
+# omarchy:subcommand=--once — Run one cycle when automatic white point is on
+# omarchy:subcommand=--available — Check for a colour sensor
+# omarchy:subcommand=--map-cct <kelvin> — Show the target white point for a room colour temperature
 # omarchy:examples=omarchy display white point auto on | omarchy display white point auto status | omarchy display white point auto off
 
 # Reads the room's colour temperature from the ambient light sensor and moves hyprsunset's white
