@@ -58,6 +58,24 @@ omarchy-hw-apple-silicon || return 0
     fi
   done
 
+  # Only the entry tool's identity lines name history on the ESP. Without a
+  # local ID we cannot tell which of those directories, if any, are foreign.
+  machine_id=$(cat "${OMARCHY_MACHINE_ID:-/etc/machine-id}" 2>/dev/null) || machine_id=""
+  [[ $machine_id =~ ^[0-9a-f]{32}$ && ! $machine_id =~ ^0+$ ]] || machine_id=""
+  stale_ids=""
+  if sudo test -f "$esp/limine.conf"; then
+    if ! stale_ids=$(sudo sed -nE '
+      s/^[[:space:]]*comment:[[:space:]]+machine-id=([0-9a-f]{32})([[:space:]].*)?$/\1/p
+    ' "$esp/limine.conf" | sort -u); then
+      sudo rm -rf "$limine_backup"
+      limine_boot_fail "cannot read machine IDs from $esp/limine.conf"
+    fi
+    if [[ -n $stale_ids && -z $machine_id ]]; then
+      sudo rm -rf "$limine_backup"
+      limine_boot_fail "the existing Limine menu needs a valid machine ID in /etc/machine-id"
+    fi
+  fi
+
   committed=0
   limine_boot_cleanup() {
     local status=$? index file rollback_failed=0
@@ -118,10 +136,6 @@ CONF
   sudo omarchy-mac-limine-cmdline || limine_boot_fail "could not derive the kernel command line"
   sudo grep -Eq '^KERNEL_CMDLINE\[default\]\+?="root=UUID=' "$limine_default" || limine_boot_fail "no root= in the derived command line"
 
-  # The entry tool keys history by machine-id. Discard foreign history only
-  # after a successful replacement; installer ESP:/omarchy staging survives.
-  machine_id=$(cat "${OMARCHY_MACHINE_ID:-/etc/machine-id}" 2>/dev/null || true)
-  stale_ids=$(sudo grep -o 'machine-id=[0-9a-f]\{32\}' "$esp/limine.conf" 2>/dev/null | cut -d= -f2 | sort -u || true)
   menu_is_ours=0
   if sudo grep -Fq 'interface_branding: Omarchy Bootloader' "$esp/limine.conf" 2>/dev/null; then
     menu_is_ours=1
@@ -135,7 +149,7 @@ CONF
   # An image's menu carries no identity, and the entry tool updates such an
   # entry by name without keying it. Key it to this Mac, so the rebuild, owner
   # setup and factory reset all find it as this machine's own entry.
-  if (( menu_is_ours )) && [[ -z $stale_ids && $machine_id =~ ^[0-9a-f]{32}$ ]]; then
+  if (( menu_is_ours )) && [[ -z $stale_ids && -n $machine_id ]]; then
     sudo awk -v id="$machine_id" '
       { print }
       !keyed && /^\/\+?Omarchy[[:space:]]*$/ { print "comment: machine-id=" id; keyed = 1 }
