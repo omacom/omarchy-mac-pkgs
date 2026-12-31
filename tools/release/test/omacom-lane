@@ -932,27 +932,26 @@ git -C "$tmp/pkgs-work" add -A
 git -C "$tmp/pkgs-work" commit --quiet -m "aurora boot-gate fixture"
 git -C "$tmp/pkgs-work" push --quiet origin master
 
-for boot_package in "${aurora_boot_packages[@]}"; do
-  db edge aarch64 "$boot_package|$boot_package|1.0-2"
-  db rc aarch64 "$boot_package|$boot_package|1.0-1"
-  run "$release" --dry-run --package "$boot_package" || fail "the dry run for $boot_package failed"
-  has "kernel or boot:  $boot_package 1.0-2" "$boot_package boot gate in dry run"
+try_vm_only_promotion() {
+  local package=$1 expected_boot=$2 digest
+  db edge aarch64 "$package|$package|1.0-2"
+  db rc aarch64 "$package|$package|1.0-1"
+  run "$release" --dry-run --package "$package" || fail "the dry run for $package failed"
+  has "kernel or boot:  $expected_boot" "$package boot gate in dry run"
   digest=$(sed -n 's/.*set digest:      \([0-9a-f]\{64\}\).*/\1/p' "$tmp/out")
-  printf 'format=1\nset_sha256=%s\nstatus=accepted\n' "$digest" >"$tmp/vm-$boot_package"
-  run "$release" --package "$boot_package" --vm-evidence "$tmp/vm-$boot_package" &&
-    fail "$boot_package promoted without hardware evidence"
-  has "this promotion moves $boot_package 1.0-2" "$boot_package hardware gate"
-  has "  boot=$boot_package 1.0-2" "$boot_package hardware gate line"
+  printf 'format=1\nset_sha256=%s\nstatus=accepted\n' "$digest" >"$tmp/vm"
+  if run "$release" --package "$package" --vm-evidence "$tmp/vm"; then
+    fail "$package advanced without a build host"
+  fi
+}
+
+for package in "${aurora_boot_packages[@]}"; do
+  try_vm_only_promotion "$package" "$package 1.0-2"
+  has "this promotion moves $package 1.0-2" "$package hardware gate"
+  has "  boot=$package 1.0-2" "$package hardware gate line"
 done
-for runtime_package in "${aurora_runtime_packages[@]}"; do
-  db edge aarch64 "$runtime_package|$runtime_package|1.0-2"
-  db rc aarch64 "$runtime_package|$runtime_package|1.0-1"
-  run "$release" --dry-run --package "$runtime_package" || fail "the dry run for $runtime_package failed"
-  has "kernel or boot:  none" "$runtime_package must not trigger the boot gate"
-  digest=$(sed -n 's/.*set digest:      \([0-9a-f]\{64\}\).*/\1/p' "$tmp/out")
-  printf 'format=1\nset_sha256=%s\nstatus=accepted\n' "$digest" >"$tmp/vm-$runtime_package"
-  run "$release" --package "$runtime_package" --vm-evidence "$tmp/vm-$runtime_package" &&
-    fail "$runtime_package advanced without a build host"
-  has "set OMARCHY_REPO_HOST" "$runtime_package should clear check_gates without hardware evidence"
+for package in "${aurora_runtime_packages[@]}"; do
+  try_vm_only_promotion "$package" none
+  has "set OMARCHY_REPO_HOST" "$package should clear check_gates without hardware evidence"
 done
 echo "ok - aura, aurora-fwextract and aurora-scripts require hardware evidence without matching unrelated Aurora packages"

@@ -14,10 +14,8 @@ omacom_branch=${MAC_RELEASE_PKGS_BRANCH:-master}
 db_base=${MAC_RELEASE_DB_BASE:-https://pkgs.omarchy.org}
 mac_arch=aarch64
 channel_order=(edge rc stable)
-# Packages that decide what a Mac boots: VM acceptance boots a generic kernel
-# and cannot qualify them, so a promotion that moves one needs a record from
-# a real Mac. The same rule as the fork lane's, plus omarchy-settings, whose
-# mkinitcpio and Limine drop-ins ship on aarch64 too.
+# VM acceptance boots a generic kernel. Require a real Mac for boot packages,
+# including omarchy-settings for its mkinitcpio and Limine drop-ins.
 boot_package_pattern='^(linux-.+|m1n1.*|aura|uboot-.+|asahi-fwextract|asahi-scripts|aurora-fwextract|aurora-scripts|omarchy-apple-boot|omarchy-mac-boot|omarchy-settings|limine-mkinitcpio-hook|.+-dkms)$'
 
 sha256_of() {
