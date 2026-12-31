@@ -55,7 +55,7 @@ Conversion stages, command exit status and non-progress diagnostics are retained
 
 ## Boot verification
 
-The EFI system partition can be mounted at a path with spaces or accented letters. Omarchy checks the partition through a private read-only mount. If that mount points to a different filesystem or just a subdirectory of the partition, the boot check stops.
+The boot check can read an existing mount of the EFI system partition even when its path contains spaces or accented letters. Omarchy checks the partition through a private read-only mount. If that mount points to a different filesystem or just a subdirectory of the partition, the boot check stops.
 
 After an update that touches the boot path, `omarchy-mac-boot` checks the kernel, the initramfs hooks, the device trees, the m1n1 payload and the Limine entries against what the installed packages say they should be. A mismatch stops the update before it offers a reboot. Hand-editing any of those files makes the next check fail, which is the point.
 
