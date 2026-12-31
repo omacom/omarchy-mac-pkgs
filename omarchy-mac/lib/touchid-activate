@@ -78,6 +78,8 @@ for ((attempt = 1; attempt <= attempts && SECONDS < 45; attempt++)); do
     finish unproven "the enrolled fingerprints could not be proven (restore unproven)"
   elif [[ $matching == "blocked" ]]; then
     finish blocked "a match could not save its state (matching blocked)"
+  elif [[ $matching == "legacy" ]]; then
+    finish not-ready "legacy pinned keybag is not verified (matching legacy)"
   elif [[ $sensor_attach == "attached" && ($previous == "ready" || ($touchid == "ready" && ($restore == "restored" || $restore == "empty") && ($matching == "usable" || $matching == "unverified"))) ]]; then
     finish ready
   elif [[ $sensor_attach == "not-ready" ]]; then

@@ -78,11 +78,15 @@ is_managed() {
   for option_line in \
     "options apple_sep xart_writes=1 provision_keybag=1" \
     "options apple_sep xart_writes=1 provision_keybag=1 xart_guard=1" \
+    "options apple_sep xart_writes=1 provision_keybag=1 xart_guard=1 xart_guard_pins=1" \
     "options apple_sep xart_writes=1" \
     "options apple_sep xart_writes=1 xart_guard=1" \
+    "options apple_sep xart_writes=1 xart_guard=1 xart_guard_pins=1" \
     "options apple_sep provision_keybag=1" \
     "options apple_sep provision_keybag=1 xart_guard=1" \
-    "options apple_sep xart_guard=1"; do
+    "options apple_sep provision_keybag=1 xart_guard=1 xart_guard_pins=1" \
+    "options apple_sep xart_guard=1" \
+    "options apple_sep xart_guard=1 xart_guard_pins=1"; do
     if cmp -s "$options" <(printf '%s\n%s\n' "$managed_header" "$option_line"); then
       return 0
     fi
@@ -102,6 +106,7 @@ probed=0
 has_xart_writes=0
 has_provision_keybag=0
 has_xart_guard=0
+has_xart_guard_pins=0
 
 scan_parms() {
   local parms=$1
@@ -114,6 +119,9 @@ scan_parms() {
   fi
   if grep -Eq '^xart_guard(:|$)' <<<"$parms"; then
     has_xart_guard=1
+  fi
+  if grep -Eq '^xart_guard_pins(:|$)' <<<"$parms"; then
+    has_xart_guard_pins=1
   fi
 }
 
@@ -156,18 +164,29 @@ if (( ! probed )) && (( running || ${#mods[@]} == 0 )) && [[ -d $module/paramete
   [[ -e $module/parameters/xart_writes ]] && has_xart_writes=1
   [[ -e $module/parameters/provision_keybag ]] && has_provision_keybag=1
   [[ -e $module/parameters/xart_guard ]] && has_xart_guard=1
+  [[ -e $module/parameters/xart_guard_pins ]] && has_xart_guard_pins=1
 fi
 
 is_j616c=0
 if [[ -r $tree/compatible ]] && tr '\0' '\n' <"$tree/compatible" 2>/dev/null | grep -Fxq apple,j616c; then
   is_j616c=1
 fi
+is_m1_max=0
+if [[ -r $tree/compatible ]] && tr '\0' '\n' <"$tree/compatible" 2>/dev/null | grep -Fxq apple,t6001 &&
+  tr '\0' '\n' <"$tree/compatible" 2>/dev/null | grep -Exq 'apple,j31[46]c'; then
+  is_m1_max=1
+fi
 
 driver_options=()
 if (( probed )); then
   (( has_xart_writes )) && driver_options+=("xart_writes=1")
   (( has_provision_keybag )) && driver_options+=("provision_keybag=1")
-  (( is_j616c && has_xart_guard )) && driver_options+=("xart_guard=1")
+  if (( is_m1_max && has_xart_guard )); then
+    driver_options+=("xart_guard=1")
+    (( has_xart_guard_pins )) && driver_options+=("xart_guard_pins=1")
+  elif (( is_j616c && has_xart_guard )); then
+    driver_options+=("xart_guard=1")
+  fi
 fi
 joined="${driver_options[*]}"
 

@@ -212,9 +212,28 @@ restart_for_touchid() {
   exit 1
 }
 
+is_m1_max=0
+if tr '\0' '\n' <"$tree/compatible" | grep -Fxq apple,t6001 &&
+  tr '\0' '\n' <"$tree/compatible" | grep -Exq 'apple,j31[46]c'; then
+  is_m1_max=1
+fi
+admin_options=0
+if [[ -L $options ]] || { [[ -f $options ]] && ! "$helpers/touchid-options" --is-managed; }; then
+  admin_options=1
+fi
+has_m1_max_guard_options() {
+  [[ " $1 " == *" xart_guard=1 "* && " $1 " == *" xart_guard_pins=1 "* ]]
+}
+
 # A keystore-only driver cannot publish a reader until a full attach.
 # Save the next boot's options even on kernels that need no write switches.
 if [[ ! -e $node_path && -r $module/parameters/keystore_only && $(<"$module/parameters/keystore_only") =~ ^[1-9][0-9]*$ ]]; then
+  if (( is_m1_max && ! admin_options )); then
+    installed_options=$("$helpers/touchid-options" --print) ||
+      fail "the installed kernel's Secure Enclave driver options could not be verified"
+    has_m1_max_guard_options "$installed_options" ||
+      fail "the installed kernel's Secure Enclave driver does not declare xart_guard and xart_guard_pins"
+  fi
   "$helpers/touchid-options" --write --locked >/dev/null 2>&1 ||
     fail "the driver's options could not be written to $options"
   restart_for_touchid "its driver was already running in keystore-only mode"
@@ -231,9 +250,10 @@ preloaded=0
 if [[ -n $running_options && -d $module && ! -e $options && ! -e $loaded ]]; then
   preloaded=1
 fi
-admin_options=0
-if [[ -L $options ]] || { [[ -f $options ]] && ! "$helpers/touchid-options" --is-managed; }; then
-  admin_options=1
+if (( is_m1_max && ! admin_options )); then
+  if (( running_rc != 0 )) || ! has_m1_max_guard_options "$running_options"; then
+    fail "the running kernel's Secure Enclave driver does not declare xart_guard and xart_guard_pins"
+  fi
 fi
 build_runtime_modprobe_dir() {
   local run_opts=$1

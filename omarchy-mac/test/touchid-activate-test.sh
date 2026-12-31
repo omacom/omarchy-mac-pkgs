@@ -89,6 +89,8 @@ activate || fail 'Touch ID that is ready, attached, restored and usable succeeds
 [[ ! -e $status.new ]] || fail 'the status is replaced in one step'
 attributes ready attached empty unverified
 activate && [[ $(<"$status") == "ready" ]] || fail 'nothing enrolled yet, behind a guard that has refused nothing, is ready'
+attributes ready attached restored unverified
+activate && [[ $(<"$status") == "ready" ]] || fail 'restored fingerprints behind an active xART guard with unverified matching are ready'
 rm "$fixture/sep-bio"
 attributes ready attached restored usable
 activate && [[ $(<"$status") == "ready" ]] || fail 'a node busy with fprintd, on a Touch ID that is ready, is ready'
@@ -100,6 +102,8 @@ declare -A expected=(
   ["ready not-ready unknown unknown"]=not-ready
   ["ready attached unproven usable"]=unproven
   ["ready attached restored blocked"]=blocked
+  ["ready attached restored legacy"]=not-ready
+  ["ready attached empty legacy"]=not-ready
 )
 for case in "${!expected[@]}"; do
   read -r -a values <<<"$case"
@@ -170,6 +174,11 @@ attributes ready attached restored usable
 activate
 attributes ready attached restored blocked
 ! run_script && [[ $(<"$status") == "blocked" ]] || fail 'a re-run records a final failure over ready'
+attributes ready attached restored usable
+activate
+attributes ready attached restored legacy
+! run_script && [[ $(<"$status") == "not-ready" && $(wc -l <"$fixture/sleeps") == 0 ]] ||
+  fail 'a re-run records not-ready immediately over ready when matching reads legacy'
 pass "a re-run keeps this boot's ready unless Touch ID can no longer match"
 
 # The update that installs the rule finds /dev/sep-bio already there, so a

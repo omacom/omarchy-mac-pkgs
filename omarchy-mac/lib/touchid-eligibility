@@ -27,12 +27,12 @@ running_dtb_has() {
   LC_ALL=C tr '\0' '\n' <"$dtb" | LC_ALL=C grep -aEq "$2$"
 }
 
-# linux-aurora 7.3.0-12 and newer read Touch ID factory records directly
-# from the Mac's iBoot System Container on ENOENT, without ESP copies.
-kernel_reads_factory_records() {
-  local release pkgbase
+# Whether the running kernel is Omarchy's linux-aurora at or above $1.
+# Upstream Aurora uses release 1 (7.3.0-1-N-ARCH), which never matches.
+linux_aurora_at_least() {
+  local minimum=$1 release pkgbase
   release=$(uname -r 2>/dev/null) || return 1
-  [[ $release =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-[0-9]+(\.[0-9]+)*-ARCH$ ]] || return 1
+  [[ $release =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-[0-9]+(\.[0-9]+)*-ARCH$ && ! $release =~ ^[0-9.]+-0*1- ]] || return 1
   pkgbase=$modules_dir/$release/pkgbase
   if [[ -e $pkgbase ]]; then
     grep -Fxq linux-aurora "$pkgbase" || return 1
@@ -40,7 +40,18 @@ kernel_reads_factory_records() {
     # An upgrade can remove the running kernel's modules before reboot.
     grep -Fq '(linux-aurora@' "${OMARCHY_MAC_TOUCHID_PROC_VERSION:-/proc/version}" 2>/dev/null || return 1
   fi
-  printf '%s\n' 7.3.0-12-1-ARCH "$release" | sort -VC
+  printf '%s\n' "$minimum" "$release" | sort -VC
+}
+
+# linux-aurora 7.3.0-12 and newer read Touch ID factory records directly
+# from the Mac's iBoot System Container on ENOENT, without ESP copies.
+kernel_reads_factory_records() {
+  linux_aurora_at_least 7.3.0-12-1-ARCH
+}
+
+# linux-aurora 7.3.0-24 bounds xART locker pins for the 14- and 16-inch M1 Max.
+m1_max_kernel_ready() {
+  linux_aurora_at_least 7.3.0-24-0-ARCH
 }
 
 if [[ ${1:-} == "kernel-ready" || ${1:-} == "factory-ready" ]]; then
@@ -98,6 +109,11 @@ r3_t8132_board() {
     running_dtb_has t8132-j604.dtb apple,mesa-r3-fingerprint
 }
 
+# 14- and 16-inch M1 Max (J314c, J316c; binned and unbinned share compatibles).
+m1_max_board() {
+  compatible apple,t6001 && { compatible apple,j314c || compatible apple,j316c; }
+}
+
 # M4 Pro/Max/Air (J614s, J616s, J616c, J713) and M5 laptops (J813, J815, J704,
 # J714s/c, J716s/c, K114s/c, K116s/c): calibration and root key come from sealed
 # factory records, or from the kernel on 7.3.0-12 and newer.
@@ -120,6 +136,14 @@ if [[ -n $sensor && -r $sensor/firmware-name ]]; then
 fi
 
 if [[ ${1:-} == "kernel-ready" ]]; then
+  if m1_max_board; then
+    [[ -n $sensor ]] || exit 1
+    if ! m1_max_kernel_ready; then
+      echo "touchid-eligibility: Touch ID needs linux-aurora 7.3.0-24 or newer on this Mac" >&2
+      exit 1
+    fi
+    exit 0
+  fi
   if compatible apple,t8132 && compatible apple,j604; then
     if [[ -n $sensor ]] && r3_t8132_board; then
       exit 0
@@ -145,9 +169,14 @@ elif [[ -z $sensor ]]; then
   exit 0
 fi
 
-# The boards the aurora driver has a profile for. M1-family Macs cold-boot
-# their enclave behind an xART guard that blocks matching, so they wait.
-if compatible apple,t8103 || compatible apple,t6000 || compatible apple,t6001; then
+# The boards the aurora driver has a profile for. M1 and M1 Pro Macs wait for
+# their xART guard path; the 14- and 16-inch M1 Max need linux-aurora 7.3.0-24+.
+if m1_max_board; then
+  if ! m1_max_kernel_ready; then
+    echo unsupported:kernel
+    exit 0
+  fi
+elif compatible apple,t8103 || compatible apple,t6000 || compatible apple,t6001; then
   echo unsupported:m1-family
   exit 0
 elif ! compatible apple,t8112 && ! compatible apple,t6020 && ! compatible apple,t6021 && ! compatible apple,t8140 &&

@@ -2195,6 +2195,107 @@ rm -f "$fixture/bin/uname"
 rm -rf "$fixture/modules/7.3.0-11-1-ARCH" "$fixture/modules/7.3.0-12-1-ARCH" "$fixture/modules/7.3.0-22-1-ARCH"
 pass 'native Swift installs without Touch ID records in all_firmware.tar.gz use in-kernel factory reading on linux-aurora 7.3.0-12+'
 
+# 14- and 16-inch M1 Max (apple,t6001 with apple,j314c or apple,j316c): offered
+# and activated only on linux-aurora 7.3.0-24 or newer with bounded xART pins
+# (xart_guard=1 xart_guard_pins=1); M1 (t8103) and M1 Pro (t6000) stay unsupported.
+cat >"$fixture/bin/uname" <<'STUB'
+#!/bin/sh
+if [ "$1" = -r ] && [ -n "${TEST_KERNEL_RELEASE:-}" ]; then
+  printf '%s\n' "$TEST_KERNEL_RELEASE"
+  exit 0
+fi
+exec /usr/bin/uname "$@"
+STUB
+chmod +x "$fixture/bin/uname"
+printf 'xart_guard:Guard xART records (i8)\nxart_guard_pins:Pin cold-boot xART lockers (u8)\nkeystore_only:Initrd attach (byte)\n' >"$work/sep-parms-k24"
+printf 'xart_guard:Guard xART records (i8)\nkeystore_only:Initrd attach (byte)\n' >"$work/sep-parms-k23"
+for board in j314c j316c; do
+  machine "apple,$board" apple,t6001 apple,arm-platform
+  set_kernel 7.3.0-23-155-ARCH linux-aurora
+  [[ $(eligibility) == "unsupported:kernel" ]] || fail "$board on 7.3.0-23-155-ARCH is unsupported:kernel" "$(eligibility)"
+  ! out=$(run touchid-eligibility kernel-ready 2>&1) && [[ $out == *"7.3.0-24"* ]] ||
+    fail "$board kernel-ready exits 1 naming 7.3.0-24 on 7.3.0-23" "$out"
+  run touchid-status
+  [[ $(<"$fixture/run/touchid") == "unsupported:kernel" ]] || fail "$board status records unsupported:kernel on 7.3.0-23"
+
+  # Non-aurora and upstream Aurora release-1 kernels stay refused.
+  set_kernel 7.3.0-24-1-ARCH linux-asahi
+  [[ $(eligibility) == "unsupported:kernel" ]] && ! run touchid-eligibility kernel-ready 2>/dev/null ||
+    fail "$board refuses non-aurora 7.3.0-24 kernels"
+  set_kernel 7.3.0-1-92-ARCH linux-aurora
+  [[ $(eligibility) == "unsupported:kernel" ]] && ! run touchid-eligibility kernel-ready 2>/dev/null ||
+    fail "$board refuses upstream Aurora release-1 kernels"
+
+  # Both pre-release (7.3.0-24-0.4-ARCH) and release (7.3.0-24-1-ARCH) qualify.
+  for rel in 7.3.0-24-0.4-ARCH 7.3.0-24-1-ARCH; do
+    set_kernel "$rel" linux-aurora
+    [[ $(eligibility) == "available" ]] || fail "$board on linux-aurora $rel is available" "$(eligibility)"
+    run touchid-eligibility kernel-ready || fail "$board kernel-ready passes on linux-aurora $rel"
+  done
+
+  # Upgraded kernel whose running modules directory was removed still qualifies via /proc/version.
+  echo 'Linux version 7.3.0-24-1-ARCH (linux-aurora@builder)' >"$fixture/version"
+  rm "$fixture/modules/7.3.0-24-1-ARCH/pkgbase"
+  [[ $(eligibility) == "available" ]] && run touchid-eligibility kernel-ready ||
+    fail "$board still qualifies via /proc/version after module removal"
+  set_kernel 7.3.0-24-1-ARCH linux-aurora
+
+  # Missing or disabled sensor fails kernel-ready on M1 Max.
+  printf 'disabled\0' >"$tree/soc/spi@39b108000/fingerprint@0/status"
+  ! run touchid-eligibility kernel-ready || fail "$board kernel-ready exits 1 when sensor is disabled"
+  printf 'okay\0' >"$tree/soc/spi@39b108000/fingerprint@0/status"
+
+  # Live enable writes xart_guard=1 xart_guard_pins=1, loads with them, and disable removes the managed file.
+  echo ready >"$fixture/activation"
+  SEP_PARMS_FILE=$work/sep-parms-k24 run touchid-enable >/dev/null 2>&1 ||
+    fail "$board enables on linux-aurora 7.3.0-24 with xart_guard and xart_guard_pins"
+  grep -Fxq 'options apple_sep xart_guard=1 xart_guard_pins=1' "$fixture/options-at-load" &&
+    grep -Fxq 'options apple_sep xart_guard=1 xart_guard_pins=1' "$fixture/etc/modprobe.conf" &&
+    grep -Fxq 'modprobe apple-sep' "$fixture/calls" ||
+    fail "$board loads and persists xart_guard=1 xart_guard_pins=1" "$(cat "$fixture/options-at-load" "$fixture/etc/modprobe.conf" 2>&1)"
+  SEP_PARMS_FILE=$work/sep-parms-k24 PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >/dev/null 2>&1 &&
+    [[ ! -e $fixture/etc/touchid-on && ! -e $fixture/etc/modprobe.conf ]] ||
+    fail "$board disable-fingerprint removes touchid-on and managed xart_guard_pins options"
+
+  # Keystore-only (read-only SEP already loaded for deep sleep) writes options and asks to restart.
+  machine "apple,$board" apple,t6001 apple,arm-platform
+  mkdir -p "$fixture/module/parameters"
+  echo 1 >"$fixture/module/parameters/keystore_only"
+  ! out=$(SEP_PARMS_FILE=$work/sep-parms-k24 run touchid-enable 2>&1) &&
+    [[ $out == *"keystore-only mode"* && -e $fixture/etc/touchid-on ]] &&
+    grep -Fxq 'options apple_sep xart_guard=1 xart_guard_pins=1' "$fixture/etc/modprobe.conf" &&
+    ! grep -q modprobe "$fixture/calls" ||
+    fail "$board keystore-only enable saves xart_guard=1 xart_guard_pins=1 and asks for restart" "$out"
+
+  # Fail closed if the kernel does not declare xart_guard_pins (never load apple-sep unguarded).
+  machine "apple,$board" apple,t6001 apple,arm-platform
+  ! out=$(SEP_PARMS_FILE=$work/sep-parms-k23 run touchid-enable 2>&1) &&
+    [[ $out == *"xart_guard and xart_guard_pins"* && ! -e $fixture/etc/touchid-on ]] &&
+    ! grep -q modprobe "$fixture/calls" ||
+    fail "$board refuses to load apple-sep when xart_guard_pins is missing" "$out"
+
+  # Keystore-only path also fails closed without recording agreement if installed kernel lacks xart_guard_pins.
+  machine "apple,$board" apple,t6001 apple,arm-platform
+  mkdir -p "$fixture/module/parameters"
+  echo 1 >"$fixture/module/parameters/keystore_only"
+  ! out=$(SEP_PARMS_FILE=$work/sep-parms-k23 run touchid-enable 2>&1) &&
+    [[ $out == *"xart_guard and xart_guard_pins"* && ! -e $fixture/etc/touchid-on ]] ||
+    fail "$board keystore-only refuses to save agreement when installed kernel lacks xart_guard_pins" "$out"
+done
+
+# M1 (t8103), M1 Pro (t6000), other t6001 boards, and mismatched compatibles remain unsupported:m1-family on 7.3.0-24.
+set_kernel 7.3.0-24-1-ARCH linux-aurora
+for spec in 'j313 t8103' 'j293 t8103' 'j314s t6000' 'j316s t6000' 'j375c t6001' 'j314c t6000'; do
+  read -r board soc <<<"$spec"
+  machine "apple,$board" "apple,$soc" apple,arm-platform
+  [[ $(eligibility) == "unsupported:m1-family" ]] ||
+    fail "$board on $soc stays unsupported:m1-family on 7.3.0-24" "$(eligibility)"
+done
+unset TEST_KERNEL_RELEASE
+rm -f "$fixture/bin/uname"
+rm -rf "$fixture/modules/7.3.0-23-155-ARCH" "$fixture/modules/7.3.0-24-0.4-ARCH" "$fixture/modules/7.3.0-24-1-ARCH" "$fixture/modules/7.3.0-1-92-ARCH"
+pass '14- and 16-inch M1 Max enable Touch ID on linux-aurora 7.3.0-24+ with xart_guard_pins while M1 and M1 Pro stay unsupported'
+
 if command -v systemd-analyze >/dev/null; then
   stub_systemd_boot_targets "$work/root"
   mkdir -p "$work/root/usr/bin"

@@ -44,6 +44,8 @@ touch_id ready attached restored usable
 detects || fail "a Mac whose Touch ID can enrol and match has a reader"
 touch_id ready attached empty unverified
 detects || fail "a Mac with nothing enrolled yet, behind a guard that has refused nothing, has a reader"
+touch_id ready attached restored unverified
+detects || fail "a Mac with restored fingerprints behind an active xART guard has a reader"
 pass "the runtime finds Touch ID where omarchy-mac names it, once it can enrol and match"
 
 touch_id ready not-ready unknown usable
@@ -52,6 +54,8 @@ touch_id ready attached unproven usable
 detects && fail "fingerprints whose restore is unproven are no reader"
 touch_id ready attached restored blocked
 detects && fail "a Mac whose matches cannot save their state is no reader"
+touch_id ready attached restored legacy
+detects && fail "a Mac whose matching reads legacy is no reader"
 pass "a Touch ID that reads ready but cannot enrol or match is no reader"
 
 # Before the owner agrees, the boot status names a Touch ID that can be turned
