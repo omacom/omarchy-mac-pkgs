@@ -23,3 +23,29 @@ stub_systemd_boot_targets() {
   mkdir -p "$units"
   printf '[Unit]\nDescription=Fixture system initialization\nDefaultDependencies=no\n' >"$units/sysinit.target"
 }
+
+# The USB-C port has a connector node. The power-only MagSafe port has none.
+magsafe_node() {
+  local chip=$1 where=$2 device_tree=$root/proc/device-tree bus mag usbc compat
+  if [[ $chip == "t8142" ]]; then
+    bus=$device_tree/soc/spmi@388908000 mag=usb-pd@8 usbc=usb-pd@c compat='apple,sn201202x'
+  else
+    bus=$device_tree/soc/i2c@235010000 mag=usb-pd@3a usbc=usb-pd@38 compat='apple,cd321x'
+  fi
+  rm -rf "$bus"
+  mkdir -p "$bus/$mag" "$bus/$usbc/connector"
+  printf '%s\0' "$compat" >"$bus/$mag/compatible"
+  printf '%s\0' "$compat" >"$bus/$usbc/compatible"
+  printf 'usb-c-connector\0' >"$bus/$usbc/connector/compatible"
+  case $where in
+    magsafe) : >"$bus/$mag/apple,charger-lost-in-deep-sleep" ;;
+    usbc-only) : >"$bus/$usbc/apple,charger-lost-in-deep-sleep" ;;
+    no-magsafe) rm -rf "$bus" ;;
+    disabled-magsafe)
+      : >"$bus/$mag/apple,charger-lost-in-deep-sleep"
+      printf 'disabled\0' >"$bus/$mag/status"
+      ;;
+    none) ;;
+    *) fail "unknown magsafe_node mode: $where" ;;
+  esac
+}
