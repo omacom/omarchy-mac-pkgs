@@ -70,6 +70,8 @@ for key, value in {
     "uboot_version": "2026.07-g84382f65f672-dirty",
 }.items():
     assert data[key] == value and value in text, (key, data, text)
+assert "OS firmware        13.5" in text.splitlines()
+assert "System firmware    26.6.2" in text.splitlines()
 assert data["packages"]["linux-aurora"] == "7.3.0.aurora24-1"
 assert data["packages"]["mesa-aurora"].startswith("1:27.0.0_devel")
 assert data["packages"]["omarchy-mac"] == "0.2.14-8"
