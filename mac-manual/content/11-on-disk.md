@@ -29,7 +29,7 @@ A pacman hook in `omarchy-settings` refuses a transaction that would install a p
 
 ## MacBook battery charge limit
 
-Run `omarchy battery charge limit` to see when charging stops and when it starts again. If the Mac cannot read both percentages, the command reports an error. Run it again to check the active settings before changing the limit.
+Run `omarchy battery charge limit` to see when charging stops and when it starts again. If the limit changes between readings, the command checks both percentages again. It reports an error if either reading fails or the percentages still disagree. Run it again to check the active settings before changing the limit.
 
 When you set a limit, the command checks both readings before saving your choice in `/etc/udev/macsmc-battery.conf`. A udev rule restores that limit when the battery appears at boot.
 

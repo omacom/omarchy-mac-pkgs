@@ -27,6 +27,15 @@ read_thresholds() {
   fi
 }
 
+thresholds_agree() {
+  # macsmc derives the start from the cap, including custom limits.
+  if [[ $actual_end == "100" ]]; then
+    [[ $actual_start == "100" ]]
+  else
+    (( 10#$actual_start + 5 == 10#$actual_end ))
+  fi
+}
+
 write_as_root() {
   if (( EUID == 0 )); then
     /usr/bin/tee "$1" >/dev/null
@@ -54,6 +63,14 @@ fi
 
 if [[ $limit == "status" ]]; then
   read_thresholds
+  # The power panel can change the cap between the two sysfs reads.
+  if ! thresholds_agree; then
+    read_thresholds
+    if ! thresholds_agree; then
+      echo "The SMC charge thresholds do not agree. Check the limit again." >&2
+      exit 1
+    fi
+  fi
   printf 'Charge limit: %s%% (restart charging at %s%%)\n' "$actual_end" "$actual_start"
 else
   if [[ $limit == "80" ]]; then

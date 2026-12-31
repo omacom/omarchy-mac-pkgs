@@ -184,6 +184,35 @@ grep -Fq 'Could not read' "$work/err" || fail 'explains the failed SMC readback'
 smc 100 100
 pass 'status requires both SMC readings and accepts limits set outside Omarchy'
 
+# Hold the first read open while the hardware changes from full charge
+# to an 80% cap. The next start read sees the new pair.
+start=$battery/charge_control_start_threshold
+end=$battery/charge_control_end_threshold
+printf '75\n' >"$start.next"
+mv "$start" "$work/previous"
+mkfifo "$start"
+switch_cap() {
+  cat "$work/previous"
+  printf '80\n' >"$end"
+  mv "$start.next" "$start"
+}
+switch_cap >"$start" &
+writer=$!
+if ! status=$(timeout 5 "$command" status); then
+  kill "$writer" 2>/dev/null || true
+  fail 'reads a charge limit that changes between samples'
+fi
+wait "$writer"
+[[ $status == "Charge limit: 80% (restart charging at 75%)" ]] || fail 'reports the new pair together' "$status"
+for pair in '75 100' '100 80'; do
+  smc "${pair% *}" "${pair#* }"
+  if timeout 5 "$command" >"$work/out" 2>"$work/err"; then fail 'reports inconsistent charge thresholds' "$pair"; fi
+  [[ ! -s $work/out ]] || fail 'an inconsistent pair prints no percentages'
+  grep -q 'do not agree' "$work/err" || fail 'an inconsistent pair explains the failure'
+done
+smc 100 100
+pass 'status retries a changing SMC pair once and rejects persistent mismatches'
+
 # A reboot resets the fixture SMC to full charging; the udev helper reapplies
 # the saved limit.
 "$command" 80 >/dev/null
