@@ -1,8 +1,12 @@
 #!/bin/bash
 
 # omarchy:summary=Turn deep sleep on or off, check its status or inspect the last suspend
-# omarchy:args=[on|off|status [--json]|last]
-# omarchy:examples=omarchy mac deep sleep status | omarchy mac deep sleep last | omarchy mac deep sleep off
+# omarchy:args=[on|off|status|last]
+# omarchy:subcommand=on — Turn deep sleep on at the next restart
+# omarchy:subcommand=off — Turn deep sleep off now
+# omarchy:subcommand=status [--json] — Show the configured sleep mode and why (default)
+# omarchy:subcommand=last — Inspect the last suspend attempt this boot
+# omarchy:examples=omarchy mac deep sleep status --json | omarchy mac deep sleep last | omarchy mac deep sleep off
 
 set -euo pipefail
 
@@ -17,7 +21,7 @@ held=$root/run/omarchy-mac/sep-held-deep
 
 usage() {
   cat <<'USAGE'
-Usage: omarchy-mac-deep-sleep [on|off|status [--json]|last]
+Usage: omarchy-mac-deep-sleep [on|off|status|last] | status --json
 
   on      Turn deep sleep on. It starts with the next restart.
   off     Turn deep sleep off now. This Mac uses light sleep instead.
