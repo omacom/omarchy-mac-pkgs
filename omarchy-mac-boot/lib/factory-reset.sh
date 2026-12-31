@@ -151,8 +151,10 @@ grub_add_rd_luks_key() {
     }
   ' "$file" "$file" >"$tmp" &&
     TOKEN=$token awk '
+      # Provisioning cannot remove an empty key and checks even comments.
+      /rd\.luks\.key=([[:space:]"]|$)/ { empty_key = 1 }
       /^[[:space:]]*GRUB_CMDLINE_LINUX=/ { last = $0 }
-      END { exit !(index(last, ENVIRON["TOKEN"]) > 0) }
+      END { exit (empty_key || !index(last, ENVIRON["TOKEN"])) }
     ' "$tmp" &&
     chmod --reference="$file" "$tmp" && mv -f "$tmp" "$file"; then
     return 0

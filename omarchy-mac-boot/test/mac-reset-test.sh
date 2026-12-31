@@ -674,7 +674,7 @@ grep -Fxq -- "$comment_line" "$probe/grub" &&
   [[ $(grub_cmdline_eval "$probe/grub") == "$token" ]] ||
   fail "commented-only file stays untouched and gets active GRUB_CMDLINE_LINUX" "$(cat "$probe/grub")"
 
-for line in 'GRUB_CMDLINE_LINUX="unterminated' 'GRUB_CMDLINE_LINUX=quiet;GRUB_TIMEOUT=5'; do
+for line in 'GRUB_CMDLINE_LINUX="unterminated' 'GRUB_CMDLINE_LINUX=quiet;GRUB_TIMEOUT=5' 'GRUB_CMDLINE_LINUX=quiet # rd.luks.key='; do
   if probe_grub "$line"; then
     fail "refuse to rewrite $line"
   fi
