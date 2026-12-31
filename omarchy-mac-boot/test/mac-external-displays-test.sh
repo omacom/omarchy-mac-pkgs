@@ -127,7 +127,17 @@ rm -r "$sys/class/drm/card2"
 if displays release >/dev/null 2>"$tmp/err"; then fail "a card that cannot be signalled fails the release"; fi
 [[ $(externals) == "detect detect detect detect " ]] || fail "the connectors are still turned on"
 grep -Fq 'could not signal card2' "$tmp/err" || fail "the failure names the card"
-pass "release reports what it could not do"
+mkdir "$sys/class/drm/card2"
+: >"$sys/class/drm/card2/uevent"
+echo detect-by-owner >"$sys/class/drm/card2-USB-1/status"
+displays release >/dev/null || fail "a restart retries a failed hotplug"
+[[ $(<"$sys/class/drm/card2/uevent") == "change 01234567-89ab-cdef-0123-456789abcdef OMARCHYMACDISPLAYS=1" ]] ||
+  fail "a restart signals the card even though all connectors were already turned on"
+[[ $(status card2-USB-1) == detect-by-owner ]] || fail "the hotplug retry leaves released connectors alone"
+: >"$sys/class/drm/card2/uevent"
+displays release >/dev/null && [[ ! -s $sys/class/drm/card2/uevent && ! -e $tmp/run/external-displays-held ]] ||
+  fail "a successful hotplug needs no further retry"
+pass "release reports and retries failed connectors and hotplugs"
 
 # ── lid ────────────────────────────────────────────────────────────────────
 # The lid comes from the kernel's switch, not logind, which can start after

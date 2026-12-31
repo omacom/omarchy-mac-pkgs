@@ -47,3 +47,5 @@ Before a release, the image is installed and booted in KVM on a test Mac, once p
 - leaves the remaining model-specific hardware steps for your first desktop session, which runs them without asking.
 
 Every one of those files is owned by a package, so a fix to the boot path reaches installed Macs through `omarchy update`.
+
+On a MacBook with the lid open, the splash runs on the built-in display. External displays come back on after owner setup. If a display stays dark, check `journalctl -b -u omarchy-mac-external-displays`. If the service failed to turn a connector back on or signal the display card, `sudo systemctl restart omarchy-mac-external-displays` retries just those steps.

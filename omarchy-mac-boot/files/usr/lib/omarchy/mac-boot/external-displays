@@ -104,8 +104,10 @@ release() {
   : >"$released" || status=1
   [[ -f $held ]] || return "$status"
   while IFS= read -r connector; do
-    [[ $connector =~ ^card[0-9]+-[A-Za-z0-9-]+$ ]] || continue
-    if ! printf 'detect\n' >"$sysfs/class/drm/$connector/status"; then
+    # A bare card name needs only the hotplug. Leave connectors already
+    # released alone, even if a later restart has to signal the card.
+    [[ $connector =~ ^card[0-9]+(-[A-Za-z0-9-]+)?$ ]] || continue
+    if [[ $connector == *-* ]] && ! printf 'detect\n' >"$sysfs/class/drm/$connector/status"; then
       echo "omarchy-mac-external-displays: could not turn $connector back on" >&2
       still+=("$connector")
       status=1
@@ -114,11 +116,6 @@ release() {
     card=${connector%%-*}
     [[ " ${cards[*]-} " == *" $card "* ]] || cards+=("$card")
   done <"$held"
-  if (( ${#still[@]} )); then
-    printf '%s\n' "${still[@]}" >"$held"
-  else
-    rm -f "$held"
-  fi
   # A synthetic uevent's arguments must be alphanumeric (lib/kobject_uevent.c).
   for card in "${cards[@]}"; do
     if read -r uuid <"${OMARCHY_UUID_SOURCE:-/proc/sys/kernel/random/uuid}" &&
@@ -126,9 +123,15 @@ release() {
       echo "omarchy-mac-external-displays: turned the external displays on $card back on"
     else
       echo "omarchy-mac-external-displays: could not signal $card; its displays come on at the next hotplug" >&2
+      still+=("$card")
       status=1
     fi
   done
+  if (( ${#still[@]} )); then
+    printf '%s\n' "${still[@]}" >"$held"
+  else
+    rm -f "$held" || status=1
+  fi
   return "$status"
 }
 
