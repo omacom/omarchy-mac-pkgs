@@ -1,6 +1,7 @@
 #!/bin/bash
 
 set -euo pipefail
+# shellcheck disable=SC1091
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/base-test.sh"
 
 mac_hook=$ROOT/files/usr/share/libalpm/hooks/91-omarchy-mac-boot-initramfs.hook
@@ -55,11 +56,12 @@ for line in \
 done
 grep -Fxq 'export _builderrors' "$ROOT/files/etc/mkinitcpio.conf.d/90-omarchy-mac.conf" ||
   fail "90-omarchy-mac.conf exports _builderrors for the initcpio post hook"
-grep -Fq 'test/shell.d/fixtures/omarchy-mac-boot-mkinitcpio/90-omarchy-mac.conf' \
-  "$ROOT/files/etc/mkinitcpio.conf.d/90-omarchy-mac.conf" &&
-  grep -Fq 'tests/fixtures/settings-boot/omarchy-mac-boot/90-omarchy-mac.conf' \
-    "$ROOT/files/etc/mkinitcpio.conf.d/90-omarchy-mac.conf" ||
+if ! grep -Fq 'test/shell.d/fixtures/omarchy-mac-boot-mkinitcpio/90-omarchy-mac.conf' \
+  "$ROOT/files/etc/mkinitcpio.conf.d/90-omarchy-mac.conf" ||
+  ! grep -Fq 'tests/fixtures/settings-boot/omarchy-mac-boot/90-omarchy-mac.conf' \
+    "$ROOT/files/etc/mkinitcpio.conf.d/90-omarchy-mac.conf"; then
   fail "90-omarchy-mac.conf documents both upstream fixture sync targets"
+fi
 pass "91- and 92- initramfs hooks split Mac boot and settings triggers cleanly"
 
 (( EUID != 0 )) || { pass 'fixture roots are ignored as root; behaviour cases skipped'; exit 0; }
@@ -160,9 +162,10 @@ PRESET
 run_hook $'etc/mkinitcpio.conf.d/00-omarchy-hooks.conf\netc/initcpio/install/omarchy-splash' ||
   fail "initial run rebuilds when no prior state exists"
 [[ $(cat "$calls") == "install" ]] || fail "initial run calls mkinitcpio install once" "$(cat "$calls")"
-grep -Fxq 'etc/mkinitcpio.conf.d/00-omarchy-hooks.conf' "$received_targets" &&
-  grep -Fxq 'etc/initcpio/install/omarchy-splash' "$received_targets" ||
+if ! grep -Fxq 'etc/mkinitcpio.conf.d/00-omarchy-hooks.conf' "$received_targets" ||
+  ! grep -Fxq 'etc/initcpio/install/omarchy-splash' "$received_targets"; then
   fail "initial run forwards pacman targets to mkinitcpio install"
+fi
 [[ -s $state ]] || fail "initial run writes the state file"
 pass "initial run rebuilds, forwards targets, and records state"
 
@@ -412,3 +415,98 @@ run_hook || fail "preset syntax error falls back safely to rebuild"
 [[ $(cat "$calls") == "install" ]] || fail "preset syntax error forces rebuild" "$(cat "$calls")"
 rm -f "$fake_root/etc/mkinitcpio.d/broken.preset"
 pass "preset parser matches process_preset(), skips /tmp/mkinitcpio.*, and handles syntax errors"
+
+# Changes to /etc/vconsole.conf (create, edit, delete), /etc/mkinitcpio.conf,
+# /boot/vmlinuz-*, custom ALL_kver/<p>_kver paths outside /boot/vmlinuz-*, and
+# bare kernel version strings in ALL_kver all invalidate the hash and rebuild,
+# while unchanged runs still skip.
+rm -f "$fake_root/etc/mkinitcpio.d/"*.preset "$state"
+cat >"$fake_root/etc/mkinitcpio.d/linux-aurora.preset" <<'PRESET'
+ALL_kver="/boot/vmlinuz-linux-aurora"
+PRESETS=('default')
+default_image="/boot/initramfs-linux-aurora.img"
+PRESET
+printf 'vmlinuz-v1\n' >"$fake_root/boot/vmlinuz-linux-aurora"
+printf 'MODULES=()\nHOOKS=(base systemd)\n' >"$fake_root/etc/mkinitcpio.conf"
+rm -f "$fake_root/etc/vconsole.conf"
+
+: >"$calls"
+run_hook || fail "baseline run with vmlinuz and mkinitcpio.conf rebuilds"
+[[ $(cat "$calls") == "install" ]] || fail "baseline run rebuilds" "$(cat "$calls")"
+
+: >"$calls"
+run_hook || fail "unchanged run with vmlinuz and mkinitcpio.conf skips"
+[[ ! -s $calls ]] || fail "unchanged run skips rebuild" "$(cat "$calls")"
+
+# Creating /etc/vconsole.conf triggers a rebuild.
+printf 'KEYMAP=us\n' >"$fake_root/etc/vconsole.conf"
+: >"$calls"
+run_hook || fail "creating /etc/vconsole.conf rebuilds"
+[[ $(cat "$calls") == "install" ]] || fail "creating /etc/vconsole.conf triggers rebuild" "$(cat "$calls")"
+
+# Editing /etc/vconsole.conf triggers a rebuild.
+printf 'KEYMAP=de-latin1\n' >"$fake_root/etc/vconsole.conf"
+: >"$calls"
+run_hook || fail "editing /etc/vconsole.conf rebuilds"
+[[ $(cat "$calls") == "install" ]] || fail "editing /etc/vconsole.conf triggers rebuild" "$(cat "$calls")"
+
+# Deleting /etc/vconsole.conf triggers a rebuild.
+rm -f "$fake_root/etc/vconsole.conf"
+: >"$calls"
+run_hook || fail "deleting /etc/vconsole.conf rebuilds"
+[[ $(cat "$calls") == "install" ]] || fail "deleting /etc/vconsole.conf triggers rebuild" "$(cat "$calls")"
+
+# Editing /etc/mkinitcpio.conf triggers a rebuild.
+printf 'MODULES=(dm_mod)\nHOOKS=(base systemd)\n' >"$fake_root/etc/mkinitcpio.conf"
+: >"$calls"
+run_hook || fail "editing /etc/mkinitcpio.conf rebuilds"
+[[ $(cat "$calls") == "install" ]] || fail "editing /etc/mkinitcpio.conf triggers rebuild" "$(cat "$calls")"
+
+# Updating /boot/vmlinuz-* (interrupted kernel upgrade leaving old initramfs)
+# triggers a rebuild.
+printf 'vmlinuz-v2\n' >"$fake_root/boot/vmlinuz-linux-aurora"
+: >"$calls"
+run_hook || fail "updating /boot/vmlinuz-* rebuilds"
+[[ $(cat "$calls") == "install" ]] || fail "updating /boot/vmlinuz-* triggers rebuild" "$(cat "$calls")"
+
+# Unchanged run after updates still skips.
+: >"$calls"
+run_hook || fail "unchanged run after kernel/config updates skips"
+[[ ! -s $calls ]] || fail "unchanged run after kernel/config updates skips rebuild" "$(cat "$calls")"
+pass "/etc/vconsole.conf, /etc/mkinitcpio.conf, and /boot/vmlinuz-* changes trigger rebuilds"
+
+# Custom ALL_kver path outside /boot/vmlinuz-* and bare version string kver
+# under /usr/lib/modules/<kver>/vmlinuz both trigger rebuilds when changed.
+mkdir -p "$fake_root/opt/kernels" "$fake_root/usr/lib/modules/7.3.0-ARCH"
+printf 'custom-kver-v1\n' >"$fake_root/opt/kernels/vmlinuz-custom"
+printf 'mod-kver-v1\n' >"$fake_root/usr/lib/modules/7.3.0-ARCH/vmlinuz"
+cat >"$fake_root/etc/mkinitcpio.d/linux-aurora.preset" <<'PRESET'
+ALL_kver="/opt/kernels/vmlinuz-custom"
+PRESETS=('default' 'alt')
+default_image="/boot/initramfs-linux-aurora.img"
+alt_kver="7.3.0-ARCH"
+alt_image="/boot/initramfs-linux-aurora.img"
+PRESET
+
+: >"$calls"
+run_hook || fail "switching to custom ALL_kver and bare alt_kver rebuilds"
+[[ $(cat "$calls") == "install" ]] || fail "switching preset kvers triggers rebuild" "$(cat "$calls")"
+
+: >"$calls"
+run_hook || fail "unchanged custom kver run skips"
+[[ ! -s $calls ]] || fail "unchanged custom kver run skips rebuild" "$(cat "$calls")"
+
+printf 'custom-kver-v2\n' >"$fake_root/opt/kernels/vmlinuz-custom"
+: >"$calls"
+run_hook || fail "updating custom ALL_kver path rebuilds"
+[[ $(cat "$calls") == "install" ]] || fail "updating custom ALL_kver path triggers rebuild" "$(cat "$calls")"
+
+printf 'mod-kver-v2\n' >"$fake_root/usr/lib/modules/7.3.0-ARCH/vmlinuz"
+: >"$calls"
+run_hook || fail "updating bare kver module vmlinuz rebuilds"
+[[ $(cat "$calls") == "install" ]] || fail "updating bare kver module vmlinuz triggers rebuild" "$(cat "$calls")"
+
+: >"$calls"
+run_hook || fail "unchanged run after custom/module kver updates skips"
+[[ ! -s $calls ]] || fail "unchanged run after custom/module kver updates skips rebuild" "$(cat "$calls")"
+pass "custom ALL_kver paths and bare kernel version kvers trigger rebuilds"

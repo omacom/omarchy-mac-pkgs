@@ -36,14 +36,58 @@ normalize_output_path() {
   printf '%s\n' "$out"
 }
 
+collect_preset_kvers() {
+  local preset parsed kver
+  local -a kvers=()
+  local shopt_nullglob
+  shopt_nullglob=$(shopt -p nullglob || true)
+  shopt -s nullglob
+
+  for preset in "$root/etc/mkinitcpio.d/"*.preset; do
+    [[ -f $preset ]] || continue
+    if parsed=$(
+      pkgbase=${preset##*/}
+      pkgbase=${pkgbase%.preset}
+      PRESETS=()
+      ALL_kver=""
+      set +u
+      # shellcheck disable=SC1090
+      source "$preset" >/dev/null 2>&1 || exit 1
+      set -u
+      if (( ${#PRESETS[@]} > 0 )); then
+        for p in "${PRESETS[@]}"; do
+          kver_var="${p}_kver"
+          kver=${!kver_var:-${ALL_kver:-}}
+          if [[ -n $kver ]]; then
+            printf '%s\n' "$kver"
+          fi
+        done
+      elif [[ -n ${ALL_kver:-} ]]; then
+        printf '%s\n' "$ALL_kver"
+      fi
+    ); then
+      while IFS= read -r kver; do
+        [[ -n $kver ]] && kvers+=("$kver")
+      done <<<"$parsed"
+    fi
+  done
+
+  eval "$shopt_nullglob"
+
+  if (( ${#kvers[@]} > 0 )); then
+    printf '%s\n' "${kvers[@]}" | LC_ALL=C sort -u
+  fi
+}
+
 compute_hash() {
-  local -a paths=()
-  local pattern dir path rel mode digest content_digest
+  local -a paths=() missing_paths=()
+  local pattern dir path rel mode digest content_digest kver norm_kver kver_path
   local shopt_nullglob
   shopt_nullglob=$(shopt -p nullglob || true)
   shopt -s nullglob
 
   for pattern in \
+    "$root/boot/vmlinuz-"* \
     "$root/etc/mkinitcpio.conf.d/"*.conf \
     "$root/etc/initcpio/install/"* \
     "$root/etc/initcpio/hooks/"* \
@@ -55,6 +99,36 @@ compute_hash() {
     esac
     paths+=("$pattern")
   done
+
+  for path in \
+    "$root/etc/mkinitcpio.conf" \
+    "$root/etc/vconsole.conf"; do
+    if [[ -f $path || -L $path ]]; then
+      paths+=("$path")
+    else
+      missing_paths+=("$path")
+    fi
+  done
+
+  while IFS= read -r kver; do
+    [[ -n $kver ]] || continue
+    if [[ $kver == /* ]]; then
+      norm_kver=$(normalize_output_path "$kver")
+      kver_path="$root/${norm_kver#/}"
+    elif [[ $kver != */* ]]; then
+      kver_path="$root/usr/lib/modules/$kver/vmlinuz"
+    else
+      continue
+    fi
+    if [[ -f $kver_path || -L $kver_path ]]; then
+      case $kver_path in
+        *.pacnew | *.pacsave | *.pacorig) continue ;;
+      esac
+      paths+=("$kver_path")
+    else
+      missing_paths+=("$kver_path")
+    fi
+  done < <(collect_preset_kvers)
 
   for dir in \
     "$root/usr/lib/omarchy/initcpio" \
@@ -92,6 +166,12 @@ compute_hash() {
           printf 'file %s %s  %s\n' "$mode" "${digest%% *}" "$rel"
         fi
       done < <(printf '%s\0' "${paths[@]}" | LC_ALL=C sort -zu)
+    fi
+    if (( ${#missing_paths[@]} )); then
+      while IFS= read -r -d '' path; do
+        rel=${path#"$root/"}
+        printf 'missing  %s\n' "$rel"
+      done < <(printf '%s\0' "${missing_paths[@]}" | LC_ALL=C sort -zu)
     fi
   } | sha256sum | awk '{print $1}'
 }
