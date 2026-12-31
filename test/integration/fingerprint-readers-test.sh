@@ -62,6 +62,7 @@ for command in modinfo uname pacman; do
   printf '#!/bin/bash\nexit 1\n' >"$tmp/diagnostic-bin/$command"
   chmod +x "$tmp/diagnostic-bin/$command"
 done
+touch_id ready attached restored blocked
 PATH="$tmp/diagnostic-bin:$tmp/stub:$PATH" OMARCHY_MAC_TOUCHID_TREE="$tmp/tree" OMARCHY_MAC_TOUCHID_DRIVER="$tmp/sys/apple_sep" \
   OMARCHY_MAC_TOUCHID_STATUS="$tmp/run/omarchy-mac/touchid" \
   "$tmp/pkg/usr/bin/omarchy" mac touchid check --json >"$tmp/report"
