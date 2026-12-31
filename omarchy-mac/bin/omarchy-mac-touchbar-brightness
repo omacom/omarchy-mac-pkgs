@@ -102,12 +102,16 @@ def main():
     if setting not in ("auto", "status") and not re.fullmatch(rf"\+?{percent}|{percent}-", setting):
         parser.error("Choose status, auto, or a percentage from 1 to 100 (40%, +5% or 5%-).")
 
+    # A dev link puts the checkout first even on sudo's search path.
+    privileged = os.geteuid() == 0
+    if privileged:
+        os.environ["PATH"] = "/usr/bin"
     if (
         subprocess.run(["omarchy-hw-apple-silicon"]).returncode
         or subprocess.run(["omarchy-hw-match-device-tree", "apple,j293", "apple,j493"]).returncode
     ):
         sys.exit("Touch Bar brightness is available on the 13-inch M1 and M2 MacBook Pros.")
-    if setting != "status" and os.geteuid() != 0:
+    if setting != "status" and not privileged:
         os.execv("/usr/bin/sudo", ["sudo", "/usr/bin/omarchy-mac-touchbar-brightness", setting])
 
     # Lock the directory across relative steps. Keep the old inode open until

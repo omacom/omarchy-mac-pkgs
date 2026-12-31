@@ -42,9 +42,10 @@ config=$stage/etc/tiny-dfr/config.toml
 tool=$stage/usr/bin/omarchy-mac-touchbar-brightness
 mkdir -p "$stage/usr/share/tiny-dfr"
 printf 'AdaptiveBrightness = true\nActiveBrightness = 128\n' >"$stage/usr/share/tiny-dfr/config.toml"
-export PATH="$stage/usr/bin:$PATH" SUDO_LOG=$work/sudo.log BOARD=j293 PLATFORM=aarch64-apple
+export PATH="$stage/usr/bin:$PATH" SUDO_LOG=$work/sudo.log PLATFORM_PATH=$work/platform.path BOARD=j293 PLATFORM=aarch64-apple
 cat >"$stage/usr/bin/omarchy-hw-platform" <<'STUB'
 #!/bin/bash
+echo "$PATH" >"$PLATFORM_PATH"
 echo "$PLATFORM"
 STUB
 stub_apple_predicate "$stage/usr/bin"
@@ -62,7 +63,7 @@ export FIXTURE_UID=0
 exec "$@"
 STUB
 chmod +x "$stage/usr/bin/"{sudo,omarchy-hw-platform,omarchy-hw-match-device-tree}
-sed -i -e "s|\"/usr/bin/|\"$stage/usr/bin/|g" \
+sed -i -e "s|\"/usr/bin|\"$stage/usr/bin|g" \
   -e "s|/usr/share/tiny-dfr/|$stage/usr/share/tiny-dfr/|g" \
   -e "s|/etc/tiny-dfr/|$stage/etc/tiny-dfr/|g" \
   -e 's/os.geteuid()/int(os.environ.get("FIXTURE_UID", "1000"))/' "$tool"
@@ -71,8 +72,10 @@ sed -i -e "s|\"/usr/bin/|\"$stage/usr/bin/|g" \
 for invalid in 0% 101% +5%- -5 2.5% N% +N% N%- abc; do
   if "$tool" "$invalid" >/dev/null 2>&1; then fail "rejects $invalid"; fi
 done
-if PLATFORM=x86 "$tool" 40% >/dev/null 2>&1; then fail 'requires Apple Silicon'; fi
-if BOARD=j313 "$tool" 40% >/dev/null 2>&1; then fail 'a MacBook Air lacks a Touch Bar'; fi
+for uid in 1000 0; do
+  if FIXTURE_UID=$uid PLATFORM=x86 "$tool" 40% >/dev/null 2>&1; then fail 'requires Apple Silicon'; fi
+  if FIXTURE_UID=$uid BOARD=j313 "$tool" 40% >/dev/null 2>&1; then fail 'a MacBook Air lacks a Touch Bar'; fi
+done
 [[ ! -e $SUDO_LOG ]] || fail 'unsupported requests do not ask for sudo'
 cmp -s "$config" "$work/expected-edited" || fail 'unsupported requests leave settings alone'
 pass 'brightness checks the platform, model and requested level before asking for permission'
@@ -85,6 +88,7 @@ MediaLayerKeys = [
 TOML
 chmod 640 "$config"
 "$tool" 40% >/dev/null
+[[ $(<"$PLATFORM_PATH") == "$stage/usr/bin" ]] || fail 'the platform check after sudo uses only the installed commands'
 [[ $(<"$SUDO_LOG") == "$tool 40%" && $(stat -c %a "$config") == 640 ]] || fail 'writes through sudo and keeps file permissions'
 [[ $("$tool" status) == *"fixed at 40%"* ]] || fail 'saved fixed brightness is reported'
 {
