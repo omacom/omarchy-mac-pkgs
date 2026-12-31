@@ -1,0 +1,122 @@
+#!/usr/bin/python3 -I
+# omarchy:summary=Show or set Touch Bar brightness on a 13-inch M1 or M2 MacBook Pro
+# omarchy:args=[status|auto|N%|+N%|N%-]
+# omarchy:examples=omarchy mac touchbar brightness 40% | omarchy mac touchbar brightness +5% | omarchy mac touchbar brightness auto
+
+import argparse
+import fcntl
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import tomllib
+
+
+CONFIG = Path("/etc/tiny-dfr/config.toml")
+DEFAULTS = Path("/usr/share/tiny-dfr/config.toml")
+
+
+def update(text, config, changes):
+    # Keep comments, button definitions and administrator formatting. A match
+    # inside a multiline string or table must never change the wrong setting.
+    for key, value in changes.items():
+        literal = str(value).lower()
+        if key in config:
+            pattern = rf"""(?m)^([ \t]*(?:{key}|"{key}"|'{key}')[ \t]*=[ \t]*)[^ \t\r\n#]+"""
+            text = re.sub(pattern, lambda match: match[1] + literal, text, count=1)
+        else:
+            newline = "\r\n" if "\r\n" in text else "\n"
+            text = f"{key} = {literal}{newline}{text}"
+    if tomllib.loads(text) != config | changes:
+        sys.exit(f"Cannot safely update {CONFIG}. Please edit the brightness settings by hand.")
+    return text
+
+
+def save(text, original):
+    with tempfile.NamedTemporaryFile(dir=CONFIG.parent, delete=False) as output:
+        try:
+            output.write(text.encode())
+            output.flush()
+            os.fchown(output.fileno(), original.st_uid, original.st_gid)
+            os.fchmod(output.fileno(), stat.S_IMODE(original.st_mode))
+            os.fsync(output.fileno())
+            current = CONFIG.lstat()
+            if not os.path.samestat(current, original) or current.st_ctime_ns != original.st_ctime_ns:
+                sys.exit(f"{CONFIG} changed. Please try again.")
+            os.replace(output.name, CONFIG)
+        finally:
+            Path(output.name).unlink(missing_ok=True)
+
+
+def brightness(setting, source):
+    original = os.fstat(source.fileno())
+    if not stat.S_ISREG(original.st_mode) or original.st_nlink != 1:
+        sys.exit(f"{CONFIG} must be a regular file with no other links.")
+    text = source.read().decode()
+    config = tomllib.loads(text)
+    merged = tomllib.loads(DEFAULTS.read_bytes().decode()) | config
+    adaptive = merged.get("AdaptiveBrightness")
+    active = merged.get("ActiveBrightness")
+    if type(adaptive) is not bool or type(active) is not int or not 0 <= active <= 255:
+        sys.exit("Invalid tiny-dfr brightness settings.")
+
+    level = round(active * 100 / 255)
+    if setting == "auto":
+        adaptive = True
+    elif setting != "status":
+        amount = int(setting.strip("+%-"))
+        if setting.startswith("+"):
+            level = min(100, level + amount)
+        elif setting.endswith("-"):
+            level = max(1, level - amount)
+        else:
+            adaptive, level = False, amount
+        active = (level * 255 + 50) // 100
+
+    changes = {"AdaptiveBrightness": adaptive, "ActiveBrightness": active}
+    changes = {key: value for key, value in changes.items() if value != merged[key]}
+    if changes:
+        save(update(text, config, changes), original)
+    if adaptive:
+        print(f"Touch Bar follows the built-in display with a {level}% maximum.")
+    else:
+        print(f"Touch Bar brightness is fixed at {level}%.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Show the saved Touch Bar brightness or change it with sudo.")
+    parser.add_argument("setting", nargs="?", default="status", metavar="status|auto|N%|+N%|N%-",
+                        help="Set 1–100%% for fixed brightness. In auto mode, steps adjust the maximum.")
+    setting = parser.parse_args().setting
+    percent = r"(?:[1-9][0-9]?|100)%"
+    if setting not in ("auto", "status") and not re.fullmatch(rf"\+?{percent}|{percent}-", setting):
+        parser.error("Choose status, auto, or a percentage from 1 to 100 (40%, +5% or 5%-).")
+
+    if (
+        subprocess.run(["/usr/bin/omarchy-hw-apple-silicon"]).returncode
+        or subprocess.run(["/usr/bin/omarchy-hw-match-device-tree", "apple,j293", "apple,j493"]).returncode
+    ):
+        sys.exit("Touch Bar brightness is available on the 13-inch M1 and M2 MacBook Pros.")
+    if setting != "status" and os.geteuid() != 0:
+        os.execv("/usr/bin/sudo", ["sudo", "/usr/bin/omarchy-mac-touchbar-brightness", setting])
+
+    # Lock the directory across relative steps. Keep the old inode open until
+    # after the rename so tiny-dfr's one-shot close watch sees the new file.
+    directory = os.open(CONFIG.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open(CONFIG.name, flags, dir_fd=directory), "rb") as source:
+            brightness(setting, source)
+    finally:
+        os.close(directory)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError) as error:
+        sys.exit(f"Cannot configure Touch Bar brightness. {error}")
