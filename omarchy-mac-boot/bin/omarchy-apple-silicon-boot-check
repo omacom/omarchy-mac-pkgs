@@ -562,20 +562,18 @@ if (( limine_mac )); then
   [[ ${OMARCHY_BOOT_CHECK_ROLLBACK_ESP:-0} == 1 ]] ||
     sudo cmp -s "$limine_efi" "$(path "$limine_esp/EFI/BOOT/BOOTAA64.EFI")" ||
     fail "$limine_esp/EFI/BOOT/BOOTAA64.EFI is not the installed Limine"
-  # The first kernel entry's cmdline: the tool writes the Omarchy block first.
-  limine_cmdline=$(sudo awk -v entry="//$kernel" '
-    { line = $0; sub(/^[[:space:]]+/, "", line) }
-    line == entry { inside = 1; next }
-    inside && $1 == "cmdline:" { sub(/^[[:space:]]*cmdline:[[:space:]]*/, ""); print; exit }
+  # A missing field in the first entry must not come from a fallback or snapshot.
+  limine_entry=$(sudo awk -v entry="//$kernel" '
+    { sub(/^[[:space:]]+/, "") }
+    inside && /^\// { exit }
+    $0 == entry { inside = 1; next }
+    inside { print }
   ' "$limine_cfg")
+  limine_cmdline=$(awk '$1 == "cmdline:" { sub(/^cmdline:[[:space:]]*/, ""); print; exit }' <<<"$limine_entry")
   [[ -n $limine_cmdline ]] || fail "$limine_esp/limine.conf has no cmdline for the $kernel entry"
   # The entry's hash must be the UKI's, and the UKI must carry the installed
   # kernel: limine-entry-tool can keep going after one UKI fails to build.
-  limine_path=$(sudo awk -v entry="//$kernel" '
-    { line = $0; sub(/^[[:space:]]+/, "", line) }
-    line == entry { inside = 1; next }
-    inside && $1 == "path:" { sub(/^[[:space:]]*path:[[:space:]]*/, ""); print; exit }
-  ' "$limine_cfg")
+  limine_path=$(awk '$1 == "path:" { sub(/^path:[[:space:]]*/, ""); print; exit }' <<<"$limine_entry")
   [[ $limine_path == "boot():/EFI/Linux/omarchy_$kernel.efi#"* ]] ||
     fail "the Limine $kernel entry does not name a hash-verified omarchy_$kernel.efi"
   [[ $(sudo b2sum "$limine_uki" | cut -d' ' -f1) == "${limine_path##*#}" ]] ||
