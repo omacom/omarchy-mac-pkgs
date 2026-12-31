@@ -471,6 +471,13 @@ expect_verified "a later drop-in that replaces MODULES warns instead of refusing
 grep -Fq "warning:" "$tmp/err" && grep -Fq "/etc/mkinitcpio.conf.d/99-local.conf" "$tmp/err" &&
   grep -Fq "thunderbolt_apple" "$tmp/err" && grep -Fq "will not work at the disk password" "$tmp/err" ||
   fail "the warning names the overriding drop-in and missing driver" "$(cat "$tmp/err")"
+mkdir -p "$mac_root/etc/omarchy-mac-boot"
+: >"$mac_root/etc/omarchy-mac-boot/owner-boot-chain"
+verify
+(( status == 0 )) && [[ ! -s $tmp/err && $(wc -l <"$tmp/out") == 2 ]] && grep -Fq "Skipping boot verification" "$tmp/out" &&
+  grep -Fq "warning: " "$tmp/out" && grep -Fq "thunderbolt_apple" "$tmp/out" ||
+  fail "an owner-managed Mac is told about the missing driver" "$(cat "$tmp/out" "$tmp/err")"
+rm "$mac_root/etc/omarchy-mac-boot/owner-boot-chain"
 
 # mkinitcpio concatenates files without inserting a newline.
 printf '# owner comment' >>"$mac_root/$hid_conf"
