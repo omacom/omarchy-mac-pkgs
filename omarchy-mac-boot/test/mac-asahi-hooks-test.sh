@@ -15,6 +15,27 @@ encrypt_dropin=$confd/91-omarchy-mac-encrypt.conf
 
 [[ -f $dropin ]] || fail "90-omarchy-mac.conf is in the package files tree"
 
+# Joining with spaces would hide a hook, module or file containing the whole list.
+bash -euo pipefail -c '
+  HOOKS="base systemd asahi filesystems"
+  MODULES="loop   nls_iso8859_1"
+  FILES="/etc/one /etc/two"
+  source "$1"
+  [[ ${HOOKS@a} == *a* && ${MODULES@a} == *a* && ${FILES@a} == *a* ]]
+  (( ${#HOOKS[@]} == 5 && ${#MODULES[@]} == 2 && ${#FILES[@]} == 2 ))
+  [[ ${HOOKS[3]} == "omarchy-vendorfw" && ${MODULES[1]} == "nls_iso8859_1" && ${FILES[1]} == "/etc/two" ]]
+' _ "$dropin" || fail "scalar lists are split before the Mac drop-ins append to them"
+bash -euo pipefail -c '
+  HOOKS=(base systemd filesystems)
+  MODULES=""
+  FILES=("/etc/one file" "/etc/two")
+  source "$1"
+  MODULES+=(hid_apple)
+  (( ${#MODULES[@]} == 1 && ${#FILES[@]} == 2 ))
+  [[ ${MODULES[0]} == "hid_apple" && ${FILES[0]} == "/etc/one file" ]]
+' _ "$dropin" || fail "empty scalars add no entries and array elements keep their spaces"
+pass "mkinitcpio scalar lists and arrays both keep their individual entries"
+
 # Usage: run_dropins FILE... -- HOOK...
 run_dropins() {
   local -a files=()
