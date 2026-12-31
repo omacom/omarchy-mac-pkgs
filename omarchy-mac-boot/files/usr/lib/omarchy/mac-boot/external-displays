@@ -52,31 +52,41 @@ lid() {
   [[ -x $lid_state ]] && "$lid_state" 2>/dev/null
 }
 
-# The card's connectors register right after it; the built-in panel is one.
+hold_blocker() {
+  local lid=""
+  if ! splash_running >/dev/null; then
+    echo "no splash is running"
+  elif ! lid=$(lid) || [[ $lid != "open" ]]; then
+    echo "the lid is ${lid:-unknown}"
+  fi
+}
+
 panel_registered() {
-  local card=$1 tries
-  for ((tries = 0; tries < 100; tries++)); do
-    compgen -G "$sysfs/class/drm/$card-eDP-*" >/dev/null && return 0
-    sleep 0.02
-  done
-  return 1
+  compgen -G "$sysfs/class/drm/$1-eDP-*" >/dev/null
 }
 
 hold() {
-  local card=$1 path connector why="" lid="" held_now=()
+  local card=$1 path connector why="" tries held_now=()
   [[ $card =~ ^card[0-9]+$ ]] || return 0
   if ! lock; then
     why="its lock is busy"
   elif [[ -e $released ]]; then
     why="the splash is over"
-  elif ! splash_running; then
-    why="no splash is running"
   elif ! laptop; then
     why="this Mac is not a laptop"
-  elif ! lid=$(lid) || [[ $lid != open ]]; then
-    why="the lid is ${lid:-unknown}"
-  elif ! panel_registered "$card"; then
-    why="it has no built-in panel"
+  else
+    why=$(hold_blocker)
+    # Connectors can register after the card. A lid can close or the
+    # splash can finish during that wait, leaving no visible screen.
+    if [[ -z $why ]] && ! panel_registered "$card"; then
+      why="it has no built-in panel"
+      for ((tries = 0; tries < 100; tries++)); do
+        sleep 0.02
+        panel_registered "$card" || continue
+        why=$(hold_blocker)
+        break
+      done
+    fi
   fi
   if [[ -n $why ]]; then
     note "not holding $card's external displays: $why"
@@ -104,8 +114,10 @@ release() {
   : >"$released" || status=1
   [[ -f $held ]] || return "$status"
   while IFS= read -r connector; do
-    [[ $connector =~ ^card[0-9]+-[A-Za-z0-9-]+$ ]] || continue
-    if ! printf 'detect\n' >"$sysfs/class/drm/$connector/status"; then
+    # A bare card name needs only the hotplug. Leave connectors already
+    # released alone, even if a later restart has to signal the card.
+    [[ $connector =~ ^card[0-9]+(-[A-Za-z0-9-]+)?$ ]] || continue
+    if [[ $connector == *-* ]] && ! printf 'detect\n' >"$sysfs/class/drm/$connector/status"; then
       echo "omarchy-mac-external-displays: could not turn $connector back on" >&2
       still+=("$connector")
       status=1
@@ -114,11 +126,6 @@ release() {
     card=${connector%%-*}
     [[ " ${cards[*]-} " == *" $card "* ]] || cards+=("$card")
   done <"$held"
-  if (( ${#still[@]} )); then
-    printf '%s\n' "${still[@]}" >"$held"
-  else
-    rm -f "$held"
-  fi
   # A synthetic uevent's arguments must be alphanumeric (lib/kobject_uevent.c).
   for card in "${cards[@]}"; do
     if read -r uuid <"${OMARCHY_UUID_SOURCE:-/proc/sys/kernel/random/uuid}" &&
@@ -126,9 +133,15 @@ release() {
       echo "omarchy-mac-external-displays: turned the external displays on $card back on"
     else
       echo "omarchy-mac-external-displays: could not signal $card; its displays come on at the next hotplug" >&2
+      still+=("$card")
       status=1
     fi
   done
+  if (( ${#still[@]} )); then
+    printf '%s\n' "${still[@]}" >"$held"
+  else
+    rm -f "$held" || status=1
+  fi
   return "$status"
 }
 

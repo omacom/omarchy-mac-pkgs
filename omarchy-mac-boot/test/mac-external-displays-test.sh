@@ -92,6 +92,29 @@ for case in shut unknown desktop no-chassis no-splash released no-panel bad-name
 done
 pass "a shut or unknown lid, a desktop Mac, no splash, a finished splash or no built-in panel holds nothing"
 
+# Let the panel register on the first poll, with or without a change.
+for change in none shut no-splash; do
+  new_mac
+  mv "$sys/class/drm/card2-eDP-1" "$tmp/panel"
+  {
+    echo '#!/bin/bash'
+    case $change in
+      shut) printf 'echo closed >%q\n' "$tmp/lid" ;;
+      no-splash) printf 'rm %q\n' "$tmp/splash" ;;
+    esac
+    printf 'mv %q %q\n' "$tmp/panel" "$sys/class/drm/card2-eDP-1"
+  } >"$tmp/bin/sleep"
+  chmod +x "$tmp/bin/sleep"
+  PATH="$tmp/bin:$PATH" displays hold card2 || fail "hold succeeds after waiting for the panel ($change)"
+  if [[ $change == "none" ]]; then
+    [[ $(externals) == "off off off off " ]] || fail "a late panel still holds the external displays"
+  else
+    [[ $(externals) == "    " && ! -s $tmp/run/external-displays-held ]] ||
+      fail "a change while waiting for the panel leaves external displays on ($change)"
+  fi
+done
+pass "hold checks the lid and splash again when the built-in panel is late"
+
 # ── release ────────────────────────────────────────────────────────────────
 new_mac
 displays hold card2
@@ -127,7 +150,17 @@ rm -r "$sys/class/drm/card2"
 if displays release >/dev/null 2>"$tmp/err"; then fail "a card that cannot be signalled fails the release"; fi
 [[ $(externals) == "detect detect detect detect " ]] || fail "the connectors are still turned on"
 grep -Fq 'could not signal card2' "$tmp/err" || fail "the failure names the card"
-pass "release reports what it could not do"
+mkdir "$sys/class/drm/card2"
+: >"$sys/class/drm/card2/uevent"
+echo detect-by-owner >"$sys/class/drm/card2-USB-1/status"
+displays release >/dev/null || fail "a restart retries a failed hotplug"
+[[ $(<"$sys/class/drm/card2/uevent") == "change 01234567-89ab-cdef-0123-456789abcdef OMARCHYMACDISPLAYS=1" ]] ||
+  fail "a restart signals the card even though all connectors were already turned on"
+[[ $(status card2-USB-1) == detect-by-owner ]] || fail "the hotplug retry leaves released connectors alone"
+: >"$sys/class/drm/card2/uevent"
+displays release >/dev/null && [[ ! -s $sys/class/drm/card2/uevent && ! -e $tmp/run/external-displays-held ]] ||
+  fail "a successful hotplug needs no further retry"
+pass "release reports and retries failed connectors and hotplugs"
 
 # ── lid ────────────────────────────────────────────────────────────────────
 # The lid comes from the kernel's switch, not logind, which can start after
