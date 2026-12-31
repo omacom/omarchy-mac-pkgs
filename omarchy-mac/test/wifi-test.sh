@@ -72,7 +72,7 @@ fi
 state="${WIFI_STATE:-disconnected}"
 if [[ -e $TEST_LOG.radio-off ]]; then
   [[ ${DISABLED_DEVICE:-} != missing ]] || exit 0
-  state="unavailable"
+  state="${DISABLED_DEVICE:-unavailable}"
 elif [[ -n ${RELOAD_MARKER:-} && -e ${RELOAD_MARKER:-} ]]; then
   elapsed=$(<"$RELOAD_MARKER")
   if (( elapsed >= ${RECONNECT_AFTER:-0} )); then
@@ -396,6 +396,11 @@ for device in unavailable missing; do
   [[ $out == *"radio is disabled"* && $(<"$reload_marker") == 2 ]] ||
     fail "a disabled radio stops the reconnect wait ($device)" "$out"
 done
+# The switch can change before NetworkManager updates the device state.
+out=$(WIFI_ID=4425 KERNEL_SCAN_LINES=2 DISABLED_DEVICE=disconnected DISABLE_AFTER=30 RECONNECT_AFTER=31 run_fix) ||
+  fail "turning Wi-Fi off at the reconnect deadline exits cleanly" "$out"
+[[ $out == *"radio is disabled"* && $(<"$reload_marker") == 30 ]] ||
+  fail "the final poll checks the switch even if the device still says disconnected" "$out"
 pass "turning Wi-Fi off after a reload avoids a spurious timeout"
 
 out=$(WIFI_ID=4425 KERNEL_SCAN_LINES=2 RECONNECT_AFTER=30 run_fix) ||
