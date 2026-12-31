@@ -140,13 +140,16 @@ grep -Fq 'ok    aarch64: omarchy 1.0-1: -Su keeps equal and newer installs; -S r
   fail "equal-version and locally-newer transitions are checked" "$output"
 pass "equal-version and locally-newer transitions are checked"
 
-platform aarch64-apple "asahi-alarm core omarchy" "omarchy omarchy-mac linux-aurora uboot-asahi" 'kernel=linux-aurora' \
+platform aarch64-apple "asahi-alarm core omarchy" "omarchy omarchy-mac linux-aurora uboot-asahi omarchy-boot-secure" 'kernel=linux-aurora' \
   'transitions=(omarchy-mac linux-aurora uboot-asahi)'
 expect_pass aarch64-apple "the Apple set resolves with the Asahi repositories" \
   'ok    aarch64-apple: linux resolves to asahi-alarm/linux-asahi'
 grep -Fq 'note  aarch64-apple: with linux-aurora installed, linux resolves to omarchy/linux-aurora' <<<"$output" ||
   fail "the linux provider is reported with the Apple kernel installed" "$output"
 pass "the linux provider is reported with the Apple kernel installed"
+
+platform aarch64 "core" "tool omarchy-boot-secure"
+expect_fail aarch64 "only Apple Silicon omits the secure boot package" 'aarch64: omarchy-boot-secure is in no configured repository'
 
 platform leak "core omarchy leaky" "omarchy leaky" "$aarch64"
 expect_fail leak "a Mac package in an aarch64 closure fails" 'leak: forbidden packages in the closure: omarchy/omarchy-mac'
@@ -210,3 +213,11 @@ platform snapshot "core stale" "tool stale"
 expect_fail snapshot "a files database from another snapshot fails" 'snapshot: the files databases lack the closure versions of'
 grep -Fq 'stale/stale 2.0-1' <<<"$output" || fail "the package without file metadata is named" "$output"
 pass "the package without file metadata is named"
+
+# A mirror can serve an error page with HTTP 200 in place of a files database.
+mkdir -p "$scratch/bad-mirror"
+cp "$scratch/repos/core/core.db" "$scratch/bad-mirror/core.db"
+echo "unavailable" >"$scratch/bad-mirror/core.files"
+platform mirrors "core" "tool"
+sed -i "/^Server/i Server = file://$scratch/bad-mirror" "$scratch/platforms/mirrors/pacman.conf"
+expect_pass mirrors "an unreadable files database falls through to the next mirror" 'ok    mirrors: every file in the closure has one owner'

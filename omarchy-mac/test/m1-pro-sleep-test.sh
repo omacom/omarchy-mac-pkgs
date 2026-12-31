@@ -94,7 +94,7 @@ for board in j314s j316s; do
   for cores in 8 10; do
     fixture "$board" t6000 "$cores"
     run "$board-$cores"
-    [[ $(<"$mode") == "s2idle" ]] || fail "$board with $cores cores defaults to s2idle" "$(<"$mode")"
+    [[ $(<"$mode") == "s2idle" && -e $root/run/omarchy-mac/sep-held-deep ]] || fail "$board with $cores cores defaults to s2idle and notes held deep" "$(<"$mode")"
     [[ ! -s $root/calls && ! -s $work/err ]] || fail "$board loads nothing and warns of nothing" "$(cat "$root/calls" "$work/err")"
   done
 done
@@ -111,6 +111,21 @@ for scenario in bound loaded touchid; do
   [[ $(<"$mode") == "s2idle" ]] || fail "$scenario still defaults to s2idle" "$(<"$mode")"
 done
 pass 'a bound or loaded Secure Enclave driver, or Touch ID, keeps the s2idle default'
+
+# lib/sep-readonly's opt-in is enough once it has started the enclave.
+for scenario in started not-started unbound no-opt-in default default-not-started turned-off default-turned-off; do
+  fixture j314s t6000 8
+  mkdir -p "$root/run/omarchy-mac"
+  [[ $scenario == @(no-opt-in|default*) ]] || touch "$root/etc/omarchy-mac/sep-deep-sleep"
+  [[ $scenario != default* ]] || touch "$root/run/omarchy-mac/sep-deep-by-default"
+  [[ $scenario != *turned-off ]] || touch "$root/etc/omarchy-mac/no-deep-sleep" "$opt_in"
+  [[ $scenario == *not-started ]] || echo '396400000.sep 1:1' >"$root/run/omarchy-mac/sep-readonly"
+  [[ $scenario == "unbound" ]] || mkdir "$driver/396400000.sep"
+  run "$scenario"
+  if [[ $scenario == @(started|default) ]]; then expected='s2idle [deep]'; else expected=s2idle; fi
+  [[ $(<"$mode") == "$expected" ]] || fail "sep-deep-sleep with the enclave $scenario must end in $expected" "$(<"$mode")"
+done
+pass 'the read-only startup opt-in or default alone keeps deep sleep, once its enclave is verified'
 
 for scenario in platform m1-max m1 m2-pro no-tree; do
   fixture
@@ -137,7 +152,7 @@ for scenario in idle idle-only deep-only none; do
   esac
   original=$(cat "$mode" 2>/dev/null || true)
   run "$scenario"
-  [[ $(cat "$mode" 2>/dev/null || true) == "$original" && ! -s $work/err ]] || fail "$scenario must stay as it is" "$(cat "$mode" "$work/err")"
+  [[ $(cat "$mode" 2>/dev/null || true) == "$original" && ! -s $work/err && ! -e $root/run/omarchy-mac/sep-held-deep ]] || fail "$scenario must stay as it is without noting held deep" "$(cat "$mode" "$work/err")"
 done
 fixture
 echo '[s2idle]' >"$mode"
@@ -198,6 +213,11 @@ for list in '0-7' '' 'garbage'; do
 done
 
 opt_in_bound j314s t6000 8 13.5
+mkdir -p "$tree"/cpus/cpu@{0,1,100,101,102,103,200,201,202,203}
+check_opt_in '10-core started with nr_cpus=8' 'stub'
+
+opt_in_bound j314s t6000 8 13.5
+mkdir -p "$tree"/cpus/cpu@{0,1,100,101,102,103,200,201}
 check_opt_in '8-core on 13.5' ''
 
 fixture j316s t6000 10 13.5
@@ -206,7 +226,38 @@ echo 'root=UUID=1 rw mem_sleep_default=deep quiet' >"$root/proc/cmdline"
 check_opt_in 'mem_sleep_default on the command line' 'stub'
 pass "with a bound Secure Enclave, the opt-in file or mem_sleep_default=deep keeps deep sleep, warning on 10-core Macs"
 
-# An opt-in without a bound Secure Enclave is refused: that resets every M1 Pro.
+echo 'mem_sleep_default=deep mem_sleep_default=s2idle' >"$root/proc/cmdline"
+run 'light sleep last'
+[[ $(<"$mode") == "s2idle" ]] || fail 'a later s2idle cancels an earlier deep opt-in' "$(<"$mode")"
+fixture j316s t6000 10 13.5
+mkdir "$driver/396400000.sep"
+echo 'mem_sleep_default=s2idle mem_sleep_default=deep' >"$root/proc/cmdline"
+check_opt_in 'deep sleep last' 'stub'
+fixture j316s t6000 10 13.5
+mkdir "$driver/396400000.sep"
+echo 'mem_sleep_default=deep mem_sleep_default=' >"$root/proc/cmdline"
+check_opt_in 'an empty value leaves the earlier deep setting in effect' 'stub'
+pass 'the last mem_sleep_default selects the sleep mode'
+
+for command_line in 'mem_sleep_default=deep mem-sleep-default=s2idle' \
+  'mem_sleep_default=deep mem_sleep_default=s2dle' \
+  'mem_sleep_default=s2idle -- mem_sleep_default=deep' \
+  'mem_sleep_default=deep mem_sleep_default="s2idle' \
+  '"mem_sleep_default="deep""' \
+  'quiet note="do not set mem_sleep_default=deep here"'; do
+  fixture j316s t6000 10 13.5
+  mkdir "$driver/396400000.sep"
+  echo "$command_line" >"$root/proc/cmdline"
+  run "$command_line"
+  [[ $(<"$mode") == "s2idle" ]] || fail "no kernel opt-in: $command_line" "$(<"$mode")"
+done
+fixture j316s t6000 10 13.5
+mkdir "$driver/396400000.sep"
+echo 'note="ignore -- here" mem-sleep_default="deep" -- mem_sleep_default=s2idle' >"$root/proc/cmdline"
+check_opt_in 'quoted kernel opt-in before init arguments' 'stub'
+pass 'only kernel arguments can opt an M1 Pro in to deep sleep'
+
+# An unbound opt-in still gets s2idle on kernels with their own fallback.
 for scenario in file cmdline loaded touchid; do
   fixture j314s t6000 8 13.5
   case $scenario in
@@ -217,7 +268,7 @@ for scenario in file cmdline loaded touchid; do
   esac
   run "unbound $scenario"
   [[ $(<"$mode") == "s2idle" && ! -s $root/calls ]] || fail "an unbound opt-in ($scenario) still gets s2idle" "$(<"$mode")"
-  grep -q '^Warning: the owner opted in to deep sleep, but no Secure Enclave device is bound' "$work/err" ||
+  grep -Fxq 'Warning: the owner opted in to deep sleep, but no Secure Enclave device is bound. Using s2idle.' "$work/err" ||
     fail "an unbound opt-in ($scenario) says why it was refused" "$(cat "$work/err")"
 done
 pass 'an opt-in with no bound Secure Enclave device is refused, and s2idle selected'
@@ -235,3 +286,12 @@ for value in s2idle s2dle; do
   [[ $(<"$mode") == "s2idle" ]] || fail "only mem_sleep_default=deep opts in, not $value" "$(<"$mode")"
 done
 pass 'without an opt-in the opt-in paths never hide the s2idle default'
+
+# An update may have replaced the helper before the shared parser.
+fixture j316s t6000 10 13.5
+mkdir "$driver/396400000.sep"
+echo 'mem_sleep_default=deep' >"$root/proc/cmdline"
+printf '#!/bin/bash\n' >"${helper%/*}/sleep-config"
+run 'incomplete sleep-config'
+[[ $(<"$mode") == "s2idle" ]] || fail 'a missing parser cannot opt in to deep sleep'
+pass 'an incomplete sleep-config leaves the M1 Pro default in place'
