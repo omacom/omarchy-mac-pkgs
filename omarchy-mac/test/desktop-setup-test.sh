@@ -48,8 +48,8 @@ while IFS= read -r line || [[ -n $line ]]; do
   esac
   directives+=("$directive${argument:+ $argument}")
 done <"$platform/displays.conf"
-[[ ${directives[*]} == 'backlight-skip display-pipe backlight-skip 228600000.dsi.0 backlight-prefer apple-panel-bl ddc-require-connector-ddc' ]] ||
-  fail 'displays.conf skips the Touch Bar backlights, prefers the Retina panel and probes DDC only where a connector has it' "${directives[*]}"
+[[ ${directives[*]} == 'backlight-skip display-pipe backlight-skip 228600000.dsi.0 backlight-skip dcp-*-bl backlight-prefer apple-panel-bl ddc-require-connector-ddc' ]] ||
+  fail 'displays.conf skips the Touch Bar and external DCP backlights, prefers the Retina panel and probes DDC only where a connector has it' "${directives[*]}"
 for helper in electron-launchers electron-desktop-entries; do
   [[ -x $stage/usr/lib/omarchy-mac/$helper ]] || fail "$helper is staged"
 done

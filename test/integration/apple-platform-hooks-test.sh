@@ -67,6 +67,15 @@ pick() {
 [[ $(pick "$platform_root") == apple-panel-bl ]] || fail "a Mac's panel backlight is apple-panel-bl" "$(pick "$platform_root")"
 if grep -qF /usr/share/omarchy-platform "$runtime/bin/omarchy-hw-display"; then
   [[ $(pick "$tmpdir/none") != apple-panel-bl ]] || fail "the runtime alone knows no Mac backlight; displays.conf names it"
+
+  # Only runtimes that read displays.conf can honor the external DCP exclusion.
+  rmdir "$backlights/apple-panel-bl"
+  mkdir -p "$backlights/dcp-DP-3-bl"
+  ! pick "$platform_root" >/dev/null || fail "a Studio Display never stands in for a missing panel backlight" "$(pick "$platform_root")"
+  mkdir -p "$backlights/apple-panel-bl"
+  [[ $(pick "$platform_root") == "apple-panel-bl" ]] || fail "the panel backlight is picked once it registers" "$(pick "$platform_root")"
+  rmdir "$backlights/dcp-DP-3-bl"
+  pass "the built-in panel never uses an external display's backlight"
 fi
 rmdir "$backlights/apple-panel-bl"
 ! pick "$platform_root" >/dev/null || fail "a Touch Bar backlight never stands in for the panel's" "$(pick "$platform_root")"
