@@ -21,7 +21,7 @@ An Apple Silicon Mac has no UEFI of its own. Everything up to U-Boot is Apple's 
 
 ## Limine
 
-- U-Boot loads Limine from `EFI/BOOT/BOOTAA64.EFI` on the EFI system partition.
+- U-Boot loads Limine from `EFI/BOOT/BOOTAA64.EFI` on the EFI system partition. Setup and loader updates look for that partition at `/boot/efi` or, on older installations, `/boot`. They use `/boot` only when the device tree identifies the partition there. If neither mount qualifies, they stop.
 - `limine-mkinitcpio-hook` builds a unified kernel image on every kernel or initramfs change and keeps it on the EFI system partition, where U-Boot can reach it.
 - `limine-snapper-sync` lists snapper snapshots in the boot menu, and `omarchy-snapshot restore` restores one. See [Snapshots and recovery]({{page:snapshots}}).
 - The menu the user sees is Limine's, the same as on x86 Omarchy.

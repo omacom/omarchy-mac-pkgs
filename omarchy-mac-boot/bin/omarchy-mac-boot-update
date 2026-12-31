@@ -256,6 +256,15 @@ if ! omarchy-mac-limine-active; then
   clear_grub_failure
   exit 0
 fi
+
+# limine-update writes the UKI through ESP_PATH before loader deployment.
+esp=${OMARCHY_ESP:-$(omarchy-mac-esp --limine)} || exit 1
+limine_esp=$(sed -n -E 's/^[[:space:]]*ESP_PATH=("([^"]*)"|'\''([^'\'']*)'\''|([^[:space:]#"'\'']*)).*/\2\3\4/p' "${OMARCHY_LIMINE_DEFAULT:-/etc/default/limine}" | tail -n 1) || exit 1
+if [[ $limine_esp != "$esp" ]]; then
+  echo "omarchy-mac-boot-update: ESP_PATH must point to the system ESP at $esp" >&2
+  exit 1
+fi
+
 # A Limine Mac that still carries GRUB keeps its (unused) image current, so a
 # rollback to GRUB has something to boot; an image without GRUB has none.
 # update-grub ships with asahi-scripts even where GRUB itself does not, and

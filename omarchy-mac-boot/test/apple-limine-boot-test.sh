@@ -17,9 +17,14 @@ esp="$test_tmp/esp"
 etc="$test_tmp/etc"
 mkdir -p "$stub_bin" "$esp/EFI/BOOT" "$etc" "$test_tmp/share/limine" "$test_tmp/boot/grub"
 
-printf '#!/bin/bash\nexec "$@"\n' >"$stub_bin/sudo"
+printf '#!/bin/bash\nunset OMARCHY_ESP\nexec "$@"\n' >"$stub_bin/sudo"
 printf '#!/bin/bash\nexit 0\n' >"$stub_bin/omarchy-hw-apple-silicon"
 printf '#!/bin/bash\necho linux-aurora\n' >"$stub_bin/omarchy-mac-kernel"
+cat >"$stub_bin/omarchy-mac-esp" <<'SH'
+#!/bin/bash
+[[ $1 == "--limine" && -z ${TEST_NO_ESP:-} ]] || exit 1
+echo "$TEST_ESP"
+SH
 printf '#!/bin/bash\necho "systemctl $*" >>"$TEST_CALLS"\n' >"$stub_bin/systemctl"
 printf '#!/bin/bash\necho "limine-snapper-sync $*" >>"$TEST_CALLS"\n' >"$stub_bin/limine-snapper-sync"
 cat >"$stub_bin/findmnt" <<'SH'
@@ -73,7 +78,7 @@ printf 'aaaabbbbccccddddeeeeffff00001111\n' >"$etc/machine-id"
 run() {
   TEST_CALLS="$calls" TEST_ESP="$esp" TEST_UPDATE_GRUB_DEFAULT="$etc/update-grub" TEST_LIMINE_DEFAULT="$etc/limine" \
   TEST_GRUB_DIR="$test_tmp/boot/grub" OMARCHY_GRUB_DIR="$test_tmp/boot/grub" \
-  OMARCHY_PATH="$test_tmp/runtime" OMARCHY_ESP="$esp" OMARCHY_LIMINE_EFI="$test_tmp/share/limine/BOOTAA64.EFI" \
+  OMARCHY_PATH="$test_tmp/runtime" OMARCHY_ESP="${TEST_ESP_OVERRIDE-$esp}" OMARCHY_LIMINE_EFI="$test_tmp/share/limine/BOOTAA64.EFI" \
   OMARCHY_GRUB_DEFAULT="$etc/grub" OMARCHY_UPDATE_GRUB_DEFAULT="$etc/update-grub" OMARCHY_LIMINE_DEFAULT="$etc/limine" \
   OMARCHY_GRUB_TARGET="$test_tmp/boot/grub/grub-aa64.efi" OMARCHY_LIMINE_BOOT_HOOKS_DIR="$etc/boot/hooks/pre.d" \
   OMARCHY_PACMAN_HOOKS_DIR="$etc/pacman.d/hooks" OMARCHY_SYSTEMD_DIR="$etc/systemd/system" \
@@ -161,9 +166,10 @@ if FAIL_LIMINE_UPDATE=1 run 2>"$test_tmp/err"; then fail "an opted-in build fail
 grep -q 'restored the previous boot files' "$test_tmp/err" || fail "the failure is reported" "$(cat "$test_tmp/err")"
 pass "GRUB keeps the slot until the Limine menu boots the kernel"
 
-# The full activation.
+# The system ESP can be mounted at /boot on an older installation.
 : >"$calls"
-run || fail "the leaf activates Limine"
+TEST_ESP_OVERRIDE="" run || fail "activation and deployment use the detected ESP"
+grep -Fxq "ESP_PATH=\"$esp\"" "$etc/limine" || fail "the UKI and loader use the same ESP"
 grep -Fxq "TARGET=\"$test_tmp/boot/grub/grub-aa64.efi\"" "$etc/update-grub" || fail "update-grub is retargeted away from the U-Boot slot"
 [[ $(cat "$test_tmp/boot/grub/grub-aa64.efi") == "GRUB image" ]] || fail "update-grub wrote its image to the unused target"
 [[ ! -e $esp/EFI/BOOT/grub-aa64.efi ]] || fail "no GRUB image is left on the ESP"
@@ -188,7 +194,7 @@ pass "Limine is activated the way x86 boots"
 { cat "$esp/limine.conf"; printf '\n/GRUB (recovery)\n    protocol: efi_chainload\n    path: boot():/EFI/BOOT/grub-aa64.efi\n'; } >"$test_tmp/conf"
 cp "$test_tmp/conf" "$esp/limine.conf"
 mkdir -p "$etc/systemd/system" && : >"$etc/systemd/system/omarchy-mac-boot-sync.service"
-run || fail "a second run succeeds"
+TEST_NO_ESP=1 run || fail "deployment keeps the explicit ESP across sudo even when detection fails"
 ! grep -q '^/GRUB' "$esp/limine.conf" || fail "a leftover GRUB recovery entry is removed" "$(cat "$esp/limine.conf")"
 grep -q '^/+Omarchy$' "$esp/limine.conf" || fail "the Omarchy block survives the cleanup"
 [[ ! -e $etc/systemd/system/omarchy-mac-boot-sync.service ]] || fail "the experiment's resync unit is removed"
@@ -198,7 +204,11 @@ pass "re-running the leaf changes nothing that was right and cleans the experime
 # A newer Limine package: the ESP follows, and GRUB's recovery image is never
 # overwritten with the old Limine.
 printf 'LIMINE v2\n' >"$test_tmp/share/limine/BOOTAA64.EFI"
-run || fail "the leaf runs after a Limine upgrade"
+if TEST_NO_ESP=1 TEST_ESP_OVERRIDE="" run 2>"$test_tmp/err"; then
+  fail "activation stops when the system ESP cannot be identified"
+fi
+[[ $(cat "$esp/EFI/BOOT/BOOTAA64.EFI") == "LIMINE v1" ]] || fail "an unidentified ESP is left alone"
+TEST_ESP_OVERRIDE="" run || fail "the leaf runs after a Limine upgrade"
 [[ $(cat "$esp/EFI/BOOT/BOOTAA64.EFI") == "LIMINE v2" ]] || fail "the ESP gets the new Limine"
 [[ ! -e $esp/EFI/BOOT/grub-aa64.efi ]] || fail "no GRUB image appears on the ESP after a Limine upgrade"
 pass "a Limine upgrade only replaces the U-Boot slot"

@@ -11,7 +11,6 @@ omarchy-hw-apple-silicon || return 0
 # where Bash suppresses errexit even when the caller requested it.
 (
   set -uo pipefail
-  esp=${OMARCHY_ESP:-/boot/efi}
   limine_efi=${OMARCHY_LIMINE_EFI:-/usr/share/limine/BOOTAA64.EFI}
   limine_conf_source=${OMARCHY_LIMINE_CONF_SOURCE:-${OMARCHY_PATH}/default/limine/limine.conf}
   grub_default=${OMARCHY_GRUB_DEFAULT:-/etc/default/grub}
@@ -33,6 +32,7 @@ omarchy-hw-apple-silicon || return 0
   [[ -f $limine_efi ]] || limine_boot_fail "$limine_efi is missing"
   [[ -f $grub_default ]] || limine_boot_fail "no $grub_default to derive the kernel command line"
   [[ -f $limine_conf_source ]] || limine_boot_fail "no $limine_conf_source menu template"
+  esp=${OMARCHY_ESP:-$(sudo omarchy-mac-esp --limine)} || limine_boot_fail "cannot identify the system ESP"
   findmnt -no TARGET "$esp" >/dev/null 2>&1 || limine_boot_fail "the ESP is not mounted at $esp"
   # This path is written to a configuration sourced by root.
   [[ $esp =~ ^/[a-zA-Z0-9_./-]+$ ]] || limine_boot_fail "invalid ESP path"
@@ -192,7 +192,7 @@ Description = Deploying Limine to the ESP (Apple Silicon)
 When = PostTransaction
 Exec = /usr/bin/omarchy-mac-limine-deploy
 HOOK
-  sudo omarchy-mac-limine-deploy || limine_boot_fail "could not put Limine on the ESP"
+  sudo env OMARCHY_ESP="$esp" omarchy-mac-limine-deploy || limine_boot_fail "could not put Limine on the ESP"
   sudo cmp -s "$limine_efi" "$esp/EFI/BOOT/BOOTAA64.EFI" || limine_boot_fail "the ESP loader differs from packaged Limine"
   committed=1
 
