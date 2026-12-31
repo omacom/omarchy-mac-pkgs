@@ -9,6 +9,7 @@ extractors=${OMARCHY_MAC_TOUCHID_EXTRACTORS:-/usr/lib/linux-aurora}
 agreed=${OMARCHY_MAC_TOUCHID_AGREED:-/etc/omarchy-mac/touchid-on}
 options=${OMARCHY_MAC_TOUCHID_OPTIONS:-/etc/modprobe.d/omarchy-mac-touchid.conf}
 module=${OMARCHY_MAC_TOUCHID_MODULE:-/sys/module/apple_sep}
+driver=${OMARCHY_MAC_TOUCHID_DRIVER:-/sys/bus/platform/drivers/apple_sep}
 status_file=${OMARCHY_MAC_TOUCHID_STATUS:-/run/omarchy-mac/touchid}
 # Set once this script has loaded the driver this boot, so a retry after a
 # failure doesn't take that driver for one loaded without the options.
@@ -224,6 +225,26 @@ fi
 has_m1_max_guard_options() {
   [[ " $1 " == *" xart_guard=1 "* && " $1 " == *" xart_guard_pins=1 "* ]]
 }
+# Whether an already-loaded apple_sep module is running with live
+# xart_guard=1 and xart_guard_pins=1 (checking sysfs parameters or diag).
+live_m1_max_guard_active() {
+  local guard="" pins="" diag
+  if [[ -r $module/parameters/xart_guard || -r $module/parameters/xart_guard_pins ]]; then
+    [[ -r $module/parameters/xart_guard && -r $module/parameters/xart_guard_pins ]] || return 1
+    read -r guard <"$module/parameters/xart_guard" 2>/dev/null || return 1
+    read -r pins <"$module/parameters/xart_guard_pins" 2>/dev/null || return 1
+    [[ $guard == "1" && $pins == "1" ]]
+    return $?
+  fi
+  for diag in "$driver"/*.sep/diag; do
+    if [[ -r $diag/xart_guard && -r $diag/xart_guard_pins ]]; then
+      read -r guard <"$diag/xart_guard" 2>/dev/null || continue
+      read -r pins <"$diag/xart_guard_pins" 2>/dev/null || continue
+      [[ $guard == "1" && $pins == "1" ]] && return 0
+    fi
+  done
+  return 1
+}
 
 # A keystore-only driver cannot publish a reader until a full attach.
 # Save the next boot's options even on kernels that need no write switches.
@@ -254,6 +275,14 @@ if (( is_m1_max && ! admin_options )); then
   if (( running_rc != 0 )) || ! has_m1_max_guard_options "$running_options"; then
     fail "the running kernel's Secure Enclave driver does not declare xart_guard and xart_guard_pins"
   fi
+  if (( installed_rc != 0 )) || ! has_m1_max_guard_options "$installed_options"; then
+    fail "the installed kernel's Secure Enclave driver does not declare xart_guard and xart_guard_pins"
+  fi
+fi
+if (( is_m1_max )) && [[ -d $module ]] && ! live_m1_max_guard_active; then
+  "$helpers/touchid-options" --write --locked >/dev/null 2>&1 ||
+    fail "the driver's options could not be written to $options"
+  restart_for_touchid "its driver was already running without xart_guard=1 and xart_guard_pins=1"
 fi
 build_runtime_modprobe_dir() {
   local run_opts=$1

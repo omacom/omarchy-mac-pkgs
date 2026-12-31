@@ -9,6 +9,8 @@ extractors=${OMARCHY_MAC_TOUCHID_EXTRACTORS:-/usr/lib/linux-aurora}
 python=${OMARCHY_MAC_TOUCHID_PYTHON:-python3}
 esp=${OMARCHY_MAC_TOUCHID_ESP:-/boot/efi}
 modules_dir=${OMARCHY_MAC_TOUCHID_MODULES_DIR:-/usr/lib/modules}
+module=${OMARCHY_MAC_TOUCHID_MODULE:-/sys/module/apple_sep}
+driver=${OMARCHY_MAC_TOUCHID_DRIVER:-/sys/bus/platform/drivers/apple_sep}
 
 compatible() {
   [[ -r $tree/compatible ]] && tr '\0' '\n' <"$tree/compatible" | grep -Fxq "$1"
@@ -27,12 +29,21 @@ running_dtb_has() {
   LC_ALL=C tr '\0' '\n' <"$dtb" | LC_ALL=C grep -aEq "$2$"
 }
 
-# Whether the running kernel is Omarchy's linux-aurora at or above $1.
-# Upstream Aurora uses release 1 (7.3.0-1-N-ARCH), which never matches.
+# Whether the running kernel is Omarchy's linux-aurora at or above MAJOR.MINOR.PATCH-RELEASE.
 linux_aurora_at_least() {
-  local minimum=$1 release pkgbase
+  local min_major min_minor min_patch min_rel release pkgbase
+  local cur_major cur_minor cur_patch cur_rel
+  [[ $1 =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)-([0-9]+)$ ]] || return 1
+  min_major=$((10#${BASH_REMATCH[1]}))
+  min_minor=$((10#${BASH_REMATCH[2]}))
+  min_patch=$((10#${BASH_REMATCH[3]}))
+  min_rel=$((10#${BASH_REMATCH[4]}))
   release=$(uname -r 2>/dev/null) || return 1
-  [[ $release =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-[0-9]+(\.[0-9]+)*-ARCH$ && ! $release =~ ^[0-9.]+-0*1- ]] || return 1
+  [[ $release =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)-([0-9]+)-[0-9]+(\.[0-9]+)*-ARCH$ ]] || return 1
+  cur_major=$((10#${BASH_REMATCH[1]}))
+  cur_minor=$((10#${BASH_REMATCH[2]}))
+  cur_patch=$((10#${BASH_REMATCH[3]}))
+  cur_rel=$((10#${BASH_REMATCH[4]}))
   pkgbase=$modules_dir/$release/pkgbase
   if [[ -e $pkgbase ]]; then
     grep -Fxq linux-aurora "$pkgbase" || return 1
@@ -40,18 +51,57 @@ linux_aurora_at_least() {
     # An upgrade can remove the running kernel's modules before reboot.
     grep -Fq '(linux-aurora@' "${OMARCHY_MAC_TOUCHID_PROC_VERSION:-/proc/version}" 2>/dev/null || return 1
   fi
-  printf '%s\n' "$minimum" "$release" | sort -VC
+  (( cur_major > min_major )) && return 0
+  (( cur_major < min_major )) && return 1
+  (( cur_minor > min_minor )) && return 0
+  (( cur_minor < min_minor )) && return 1
+  (( cur_patch > min_patch )) && return 0
+  (( cur_patch < min_patch )) && return 1
+  (( cur_rel >= min_rel ))
+}
+
+# Whether the running kernel's apple_sep declares both xart_guard and xart_guard_pins.
+running_sep_has_guard_pins() {
+  local release mods mod parms diag
+  release=$(uname -r 2>/dev/null) || return 1
+  [[ -n $release ]] || return 1
+  shopt -s nullglob
+  mods=("$modules_dir/$release"/kernel/drivers/soc/apple/apple*sep.ko*)
+  shopt -u nullglob
+  if (( ${#mods[@]} > 0 )); then
+    for mod in "${mods[@]}"; do
+      parms=$(modinfo -F parm "$mod" 2>/dev/null) || continue
+      if grep -Eq '^xart_guard(:|$)' <<<"$parms" && grep -Eq '^xart_guard_pins(:|$)' <<<"$parms"; then
+        return 0
+      fi
+    done
+    return 1
+  fi
+  if [[ -d $module/parameters && -e $module/parameters/xart_guard && -e $module/parameters/xart_guard_pins ]]; then
+    return 0
+  fi
+  for diag in "$driver"/*.sep/diag; do
+    if [[ -e $diag/xart_guard && -e $diag/xart_guard_pins ]]; then
+      return 0
+    fi
+  done
+  if [[ $modules_dir == "/usr/lib/modules" ]]; then
+    parms=$(modinfo -k "$release" -F parm apple_sep 2>/dev/null) || return 1
+    grep -Eq '^xart_guard(:|$)' <<<"$parms" && grep -Eq '^xart_guard_pins(:|$)' <<<"$parms"
+    return $?
+  fi
+  return 1
 }
 
 # linux-aurora 7.3.0-12 and newer read Touch ID factory records directly
 # from the Mac's iBoot System Container on ENOENT, without ESP copies.
 kernel_reads_factory_records() {
-  linux_aurora_at_least 7.3.0-12-1-ARCH
+  linux_aurora_at_least 7.3.0-12
 }
 
 # linux-aurora 7.3.0-24 bounds xART locker pins for the 14- and 16-inch M1 Max.
 m1_max_kernel_ready() {
-  linux_aurora_at_least 7.3.0-24-0-ARCH
+  linux_aurora_at_least 7.3.0-24 && running_sep_has_guard_pins
 }
 
 if [[ ${1:-} == "kernel-ready" || ${1:-} == "factory-ready" ]]; then
