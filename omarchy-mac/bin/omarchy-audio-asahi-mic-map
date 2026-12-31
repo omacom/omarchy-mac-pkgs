@@ -60,7 +60,8 @@ RESTART_AUDIO = ('systemd-run', '--user', '--quiet', '--collect', 'omarchy-audio
 outage = dict(since=None, notified=False, repaired=False)
 # After WirePlumber is restarted the rebuilt graph may appear before the event
 # subscription is listening, so the watcher looks again shortly anyway.
-recheck = dict(at=None)
+# A short graph check must not overwrite a deferred update's retry.
+recheck = dict(at=None, retry_at=None)
 # Whether the last outage pass found the lid closed.
 lid = dict(closed=False)
 # Set once an update changed AUDIO_FILES and kept in the runtime record until
@@ -550,16 +551,13 @@ def wp_instance_current(audio, dsp, wp_state, instance):
     return next_wp
 
 
-def schedule_at(target):
+def schedule_soon(delay):
     now = time.monotonic()
+    target = now + delay
     if recheck['at'] is None or recheck['at'] <= now:
         recheck['at'] = target
     else:
         recheck['at'] = min(recheck['at'], target)
-
-
-def schedule_soon(delay):
-    schedule_at(time.monotonic() + delay)
 
 
 def save_state(audio, path):
@@ -835,20 +833,27 @@ def card_disabled(audio):
 def outage_due():
     # Seconds until a pending lost-array notice or post-repair look is due, for
     # the watcher's wait.
+    now = time.monotonic()
     due = []
     if outage['since'] is not None and not outage['notified']:
         due.append(outage['since'] + OUTAGE_GRACE)
     if recheck['at'] is not None:
-        if recheck['at'] <= time.monotonic():
-            # A pass can finish after a pending retry it was too early to handle.
-            if recheck['at'] in (installed['retry_at'], wp_upgrade['retry_at']):
-                due.append(recheck['at'])
+        if recheck['at'] <= now:
             recheck['at'] = None
         else:
             due.append(recheck['at'])
+    # A pass can finish after a pending retry it was too early to handle.
+    # Wake once in that case, unless a later pass already handled the update.
+    retry = recheck['retry_at']
+    if retry is not None:
+        pending = retry in (installed['retry_at'], wp_upgrade['retry_at'])
+        if pending:
+            due.append(retry)
+        if not pending or retry <= now:
+            recheck['retry_at'] = None
     if not due:
         return None
-    return max(0.1, min(due) - time.monotonic())
+    return max(0.1, min(due) - now)
 
 
 def description():
@@ -929,7 +934,7 @@ def reconcile(audio, state, save_only=False, checked=None):
                 else:
                     record_installed(False)
             if installed['pending']:
-                recheck['at'] = installed['retry_at']
+                recheck['retry_at'] = installed['retry_at']
         if not had_mapping:
             outage.update(since=None, notified=False, repaired=False)
         elif updated is True:
@@ -985,7 +990,7 @@ def reconcile(audio, state, save_only=False, checked=None):
                         if upgraded is True:
                             return
             if not wp_upgrade['done'] and wp_upgrade['retry_at'] is not None:
-                schedule_at(wp_upgrade['retry_at'])
+                recheck['retry_at'] = wp_upgrade['retry_at']
         else:
             lid['closed'] = False
     else:
@@ -1689,7 +1694,7 @@ class Installed:
             signature = ''
         record_installed(pending, signature, retry_at)
         if pending and retry_at is not None:
-            recheck['at'] = retry_at
+            recheck['retry_at'] = retry_at
 
     def signature(self):
         # None: a directory could not be read; the previous signature stands.
