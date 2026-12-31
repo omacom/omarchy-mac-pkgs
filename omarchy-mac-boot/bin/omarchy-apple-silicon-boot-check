@@ -638,7 +638,7 @@ if (( limine_mac )); then
 fi
 
 # The disk passphrase is typed with the layout the boot image carries, not the
-# one the desktop uses. On an encrypted Mac with a non-US layout that types
+# one the desktop uses. On an encrypted Mac with a non-default layout that types
 # Latin letters, the image that boots (the UKI on a Limine Mac) must carry the
 # keyboard settings of /etc/vconsole.conf as they are now (KEYMAP for the
 # console, XKB* for Plymouth) and what loads them (boot-image-layout.sh): a
@@ -653,8 +653,6 @@ layout_lib=$(dirname -- "$(realpath -- "$0")")/../lib/omarchy-mac/boot/boot-imag
 source "$layout_lib"
 host_vconsole=$(path /etc/vconsole.conf)
 if (( has_crypttab_root || busybox_luks )) && [[ -f $host_vconsole ]]; then
-  vconsole_keymap=$(vconsole_value KEYMAP "$host_vconsole")
-  vconsole_layout=$(vconsole_value XKBLAYOUT "$host_vconsole")
   if vconsole_layout_carried "$host_vconsole"; then
     if [[ -n $initramfs_image ]]; then
       if (( limine_mac )); then
@@ -663,8 +661,12 @@ if (( has_crypttab_root || busybox_luks )) && [[ -f $host_vconsole ]]; then
         rebuild="sudo /usr/bin/mkinitcpio -P && sudo omarchy-mac-boot-update"
       fi
       extract_initramfs
-      boot_image_carries_vconsole "$initrd_dir" "$host_vconsole" ||
-        fail "$initramfs_label does not carry the keyboard layout of /etc/vconsole.conf (KEYMAP=${vconsole_keymap:-unset} XKBLAYOUT=${vconsole_layout:-unset}), so the disk passphrase prompt may type with another layout; rebuild the boot image with '$rebuild'"
+      if ! boot_image_carries_vconsole "$initrd_dir" "$host_vconsole"; then
+        vconsole_keymap=$(vconsole_value KEYMAP "$host_vconsole")
+        vconsole_layout=$(vconsole_value XKBLAYOUT "$host_vconsole")
+        vconsole_variant=$(vconsole_value XKBVARIANT "$host_vconsole")
+        fail "$initramfs_label does not carry the keyboard layout of /etc/vconsole.conf (KEYMAP=${vconsole_keymap:-unset} XKBLAYOUT=${vconsole_layout:-unset}${vconsole_variant:+ XKBVARIANT=$vconsole_variant}). To use the selected layout at the disk passphrase prompt, rebuild the boot image with '$rebuild'"
+      fi
       mapfile -t layout_missing < <(boot_image_layout_missing "$initrd_dir" "$host_vconsole" "$busybox_luks")
       if (( ${#layout_missing[@]} )); then
         missing_text=$(printf '%s, ' "${layout_missing[@]}")
