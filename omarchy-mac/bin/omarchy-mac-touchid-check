@@ -15,6 +15,11 @@ STATUS = {
         "xART guard pins and the Mac package must support this model."
     ),
     "unsupported:kernel": "Omarchy could not confirm that the kernel and driver support guarded Touch ID setup.",
+    "unsupported:restart": (
+        "The running driver could not confirm guarded setup this boot. "
+        "Omarchy recorded that a restart was needed."
+    ),
+    "unsupported:recovery": "Omarchy could not confirm that it was safe to retry Touch ID setup.",
     "unsupported:board": "The Mac package does not offer Touch ID on this model.",
     "unsupported:no-os-identity": "The boot loader did not supply a readable identity for this installation.",
     "unsupported:no-calibration": "Setup could not find a way to supply the sensor calibration.",

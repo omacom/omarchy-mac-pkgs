@@ -92,7 +92,11 @@ for raw, expected, explanation in (
     (b"failed\n", "failed", "activation failed this boot"),
     (b"not-ready\n", "not-ready", "could not confirm that the reader was ready"),
     (b"unproven\n", "unproven", "could not confirm the stored fingerprints were restored"),
+    (b"unsupported:restart\n", "unsupported:restart", "a restart was needed"),
+    (b"unsupported:recovery\n", "unsupported:recovery", "could not confirm that it was safe to retry"),
     (b"unsupported:kernel-private\n", None, "No recognised Touch ID status"),
+    (b"unsupported:restart-private\n", None, "No recognised Touch ID status"),
+    (b"unsupported:recovery\nprivate\n", None, "No recognised Touch ID status"),
     (b"ready\nprivate\n", None, "No recognised Touch ID status"),
     (b"available\x00private\n", None, "No recognised Touch ID status"),
 ):

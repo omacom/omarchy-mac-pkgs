@@ -51,7 +51,9 @@ Run `omarchy-mac-touchid-check` in a terminal to see what Omarchy recorded this 
 
 On an M1 Mac, `unsupported:m1-family` means Omarchy did not offer setup. Guarded setup needs a driver that supports xART guard pins and a Mac package that supports your model. The report shows whether the driver file declares `xart_guard_pins` and, separately, what the running driver reports. A `ready` record by itself does not confirm a successful match.
 
-If you see `unsupported:kernel`, Omarchy could not confirm that the kernel and driver support guarded setup. A `blocked` status can occur before the reader tries a match. Check the live `matching` entry to see whether the driver reports trouble saving a match.
+If you see `unsupported:kernel`, Omarchy could not confirm that the kernel and driver support guarded setup. The status `unsupported:restart` records that a restart was needed. With `unsupported:recovery`, Omarchy could not confirm that it was safe to retry setup.
+
+A `blocked` status can occur before the reader tries a match. Check the live `matching` entry to see whether the driver reports trouble saving a match.
 
 ## Read-only Secure Enclave startup
 
