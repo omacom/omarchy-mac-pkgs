@@ -76,7 +76,11 @@ def report(platform):
         "os_fw_version": version(chosen / "aurora,os-fw-version", chosen / "asahi,os-fw-version"),
         "system_fw_version": version(chosen / "aurora,system-fw-version", chosen / "asahi,system-fw-version"),
         "iboot1_version": version(chosen / "aurora,iboot1-version", chosen / "asahi,iboot1-version"),
-        "stage1_version": version(chosen / "aurora,aura-stage1-version", chosen / "asahi,m1n1-stage1-version"),
+        "stage1_version": version(
+            chosen / "aura,stage1-version",
+            chosen / "aurora,aura-stage1-version",
+            chosen / "asahi,m1n1-stage1-version",
+        ),
         "stage2_version": version(chosen / "aurora,aura-stage2-version", chosen / "asahi,m1n1-stage2-version"),
         "uboot_version": version(chosen / "u-boot,version"),
         "packages": packages,

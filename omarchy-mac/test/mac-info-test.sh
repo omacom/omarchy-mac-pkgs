@@ -78,6 +78,20 @@ assert data["repositories"] == ["omarchy", "other", "core", "extra", "alarm"]
 PY
 pass 'M1 Max report separates running kernel, installed packages and firmware and omits private fields'
 
+printf '1.0.0b21\0' >"$tree/chosen/aura,stage1-version"
+printf '1.0.0b18\0' >"$tree/chosen/aurora,aura-stage1-version"
+info --json >"$work/aura"
+printf 'unknown\0' >"$tree/chosen/aura,stage1-version"
+info --json >"$work/alias"
+python3 - "$work/aura" "$work/alias" <<'PY'
+import json, pathlib, sys
+primary, fallback = (json.loads(pathlib.Path(path).read_text()) for path in sys.argv[1:])
+assert primary["stage1_version"] == "1.0.0b21"
+assert fallback["stage1_version"] == "1.0.0b18"
+PY
+rm "$tree/chosen/aura,stage1-version" "$tree/chosen/aurora,aura-stage1-version"
+pass 'the Aura stage 1 version takes priority and unknown values fall back to the Aurora alias'
+
 printf 'Apple iMac (J833ct)\0' >"$tree/model"
 printf 'apple,j833ctz\0apple,j833ct.private\0apple,t8152\0apple,j833ct\0apple,arm-platform\0' >"$tree/compatible"
 info --json >"$work/json"
