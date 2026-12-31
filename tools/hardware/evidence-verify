@@ -86,6 +86,10 @@ while IFS=$'\t' read -r path bytes sha url extra || [[ -n $path ]]; do
   url_pinned "$url" "$sha" ||
     problem "$where: URL is not https at a full commit, a GitHub release asset or a path carrying the SHA-256: $url"
   if (( fetch )); then
+    # A GitHub blob page serves HTML. Compare the bytes of the file at that commit.
+    if [[ $url =~ ^https://github\.com/([^/]+/[^/]+)/blob/([0-9a-f]{40}/.+)$ ]]; then
+      url="https://raw.githubusercontent.com/${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
+    fi
     if curl -fsSL --retry 2 -o "$work/artifact" "$url"; then
       actual_bytes=$(wc -c <"$work/artifact" | tr -d ' ')
       actual_sha=$(sha256 "$work/artifact")
