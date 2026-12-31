@@ -441,6 +441,18 @@ for foreign in 4000 6500; do
 done
 pass "a white point written during a fade is left alone and never recorded as the loop's"
 
+# Night light can take over after the last temperature write, before its reply.
+reset 6480; echo 6480 >"$state"; room 1000 7000
+pause_fade 6500
+"$auto" --once & loop=$!
+wait_paused
+write_screen 4000
+release_fade
+wait_exit "the daylight fade exits cleanly"
+[[ $(screen) == 4000 && $(<"$SCREEN.identity") == "false" && ! -e $state ]] ||
+  fail "returning to daylight must not clear night light" "$(tr '\n' ' ' <"$CALLS")"
+pass "night light takes priority even during the final step to native white"
+
 # The bar's night light indicator is refreshed once a fade or a restore has settled, and a failing shell is no matter.
 rm -f "$state"; reset 6000; room 300 2700; "$auto" --once
 grep -q '^temperature 4800' "$CALLS" || fail "the fade ran" "$(tr '\n' ' ' <"$CALLS")"

@@ -191,12 +191,14 @@ set_temperature() {
     # Hyprsunset can apply the step before hyprctl times out waiting for its reply.
     read_current && [[ $current == "$1" ]] || return 1
   fi
-  if (( $1 >= NATIVE_KELVIN )) && ! hyprsunset_ctl identity >/dev/null; then
-    # Night light may have taken over while the first request was stalled.
-    if read_current && [[ $current == "$1" ]]; then
-      hyprsunset_ctl identity >/dev/null || true
-    fi
+  if (( $1 >= NATIVE_KELVIN )); then
+    # Night light can take over while either the temperature or identity request is in flight.
+    for _ in 1 2; do
+      read_current && [[ $current == "$1" ]] || break
+      hyprsunset_ctl identity >/dev/null && break
+    done
   fi
+  return 0
 }
 
 # Best effort: the bar's night light indicator only learns of a change when asked.
