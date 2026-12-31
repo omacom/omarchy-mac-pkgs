@@ -118,6 +118,11 @@ esac
 SH
 stub hyprctl <<'SH'
 #!/bin/bash
+if [[ $HYPRLAND_INSTANCE_SIGNATURE == "instance0" ]]; then
+  [[ -n ${TEST_SECOND_DISPLAY:-} ]] || exit 1
+  echo '[{"name":"DP-1","width":1920,"height":1080,"refreshRate":60}]'
+  exit 0
+fi
 [[ $HYPRLAND_INSTANCE_SIGNATURE == instance1 ]] || exit 1
 if [[ -n ${TEST_MONITORS:-} ]]; then
   echo "$TEST_MONITORS"
@@ -339,6 +344,18 @@ for id in boot-check boot-file snapshots; do
 done
 ! grep -q boot-check "$test_tmp/calls.log" || fail "the boot check does not run without sudo"
 pass "root checks are skipped without passwordless sudo"
+
+# A stale Hyprland socket can sort before the session at the greeter.
+mkdir -p "$fixture/run/user/$uid/hypr/instance0"
+: >"$fixture/run/user/$uid/hypr/instance0/.socket.sock"
+HYPRLAND_INSTANCE_SIGNATURE="" run_check || fail "a stale socket cannot hide a working desktop" "$(cat "$test_tmp/out")"
+grep -Fq "PASS  displays         2 active: eDP-1" "$test_tmp/out" || fail "the live session reports its displays" "$(cat "$test_tmp/out")"
+HYPRLAND_INSTANCE_SIGNATURE=instance1 TEST_SECOND_DISPLAY=1 run_check || fail "two live sessions are readable"
+grep -Fq "PASS  displays         2 active: eDP-1" "$test_tmp/out" || fail "the caller's own monitors win" "$(cat "$test_tmp/out")"
+HYPRLAND_INSTANCE_SIGNATURE=instance1 TEST_SECOND_DISPLAY=1 TEST_MONITORS='[]' run_check && fail "another desktop cannot mask an empty monitor list"
+grep -Fq "FAIL  displays" "$test_tmp/out" || fail "the caller's empty monitor list fails" "$(cat "$test_tmp/out")"
+rm -r "$fixture/run/user/$uid/hypr/instance0"
+pass "the display check skips stale sockets and prefers the caller's session"
 
 if TEST_MONITORS='[{"name":"FALLBACK","width":1920,"height":1080,"refreshRate":60}]' run_check; then
   fail "the fallback output alone is not an active display" "$(cat "$test_tmp/out")"
