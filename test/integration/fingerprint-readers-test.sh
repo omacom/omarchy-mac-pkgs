@@ -54,6 +54,26 @@ touch_id ready attached restored blocked
 detects && fail "a Mac whose matches cannot save their state is no reader"
 pass "a Touch ID that reads ready but cannot enrol or match is no reader"
 
+# The packaged runtime and Mac commands share /usr/bin. Read the activation's
+# actual refusal through the runtime CLI, without changing the invitation.
+install -m755 "$ROOT/bin/omarchy" "$tmp/pkg/usr/bin/omarchy"
+mkdir "$tmp/diagnostic-bin"
+for command in modinfo uname pacman; do
+  printf '#!/bin/bash\nexit 1\n' >"$tmp/diagnostic-bin/$command"
+  chmod +x "$tmp/diagnostic-bin/$command"
+done
+PATH="$tmp/diagnostic-bin:$tmp/stub:$PATH" OMARCHY_MAC_TOUCHID_TREE="$tmp/tree" OMARCHY_MAC_TOUCHID_DRIVER="$tmp/sys/apple_sep" \
+  OMARCHY_MAC_TOUCHID_STATUS="$tmp/run/omarchy-mac/touchid" \
+  "$tmp/pkg/usr/bin/omarchy" mac touchid check --json >"$tmp/report"
+python3 - "$tmp/report" <<'PY'
+import json, sys
+report = json.load(open(sys.argv[1]))
+assert report["status"] == "blocked"
+assert report["driver"]["matching"] == "blocked"
+PY
+[[ $(<"$tmp/run/omarchy-mac/touchid") == "blocked" ]] || fail 'the diagnostic changed the activation result'
+pass 'the runtime dispatches the Mac Touch ID check and preserves a refused activation'
+
 # Before the owner agrees, the boot status names a Touch ID that can be turned
 # on, so the invitation can ask; one that can't be set up is no reader.
 for status in available unsupported:board; do
