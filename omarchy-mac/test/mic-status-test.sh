@@ -58,6 +58,9 @@ for name in ('alsa_input.platform-audio.1.auto.multichannel-input', 'alsa_input.
     assert 'Asahi processed source: not visible' in report and 'Omarchy mapping: not visible' in report
 numeric = source('private', **{**raw, 'api.alsa.path': 'hw:0,0'})
 assert status([numeric]) == report
+# PipeWire's multichannel-input profile omits the default PCM number.
+default_pcm = {**raw, 'api.alsa.path': 'hw:2', 'alsa.device': '0'}
+assert status([source('alsa_input.platform-audio.2.auto.multichannel-input', **default_pcm)]) == report
 renamed = source('alsa_input.platform-sound.RawMics', **{'api.alsa.path': 'hw:AppleJ456Mic,0', 'audio.channels': '3'})
 assert 'Raw three-channel array: visible' in status([renamed])
 assert 'Raw three-channel array: ambiguous' in status([source('old', **raw), renamed])
@@ -80,7 +83,10 @@ assert 'Omarchy mapping: not visible' in status([mapped])
 unrelated = [source('imac_microphone'), source(other), source('omarchy_asahi_mic'),
              source('omarchy_asahi_mic', **{**mapping, 'omarchy.asahi-mic.master': other}),
              source('alsa_input.platform-sound.RawMics', **{'audio.channels': 3}),
-             source('private', **{'api.alsa.path': 'hw:0,0', 'audio.channels': 3}), other_state]
+             source('private', **{'api.alsa.path': 'hw:0,0', 'audio.channels': 3}),
+             source('private', **{'api.alsa.path': 'hw:2', 'audio.channels': 3}), other_state]
+for override in ({'alsa.id': 'AppleJ457HPAI'}, {'alsa.device': '1'}, {'api.alsa.pcm.id': 'lpai'}):
+    unrelated.append(source('private', **{**default_pcm, **override}))
 for override in ({'alsa.id': 'AppleJ457HPAI'}, {'audio.channels': 2}, {'media.class': 'Audio/Sink'},
                  {'api.alsa.path': 'hw:AppleJ456Mic,1'}, {'alsa.device': 1}, {'api.alsa.pcm.id': 'lpai'},
                  {'api.alsa.path': 'hw:0,1'}, {'api.alsa.path': 'hw:AppleJ457HPAI,0'}):

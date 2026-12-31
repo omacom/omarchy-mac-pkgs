@@ -1900,7 +1900,7 @@ def j456_raw_array(props):
     card = props.get('alsa.id')
     path = props.get('api.alsa.path')
     cards = ('AppleJ456HPAI', 'AppleJ456Mic')
-    if not path or re.fullmatch(r'hw:[0-9]+,0', str(path)):
+    if not path or re.fullmatch(r'hw:[0-9]+(?:,0)?', str(path)):
         return card in cards
     return any(card in (None, name) and path == f'hw:{name},0' for name in cards)
 
