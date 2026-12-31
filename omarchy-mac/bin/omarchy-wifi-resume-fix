@@ -94,6 +94,11 @@ IFACE=$(wifi_iface)
 i=0
 while ((i < WAIT_BEFORE)); do
   exit_if_wifi_connected
+  # Switching off Wi-Fi can make the device unavailable or remove it.
+  # Confirm the switch before giving up on a slow radio.
+  if ((i > 0)) && [[ -z $state || $state == "unavailable" ]]; then
+    exit_if_wifi_disabled
+  fi
   if wedged; then
     break
   fi
@@ -124,16 +129,19 @@ if ! modprobe brcmfmac; then
 fi
 echo "brcmfmac reloaded, waiting for NetworkManager to reconnect"
 
-i=0
-while ((i < WAIT_AFTER)); do
+for (( i = 0; i <= WAIT_AFTER; i++ )); do
+  (( i == 0 )) || sleep 1
   IFACE=$(wifi_iface)
   : "${IFACE:=wlan0}"
   if wifi_connected; then
     echo "reconnected ${i}s after reload on $IFACE"
     exit 0
   fi
-  i=$((i + 1))
-  sleep 1
+  # Check the switch before reporting a timeout even if the state has
+  # not caught up yet.
+  if [[ -z $state || $state == "unavailable" ]] || (( i == WAIT_AFTER )); then
+    exit_if_wifi_disabled
+  fi
 done
 
 echo "still not connected ${WAIT_AFTER}s after reload (iface=$IFACE state=${state:-none})"
