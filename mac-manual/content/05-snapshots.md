@@ -19,6 +19,8 @@ Snapshots taken before Limine was activated on your Mac can't be restored. Limin
 
 Part of what boots a Mac lives outside the root file system: the kernel and initramfs on the boot partition, Limine on the EFI system partition, and m1n1, U-Boot and the device trees. A snapshot does not hold those.
 
+When a restore needs to replace the kernel and initramfs, it stages them in a separate directory on the boot partition. If it cannot put a previous file back, it reports where it kept that copy. Leave it in place until recovery is complete. A later attempt keeps that copy intact.
+
 A snapshot from before a kernel, m1n1, U-Boot or Limine update can still be restored. You just booted it from the Limine menu with the boot firmware that's on your Mac now, so the restore keeps that firmware and puts the snapshot's kernel and initramfs on the boot partition. It checks what the next boot reads before it offers the reboot. Your next `omarchy update` rebuilds m1n1, the device trees, U-Boot and Limine from the installed packages. If the kernel you're running doesn't belong to the snapshot's own packages, the restore is refused and the message says why.
 
 If the boot partition fails to save the restored kernel and initramfs, the restore tries to put the previous pair back and stops before offering a reboot. Do not reboot. Resolve the disk error and follow the prompt to restore the backup. If the undo fails a boot check or the boot partition still fails to flush, resolve the reported problem first. Retry with the original backup. The newer backup holds the root you were trying to leave. If the restore cannot confirm the original backup is available, stop and check your snapshots before attempting recovery.
