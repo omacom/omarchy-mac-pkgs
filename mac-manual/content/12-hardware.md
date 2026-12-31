@@ -75,6 +75,8 @@ This is the status on the reference Macs. <span class="status ok">works</span> i
 
 The audio watchdog gives PipeWire and WirePlumber 30 seconds to settle after it detects a wake. If the Mac slept during a failed audio check or the final checks before stopping the shell, the watchdog discards that result without stopping the shell or using a restart attempt. Two new failures after that wait can still trigger a repair.
 
+If the Mac sleeps during the final checks for an automatic microphone repair, the mapper checks the microphone again before asking WirePlumber to restart.
+
 ## What Asahi supports on your chip
 
 Everything below the desktop is the Asahi Linux project's work, and the authoritative, current list of what each Apple chip supports is theirs:

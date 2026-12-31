@@ -331,6 +331,10 @@ def bring_back_shell(system, suspended_from):
 
 def repair(system, kind, reason, manual=False, probe_offset=None):
     # 0 restarted, 1 the restart failed, DEFERRED or EXHAUSTED not restarted.
+    # The microphone mapper requests a repair in a separate process.
+    # Start checking for suspend here when there is no earlier probe.
+    if probe_offset is None and not manual:
+        probe_offset = system.boottime() - system.monotonic()
     # A manual repair (the user clicked a notice) skips the budget and the
     # unit states only.
     with repair_lock(system) as held:

@@ -244,6 +244,22 @@ for check in ('units', 'shell_instances'):
 print('ok - sleep during a final service or shell query leaves the restart budget alone')
 
 
+# The microphone mapper requests a repair in a new process, without the
+# watcher's probe time. Its final checks can still span suspend.
+for check in ('units', 'shell_instances'):
+    fake = Fake()
+    def wake():
+        fake.boot += 300
+        return 'active' if check == 'units' else 1
+    with mock.patch.object(fake, check, wake):
+        assert w.repair(fake, 'wireplumber', 'missing microphone') == w.DEFERRED, check
+    assert not fake.order and not w.history(fake), 'leave the shell and restart budget alone'
+    fake.sleep(30)
+    assert w.repair(fake, 'wireplumber', 'still missing') == 0
+    assert fake.wp_restarts == 1 and len(w.history(fake)) == 1, 'a fresh request still works'
+print('ok - a microphone repair spanning sleep waits for a fresh request')
+
+
 # WirePlumber busy for a while only brings the next probe forward; its DSP
 # threads may legitimately be busy. A wedged one fails the probes too.
 fake = Fake(); watch = w.Watch(fake); run(watch, 40)
