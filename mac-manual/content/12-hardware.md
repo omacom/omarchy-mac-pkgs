@@ -230,6 +230,8 @@ On a J716s already running Omarchy, `omarchy-mac` offers experimental Touch ID s
 
 ## Reporting a problem
 
+If `omarchy-mac-gpu-check` reports `AQ_DRM_DEVICES`, check which display card it selects. A Mac can have a separate display card and GPU. Selecting a display card alone does not force CPU rendering.
+
 Open an issue on [omacom/omarchy-mac-pkgs](https://github.com/omacom/omarchy-mac-pkgs/issues), or on [omacom/omarchy-mac-installer](https://github.com/omacom/omarchy-mac-installer/issues) for the macOS installer app. For a desktop stuck on software rendering (`llvmpipe` or `softpipe`), include the output of `omarchy-mac-gpu-check` (or `sudo omarchy-mac-gpu-check` if kernel logs require root). Also include the output of:
 
 ```bash

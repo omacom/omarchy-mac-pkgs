@@ -490,6 +490,16 @@ res = run_tool(["--json", "--root", str(mesa_sw), "--dmesg", str(empty_dmesg), "
                {"AQ_DRM_DEVICES": "/dev/dri/card0"})
 data = json.loads(res.stdout)
 check(res.returncode == 1 and data["cause"] == "mesa_software_override" and data["mesa_env"].get("AQ_DRM_DEVICES") == "/dev/dri/card0", data)
+check("AQ_DRM_DEVICES" not in data["summary"] + data["notify_body"], data)
+check(any("AQ_DRM_DEVICES" in step for step in data["steps"]), data)
+check(any("mesa-aurora" in step for step in data["steps"]), data)
+# Selecting the display card doesn't force software rendering. Only ask to unset the Mesa override.
+res = run_tool(["--json", "--root", str(mesa_sw), "--dmesg", str(empty_dmesg), "--renderer", "llvmpipe"],
+               {"AQ_DRM_DEVICES": "/dev/dri/card0", "LIBGL_ALWAYS_SOFTWARE": "1"})
+data = json.loads(res.stdout)
+check("LIBGL_ALWAYS_SOFTWARE" in data["summary"] and "AQ_DRM_DEVICES" not in data["summary"] + data["notify_body"], data)
+unset = [step for step in data["steps"] if step.startswith("Unset ")]
+check(len(unset) == 1 and "LIBGL_ALWAYS_SOFTWARE=1" in unset[0] and "AQ_DRM_DEVICES" not in unset[0], data)
 res = run_tool(["--json", "--root", str(mesa_sw), "--dmesg", str(empty_dmesg), "--renderer", "llvmpipe"])
 data = json.loads(res.stdout)
 check(res.returncode == 1 and data["cause"] == "mesa_software_override", data)
