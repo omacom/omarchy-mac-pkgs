@@ -22,7 +22,7 @@ WAIT_AFTER=30  # seconds to wait for reconnect after a reload
 REJECTS=2      # ASSOC-REJECT status_code=16 events that confirm a wedge
 SCAN_ERRORS=2  # repeated -52 (EBADE) scan failures that confirm a wedge
 
-START=$(date '+%Y-%m-%d %H:%M:%S')
+START=$(date '+@%s.%6N')
 
 # Journal position at start: entries after this cursor are post-resume no
 # matter what the wall clock says. On some Apple Silicon kernels the clock
@@ -32,13 +32,21 @@ START=$(date '+%Y-%m-%d %H:%M:%S')
 CURSOR=$(journalctl -q -n 0 --show-cursor 2>/dev/null | sed -n 's/^-- cursor: //p')
 
 wifi_iface() {
-  nmcli -t -f DEVICE,TYPE device status 2>/dev/null |
+  LC_ALL=C nmcli -t -f DEVICE,TYPE device status 2>/dev/null |
     awk -F: '$2 == "wifi" { print $1; exit }'
 }
 
-wifi_state() {
-  nmcli -t -f DEVICE,STATE device status 2>/dev/null |
-    awk -F: -v d="$1" '$1 == d { print $2; exit }'
+wifi_connected() {
+  state=$(LC_ALL=C nmcli -t -f DEVICE,STATE device status 2>/dev/null |
+    awk -F: -v d="$IFACE" '$1 == d { print $2; exit }')
+  [[ $state == "connected" || $state == "connected (externally)" ]]
+}
+
+exit_if_wifi_connected() {
+  if wifi_connected; then
+    echo "wifi back after ${i}s on $IFACE - no reload needed"
+    exit 0
+  fi
 }
 
 # The wedged firmware rejects every association with status 16, or rejects
@@ -60,10 +68,10 @@ wedged() {
   if [[ -n $CURSOR ]]; then
     log=$(journalctl -q --after-cursor "$CURSOR" -t iwd -t NetworkManager -t wpa_supplicant -t kernel --no-pager 2>/dev/null)
   else
-    # No cursor (unreadable journal), so a --since window is the best left. If
-    # the clock stepped backwards across resume it comes back empty and the
-    # script stands down - history from before suspend must not count.
-    log=$(journalctl -q --since "$START" -t iwd -t NetworkManager -t wpa_supplicant -t kernel --no-pager 2>/dev/null)
+    # Without a cursor, use this boot and a microsecond timestamp. Earlier
+    # entries in the same second and old boots with a later clock can each
+    # turn a single new failure into a false wedge.
+    log=$(journalctl -q -b --since "$START" -t iwd -t NetworkManager -t wpa_supplicant -t kernel --no-pager 2>/dev/null)
   fi
   n_rejects=$(grep -cE "$REJECT_SIGNATURE" <<<"$log" || true)
   n_kscans=$(grep -cE "$KERNEL_SCAN_SIGNATURE" <<<"$log" || true)
@@ -85,11 +93,7 @@ IFACE=$(wifi_iface)
 
 i=0
 while ((i < WAIT_BEFORE)); do
-  state=$(wifi_state "$IFACE")
-  if [[ $state == "connected" ]]; then
-    echo "wifi back after ${i}s on $IFACE - no reload needed"
-    exit 0
-  fi
+  exit_if_wifi_connected
   if wedged; then
     break
   fi
@@ -105,7 +109,8 @@ if ((i >= WAIT_BEFORE)); then
   exit 0
 fi
 
-# A journal entry can predate a radio switch during the reconnect window.
+# Wi-Fi can reconnect or be switched off while we read earlier errors.
+exit_if_wifi_connected
 exit_if_wifi_disabled
 echo "wedged firmware confirmed after ${i}s (iface=$IFACE state=${state:-none}) - reloading brcmfmac"
 if ! modprobe -r brcmfmac_wcc brcmfmac; then
@@ -123,8 +128,7 @@ i=0
 while ((i < WAIT_AFTER)); do
   IFACE=$(wifi_iface)
   : "${IFACE:=wlan0}"
-  state=$(wifi_state "$IFACE")
-  if [[ $state == "connected" ]]; then
+  if wifi_connected; then
     echo "reconnected ${i}s after reload on $IFACE"
     exit 0
   fi

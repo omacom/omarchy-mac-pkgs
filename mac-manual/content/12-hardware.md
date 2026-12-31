@@ -79,6 +79,10 @@ Everything below the desktop is the Asahi Linux project's work, and the authorit
 - [M2 feature support](https://asahilinux.org/docs/platform/feature-support/m2/)
 - [Overview across chips](https://asahilinux.org/docs/platform/feature-support/overview/)
 
+### Wi-Fi after waking
+
+On Broadcom Macs the recovery service checks for repeated connection or scan failures after waking. Before reloading the driver, it checks whether Wi-Fi has reconnected or you have turned it off. In either case it leaves the driver alone. If it cannot mark the current position in the journal, it checks entries from this boot starting when the service ran. To see whether it reloaded the driver, run `journalctl -b -u omarchy-wifi-resume-fix`.
+
 ### Read-only Secure Enclave startup
 
 On some MacBooks the kernel can select `deep` but fall back to suspend-to-idle because the Secure Enclave did not prepare for sleep. On the M1 MacBook Air the built-in microphone can also record silence until the enclave starts. With Touch ID off, Omarchy can [start the enclave read-only]({{page:security}}#read-only-secure-enclave-startup) for both.
