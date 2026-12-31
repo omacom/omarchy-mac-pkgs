@@ -282,10 +282,14 @@ if [[ ! -e $runtime/pipewire-0 ]]; then
 elif sink=$(XDG_RUNTIME_DIR=$runtime wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null) && [[ -n $sink ]]; then
   sink_name=$(sed -n 's/.*node\.name = "\(.*\)"/\1/p' <<<"$sink" | head -n1)
   sink_description=$(sed -n 's/.*node\.description = "\(.*\)"/\1/p' <<<"$sink" | head -n1)
-  if [[ $sink_name == "auto_null" ]]; then
+  if [[ -z $sink_name ]]; then
+    report FAIL default-sink "PipeWire did not identify the default sink"
+  elif [[ $sink_name == "auto_null" ]]; then
     report FAIL default-sink "the default sink is PipeWire's dummy output"
+  elif [[ $sink_name == "omarchy_screenrec" ]]; then
+    report FAIL default-sink "the default sink is the silent screen recording mix"
   else
-    report PASS default-sink "${sink_description:-unnamed}${sink_name:+ ($sink_name)}"
+    report PASS default-sink "${sink_description:-unnamed} ($sink_name)"
   fi
 else
   report FAIL default-sink "PipeWire has no default audio sink"

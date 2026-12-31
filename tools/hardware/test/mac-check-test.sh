@@ -129,6 +129,8 @@ stub wpctl <<'SH'
 #!/bin/bash
 if (( ${TEST_DUMMY_SINK:-0} )); then
   printf '  * node.description = "Dummy Output"\n  * node.name = "auto_null"\n'
+elif [[ -n ${TEST_SINK:-} ]]; then
+  printf '%s\n' "$TEST_SINK"
 else
   printf '  * node.description = "MacBook Pro J416 Speakers"\n  * node.name = "audio_effect.j416-convolver"\n'
 fi
@@ -269,6 +271,13 @@ fi
 grep -Fxq "FAIL  units            systemctl cannot list failed units" "$test_tmp/out" || fail "an unanswered systemctl is not a pass" "$(cat "$test_tmp/out")"
 grep -Fxq "FAIL  default-sink     the default sink is PipeWire's dummy output" "$test_tmp/out" || fail "a dummy sink is not a pass" "$(cat "$test_tmp/out")"
 pass "an unanswered systemctl and PipeWire's dummy sink fail"
+
+TEST_SINK='  * node.name = "omarchy_screenrec"' run_check && fail "a recording mix cannot play desktop audio"
+grep -Fq 'FAIL  default-sink' "$test_tmp/out" || fail "a recording mix is not an output" "$(cat "$test_tmp/out")"
+TEST_SINK='id 34, type PipeWire:Interface:Node' run_check && fail "an incomplete sink inspection is not a pass"
+grep -Fq 'FAIL  default-sink' "$test_tmp/out" || fail "an incomplete sink inspection fails the sink check" "$(cat "$test_tmp/out")"
+TEST_SINK='  * node.name = "omarchy_screenrec_monitor"' run_check || fail "a similarly named output still passes" "$(cat "$test_tmp/out")"
+pass "only an identified playback sink passes the default output check"
 
 TEST_SPEAKER_STATE=inactive TEST_SPEAKER_RESULT=exec-condition run_check ||
   fail "a speakersafetyd skipped for want of a profile is not a failure" "$(cat "$test_tmp/out")"
