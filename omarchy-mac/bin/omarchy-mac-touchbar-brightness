@@ -1,6 +1,11 @@
 #!/usr/bin/python3 -I
 # omarchy:summary=Show or set Touch Bar brightness on a 13-inch M1 or M2 MacBook Pro
-# omarchy:args=[status|auto] | <N%> | <+N%> | <N%->
+# omarchy:args=[status|auto]
+# omarchy:subcommand=[status] — Show the saved Touch Bar brightness
+# omarchy:subcommand=auto — Follow the display up to the chosen level
+# omarchy:subcommand=<N%> — Set a fixed brightness from 1% to 100%
+# omarchy:subcommand=<+N%> — Raise the fixed level or automatic maximum
+# omarchy:subcommand=<N%-> — Lower the fixed level or automatic maximum
 # omarchy:examples=omarchy mac touchbar brightness 40% | omarchy mac touchbar brightness +5% | omarchy mac touchbar brightness auto
 
 import argparse
