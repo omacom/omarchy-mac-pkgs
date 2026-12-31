@@ -442,3 +442,13 @@ TEST_CHROOT=0 no_nomte "a chroot gets no arm64.nomte"
 OMARCHY_SYSTEMD_RUN="$test_tmp/no-systemd" no_nomte "a root without a booted systemd gets no arm64.nomte"
 OMARCHY_MAC_IMAGE_BUILD=1 no_nomte "an image build gets no arm64.nomte"
 pass "non-T8142 SoCs (M1/T8103, M5 Pro/Max T6050) and non-booted contexts get no arm64.nomte"
+
+cat >"$test_tmp/grub" <<'CONF'
+GRUB_CMDLINE_LINUX='rootflags=subvol=@,x-systemd.device-timeout=0' # arm64.nomte for recovery
+GRUB_CMDLINE_LINUX_DEFAULT="quiet splash" # arm64.nomte here
+CONF
+TEST_KERNEL=linux-asahi run
+grep -Fxq "GRUB_CMDLINE_LINUX='rootflags=subvol=@,x-systemd.device-timeout=0 arm64.nomte' # arm64.nomte for recovery" "$test_tmp/grub" &&
+  grep -Fxq 'GRUB_CMDLINE_LINUX_DEFAULT="quiet splash" # arm64.nomte here' "$test_tmp/grub" ||
+  fail "GRUB keeps trailing comments outside both assignments" "$(cat "$test_tmp/grub")"
+pass "a commented arm64.nomte neither supplies the guard nor breaks GRUB defaults"

@@ -16,35 +16,40 @@ omarchy-hw-apple-silicon || return 0
   [[ ! -e $pending ]] || changed=1
 
   # Preserve the last active assignment and collapse duplicates, as upstream.
-  grub_console_get() {
-    sed -n "s/^$1=//p" "$grub_default" | tail -n 1 | sed -E "s/^\"(.*)\"$/\1/; s/^'(.*)'$/\1/"
+  grub_console_read() {
+    local raw assignment="^(\"([^\"\\\\]|\\\\.)*\"|'[^']*'|[^[:space:]\"']*)([[:space:]]+(#.*)?)$"
+    raw=$(sed -n "s/^$1=//p" "$grub_default" | tail -n 1)
+    grub_suffix=""
+    if [[ $raw =~ $assignment ]]; then
+      raw=${BASH_REMATCH[1]}
+      grub_suffix=${BASH_REMATCH[3]}
+    fi
+    grub_quote='"'
+    grub_value=$raw
+    if [[ $raw == \"*\" || $raw == \'*\' ]]; then
+      grub_quote=${raw:0:1}
+      grub_value=${raw:1:-1}
+    fi
   }
 
   grub_console_set() {
     local key=$1 value=$2 staged
-    if [[ $(grub_console_get "$key") == "$value" && $(grep -Ec "^$key=" "$grub_default") == "1" ]]; then
+    grub_console_read "$key"
+    if [[ $grub_value == "$value" && $(grep -Ec "^$key=" "$grub_default") == "1" ]]; then
       return 0
     fi
+    if [[ $grub_quote == "'" && $value == *"'"* ]]; then
+      grub_quote='"'
+    fi
     staged=$(mktemp) || return 1
-    if ! KEY=$key VAL=$value awk '
-      function quote_for(raw, val) {
-        if (length(raw) >= 2 && substr(raw, 1, 1) == "\047" && substr(raw, length(raw), 1) == "\047" && index(val, "\047") == 0)
-          return "\047"
-        return "\""
-      }
-      FNR == NR {
-        if (index($0, ENVIRON["KEY"] "=") == 1) raw = substr($0, length(ENVIRON["KEY"]) + 2)
-        next
-      }
+    if ! KEY=$key LINE="$key=$grub_quote$value$grub_quote$grub_suffix" awk '
       $0 ~ "^#?" ENVIRON["KEY"] "=" {
-        if (!done) { q = quote_for(raw, ENVIRON["VAL"]); print ENVIRON["KEY"] "=" q ENVIRON["VAL"] q; done = 1 }
+        if (!done) { print ENVIRON["LINE"]; done = 1 }
         next
       }
       { print }
-      END {
-        if (!done) { q = quote_for(raw, ENVIRON["VAL"]); print ENVIRON["KEY"] "=" q ENVIRON["VAL"] q }
-      }
-    ' "$grub_default" "$grub_default" >"$staged"; then
+      END { if (!done) print ENVIRON["LINE"] }
+    ' "$grub_default" >"$staged"; then
       rm -f "$staged"
       return 1
     fi
@@ -345,8 +350,10 @@ omarchy-hw-apple-silicon || return 0
     fi
   }
 
-  cmdline=$(grub_console_get GRUB_CMDLINE_LINUX)
-  default_cmdline=$(grub_console_get GRUB_CMDLINE_LINUX_DEFAULT)
+  grub_console_read GRUB_CMDLINE_LINUX
+  cmdline=$grub_value
+  grub_console_read GRUB_CMDLINE_LINUX_DEFAULT
+  default_cmdline=$grub_value
   hooks=$(omarchy-mac-initramfs-hooks 2>/dev/null || true)
   read -ra words <<<"$cmdline"
   wanted_cmdline=$(grub_console_device_wait "$hooks" "$cmdline")

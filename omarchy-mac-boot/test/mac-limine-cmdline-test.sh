@@ -691,3 +691,13 @@ run || fail "live non-T8142 rebuild over stale Limine arm64.nomte succeeds"
 ! grep -Fq 'arm64.nomte' "$limine" || fail "live non-T8142 host does not keep stale Limine arm64.nomte" "$(cat "$limine")"
 rm -f "$test_tmp/compatible"
 pass "offline and chroot rebuilds preserve recorded arm64.nomte ahead of -- without affecting fresh images or live non-T8142 hosts"
+
+printf 'apple,j815\0apple,t8142\0' >"$test_tmp/compatible"
+cat >"$grub" <<'CONF'
+GRUB_CMDLINE_LINUX=quiet # arm64.nomte here
+GRUB_CMDLINE_LINUX_DEFAULT="splash loglevel=3" # -- rescue
+CONF
+run || fail "Limine reads commented GRUB defaults"
+grep -Fxq "KERNEL_CMDLINE[default]+=\"root=UUID=$root_uuid rw rootflags=subvol=@ quiet splash loglevel=3 arm64.nomte\"" "$limine" ||
+  fail "Limine takes neither flags nor init arguments from GRUB comments" "$(cat "$limine")"
+pass "Limine ignores GRUB comments when adding the M5 guard"
