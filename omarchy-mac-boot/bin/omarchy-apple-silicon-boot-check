@@ -393,8 +393,9 @@ hid_config_problem() {
     i=$((i - 1))
   done
   if (( i > 0 && status != 3 )) && [[ -n $(tail -c 1 -- "${hid_copies[i-1]}") ]]; then
-    echo "${hid_names[i-1]} has no newline at its end, which breaks ${hid_names[i]}"
-  elif (( status == 1 )); then
+    printf 'after %s (no final newline), ' "${hid_names[i-1]}"
+  fi
+  if (( status == 1 )); then
     echo "cannot parse ${hid_names[i]}"
   elif (( status == 2 )); then
     echo "cannot read ${hid_names[i]}, which stops before its end"

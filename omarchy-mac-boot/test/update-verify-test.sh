@@ -524,7 +524,10 @@ expect_named "a last drop-in whose last command fails" "mkinitcpio rejects /etc/
 printf 'FILES=(/etc/a)' >"$mac_root/etc/mkinitcpio.conf.d/98-owner.conf"
 printf 'MODULES=(btrfs)\n' >"$local_conf"
 expect_named "a later drop-in without a final newline" \
-  "/etc/mkinitcpio.conf.d/98-owner.conf has no newline at its end, which breaks /etc/mkinitcpio.conf.d/99-local.conf"
+  "after /etc/mkinitcpio.conf.d/98-owner.conf (no final newline), cannot parse /etc/mkinitcpio.conf.d/99-local.conf"
+printf '\nreturn 1\n' >"$local_conf"
+expect_named "a separate early return after a missing newline" \
+  "cannot read /etc/mkinitcpio.conf.d/99-local.conf, which stops before its end"
 printf 'MODULES=(btrfs)\nfalse\n' >"$mac_root/etc/mkinitcpio.conf.d/98-owner.conf"
 printf '# no commands here\n' >"$mac_root/etc/mkinitcpio.conf.d/99-local.conf"
 verify
