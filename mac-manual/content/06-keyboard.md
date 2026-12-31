@@ -6,6 +6,8 @@ section: Using it
 
 On an Apple keyboard, Command is Omarchy's `Super` key, so every binding in [Hotkeys](https://omarchy.org/manual/hotkeys/) works with Command wherever it says Super. Option is Omarchy's `Alt`; once the keybindings menu reads modifier names from the platform, it labels Option `OPT`.
 
+On a MacBook, the `Delete` key sends `Backspace`. Press `Fn + Delete` for forward delete, for example to erase the character after the cursor or delete a selected message in [Thunderbird](https://support.mozilla.org/en-US/kb/keyboard-shortcuts-thunderbird).
+
 The top row behaves as it does in macOS: press a key on its own for its media function, or hold `Fn` to send F1 to F12.
 
 External keyboards that are not Apple keyboards but use the same driver, such as Keychron boards, keep F1 to F12 first. On MacBooks with a physical function row, to put F1 to F12 first on the built-in keyboard too, write `options hid_apple fnmode=2` to `/etc/modprobe.d/hid_apple.conf` and rebuild the boot image the keyboard driver loads from: run `sudo omarchy-mac-boot-update` on a Mac that boots Limine, or `sudo mkinitcpio -P` on an older Mac that still boots GRUB. The setting takes effect at the next boot. Updates keep a setting you made. On Touch Bar models, set `MediaLayerDefault = false` in `/etc/tiny-dfr/config.toml` instead.
