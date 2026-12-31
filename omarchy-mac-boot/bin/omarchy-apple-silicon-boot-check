@@ -707,6 +707,7 @@ bind_read_only() {
 }
 
 mount_system_esp() {
+  local bound_root
   mountpoint=$(sudo mktemp -d "$(path /run)/omarchy-esp.XXXXXX") || fail "cannot make a private mountpoint"
   esp_uuid=""
   esp_node=$(path /proc/device-tree/chosen/asahi,efi-system-partition)
@@ -722,10 +723,17 @@ mount_system_esp() {
     bind_read_only "$(path "$esp")" || fail "cannot mount $esp read-only"
   else
     esp="PARTUUID=$esp_uuid"
-    existing=$(findmnt -n -r -o TARGET,FSROOT --source "$esp" 2>/dev/null | awk '$2 == "/" { print $1; exit }' || true)
+    # Skip duplicate targets where a later mount covers the ESP.
+    existing=$(findmnt -n -r -o TARGET,FSROOT --uniq --source "$esp" 2>/dev/null | awk '$2 == "/" { print $1; exit }' || true)
     if [[ -n $existing ]]; then
+      # findmnt --raw escapes bytes such as spaces and backslashes as \xNN.
+      printf -v existing '%b' "$existing"
       [[ -d $existing ]] || fail "the system ESP ($esp) is mounted at $existing, which cannot be read"
       bind_read_only "$existing" || fail "cannot bind the system ESP ($esp) read-only from $existing"
+      # A mount over a parent directory can hide the ESP too. Verify the
+      # source and root of the private bind before reading its boot files.
+      bound_root=$(findmnt -n -r -o FSROOT --source "$esp" --mountpoint "$mountpoint" 2>/dev/null) && [[ $bound_root == "/" ]] ||
+        fail "the read-only bind from $existing is not the whole system ESP ($esp)"
     else
       sudo mount -o ro "$esp" "$mountpoint" >/dev/null && mounted_read_only || fail "cannot mount the system ESP ($esp) read-only"
     fi

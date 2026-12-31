@@ -7,6 +7,7 @@ source "$(dirname "$0")/base-test.sh"
 require_command gzip
 require_command realpath
 require_command locale
+require_command findmnt
 require_command dtc
 require_command python3
 
@@ -146,6 +147,10 @@ state=rw
 if (( bind )); then
   source=${positional[0]}
   [[ ${TEST_BIND_COMES_UP_RW:-0} != 1 ]] || state=rw
+  if [[ -n ${TEST_MOUNTINFO:-} ]]; then
+    printf '54 34 %s %s %s ro - vfat %s rw\n' "${TEST_BOUND_DEVICE:-7:1}" "${TEST_BOUND_FSROOT:-/}" \
+      "$target" "${TEST_BOUND_SOURCE:-fixture-esp}" >"$TEST_MOUNTINFO.bind"
+  fi
 else
   [[ ${positional[0]} == "PARTUUID=$TEST_PARTUUID" && -d $TEST_ESP_DEVICE ]] || exit 32
   if [[ -n ${TEST_EXISTING_MOUNT:-} || ${TEST_RO_REFUSED:-0} == 1 ]]; then
@@ -172,9 +177,18 @@ case "$*" in
     [[ -n $state ]] || exit 1
     echo "$state,relatime"
     ;;
-  "-n -r -o TARGET,FSROOT --source PARTUUID=$TEST_PARTUUID")
+  "-n -r -o TARGET,FSROOT "*"--source PARTUUID=$TEST_PARTUUID")
+    if [[ -n ${TEST_MOUNTINFO:-} ]]; then
+      exec "$TEST_FINDMNT" -kF "$TEST_MOUNTINFO" "${@:1:$#-1}" fixture-esp
+    fi
     [[ -n ${TEST_EXISTING_MOUNT:-} ]] || exit 1
     echo "$TEST_EXISTING_MOUNT /"
+    ;;
+  "-n -r -o FSROOT --source PARTUUID=$TEST_PARTUUID --mountpoint "*)
+    if [[ -n ${TEST_MOUNTINFO:-} ]]; then
+      exec "$TEST_FINDMNT" -kF "$TEST_MOUNTINFO.bind" "${@:1:5}" fixture-esp "${@:7}"
+    fi
+    echo /
     ;;
   *) exit 1 ;;
 esac
@@ -555,6 +569,51 @@ expect_fail "a bind that cannot be made read-only" "cannot bind the system ESP (
 grep -q "^umount $root/run/omarchy-esp\." "$calls" || fail "a bind that stays writable is unmounted unread" "$(cat "$calls")"
 TEST_EXISTING_MOUNT="$test_tmp/gone" run_check
 expect_fail "an ESP mount that cannot be read" "is mounted at $test_tmp/gone, which cannot be read"
+
+# Let findmnt do its own escaping and mount selection on a synthetic table.
+findmnt_bin=$(command -v findmnt)
+mountinfo=$test_tmp/mountinfo
+check_mounted_esp() {
+  TEST_FINDMNT="$findmnt_bin" TEST_MOUNTINFO="$mountinfo" TEST_EXISTING_MOUNT="$1" run_check "${@:2}"
+}
+spaced="$test_tmp/Mon Mac été"
+cp -a "$existing" "$spaced"
+printf '42 34 7:1 / %s/Mon\\040Mac\\040été rw - vfat fixture-esp rw\n' "$test_tmp" >"$mountinfo"
+check_mounted_esp "$spaced"
+expect_pass "an ESP mounted at a path with spaces and accented letters"
+grep -Fq "mount --bind -o ro $spaced " "$calls" || fail "the bind uses the actual mount path"
+
+mkdir "$test_tmp/hidden"
+cat >"$mountinfo" <<TABLE
+42 34 7:1 / $test_tmp/hidden rw - vfat fixture-esp rw
+43 34 7:2 / $test_tmp/hidden rw - vfat fixture-usb rw
+44 34 7:1 /m1n1 $test_tmp/subdir rw - vfat fixture-esp rw
+45 34 7:1 / $existing rw - vfat fixture-esp rw
+TABLE
+check_mounted_esp "$existing"
+expect_pass "a visible ESP mount after a hidden one and a subdirectory bind"
+grep -Fq "mount --bind -o ro $existing " "$calls" || fail "the bind uses the visible whole partition"
+mv "$existing/m1n1" "$test_tmp/hidden/"
+check_mounted_esp "$existing" --boot-chain
+expect_fail "a valid boot image only on the covering filesystem" "has no m1n1/boot.bin"
+mv "$test_tmp/hidden/m1n1" "$existing/"
+pass "the boot check reads the visible ESP at its unescaped mount path"
+
+# A mount over the parent can hide the ESP without a duplicate ESP target.
+# The covering path contains a valid boot image, so check the bind itself.
+mkdir "$test_tmp/parent"
+cp -a "$existing" "$test_tmp/parent/efi"
+cat >"$mountinfo" <<TABLE
+50 34 7:3 / $test_tmp/parent rw - ext4 fixture-boot rw
+51 50 7:1 / $test_tmp/parent/efi rw - vfat fixture-esp rw
+52 50 7:2 / $test_tmp/parent rw - vfat fixture-usb rw
+TABLE
+TEST_BOUND_DEVICE=7:2 TEST_BOUND_SOURCE=fixture-usb check_mounted_esp "$test_tmp/parent/efi" --boot-chain
+expect_fail "a different device covering the ESP's parent" "is not the whole system ESP"
+TEST_BOUND_FSROOT=/subdir check_mounted_esp "$test_tmp/parent/efi" --boot-chain
+expect_fail "a bind that resolves to a subdirectory of the ESP" "is not the whole system ESP"
+pass "the read-only bind must still be the whole system ESP"
+
 : >"$root/boot/efi/.builder"
 mkdir -p "$esp/m1n1"
 cp "$esp_device/m1n1/boot.bin" "$esp/m1n1/"
