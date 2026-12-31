@@ -346,6 +346,25 @@ res = run_tool(["--json", "--root", str(cmd_bl), "--dmesg", str(empty_dmesg), "-
 data = json.loads(res.stdout)
 check(res.returncode == 1 and data["cause"] == "cmdline_disabled" and "modprobe.blacklist=asahi" in data["cmdline_disabled"], data)
 
+# On M1 Max the apple-drm platform driver lives in the appledrm module.
+for name, cmdline, modules, builtin, expected in (
+    ("kernel", "module_blacklist=appledrm", (), (), "module_blacklist=appledrm"),
+    ("modprobe", "modprobe.blacklist=foo,appledrm", (), (), "modprobe.blacklist=appledrm"),
+    ("loaded", "modprobe.blacklist=appledrm", ("appledrm",), (), None),
+    ("builtin", "module_blacklist=appledrm", (), ("kernel/drivers/gpu/drm/apple/appledrm.ko",), None),
+    ("replaced", "module_blacklist=appledrm module_blacklist=foo", (), (), None),
+):
+    root = make_fixture(
+        f"appledrm-{name}", model="Apple MacBook Pro (16-inch, M1 Max, 2021)",
+        compatible=("apple,j316c", "apple,t6001", "apple,arm-platform"),
+        cards=(("card0", "simple-framebuffer", True),), renders=(),
+        cmdline=cmdline, modules=modules, builtin_modules=builtin,
+    )
+    res = run_tool(["--json", "--root", str(root), "--dmesg", str(empty_dmesg), "--renderer", "llvmpipe"])
+    data = json.loads(res.stdout)
+    check(res.returncode == 1 and data["cause"] == ("cmdline_disabled" if expected else "display_handoff_missing"), data)
+    check(data["cmdline_disabled"] == ([expected] if expected else []), data)
+
 # Built-in driver via modules.builtin is unaffected by module_blacklist even without /sys/module/asahi.
 cmd_bl_builtin = make_fixture(
     "cmd-bl-builtin", cmdline="module_blacklist=asahi", renders=(),
@@ -471,6 +490,16 @@ res = run_tool(["--json", "--root", str(mesa_sw), "--dmesg", str(empty_dmesg), "
                {"AQ_DRM_DEVICES": "/dev/dri/card0"})
 data = json.loads(res.stdout)
 check(res.returncode == 1 and data["cause"] == "mesa_software_override" and data["mesa_env"].get("AQ_DRM_DEVICES") == "/dev/dri/card0", data)
+check("AQ_DRM_DEVICES" not in data["summary"] + data["notify_body"], data)
+check(any("AQ_DRM_DEVICES" in step for step in data["steps"]), data)
+check(any("mesa-aurora" in step for step in data["steps"]), data)
+# Selecting the display card doesn't force software rendering. Only ask to unset the Mesa override.
+res = run_tool(["--json", "--root", str(mesa_sw), "--dmesg", str(empty_dmesg), "--renderer", "llvmpipe"],
+               {"AQ_DRM_DEVICES": "/dev/dri/card0", "LIBGL_ALWAYS_SOFTWARE": "1"})
+data = json.loads(res.stdout)
+check("LIBGL_ALWAYS_SOFTWARE" in data["summary"] and "AQ_DRM_DEVICES" not in data["summary"] + data["notify_body"], data)
+unset = [step for step in data["steps"] if step.startswith("Unset ")]
+check(len(unset) == 1 and "LIBGL_ALWAYS_SOFTWARE=1" in unset[0] and "AQ_DRM_DEVICES" not in unset[0], data)
 res = run_tool(["--json", "--root", str(mesa_sw), "--dmesg", str(empty_dmesg), "--renderer", "llvmpipe"])
 data = json.loads(res.stdout)
 check(res.returncode == 1 and data["cause"] == "mesa_software_override", data)

@@ -54,7 +54,7 @@ M1_M2_M3_SOCS = frozenset(
         "t6034",
     }
 )
-BASE_GPU_DISABLE_MODULES = frozenset({"asahi", "aurora", "apple_drm"})
+BASE_GPU_DISABLE_MODULES = frozenset({"asahi", "aurora", "apple_drm", "appledrm"})
 
 
 def relevant_gpu_modules(soc):
@@ -775,8 +775,11 @@ def diagnose(root, renderer, is_sw, log_text, log_available, environ=None):
         render_desc = ", ".join(
             f"/dev/dri/{r['node']} ({r['driver']})" for r in apple_gpu_renders
         )
-        if sw_env:
-            vars_text = ", ".join(f"{k}={v}" for k, v in sorted(sw_env.items()))
+        # Aquamarine's device list selects DRM cards. Keep it in the report
+        # without treating it as a request for a software renderer.
+        overrides = {k: v for k, v in sw_env.items() if k != "AQ_DRM_DEVICES"}
+        if overrides:
+            vars_text = ", ".join(f"{k}={v}" for k, v in sorted(overrides.items()))
             summary = f"Apple GPU render device exists ({render_desc}), but environment forces software rendering ({vars_text})."
             steps = [
                 f"Unset {vars_text} in your shell/session environment and log back in.",
@@ -799,6 +802,8 @@ def diagnose(root, renderer, is_sw, log_text, log_available, environ=None):
                 f"Apple GPU device exists, but the session is rendering on {renderer}. "
                 "Run omarchy-mac-gpu-check for details."
             )
+        if "AQ_DRM_DEVICES" in sw_env:
+            steps.insert(0, f"Check the display card selected by AQ_DRM_DEVICES={sw_env['AQ_DRM_DEVICES']}.")
         return {
             **base,
             "status": "fallback",
