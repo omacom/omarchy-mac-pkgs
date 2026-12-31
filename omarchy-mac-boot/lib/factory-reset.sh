@@ -113,82 +113,43 @@ reset_esp() {
 grub_add_rd_luks_key() {
   local file=$1 uuid=$2
   local token="rd.luks.key=${uuid}=/omarchy/luks-key:UUID=$BOOT_UUID"
-  local tmp status=0
+  local tmp
   [[ -f $file ]] || return 1
-  # Rewrite only the active GRUB_CMDLINE_LINUX= line (double-quoted,
-  # single-quoted or unquoted), leaving comments untouched, and replace the
-  # defaults only with a complete, verified copy.
+  # The factory snapshot reads a bare assignment for Limine and expects
+  # double quotes when provisioning drops or restores the key.
   tmp=$(mktemp "$file.XXXXXX") || return 1
-  TOKEN=$token awk '
-    function parse_value(raw, out,    len, idx, ch, quote, close_idx, suffix) {
-      len = length(raw)
-      if (len == 0) {
-        out["quote"] = "\""
-        out["val"] = ""
-        out["suffix"] = ""
-        return 1
-      }
-      ch = substr(raw, 1, 1)
-      if (ch == "\"" || ch == "\047") {
-        quote = ch
-        close_idx = 0
-        for (idx = 2; idx <= len; idx++) {
-          ch = substr(raw, idx, 1)
-          if (quote == "\"" && ch == "\\" && idx < len) {
-            idx++
-            continue
-          }
-          if (ch == quote) {
-            close_idx = idx
-            break
-          }
-        }
-        if (close_idx == 0) return 0
-        suffix = substr(raw, close_idx + 1)
-        if (suffix !~ /^[ \t]*(#.*)?$/) return 0
-        out["quote"] = quote
-        out["val"] = substr(raw, 2, close_idx - 2)
-        out["suffix"] = suffix
-        return 1
-      }
-      suffix = ""
-      if (match(raw, /[ \t]+#.*$/) || match(raw, /[ \t]+$/)) {
-        suffix = substr(raw, RSTART)
-        raw = substr(raw, 1, RSTART - 1)
-      }
-      if (raw ~ /[ \t"\047]/) return 0
-      out["quote"] = "\""
-      out["val"] = raw
-      out["suffix"] = suffix
-      return 1
-    }
+  if TOKEN=$token awk '
     FNR == NR {
-      if (/^[[:space:]]*GRUB_CMDLINE_LINUX=/) last_line = FNR
+      if (/^[ \t]*GRUB_CMDLINE_LINUX=/) last_line = FNR
       next
     }
     FNR == last_line {
-      match($0, /^[[:space:]]*/)
-      indent = substr($0, 1, RLENGTH)
-      raw = substr($0, RLENGTH + length("GRUB_CMDLINE_LINUX=") + 1)
-      if (!parse_value(raw, parsed)) {
-        bad = 1
-        exit 1
+      sub(/^[ \t]*GRUB_CMDLINE_LINUX=/, "")
+      if (match($0, /^"([^"\\]|\\.)*"|^\047[^\047]*\047/)) {
+        value = substr($0, 2, RLENGTH - 2)
+        suffix = substr($0, RLENGTH + 1)
+        # The retry helper in the snapshot stops at the first double quote.
+        if (value ~ /"/) exit 1
+        if (substr($0, 1, 1) == "\047") gsub(/[\\$\140]/, "\\\\&", value)
+      } else {
+        match($0, /^[^ \t"\047\\]*/)
+        value = substr($0, 1, RLENGTH)
+        suffix = substr($0, RLENGTH + 1)
       }
-      val = " " parsed["val"] " "
-      while (gsub(/[ \t]+rd\.luks\.key=[^ \t]+/, "", val) > 0) {}
-      sub(/^[ \t]+/, "", val)
-      sub(/[ \t]+$/, "", val)
-      new_val = (val == "" ? ENVIRON["TOKEN"] : val " " ENVIRON["TOKEN"])
-      print indent "GRUB_CMDLINE_LINUX=" parsed["quote"] new_val parsed["quote"] parsed["suffix"]
+      if (suffix !~ /^([ \t]+(#.*)?)?$/) exit 1
+      if (suffix ~ /#/) print suffix
+      value = " " value
+      gsub(/[ \t]+rd\.luks\.key=[^ \t]+/, "", value)
+      sub(/^[ \t]+/, "", value)
+      sub(/[ \t]+$/, "", value)
+      print "GRUB_CMDLINE_LINUX=\"" value (value == "" ? "" : " ") ENVIRON["TOKEN"] "\""
       next
     }
     { print }
     END {
-      if (bad) exit 1
-      if (last_line == 0) print "GRUB_CMDLINE_LINUX=\"" ENVIRON["TOKEN"] "\""
+      if (!last_line) print "GRUB_CMDLINE_LINUX=\"" ENVIRON["TOKEN"] "\""
     }
-  ' "$file" "$file" >"$tmp" || status=1
-  if (( status == 0 )) &&
+  ' "$file" "$file" >"$tmp" &&
     TOKEN=$token awk '
       /^[[:space:]]*GRUB_CMDLINE_LINUX=/ { last = $0 }
       END { exit !(index(last, ENVIRON["TOKEN"]) > 0) }
