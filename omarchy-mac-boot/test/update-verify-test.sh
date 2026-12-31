@@ -426,6 +426,10 @@ for owner_conf in \
   'if false; then MODULES=(btrfs); fi' \
   $'if false; then\n  MODULES=(btrfs)\nfi' \
   $'MODULES=(btrfs)\nMODULES+=(thunderbolt-apple)' \
+  $'IFS=$\'\\n\'\nMODULES+=(btrfs)' \
+  $'IFS=_\nMODULES+=(btrfs)' \
+  'MODULES="btrfs thunderbolt_apple"' \
+  'MODULES=(btrfs "thunderbolt_apple?")' \
   $'MODULES=(btrfs)\nexit 0' \
   $'MODULES=(btrfs)\nreturn 0' \
   $'MODULES=(btrfs)\nif true; then'; do

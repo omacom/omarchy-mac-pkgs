@@ -347,10 +347,16 @@ hid_dropped() {
       source <(cat -- "$_omarchy_file"; printf "\n_omarchy_read=1\n") >/dev/null
       set +eu; set +f
       [[ -n $_omarchy_read ]] || exit 1
-      _omarchy_list=" ${MODULES[*]//-/_} "
-      _omarchy_list=${_omarchy_list//\?/}
+      # Compare whole entries: a file may leave its own IFS behind.
+      declare -A _omarchy_listed=()
+      _omarchy_entries=("${MODULES[@]}")
+      [[ ${MODULES@a} == *a* ]] || IFS=" " read -r -a _omarchy_entries <<<"$MODULES"
+      for _omarchy_module in "${_omarchy_entries[@]}"; do
+        _omarchy_module=${_omarchy_module%\?}
+        [[ -z $_omarchy_module ]] || _omarchy_listed["${_omarchy_module//-/_}"]=1
+      done
       for _omarchy_module in "${_omarchy_requested[@]//-/_}"; do
-        if [[ $_omarchy_list == *" $_omarchy_module "* ]]; then
+        if [[ -n ${_omarchy_listed[$_omarchy_module]:-} ]]; then
           _omarchy_seen[$_omarchy_module]=1
           unset "_omarchy_dropped[$_omarchy_module]"
         elif [[ -n ${_omarchy_seen[$_omarchy_module]:-} && -z ${_omarchy_dropped[$_omarchy_module]:-} ]]; then
