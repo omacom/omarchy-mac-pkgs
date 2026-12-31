@@ -333,20 +333,22 @@ hid_dropped() {
     files+=("$conf_d/$conf")
   done < <(LC_ALL=C.UTF-8 find "$conf_d" -maxdepth 1 -xtype f -name '*.conf' -print0 |
     sed -z 's/.*\///' | LC_ALL=C.UTF-8 sort -zVu)
-  rm -f "$workdir/hid-dropped.new"
   KERNELVERSION=$kver _omarchy_root=$(path /) bash --noprofile --norc -O extglob -c '
-    readonly _omarchy_out=$1 _omarchy_count=$2 _omarchy_root
+    readonly _omarchy_out=$1 _omarchy_root
     readonly -a _omarchy_requested=("${@:3:$2}") _omarchy_files=("${@:3+$2}")
     declare -A _omarchy_seen=() _omarchy_dropped=()
     MODULES=()
     for _omarchy_file in "${_omarchy_files[@]}"; do
-      # mkinitcpio joins these files, so a broken or early return ends its build
-      # or the files after it. Neither shows that the driver was dropped.
+      # mkinitcpio concatenates files verbatim. A missing newline can turn
+      # the next assignment into part of a comment.
+      [[ $_omarchy_file == "${_omarchy_files[-1]}" || -z $(tail -c 1 -- "$_omarchy_file") ]] || exit 1
       bash -O extglob -n "$_omarchy_file" || exit 1
       _omarchy_read=
-      source <(cat -- "$_omarchy_file"; printf "\n_omarchy_read=1\n") >/dev/null
+      source <(cat -- "$_omarchy_file" && printf "\n_omarchy_read=\$?\n") >/dev/null
       set +eu; set +f
       [[ -n $_omarchy_read ]] || exit 1
+      # Only the final status decides whether mkinitcpio accepts the config.
+      [[ $_omarchy_file != "${_omarchy_files[-1]}" || $_omarchy_read == "0" ]] || exit 1
       # Compare whole entries: a file may leave its own IFS behind.
       declare -A _omarchy_listed=()
       _omarchy_entries=("${MODULES[@]}")
@@ -383,7 +385,6 @@ check_hid_modules() {
     fail "modinfo (kmod) is not installed; cannot check the HID drivers for $kver"
   bash -O extglob -n "$drop_in" 2>/dev/null ||
     fail "cannot parse /etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf"
-  rm -f "$workdir/hid-modules"
   # The last line shows an early return, which a false last command does not.
   { cat -- "$drop_in"; printf '\n_omarchy_read=1\n'; } >"$workdir/hid.conf"
   if ! KERNELVERSION=$kver bash --noprofile --norc -O extglob -c '
@@ -391,7 +392,7 @@ check_hid_modules() {
     source "$2" >/dev/null; set +eu; set -f
     [[ -n $_omarchy_read ]] || exit 1
     [[ ${MODULES@a} == *a* ]] || IFS=" " read -r -a MODULES <<<"$MODULES"
-    printf "%s\n" "${MODULES[@]}" >"$1"
+    printf "%s\n" "${MODULES[@]%\?}" >"$1"
   ' _ "$workdir/hid-modules" "$workdir/hid.conf" || [[ ! -f $workdir/hid-modules ]]; then
     fail "cannot read /etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf"
   fi

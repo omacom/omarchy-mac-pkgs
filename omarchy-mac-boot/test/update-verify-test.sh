@@ -388,6 +388,10 @@ expect_verified "a HID drop-in with a failing command and a false last line"
 verify
 expect_verified "a HID drop-in that references an unset variable"
 
+printf 'MODULES+=(dwc3-apple?)\n' >"$mac_root/$hid_conf"
+verify
+expect_verified "an optional driver included and loaded by its module name"
+
 cp "$tmp/good-hid.conf" "$mac_root/$hid_conf"
 MODULES=unrelated verify
 expect_verified "a MODULES variable in the caller's environment"
@@ -410,6 +414,12 @@ grep -Fq "warning:" "$tmp/err" && grep -Fq "/etc/mkinitcpio.conf.d/99-local.conf
   grep -Fq "thunderbolt_apple" "$tmp/err" ||
   fail "the warning names the overriding drop-in and missing driver" "$(cat "$tmp/err")"
 
+# mkinitcpio concatenates files without inserting a newline.
+printf '# owner comment' >>"$mac_root/$hid_conf"
+verify
+expect_refused "a comment that swallows the replacement" "omarchy_linux-aurora.efi does not contain thunderbolt_apple"
+cp "$tmp/good-hid.conf" "$mac_root/$hid_conf"
+
 rm -f "$mac_root/etc/mkinitcpio.conf.d/99-local.conf"
 verify
 expect_refused "an untouched config missing thunderbolt_apple" "omarchy_linux-aurora.efi does not contain thunderbolt_apple"
@@ -430,6 +440,7 @@ for owner_conf in \
   $'IFS=_\nMODULES+=(btrfs)' \
   'MODULES="btrfs thunderbolt_apple"' \
   'MODULES=(btrfs "thunderbolt_apple?")' \
+  $'MODULES=(btrfs)\nfalse' \
   $'MODULES=(btrfs)\nexit 0' \
   $'MODULES=(btrfs)\nreturn 0' \
   $'MODULES=(btrfs)\nif true; then'; do
