@@ -329,6 +329,8 @@ other.mkdir()
 (other / "waiting_for_supplier").write_text("1\n")
 pending.write_text("0\n")
 check(json.loads(run_tool(args).stdout)["cause"] == "driver_failed")
+pending.unlink()
+check(json.loads(run_tool(args).stdout)["cause"] == "driver_failed")
 
 # Informational capacity refusals and module taint lines are not GPU errors; a real error still surfaces beside them.
 cap_refusal_log = work / "capacity-refusal.log"
