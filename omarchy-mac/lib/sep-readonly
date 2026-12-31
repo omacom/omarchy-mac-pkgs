@@ -53,7 +53,14 @@ note_not_started() {
 }
 
 compatible() {
-  [[ -r $1/compatible ]] && grep -Fzxq "apple,$2" "$1/compatible"
+  # Match whole NUL-separated strings without starting a process per board.
+  local value
+  local -a values
+  [[ -r $1/compatible ]] && mapfile -d '' -t values <"$1/compatible" || return 1
+  for value in "${values[@]}"; do
+    [[ $value == "apple,$2" ]] && return 0
+  done
+  return 1
 }
 
 mem_sleep_is_deep() {

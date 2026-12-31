@@ -1430,7 +1430,22 @@ expect 'shipped J316c on 13.5/7.3.0-23 is unavailable' unavailable model no 'nee
 mac j316c t6001 13.5 7.3.0-24-1-ARCH default
 export OMARCHY_MAC_SEP_HELPER=$shipped
 echo '[s2idle] deep' >"$mode"
+printf 'apple,j316c-extra\0apple,t6001\0' >"$root/proc/device-tree/compatible"
+expect 'a board prefix alone is not a J316c' unavailable model no 'untested'
+# A board near the end of the table should not start grep for each row.
+cat >"$work/bin/grep" <<'STUB'
+#!/bin/bash
+[[ ${!#} != "$OMARCHY_MAC_SEP_ROOT/proc/device-tree/compatible" ]] || echo 1 >>"${0%/*}/lookups"
+exec /usr/bin/grep "$@"
+STUB
+chmod +x "$work/bin/grep"
+printf 'apple,j316c-extra\0apple,t6001\0apple,j316c\0' >"$root/proc/device-tree/compatible"
 expect 'shipped J316c on 13.5/7.3.0-24 is default' off not-running yes 'restart this Mac'
+rm "$work/bin/grep"
+# expect calls status three times. Allow one lookup per call.
+if [[ -s $work/bin/lookups ]] && (( $(wc -l <"$work/bin/lookups") > 3 )); then
+  fail "status must match compatibility strings without a grep per board"
+fi
 "$tool" off >/dev/null
 : >"$work/sudo"
 echo '[s2idle] deep' >"$mode"
