@@ -15,6 +15,8 @@ Restore from the snapshot you booted: run from the current system, the restore t
 
 Snapshots taken before Limine was activated on your Mac can't be restored. Limine saved no kernel for most of them, so they aren't in the menu, and one that is gets refused. `limine-snapper-list` shows the snapshots the menu offers.
 
+If Omarchy cannot record the restore in `/run/omarchy-mac-snapshot-check`, it stops before replacing the root. Check the reported file error and the free space on `/run` before retrying. If you were undoing a failed restore, keep the original backup and do not reboot.
+
 ## What a snapshot does not hold on a Mac
 
 Part of what boots a Mac lives outside the root file system: the kernel and initramfs on the boot partition, Limine on the EFI system partition, and m1n1, U-Boot and the device trees. A snapshot does not hold those.
