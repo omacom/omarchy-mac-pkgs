@@ -60,6 +60,10 @@ finish() {
 # fail once and recover: a "ready" from earlier this boot stands unless it ends.
 previous=$(cat "$status_file" 2>/dev/null)
 
+# The driver can change between the unit's ExecCondition and this first open.
+helpers=${OMARCHY_MAC_TOUCHID_HELPERS:-/usr/lib/omarchy-mac}
+"$helpers/touchid-kernel-ready" activate || exit $?
+
 # The node takes one opener at a time, so a busy node is fprintd's, which has
 # activated Touch ID already. Activation lasts the rest of the boot.
 true 2>/dev/null <"$node"

@@ -65,6 +65,8 @@ fixture=$work/fixture
 diag=$fixture/apple_sep/396400000.sep/diag
 status=$fixture/run/omarchy-mac/touchid
 mkdir -p "$fixture/bin" "$diag"
+mkdir -p "$fixture/tree"
+printf 'apple,j414c\0apple,t6021\0' >"$fixture/tree/compatible"
 printf '#!/bin/sh\necho >>"%s"\nexit 0\n' "$fixture/sleeps" >"$fixture/bin/sleep"
 printf '#!/bin/sh\nexit 0\n' >"$fixture/bin/omarchy-hw-apple-silicon"
 chmod +x "$fixture/bin/sleep" "$fixture/bin/omarchy-hw-apple-silicon"
@@ -77,6 +79,7 @@ attributes() {
 run_script() {
   : >"$fixture/sleeps"
   (umask 077 && PATH="$fixture/bin:$PATH" OMARCHY_MAC_TOUCHID_NODE=$fixture/sep-bio OMARCHY_MAC_TOUCHID_DRIVER=$fixture/apple_sep \
+    OMARCHY_MAC_TOUCHID_HELPERS=$ROOT/lib OMARCHY_MAC_TOUCHID_TREE=$fixture/tree OMARCHY_MAC_TOUCHID_MODULE=$fixture/module \
     OMARCHY_MAC_TOUCHID_STATUS=$status "$ROOT/lib/touchid-activate" 2>"$fixture/journal")
 }
 activate() {

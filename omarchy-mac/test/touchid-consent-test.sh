@@ -434,6 +434,18 @@ for board in "apple,j313 apple,t8103" "apple,j314c apple,t6001" "apple,j316c app
   run touchid-kernel-ready reader || fail 'a ready historical reader with consent can enroll'
   echo restored >"$diag/restore"
   run touchid-kernel-ready reader || fail 'a restored historical reader with consent can verify'
+  # Opening the reader would block on this FIFO even if activation later reported failure.
+  mkfifo "$fixture/sep-bio"
+  for guard in xart_guard xart_guard_pins; do
+    echo 0 >"$diag/$guard"
+    rc=0
+    run /usr/bin/timeout 2 "$ROOT/lib/touchid-activate" || rc=$?
+    (( rc == 2 )) || fail "$model activation must stop before opening the reader with $guard off" "exit $rc"
+    echo 1 >"$diag/$guard"
+  done
+  rm "$fixture/sep-bio"
+  touch "$fixture/sep-bio"
+  run touchid-activate && [[ $(<"$fixture/run/touchid") == "ready" ]] || fail "$model activates with both guards on"
   for attribute in restore:unproven matching:blocked touchid:failed sensor_attach:not-ready; do
     saved=$(cat "$diag/${attribute%:*}")
     echo "${attribute#*:}" >"$diag/${attribute%:*}"

@@ -20,6 +20,8 @@ printf '#!/bin/sh\nexit 0\n' >"$tmp/stub/sleep"
 printf '#!/bin/sh\nexit 0\n' >"$tmp/stub/omarchy-hw-apple-silicon"
 chmod +x "$tmp/stub/sleep" "$tmp/stub/omarchy-hw-apple-silicon"
 touch "$tmp/sep-bio"
+mkdir -p "$tmp/tree"
+printf 'apple,j414c\0apple,t6021\0' >"$tmp/tree/compatible"
 
 # touchid, sensor_attach, restore and matching, as the Secure Enclave driver
 # reports them on a fresh boot, so no earlier status carries over.
@@ -32,6 +34,7 @@ touch_id() {
   printf '%s\n' "$3" >"$diag/restore"
   printf '%s\n' "$4" >"$diag/matching"
   PATH="$tmp/stub:$PATH" OMARCHY_MAC_TOUCHID_NODE=$tmp/sep-bio OMARCHY_MAC_TOUCHID_DRIVER=$tmp/sys/apple_sep \
+    OMARCHY_MAC_TOUCHID_HELPERS=$tmp/pkg/usr/lib/omarchy-mac OMARCHY_MAC_TOUCHID_TREE=$tmp/tree OMARCHY_MAC_TOUCHID_MODULE=$tmp/module \
     OMARCHY_MAC_TOUCHID_STATUS=$tmp/run/omarchy-mac/touchid OMARCHY_MAC_TOUCHID_ATTEMPTS=1 \
     "$tmp/pkg/usr/lib/omarchy-mac/touchid-activate" 2>/dev/null || true
 }
