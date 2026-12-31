@@ -3248,16 +3248,20 @@ j313_sep_roundtrip() {
   rm -rf "$sep_root" "$sep_bin"
   mkdir -p "$sep_root/proc/device-tree/soc/sep@242400000" "$sep_root/proc/device-tree/chosen" \
     "$sep_root/proc/sys/kernel" "$sep_root/etc/omarchy-mac" "$sep_root/etc/modprobe.d" \
-    "$sep_root/sys/power" "$sep_root/usr/lib/modules/7.3.0-15-1-ARCH" "$sep_root/dev/disk/by-partlabel" \
+    "$sep_root/sys/power" "$sep_root/usr/lib/modules/7.3.0-22-1-ARCH" "$sep_root/dev/disk/by-partlabel" \
     "$sep_bin"
   printf 'apple,j313\0apple,t8103\0apple,arm-platform\0' >"$sep_root/proc/device-tree/compatible"
   printf 'apple,sep\0' >"$sep_root/proc/device-tree/soc/sep@242400000/compatible"
+  mkdir -p "$sep_root/proc/device-tree/soc/mbox@242408000"
+  printf '\0\0\0\145\0\0\0\7' >"$sep_root/proc/device-tree/soc/sep@242400000/mboxes"
+  printf '\0\0\0\145' >"$sep_root/proc/device-tree/soc/mbox@242408000/phandle"
   printf '13.5\0' >"$sep_root/proc/device-tree/chosen/asahi,os-fw-version"
+  printf 'mBoot-20457.1.29\0' >"$sep_root/proc/device-tree/chosen/asahi,iboot1-version"
   touch "$sep_root/proc/device-tree/chosen/aurora,s2r-mailbox" \
     "$sep_root/etc/omarchy-mac/sep-deep-sleep" "$sep_root/dev/disk/by-partlabel/iBootSystemContainer"
   printf 's2idle [deep]\n' >"$sep_root/sys/power/mem_sleep"
-  printf '7.3.0-15-1-ARCH\n' >"$sep_root/proc/sys/kernel/osrelease"
-  printf 'linux-aurora\n' >"$sep_root/usr/lib/modules/7.3.0-15-1-ARCH/pkgbase"
+  printf '7.3.0-22-1-ARCH\n' >"$sep_root/proc/sys/kernel/osrelease"
+  printf 'linux-aurora\n' >"$sep_root/usr/lib/modules/7.3.0-22-1-ARCH/pkgbase"
   printf 'quiet\n' >"$sep_root/proc/cmdline"
   cat >"$sep_bin/omarchy-hw-apple-silicon" <<'SH'
 #!/bin/sh
@@ -3301,7 +3305,7 @@ SH
       OMARCHY_MAC_TOUCHID_MODULE=$sep_root/sys/module/apple_sep OMARCHY_MAC_TOUCHID_DRIVER=$sep_root/sys/bus/platform/drivers/apple_sep \
       OMARCHY_MAC_TOUCHID_MODULES_DIR=$fixture/modules OMARCHY_MAC_TOUCHID_PACMAN_DB=$fixture/pacman-local \
       OMARCHY_MAC_TOUCHID_MODPROBE_DIRS=$fixture/empty-modprobe.d \
-      OMARCHY_MAC_TOUCHID_STATUS=$sep_root/run/omarchy-mac/touchid OMARCHY_MAC_TOUCHID_HELPERS=$ROOT/lib \
+      OMARCHY_MAC_SEP_ROOT=$sep_root OMARCHY_MAC_TOUCHID_STATUS=$sep_root/run/omarchy-mac/touchid OMARCHY_MAC_TOUCHID_HELPERS=$ROOT/lib \
       OMARCHY_MAC_TOUCHID_NODE=$fixture/sep-bio OMARCHY_MAC_TOUCHID_KEYBAG=$fixture/keybag \
       OMARCHY_MAC_TOUCHID_GUARD_LIST=$fixture/guard-list \
       OMARCHY_MAC_TOUCHID_ESP=$fixture/esp OMARCHY_MAC_TOUCHID_CONTAINER=$work/factory/isc.img \
