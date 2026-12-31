@@ -7,16 +7,18 @@ source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/base-test.sh"
 mac_hook=$ROOT/files/usr/share/libalpm/hooks/91-omarchy-mac-boot-initramfs.hook
 settings_hook=$ROOT/files/usr/share/libalpm/hooks/92-omarchy-mac-boot-settings-initramfs.hook
 script=$ROOT/files/usr/share/libalpm/scripts/omarchy-mac-boot-initramfs
-post_hook=$ROOT/files/etc/initcpio/post/omarchy-mac-boot-initramfs
+post_hook=$ROOT/files/etc/initcpio/post/zz-omarchy-mac-boot-initramfs
 post_hook_target=$ROOT/files/usr/share/libalpm/scripts/omarchy-mac-boot-initramfs-post
 
 [[ -L $post_hook && -f $post_hook && -x $post_hook &&
    $(readlink "$post_hook") == "../../../usr/share/libalpm/scripts/omarchy-mac-boot-initramfs-post" ]] ||
   fail "initcpio post hook is a relative symlink to usr/share/libalpm/scripts/omarchy-mac-boot-initramfs-post"
+[[ ! -e $ROOT/files/etc/initcpio/post/omarchy-mac-boot-initramfs && ! -L $ROOT/files/etc/initcpio/post/omarchy-mac-boot-initramfs ]] ||
+  fail "legacy etc/initcpio/post/omarchy-mac-boot-initramfs does not exist"
 [[ -f $post_hook_target && ! -L $post_hook_target && $(stat -c %a "$post_hook_target") == 755 ]] ||
   fail "initcpio post hook target is installed at usr/share/libalpm/scripts with mode 0755"
-[[ ! -e $ROOT/files/usr/lib/initcpio/post/omarchy-mac-boot-initramfs ]] ||
-  fail "usr/lib/initcpio/post/omarchy-mac-boot-initramfs does not exist"
+[[ ! -e $ROOT/files/usr/lib/initcpio/post/omarchy-mac-boot-initramfs && ! -e $ROOT/files/usr/lib/initcpio/post/zz-omarchy-mac-boot-initramfs ]] ||
+  fail "usr/lib/initcpio/post/*omarchy-mac-boot-initramfs does not exist"
 
 # 91-omarchy-mac-boot-initramfs.hook preserves the apple_limine.py maintenance
 # contract (3 required lines) while delegating all drop-in, local-hook, and
@@ -95,21 +97,109 @@ cat >"$TEST_TARGETS"
 if [[ -n ${PARTIAL_FAIL_MKINITCPIO:-} ]]; then
   printf 'partial-image-B\n' >"$TEST_FAKE_ROOT/boot/initramfs-linux-aurora.img"
   # Simulate real mkinitcpio invoking run_post_hooks before exiting 1 on _builderrors > 0.
-  MKINITCPIO_PROCESS_PRESET="linux-aurora-default" \
-    _builderrors="${PARTIAL_FAIL_BUILDERRORS:-1}" \
-    OMARCHY_MAC_BOOT_ROOT="$TEST_FAKE_ROOT" \
-    OMARCHY_MAC_BOOT_INITRAMFS_STATE="$TEST_STATE" \
-    OMARCHY_MAC_BOOT_INITRAMFS_HELPER="$TEST_SCRIPT" \
-    bash "$TEST_POST_HOOK" "/boot/vmlinuz-linux-aurora" "/boot/initramfs-linux-aurora.img" || true
+  if [[ ${PARTIAL_FAIL_BUILDERRORS:-1} == "unset" ]]; then
+    env -u _builderrors \
+      MKINITCPIO_PROCESS_PRESET="linux-aurora-default" \
+      OMARCHY_MAC_BOOT_ROOT="$TEST_FAKE_ROOT" \
+      OMARCHY_MAC_BOOT_INITRAMFS_STATE="$TEST_STATE" \
+      OMARCHY_MAC_BOOT_INITRAMFS_HELPER="$TEST_SCRIPT" \
+      bash "$TEST_POST_HOOK" "/boot/vmlinuz-linux-aurora" "/boot/initramfs-linux-aurora.img" || true
+  else
+    MKINITCPIO_PROCESS_PRESET="linux-aurora-default" \
+      _builderrors="${PARTIAL_FAIL_BUILDERRORS:-1}" \
+      OMARCHY_MAC_BOOT_ROOT="$TEST_FAKE_ROOT" \
+      OMARCHY_MAC_BOOT_INITRAMFS_STATE="$TEST_STATE" \
+      OMARCHY_MAC_BOOT_INITRAMFS_HELPER="$TEST_SCRIPT" \
+      bash "$TEST_POST_HOOK" "/boot/vmlinuz-linux-aurora" "/boot/initramfs-linux-aurora.img" || true
+  fi
   exit 1
 fi
 if [[ -n ${FAIL_MKINITCPIO:-} ]]; then
   exit 1
 fi
-printf 'built-image-%s\n' "$(date +%s%N)" >"$TEST_FAKE_ROOT/boot/initramfs-linux-aurora.img"
+
+shopt -s nullglob
+for preset in "$TEST_FAKE_ROOT/etc/mkinitcpio.d/"*.preset; do
+  case $preset in
+    *.pacnew | *.pacsave | *.pacorig) continue ;;
+  esac
+  (
+    pkgbase=${preset##*/}
+    pkgbase=${pkgbase%.preset}
+    PRESETS=()
+    ALL_kver=""
+    ALL_config=""
+    set +u
+    # shellcheck disable=SC1090
+    source "$preset" >/dev/null 2>&1 || exit 0
+    set -u
+    for p in "${PRESETS[@]}"; do
+      kver_var="${p}_kver"
+      kver=${!kver_var:-${ALL_kver:-}}
+      if [[ -z $kver ]]; then
+        continue
+      fi
+      cfg_var="${p}_config"
+      custom_cfg=${!cfg_var:-${ALL_config:-}}
+      opts_var="${p}_options"
+      if [[ -v $opts_var ]]; then
+        declare -n opts_ref="$opts_var"
+        if [[ ${opts_ref@a} == *a* ]]; then
+          for opt in "${opts_ref[@]}"; do
+            if [[ $opt == -c* || $opt == --config* ]]; then
+              custom_cfg="set"
+            fi
+          done
+        elif [[ ${opts_ref:-} == *"-c"* || ${opts_ref:-} == *"--config"* ]]; then
+          custom_cfg="set"
+        fi
+        unset -n opts_ref
+      fi
+      img_var="${p}_image"
+      uki_var="${p}_uki"
+      if [[ ! -v "${p}_uki" && -v "${p}_efi_image" ]]; then
+        uki_var="${p}_efi_image"
+      fi
+      img=${!img_var:-}
+      uki=${!uki_var:-}
+      if [[ -z $img && -z $uki ]]; then
+        continue
+      fi
+      post_args=()
+      if [[ -n $img ]]; then
+        mkdir -p "$(dirname "$TEST_FAKE_ROOT/${img#/}")"
+        printf 'built-image-%s-%s\n' "$p" "$(date +%s%N)" >"$TEST_FAKE_ROOT/${img#/}"
+        post_args+=("$img")
+      fi
+      if [[ -n $uki ]]; then
+        mkdir -p "$(dirname "$TEST_FAKE_ROOT/${uki#/}")"
+        printf 'built-uki-%s-%s\n' "$p" "$(date +%s%N)" >"$TEST_FAKE_ROOT/${uki#/}"
+        post_args+=("$uki")
+      fi
+      # Real mkinitcpio disables conf.d drop-ins (_optconfd=0) when a custom
+      # config is set, leaving _builderrors unset in post hooks.
+      if [[ -n $custom_cfg ]]; then
+        env -u _builderrors \
+          MKINITCPIO_PROCESS_PRESET="${pkgbase}-${p}" \
+          OMARCHY_MAC_BOOT_ROOT="$TEST_FAKE_ROOT" \
+          OMARCHY_MAC_BOOT_INITRAMFS_STATE="$TEST_STATE" \
+          OMARCHY_MAC_BOOT_INITRAMFS_HELPER="$TEST_SCRIPT" \
+          bash "$TEST_POST_HOOK" "$kver" "${post_args[@]}"
+      else
+        MKINITCPIO_PROCESS_PRESET="${pkgbase}-${p}" \
+          _builderrors=0 \
+          OMARCHY_MAC_BOOT_ROOT="$TEST_FAKE_ROOT" \
+          OMARCHY_MAC_BOOT_INITRAMFS_STATE="$TEST_STATE" \
+          OMARCHY_MAC_BOOT_INITRAMFS_HELPER="$TEST_SCRIPT" \
+          bash "$TEST_POST_HOOK" "$kver" "${post_args[@]}"
+      fi
+    done
+  ) || true
+done
 SH
 chmod +x "$stub_mkinitcpio"
 
+printf 'vmlinuz-aurora-v1\n' >"$fake_root/boot/vmlinuz-linux-aurora"
 printf 'HOOKS=(base systemd)\n' >"$fake_root/etc/mkinitcpio.conf.d/00-omarchy-hooks.conf"
 printf 'MODULES=(btrfs)\n' >"$fake_root/etc/mkinitcpio.conf.d/90-omarchy-mac.conf"
 printf 'build() { :; }\n' >"$fake_root/etc/initcpio/install/omarchy-vendorfw"
@@ -154,6 +244,7 @@ pass "missing presets skip rebuild without recording state"
 # First run with a preset rebuilds once, forwards targets, and records state.
 mkdir -p "$fake_root/etc/mkinitcpio.d"
 cat >"$fake_root/etc/mkinitcpio.d/linux-aurora.preset" <<'PRESET'
+ALL_kver="/boot/vmlinuz-linux-aurora"
 PRESETS=('default')
 default_image="/boot/initramfs-linux-aurora.img"
 PRESET
@@ -347,6 +438,7 @@ pass "non-preset post hook invocations are no-ops"
 # Multi-preset partial failure: preset A recorded by post hook, preset B
 # missing/unrecorded -> 92-* detects preset B mismatch and rebuilds.
 cat >"$fake_root/etc/mkinitcpio.d/linux-aurora.preset" <<'PRESET'
+ALL_kver="/boot/vmlinuz-linux-aurora"
 PRESETS=('default' 'fallback')
 default_image="/boot/initramfs-linux-aurora.img"
 fallback_image="/boot/initramfs-linux-aurora-fallback.img"
@@ -510,3 +602,310 @@ run_hook || fail "updating bare kver module vmlinuz rebuilds"
 run_hook || fail "unchanged run after custom/module kver updates skips"
 [[ ! -s $calls ]] || fail "unchanged run after custom/module kver updates skips rebuild" "$(cat "$calls")"
 pass "custom ALL_kver paths and bare kernel version kvers trigger rebuilds"
+
+# 1. Editing default_options in a .preset file (array and string forms)
+# invalidates the digest and triggers a rebuild.
+rm -f "$fake_root/etc/mkinitcpio.d/"*.preset "$state"
+cat >"$fake_root/etc/mkinitcpio.d/linux-aurora.preset" <<'PRESET'
+ALL_kver="/boot/vmlinuz-linux-aurora"
+PRESETS=('default')
+default_image="/boot/initramfs-linux-aurora.img"
+PRESET
+: >"$calls"
+run_hook || fail "preset options baseline rebuilds"
+[[ $(cat "$calls") == "install" ]] || fail "preset options baseline calls mkinitcpio install"
+: >"$calls"
+run_hook || fail "preset options unchanged skips"
+[[ ! -s $calls ]] || fail "preset options unchanged skips rebuild"
+
+cat >"$fake_root/etc/mkinitcpio.d/linux-aurora.preset" <<'PRESET'
+ALL_kver="/boot/vmlinuz-linux-aurora"
+PRESETS=('default')
+default_image="/boot/initramfs-linux-aurora.img"
+default_options=(-S autodetect)
+PRESET
+: >"$calls"
+run_hook || fail "adding array default_options rebuilds"
+[[ $(cat "$calls") == "install" ]] || fail "adding array default_options triggers rebuild"
+
+cat >"$fake_root/etc/mkinitcpio.d/linux-aurora.preset" <<'PRESET'
+ALL_kver="/boot/vmlinuz-linux-aurora"
+PRESETS=('default')
+default_image="/boot/initramfs-linux-aurora.img"
+default_options="-S autodetect"
+PRESET
+: >"$calls"
+run_hook || fail "switching default_options to scalar string rebuilds"
+[[ $(cat "$calls") == "install" ]] || fail "switching default_options to scalar string triggers rebuild"
+
+cat >"$fake_root/etc/mkinitcpio.d/linux-aurora.preset" <<'PRESET'
+ALL_kver="/boot/vmlinuz-linux-aurora"
+PRESETS=('default')
+default_image="/boot/initramfs-linux-aurora.img"
+PRESET
+: >"$calls"
+run_hook || fail "removing default_options rebuilds"
+[[ $(cat "$calls") == "install" ]] || fail "removing default_options triggers rebuild"
+pass "editing default_options (array and string forms) invalidates the digest"
+
+# 2. Custom preset config via ALL_config, default_config, and -c/--config in
+# default_options is hashed, and editing it triggers a rebuild.
+printf 'MODULES=()\nHOOKS=(base systemd)\n' >"$fake_root/etc/mkinitcpio-custom.conf"
+cat >"$fake_root/etc/mkinitcpio.d/linux-aurora.preset" <<'PRESET'
+ALL_config="/etc/mkinitcpio-custom.conf"
+ALL_kver="/boot/vmlinuz-linux-aurora"
+PRESETS=('default')
+default_image="/boot/initramfs-linux-aurora.img"
+PRESET
+: >"$calls"
+run_hook || fail "ALL_config baseline rebuilds"
+[[ $(cat "$calls") == "install" ]] || fail "ALL_config baseline triggers rebuild"
+: >"$calls"
+run_hook || fail "ALL_config unchanged skips"
+[[ ! -s $calls ]] || fail "ALL_config unchanged skips rebuild"
+
+printf 'MODULES=(dm_mod)\nHOOKS=(base systemd)\n' >"$fake_root/etc/mkinitcpio-custom.conf"
+: >"$calls"
+run_hook || fail "editing ALL_config file rebuilds"
+[[ $(cat "$calls") == "install" ]] || fail "editing ALL_config file triggers rebuild"
+
+printf 'MODULES=()\nHOOKS=(base systemd)\n' >"$fake_root/etc/mkinitcpio-opt.conf"
+cat >"$fake_root/etc/mkinitcpio.d/linux-aurora.preset" <<'PRESET'
+ALL_kver="/boot/vmlinuz-linux-aurora"
+PRESETS=('default')
+default_image="/boot/initramfs-linux-aurora.img"
+default_options=(-c /etc/mkinitcpio-opt.conf)
+PRESET
+: >"$calls"
+run_hook || fail "-c custom config baseline rebuilds"
+[[ $(cat "$calls") == "install" ]] || fail "-c custom config baseline triggers rebuild"
+: >"$calls"
+run_hook || fail "-c custom config unchanged skips"
+[[ ! -s $calls ]] || fail "-c custom config unchanged skips rebuild"
+
+printf 'MODULES=(btrfs)\nHOOKS=(base systemd)\n' >"$fake_root/etc/mkinitcpio-opt.conf"
+: >"$calls"
+run_hook || fail "editing -c custom config rebuilds"
+[[ $(cat "$calls") == "install" ]] || fail "editing -c custom config triggers rebuild"
+
+cat >"$fake_root/etc/mkinitcpio.d/linux-aurora.preset" <<'PRESET'
+ALL_kver="/boot/vmlinuz-linux-aurora"
+PRESETS=('default')
+default_image="/boot/initramfs-linux-aurora.img"
+default_options="--config=/etc/mkinitcpio-opt.conf"
+PRESET
+: >"$calls"
+run_hook || fail "--config= custom config baseline rebuilds"
+[[ $(cat "$calls") == "install" ]] || fail "--config= custom config baseline triggers rebuild"
+printf 'MODULES=(btrfs dm_mod)\nHOOKS=(base systemd)\n' >"$fake_root/etc/mkinitcpio-opt.conf"
+: >"$calls"
+run_hook || fail "editing --config= custom config rebuilds"
+[[ $(cat "$calls") == "install" ]] || fail "editing --config= custom config triggers rebuild"
+pass "custom preset configs via ALL_config and -c/--config trigger rebuilds"
+
+# 3. Unresolvable preset inputs (missing custom config or malformed options)
+# fail safe to rebuilding and leave state uncertified.
+cat >"$fake_root/etc/mkinitcpio.d/linux-aurora.preset" <<'PRESET'
+ALL_kver="/boot/vmlinuz-linux-aurora"
+PRESETS=('default')
+default_config="/etc/mkinitcpio-nonexistent.conf"
+default_image="/boot/initramfs-linux-aurora.img"
+PRESET
+: >"$calls"
+run_hook || fail "missing custom config fails safe to rebuild"
+[[ $(cat "$calls") == "install" ]] || fail "missing custom config invokes mkinitcpio install"
+[[ ! -e $state ]] || fail "missing custom config does not certify state"
+
+cat >"$fake_root/etc/mkinitcpio.d/linux-aurora.preset" <<'PRESET'
+ALL_kver="/boot/vmlinuz-linux-aurora"
+PRESETS=('default')
+default_image="/boot/initramfs-linux-aurora.img"
+default_options=(-c)
+PRESET
+: >"$calls"
+run_hook || fail "dangling -c option fails safe to rebuild"
+[[ $(cat "$calls") == "install" ]] || fail "dangling -c option invokes mkinitcpio install"
+[[ ! -e $state ]] || fail "dangling -c option does not certify state"
+
+cat >"$fake_root/etc/mkinitcpio.d/linux-aurora.preset" <<'PRESET'
+ALL_kver="/boot/vmlinuz-linux-aurora"
+PRESETS=('default')
+default_image="/boot/initramfs-linux-aurora.img"
+default_options="--unknown-mkinitcpio-flag"
+PRESET
+: >"$calls"
+run_hook || fail "unknown option flag fails safe to rebuild"
+[[ $(cat "$calls") == "install" ]] || fail "unknown option flag invokes mkinitcpio install"
+[[ ! -e $state ]] || fail "unknown option flag does not certify state"
+
+cat >"$fake_root/etc/mkinitcpio.d/linux-aurora.preset" <<'PRESET'
+ALL_kver="/boot/vmlinuz-linux-aurora"
+PRESETS=('default')
+default_image="/boot/initramfs-linux-aurora.img"
+default_options="--dropindir /etc/mkinitcpio.conf.d"
+PRESET
+: >"$calls"
+run_hook || fail "unknown --dropindir option fails safe to rebuild"
+[[ $(cat "$calls") == "install" ]] || fail "unknown --dropindir option invokes mkinitcpio install"
+[[ ! -e $state ]] || fail "unknown --dropindir option does not certify state"
+
+cat >"$fake_root/etc/mkinitcpio.d/linux-aurora.preset" <<'PRESET'
+ALL_kver="/boot/vmlinuz-linux-aurora"
+PRESETS=('default')
+default_image="/boot/initramfs-linux-aurora.img"
+default_options="-c  /etc/mkinitcpio-opt.conf"
+PRESET
+: >"$calls"
+run_hook || fail "repeated-space empty option argument fails safe to rebuild"
+[[ $(cat "$calls") == "install" ]] || fail "repeated-space empty option argument invokes mkinitcpio install"
+[[ ! -e $state ]] || fail "repeated-space empty option argument does not certify state"
+
+# ALL_options is not read by mkinitcpio, so setting an unrecognized flag there
+# does not break preset parsing (the .preset file itself is still hashed).
+cat >"$fake_root/etc/mkinitcpio.d/linux-aurora.preset" <<'PRESET'
+ALL_kver="/boot/vmlinuz-linux-aurora"
+ALL_options="--ignored-by-mkinitcpio"
+PRESETS=('default')
+default_image="/boot/initramfs-linux-aurora.img"
+PRESET
+: >"$calls"
+run_hook || fail "ALL_options is not parsed as active mkinitcpio options"
+[[ $(cat "$calls") == "install" ]] || fail "ALL_options baseline rebuilds"
+[[ -s $state ]] || fail "ALL_options does not block certification"
+: >"$calls"
+run_hook || fail "ALL_options unchanged skips rebuild"
+[[ ! -s $calls ]] || fail "ALL_options unchanged skips rebuild"
+
+# Custom config with partial failure (unset _builderrors inside 92- staged run)
+# discards staged state on non-zero exit, and malformed stage token is ignored.
+cat >"$fake_root/etc/mkinitcpio.d/linux-aurora.preset" <<'PRESET'
+ALL_config="/etc/mkinitcpio-custom.conf"
+ALL_kver="/boot/vmlinuz-linux-aurora"
+PRESETS=('default')
+default_image="/boot/initramfs-linux-aurora.img"
+PRESET
+: >"$calls"
+if PARTIAL_FAIL_MKINITCPIO=1 PARTIAL_FAIL_BUILDERRORS=unset run_hook; then
+  fail "staged custom-config partial failure propagates non-zero exit status"
+fi
+[[ ! -e $state ]] || fail "staged custom-config partial failure discards state"
+
+env -u _builderrors \
+  OMARCHY_MAC_BOOT_STAGE_TOKEN="not-numeric" \
+  MKINITCPIO_PROCESS_PRESET="linux-aurora-default" \
+  OMARCHY_MAC_BOOT_ROOT="$fake_root" \
+  OMARCHY_MAC_BOOT_INITRAMFS_STATE="$state" \
+  OMARCHY_MAC_BOOT_INITRAMFS_HELPER="$script" \
+  bash "$post_hook" "/boot/vmlinuz-linux-aurora" "/boot/initramfs-linux-aurora.img" ||
+  fail "malformed stage token exits 0"
+[[ ! -e $state && ! -e ${state}.stage.not-numeric ]] ||
+  fail "malformed stage token writes neither state nor stage file"
+pass "unresolvable preset inputs, parseopts parity, and staged custom-config failures behave safely"
+
+# 4. Switching ALL_kver between two existing /boot/vmlinuz-* files triggers a
+# rebuild even when neither vmlinuz file itself changed.
+printf 'vmlinuz-kernel-a\n' >"$fake_root/boot/vmlinuz-linux-a"
+printf 'vmlinuz-kernel-b\n' >"$fake_root/boot/vmlinuz-linux-b"
+cat >"$fake_root/etc/mkinitcpio.d/linux-aurora.preset" <<'PRESET'
+ALL_kver="/boot/vmlinuz-linux-a"
+PRESETS=('default')
+default_image="/boot/initramfs-linux-aurora.img"
+PRESET
+: >"$calls"
+run_hook || fail "kernel A baseline rebuilds"
+[[ $(cat "$calls") == "install" ]] || fail "kernel A baseline invokes mkinitcpio install"
+: >"$calls"
+run_hook || fail "kernel A unchanged skips"
+[[ ! -s $calls ]] || fail "kernel A unchanged skips rebuild"
+
+cat >"$fake_root/etc/mkinitcpio.d/linux-aurora.preset" <<'PRESET'
+ALL_kver="/boot/vmlinuz-linux-b"
+PRESETS=('default')
+default_image="/boot/initramfs-linux-aurora.img"
+PRESET
+: >"$calls"
+run_hook || fail "switching ALL_kver from kernel A to existing kernel B rebuilds"
+[[ $(cat "$calls") == "install" ]] || fail "switching ALL_kver between existing kernels triggers rebuild"
+pass "switching ALL_kver between existing /boot/vmlinuz-* files triggers rebuild"
+
+# 5. Pre-existing stale fallback image: when default builds (_builderrors=0)
+# and fallback is skipped due to missing kver, 92-* certifies only default_image
+# and never stamps the stale fallback_image.
+rm -f "$state"
+printf 'stale-fallback-image\n' >"$fake_root/boot/initramfs-linux-aurora-fallback.img"
+cat >"$fake_root/etc/mkinitcpio.d/linux-aurora.preset" <<'PRESET'
+PRESETS=('default' 'fallback')
+default_kver="/boot/vmlinuz-linux-aurora"
+default_image="/boot/initramfs-linux-aurora.img"
+fallback_image="/boot/initramfs-linux-aurora-fallback.img"
+PRESET
+: >"$calls"
+run_hook || fail "multi-preset with skipped fallback exits 0"
+[[ $(cat "$calls") == "install" ]] || fail "multi-preset with skipped fallback calls mkinitcpio install"
+[[ -s $state ]] || fail "default_image row is recorded in state"
+grep -Fq $'\t/boot/initramfs-linux-aurora.img' "$state" ||
+  fail "default_image is certified in state"
+! grep -Fq $'\t/boot/initramfs-linux-aurora-fallback.img' "$state" ||
+  fail "stale fallback_image is never certified in state"
+
+: >"$calls"
+run_hook || fail "subsequent run with uncertified fallback exits 0"
+[[ $(cat "$calls") == "install" ]] || fail "uncertified stale fallback prevents cached skip"
+
+cat >"$fake_root/etc/mkinitcpio.d/linux-aurora.preset" <<'PRESET'
+PRESETS=('default' 'fallback')
+default_kver="/boot/vmlinuz-linux-aurora"
+default_image="/boot/initramfs-linux-aurora.img"
+fallback_kver="/boot/vmlinuz-linux-aurora"
+fallback_image="/boot/initramfs-linux-aurora-fallback.img"
+PRESET
+: >"$calls"
+run_hook || fail "adding fallback_kver rebuilds both presets"
+[[ $(cat "$calls") == "install" ]] || fail "adding fallback_kver calls mkinitcpio install"
+grep -Fq $'\t/boot/initramfs-linux-aurora-fallback.img' "$state" ||
+  fail "rebuilt fallback_image is certified once built"
+: >"$calls"
+run_hook || fail "unchanged run skips after both presets are certified"
+[[ ! -s $calls ]] || fail "both certified presets skip redundant rebuild"
+pass "pre-existing stale fallback image is never certified when skipped by mkinitcpio"
+
+# 6. Same-second in-place replacement (same inode, size, and whole-second mtime
+# with different nanoseconds) is detected via sub-second mtime %.Y.
+rm -f "$fake_root/etc/mkinitcpio.d/"*.preset "$state"
+cat >"$fake_root/etc/mkinitcpio.d/linux-aurora.preset" <<'PRESET'
+ALL_kver="/boot/vmlinuz-linux-aurora"
+PRESETS=('default')
+default_image="/boot/initramfs-linux-aurora.img"
+PRESET
+printf 'exact-len-1\n' >"$fake_root/boot/initramfs-linux-aurora.img"
+touch -d '2026-01-01 00:00:00.100000000 UTC' "$fake_root/boot/initramfs-linux-aurora.img"
+MKINITCPIO_PROCESS_PRESET="linux-aurora-default" \
+  run_post_hook "/boot/vmlinuz-linux-aurora" "/boot/initramfs-linux-aurora.img" ||
+  fail "sub-second baseline post hook records output"
+: >"$calls"
+run_hook || fail "sub-second baseline skips rebuild"
+[[ ! -s $calls ]] || fail "sub-second baseline skips rebuild"
+
+printf 'exact-len-2\n' >"$fake_root/boot/initramfs-linux-aurora.img"
+touch -d '2026-01-01 00:00:00.900000000 UTC' "$fake_root/boot/initramfs-linux-aurora.img"
+: >"$calls"
+run_hook || fail "same-second sub-second mtime replacement rebuilds"
+[[ $(cat "$calls") == "install" ]] || fail "same-second sub-second mtime replacement triggers rebuild"
+pass "same-second in-place output replacement is detected via sub-second mtime"
+
+# 7. Unreadable watched file (chmod 000) causes compute_hash() to fail safe
+# even though errexit is suppressed inside `if current_hash=$(compute_hash)`,
+# triggering a rebuild without certifying state.
+printf 'KEYMAP=us\n' >"$fake_root/etc/vconsole.conf"
+: >"$calls"
+run_hook || fail "readable vconsole.conf baseline rebuilds"
+[[ $(cat "$calls") == "install" ]] || fail "readable vconsole.conf baseline calls mkinitcpio install"
+[[ -s $state ]] || fail "readable vconsole.conf certifies state"
+
+chmod 000 "$fake_root/etc/vconsole.conf"
+: >"$calls"
+run_hook || { chmod 644 "$fake_root/etc/vconsole.conf"; fail "unreadable vconsole.conf fails safe to rebuild"; }
+chmod 644 "$fake_root/etc/vconsole.conf"
+[[ $(cat "$calls") == "install" ]] || fail "unreadable vconsole.conf triggers rebuild instead of hashing empty input"
+[[ ! -e $state ]] || fail "unreadable vconsole.conf leaves state uncertified"
+pass "unreadable watched inputs fail safe to rebuild without certifying state"

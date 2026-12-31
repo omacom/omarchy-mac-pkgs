@@ -106,12 +106,16 @@ grep -Fxq 'Operation = Install' "$hook_file" &&
   grep -Fxq 'Target = usr/lib/modules/*/vmlinuz' "$hook_file" &&
   grep -Fxq 'Target = omarchy-mac-boot' "$hook_file" ||
   fail "93-omarchy-mac-boot-grub.hook watches vmlinuz install/upgrade/remove and omarchy-mac-boot"
-grep -Fxq 'Target = etc/mkinitcpio.conf.d/*.conf' "$initramfs_hook" &&
-  [[ -L $test_tmp/stage/etc/initcpio/post/omarchy-mac-boot-initramfs &&
-     -x $test_tmp/stage/etc/initcpio/post/omarchy-mac-boot-initramfs &&
-     -x $test_tmp/stage/usr/share/libalpm/scripts/omarchy-mac-boot-initramfs-post &&
-     ! -e $test_tmp/stage/usr/lib/initcpio/post/omarchy-mac-boot-initramfs ]] ||
-  fail "92-omarchy-mac-boot-settings-initramfs.hook watches mkinitcpio.conf.d drop-ins and stages etc/initcpio/post symlink"
+if ! grep -Fxq 'Target = etc/mkinitcpio.conf.d/*.conf' "$initramfs_hook" ||
+  [[ ! -L $test_tmp/stage/etc/initcpio/post/zz-omarchy-mac-boot-initramfs ||
+     ! -x $test_tmp/stage/etc/initcpio/post/zz-omarchy-mac-boot-initramfs ||
+     -e $test_tmp/stage/etc/initcpio/post/omarchy-mac-boot-initramfs ||
+     -L $test_tmp/stage/etc/initcpio/post/omarchy-mac-boot-initramfs ||
+     ! -x $test_tmp/stage/usr/share/libalpm/scripts/omarchy-mac-boot-initramfs-post ||
+     -e $test_tmp/stage/usr/lib/initcpio/post/omarchy-mac-boot-initramfs ||
+     -e $test_tmp/stage/usr/lib/initcpio/post/zz-omarchy-mac-boot-initramfs ]]; then
+  fail "92-omarchy-mac-boot-settings-initramfs.hook watches mkinitcpio.conf.d drop-ins and stages etc/initcpio/post/zz-omarchy-mac-boot-initramfs symlink"
+fi
 pass "GRUB and initramfs hooks are staged with expected triggers"
 
 cat >"$stub_bin/grub-mkconfig" <<'SH'

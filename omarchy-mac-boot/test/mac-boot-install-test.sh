@@ -1,6 +1,7 @@
 #!/bin/bash
 
 set -euo pipefail
+# shellcheck disable=SC1091
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/base-test.sh"
 
 # install DESTDIR stages the whole omarchy-mac-boot package from this source:
@@ -67,14 +68,16 @@ hook=$ROOT/files/usr/share/libalpm/hooks/91-omarchy-mac-boot-initramfs.hook
 settings_hook=$ROOT/files/usr/share/libalpm/hooks/92-omarchy-mac-boot-settings-initramfs.hook
 [[ $(sed -n 's/^Target = //p' "$hook") == 'usr/lib/omarchy/initcpio/*' ]] ||
   fail "91-omarchy-mac-boot-initramfs.hook targets only usr/lib/omarchy/initcpio/*"
-grep -Fxq 'Exec = /usr/share/libalpm/scripts/mkinitcpio install' "$hook" &&
-  grep -Fxq 'NeedsTargets' "$hook" ||
+if ! grep -Fxq 'Exec = /usr/share/libalpm/scripts/mkinitcpio install' "$hook" ||
+  ! grep -Fxq 'NeedsTargets' "$hook"; then
   fail "91-omarchy-mac-boot-initramfs.hook keeps the mkinitcpio install Exec and NeedsTargets contract"
-grep -Fxq 'Target = etc/mkinitcpio.conf.d/*.conf' "$settings_hook" &&
-  grep -Fxq 'Target = etc/initcpio/install/*' "$settings_hook" &&
-  ! grep -Fxq 'Target = !etc/initcpio/install/omarchy-vendorfw' "$settings_hook" &&
-  grep -Fxq 'Target = usr/lib/udev/rules.d/90-omarchy-mac-kbd-backlight.rules' "$settings_hook" ||
+fi
+if ! grep -Fxq 'Target = etc/mkinitcpio.conf.d/*.conf' "$settings_hook" ||
+  ! grep -Fxq 'Target = etc/initcpio/install/*' "$settings_hook" ||
+  grep -Fxq 'Target = !etc/initcpio/install/omarchy-vendorfw' "$settings_hook" ||
+  ! grep -Fxq 'Target = usr/lib/udev/rules.d/90-omarchy-mac-kbd-backlight.rules' "$settings_hook"; then
   fail "92-omarchy-mac-boot-settings-initramfs.hook covers all drop-ins, etc/initcpio/install/*, and kbd backlight rules"
+fi
 for dropin in "$ROOT"/files/etc/mkinitcpio.conf.d/*.conf; do
   rel="etc/mkinitcpio.conf.d/${dropin##*/}"
   # shellcheck disable=SC2053
@@ -86,19 +89,21 @@ grep -Fxq 'Exec = /usr/share/libalpm/scripts/omarchy-mac-boot-initramfs' "$setti
   fail "92-omarchy-mac-boot-settings-initramfs.hook is staged"
 [[ -x $stage/usr/share/libalpm/scripts/omarchy-mac-boot-initramfs ]] ||
   fail "omarchy-mac-boot-initramfs is staged as executable"
-[[ -L $stage/etc/initcpio/post/omarchy-mac-boot-initramfs &&
-   -f $stage/etc/initcpio/post/omarchy-mac-boot-initramfs &&
-   -x $stage/etc/initcpio/post/omarchy-mac-boot-initramfs &&
-   $(readlink "$stage/etc/initcpio/post/omarchy-mac-boot-initramfs") == "../../../usr/share/libalpm/scripts/omarchy-mac-boot-initramfs-post" ]] ||
-  fail "initcpio post hook etc/initcpio/post/omarchy-mac-boot-initramfs is staged as a relative symlink"
-[[ -z $(find "$stage/etc" -name omarchy-mac-boot-initramfs -type f) ]] ||
+[[ -L $stage/etc/initcpio/post/zz-omarchy-mac-boot-initramfs &&
+   -f $stage/etc/initcpio/post/zz-omarchy-mac-boot-initramfs &&
+   -x $stage/etc/initcpio/post/zz-omarchy-mac-boot-initramfs &&
+   $(readlink "$stage/etc/initcpio/post/zz-omarchy-mac-boot-initramfs") == "../../../usr/share/libalpm/scripts/omarchy-mac-boot-initramfs-post" ]] ||
+  fail "initcpio post hook etc/initcpio/post/zz-omarchy-mac-boot-initramfs is staged as a relative symlink"
+[[ ! -e $stage/etc/initcpio/post/omarchy-mac-boot-initramfs && ! -L $stage/etc/initcpio/post/omarchy-mac-boot-initramfs ]] ||
+  fail "legacy etc/initcpio/post/omarchy-mac-boot-initramfs is not staged"
+[[ -z $(find "$stage/etc" -name '*omarchy-mac-boot-initramfs' -type f) ]] ||
   fail "no regular file omarchy-mac-boot-initramfs is staged under /etc"
 [[ -f $stage/usr/share/libalpm/scripts/omarchy-mac-boot-initramfs-post &&
    ! -L $stage/usr/share/libalpm/scripts/omarchy-mac-boot-initramfs-post &&
    $(stat -c %a "$stage/usr/share/libalpm/scripts/omarchy-mac-boot-initramfs-post") == 755 ]] ||
   fail "initcpio post hook target usr/share/libalpm/scripts/omarchy-mac-boot-initramfs-post is staged with mode 0755"
-[[ ! -e $stage/usr/lib/initcpio/post/omarchy-mac-boot-initramfs ]] ||
-  fail "usr/lib/initcpio/post/omarchy-mac-boot-initramfs is not staged"
+[[ ! -e $stage/usr/lib/initcpio/post/omarchy-mac-boot-initramfs && ! -e $stage/usr/lib/initcpio/post/zz-omarchy-mac-boot-initramfs ]] ||
+  fail "usr/lib/initcpio/post/*omarchy-mac-boot-initramfs is not staged"
 pass "the ALPM hooks rebuild the initramfs for every shipped drop-in, initcpio file, and settings asset"
 
 # The device tree overlay directory is this package's, empty, for other

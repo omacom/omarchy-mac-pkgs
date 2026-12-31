@@ -15,10 +15,17 @@ else
   state=${OMARCHY_MAC_BOOT_INITRAMFS_STATE:-$root/var/lib/omarchy-mac-boot/initramfs.sha256}
 fi
 
+is_pacman_backup() {
+  case $1 in
+    *.pacnew | *.pacsave | *.pacorig) return 0 ;;
+  esac
+  return 1
+}
+
 has_presets() {
   local preset
   for preset in "$root/etc/mkinitcpio.d/"*.preset; do
-    if [[ -f $preset ]]; then
+    if [[ -f $preset ]] && ! is_pacman_backup "$preset"; then
       return 0
     fi
   done
@@ -36,67 +43,208 @@ normalize_output_path() {
   printf '%s\n' "$out"
 }
 
-collect_preset_kvers() {
-  local preset parsed kver
-  local -a kvers=()
+# mkinitcpio's own option table (_opt_short and _opt_long).
+short_with_value='AcDIgHkprStUdz'
+short_flags='hnLMPRsVv'
+long_options=(add: addhooks: include: config: generate: hookdir: hookhelp: help kernel: listhooks automods
+  moduleroot: nocolor nopost allpresets preset: remove skiphooks: save generatedir: builddir: version verbose
+  compress: uki: uefi: microcode: splash: kernelimage: uefistub: cmdline: osrelease: no-cmdline ukiconfig: no-ukify)
+
+preset_option_apply() {
+  local option=$1 value=$2
+  case $option in
+    c | config)
+      eff_config=$value
+      ;;
+    k | kernel)
+      eff_kver=$value
+      ;;
+    g | generate)
+      eff_image=$value
+      ;;
+    U | uki | uefi)
+      eff_uki=$value
+      ;;
+  esac
+  return 0
+}
+
+# Parses preset options using mkinitcpio's parseopts rules; unknown, malformed,
+# or empty option arguments return non-zero so callers fail safe to rebuilding.
+preset_option_args() {
+  local arg name value i char candidate
+  local -a matches=()
+  while (( $# )); do
+    arg=$1
+    shift
+    if [[ $arg == "--" ]]; then
+      break
+    elif [[ $arg == --?* ]]; then
+      name=${arg#--}
+      value=""
+      if [[ $name == *=* ]]; then
+        value=${name#*=}
+        name=${name%%=*}
+      fi
+      matches=()
+      for candidate in "${long_options[@]}"; do
+        if [[ ${candidate%:} == "$name" ]]; then
+          matches=("$candidate")
+          break
+        fi
+        if [[ ${candidate%:} == "$name"* ]]; then
+          matches+=("$candidate")
+        fi
+      done
+      (( ${#matches[@]} == 1 )) || return 1
+      if [[ ${matches[0]} == *: ]]; then
+        if [[ $arg != *=* ]]; then
+          (( $# )) || return 1
+          value=$1
+          shift
+        fi
+        [[ -n $value ]] || return 1
+        preset_option_apply "${matches[0]%:}" "$value" || return 1
+      elif [[ $arg == *=* ]]; then
+        return 1
+      fi
+    elif [[ $arg == -?* ]]; then
+      for (( i = 1; i < ${#arg}; i++ )); do
+        char=${arg:i:1}
+        if [[ $short_with_value == *"$char"* ]]; then
+          value=${arg:i+1}
+          if [[ -z $value ]]; then
+            (( $# )) || return 1
+            value=$1
+            shift
+          fi
+          [[ -n $value ]] || return 1
+          preset_option_apply "$char" "$value" || return 1
+          break
+        fi
+        if [[ $short_flags != *"$char"* ]]; then
+          return 1
+        fi
+      done
+    fi
+  done
+  return 0
+}
+
+append_preset_options() {
+  local _apo_name=$1
+  [[ -v $_apo_name ]] || return 0
+  local -n _apo_ref=$_apo_name
+  if [[ ${_apo_ref@a} == *a* ]]; then
+    parsed_opts+=("${_apo_ref[@]}")
+  elif [[ -n ${_apo_ref:-} ]]; then
+    mapfile -d ' ' -O "${#parsed_opts[@]}" -t parsed_opts < <(
+      printf '%s' "$_apo_ref"
+    )
+  fi
+}
+
+parse_preset_file() {
+  local mode=$1 preset=$2
+  [[ -r $preset ]] || return 1
+  (
+    pkgbase=${preset##*/}
+    pkgbase=${pkgbase%.preset}
+    PRESETS=()
+    ALL_kver=""
+    ALL_config=""
+    set +u
+    # shellcheck disable=SC1090
+    source "$preset" >/dev/null 2>&1 || exit 1
+    set -u
+    (( ${#PRESETS[@]} > 0 )) || exit 1
+    for p in "${PRESETS[@]}"; do
+      kver_var="${p}_kver"
+      cfg_var="${p}_config"
+      img_var="${p}_image"
+      uki_var="${p}_uki"
+      if [[ ! -v "${p}_uki" && -v "${p}_efi_image" ]]; then
+        uki_var="${p}_efi_image"
+      fi
+      eff_kver=${!kver_var:-${ALL_kver:-}}
+      eff_config=${!cfg_var:-${ALL_config:-}}
+      eff_image=${!img_var:-}
+      eff_uki=${!uki_var:-}
+      parsed_opts=()
+      append_preset_options "${p}_options"
+      if (( ${#parsed_opts[@]} > 0 )); then
+        preset_option_args "${parsed_opts[@]}" || exit 1
+      fi
+      if [[ $mode == "inputs" ]]; then
+        if [[ -n $eff_config ]]; then
+          printf 'config\t%s\n' "$eff_config"
+        fi
+        if [[ -n $eff_kver ]]; then
+          printf 'kver\t%s\n' "$eff_kver"
+        fi
+      else
+        if [[ -z $eff_image && -z $eff_uki ]]; then
+          exit 1
+        fi
+        if [[ -n $eff_image ]]; then
+          printf '%s\n' "$eff_image"
+        fi
+        if [[ -n $eff_uki ]]; then
+          printf '%s\n' "$eff_uki"
+        fi
+      fi
+    done
+  )
+}
+
+collect_preset_inputs() {
+  local preset parsed line
+  local -a records=()
   local shopt_nullglob
   shopt_nullglob=$(shopt -p nullglob || true)
   shopt -s nullglob
 
   for preset in "$root/etc/mkinitcpio.d/"*.preset; do
-    [[ -f $preset ]] || continue
-    if parsed=$(
-      pkgbase=${preset##*/}
-      pkgbase=${pkgbase%.preset}
-      PRESETS=()
-      ALL_kver=""
-      set +u
-      # shellcheck disable=SC1090
-      source "$preset" >/dev/null 2>&1 || exit 1
-      set -u
-      if (( ${#PRESETS[@]} > 0 )); then
-        for p in "${PRESETS[@]}"; do
-          kver_var="${p}_kver"
-          kver=${!kver_var:-${ALL_kver:-}}
-          if [[ -n $kver ]]; then
-            printf '%s\n' "$kver"
-          fi
-        done
-      elif [[ -n ${ALL_kver:-} ]]; then
-        printf '%s\n' "$ALL_kver"
-      fi
-    ); then
-      while IFS= read -r kver; do
-        [[ -n $kver ]] && kvers+=("$kver")
-      done <<<"$parsed"
+    [[ -f $preset || -L $preset ]] || continue
+    if is_pacman_backup "$preset"; then
+      continue
     fi
+    if ! parsed=$(parse_preset_file inputs "$preset"); then
+      eval "$shopt_nullglob"
+      return 1
+    fi
+    while IFS= read -r line; do
+      [[ -n $line ]] && records+=("$line")
+    done <<<"$parsed"
   done
 
   eval "$shopt_nullglob"
 
-  if (( ${#kvers[@]} > 0 )); then
-    printf '%s\n' "${kvers[@]}" | LC_ALL=C sort -u
+  if (( ${#records[@]} > 0 )); then
+    printf '%s\n' "${records[@]}" | LC_ALL=C sort -u
   fi
 }
 
 compute_hash() {
   local -a paths=() missing_paths=()
-  local pattern dir path rel mode digest content_digest kver norm_kver kver_path
+  local pattern dir path rel mode digest content_digest link_target hash_out
+  local preset_inputs kind val norm_val resolved_path find_fd find_pid
   local shopt_nullglob
   shopt_nullglob=$(shopt -p nullglob || true)
   shopt -s nullglob
 
   for pattern in \
     "$root/boot/vmlinuz-"* \
+    "$root/etc/mkinitcpio.d/"*.preset \
     "$root/etc/mkinitcpio.conf.d/"*.conf \
     "$root/etc/initcpio/install/"* \
     "$root/etc/initcpio/hooks/"* \
     "$root/etc/plymouth/plymouthd.conf" \
     "$root/usr/lib/udev/rules.d/90-omarchy-mac-kbd-backlight.rules"; do
     [[ -f $pattern || -L $pattern ]] || continue
-    case $pattern in
-      *.pacnew | *.pacsave | *.pacorig) continue ;;
-    esac
+    if is_pacman_backup "$pattern"; then
+      continue
+    fi
     paths+=("$pattern")
   done
 
@@ -110,70 +258,113 @@ compute_hash() {
     fi
   done
 
-  while IFS= read -r kver; do
-    [[ -n $kver ]] || continue
-    if [[ $kver == /* ]]; then
-      norm_kver=$(normalize_output_path "$kver")
-      kver_path="$root/${norm_kver#/}"
-    elif [[ $kver != */* ]]; then
-      kver_path="$root/usr/lib/modules/$kver/vmlinuz"
-    else
-      continue
-    fi
-    if [[ -f $kver_path || -L $kver_path ]]; then
-      case $kver_path in
-        *.pacnew | *.pacsave | *.pacorig) continue ;;
-      esac
-      paths+=("$kver_path")
-    else
-      missing_paths+=("$kver_path")
-    fi
-  done < <(collect_preset_kvers)
+  if ! preset_inputs=$(collect_preset_inputs); then
+    eval "$shopt_nullglob"
+    return 1
+  fi
+
+  while IFS=$'\t' read -r kind val; do
+    [[ -n $kind && -n $val ]] || continue
+    case $kind in
+      config)
+        if [[ $val != /* ]]; then
+          eval "$shopt_nullglob"
+          return 1
+        fi
+        norm_val=$(normalize_output_path "$val")
+        resolved_path="$root/${norm_val#/}"
+        if [[ ! -f $resolved_path || ! -r $resolved_path ]]; then
+          eval "$shopt_nullglob"
+          return 1
+        fi
+        paths+=("$resolved_path")
+        ;;
+      kver)
+        if [[ $val == /* ]]; then
+          norm_val=$(normalize_output_path "$val")
+          resolved_path="$root/${norm_val#/}"
+        elif [[ $val != */* ]]; then
+          resolved_path="$root/usr/lib/modules/$val/vmlinuz"
+        else
+          eval "$shopt_nullglob"
+          return 1
+        fi
+        if [[ -f $resolved_path || -L $resolved_path ]]; then
+          if ! is_pacman_backup "$resolved_path"; then
+            paths+=("$resolved_path")
+          fi
+        else
+          missing_paths+=("$resolved_path")
+        fi
+        ;;
+    esac
+  done <<<"$preset_inputs"
 
   for dir in \
     "$root/usr/lib/omarchy/initcpio" \
     "$root/usr/share/plymouth/themes/omarchy" \
     "$root/usr/share/omarchy/default/splash"; do
     [[ -d $dir ]] || continue
-    while IFS= read -r -d '' path; do
-      case $path in
-        *.pacnew | *.pacsave | *.pacorig) continue ;;
-      esac
+    exec {find_fd}< <(find "$dir" \( -type f -o -type l \) -print0 2>/dev/null)
+    find_pid=$!
+    while IFS= read -r -d '' -u "$find_fd" path; do
+      if is_pacman_backup "$path"; then
+        continue
+      fi
       paths+=("$path")
-    done < <(find "$dir" \( -type f -o -type l \) -print0)
+    done
+    exec {find_fd}<&-
+    if ! wait "$find_pid"; then
+      eval "$shopt_nullglob"
+      return 1
+    fi
   done
 
   eval "$shopt_nullglob"
 
-  {
-    if (( ${#paths[@]} )); then
-      while IFS= read -r -d '' path; do
-        rel=${path#"$root/"}
-        if [[ -L $path ]]; then
-          if [[ -f $path ]]; then
-            mode=$(stat -L -c '%a' "$path")
-            content_digest=$(sha256sum <"$path")
-            content_digest=${content_digest%% *}
+  if ! hash_out=$(
+    (
+      if (( ${#paths[@]} )); then
+        while IFS= read -r -d '' path; do
+          rel=${path#"$root/"}
+          if [[ -L $path ]]; then
+            link_target=$(readlink "$path") || exit 1
+            if [[ -f $path ]]; then
+              [[ -r $path ]] || exit 1
+              mode=$(stat -L -c '%a' "$path") || exit 1
+              content_digest=$(sha256sum <"$path") || exit 1
+              content_digest=${content_digest%% *}
+              [[ -n $content_digest ]] || exit 1
+            else
+              mode="000"
+              content_digest="dangling"
+            fi
+            digest=$(printf 'link\0%s\0%s\0%s' "$link_target" "$mode" "$content_digest" | sha256sum) || exit 1
+            digest=${digest%% *}
+            [[ -n $digest ]] || exit 1
+            printf 'link %s  %s\n' "$digest" "$rel"
           else
-            mode="000"
-            content_digest="dangling"
+            [[ -r $path ]] || exit 1
+            mode=$(stat -c '%a' "$path") || exit 1
+            digest=$(sha256sum <"$path") || exit 1
+            digest=${digest%% *}
+            [[ -n $digest ]] || exit 1
+            printf 'file %s %s  %s\n' "$mode" "$digest" "$rel"
           fi
-          digest=$(printf 'link\0%s\0%s\0%s' "$(readlink "$path")" "$mode" "$content_digest" | sha256sum)
-          printf 'link %s  %s\n' "${digest%% *}" "$rel"
-        else
-          mode=$(stat -c '%a' "$path")
-          digest=$(sha256sum <"$path")
-          printf 'file %s %s  %s\n' "$mode" "${digest%% *}" "$rel"
-        fi
-      done < <(printf '%s\0' "${paths[@]}" | LC_ALL=C sort -zu)
-    fi
-    if (( ${#missing_paths[@]} )); then
-      while IFS= read -r -d '' path; do
-        rel=${path#"$root/"}
-        printf 'missing  %s\n' "$rel"
-      done < <(printf '%s\0' "${missing_paths[@]}" | LC_ALL=C sort -zu)
-    fi
-  } | sha256sum | awk '{print $1}'
+        done < <(printf '%s\0' "${paths[@]}" | LC_ALL=C sort -zu)
+      fi
+      if (( ${#missing_paths[@]} )); then
+        while IFS= read -r -d '' path; do
+          rel=${path#"$root/"}
+          printf 'missing  %s\n' "$rel"
+        done < <(printf '%s\0' "${missing_paths[@]}" | LC_ALL=C sort -zu)
+      fi
+    ) | sha256sum | awk '{print $1}'
+  ) || [[ -z $hash_out ]]; then
+    return 1
+  fi
+
+  printf '%s\n' "$hash_out"
 }
 
 # Enumerate configured output paths across /etc/mkinitcpio.d/*.preset.
@@ -186,31 +377,11 @@ collect_preset_outputs() {
   shopt -s nullglob
 
   for preset in "$root/etc/mkinitcpio.d/"*.preset; do
-    [[ -f $preset ]] || continue
-    if ! parsed=$(
-      pkgbase=${preset##*/}
-      pkgbase=${pkgbase%.preset}
-      PRESETS=()
-      set +u
-      # shellcheck disable=SC1090
-      source "$preset" >/dev/null 2>&1 || exit 1
-      set -u
-      (( ${#PRESETS[@]} > 0 )) || exit 1
-      for p in "${PRESETS[@]}"; do
-        img_var="${p}_image"
-        uki_var="${p}_uki"
-        if [[ ! -v "${p}_uki" && -v "${p}_efi_image" ]]; then
-          uki_var="${p}_efi_image"
-        fi
-        img=${!img_var:-}
-        uki=${!uki_var:-}
-        if [[ -z $img && -z $uki ]]; then
-          exit 1
-        fi
-        if [[ -n $img ]]; then printf '%s\n' "$img"; fi
-        if [[ -n $uki ]]; then printf '%s\n' "$uki"; fi
-      done
-    ); then
+    [[ -f $preset || -L $preset ]] || continue
+    if is_pacman_backup "$preset"; then
+      continue
+    fi
+    if ! parsed=$(parse_preset_file outputs "$preset"); then
       eval "$shopt_nullglob"
       return 1
     fi
@@ -243,7 +414,7 @@ record_outputs() {
     esac
     full_path="$root/${norm_out#/}"
     [[ -s $full_path ]] || continue
-    stamp=$(stat -L -c '%d:%i:%s:%Y' -- "$full_path")
+    stamp=$(stat -L -c '%d:%i:%s:%.Y' -- "$full_path") || return 1
     new_rows[$norm_out]=$(printf '%s\t%s\t%s' "$input_hash" "$stamp" "$norm_out")
   done
 
@@ -279,7 +450,7 @@ outputs_match_state() {
   local row_hash row_stamp row_path out norm_out full_path stamp
   local -A recorded_hash=() recorded_stamp=()
 
-  [[ -f $state ]] || return 1
+  [[ -f $state && -r $state ]] || return 1
   while IFS=$'\t' read -r row_hash row_stamp row_path; do
     [[ -n $row_hash && -n $row_stamp && -n $row_path ]] || continue
     recorded_hash[$row_path]=$row_hash
@@ -291,7 +462,7 @@ outputs_match_state() {
     full_path="$root/${norm_out#/}"
     [[ -s $full_path ]] || return 1
     [[ ${recorded_hash[$norm_out]:-} == "$expected_hash" ]] || return 1
-    stamp=$(stat -L -c '%d:%i:%s:%Y' -- "$full_path")
+    stamp=$(stat -L -c '%d:%i:%s:%.Y' -- "$full_path") || return 1
     [[ ${recorded_stamp[$norm_out]:-} == "$stamp" ]] || return 1
   done
 
@@ -300,7 +471,16 @@ outputs_match_state() {
 
 if [[ ${1:-} == "--record-output" ]]; then
   shift
-  current_hash=$(compute_hash)
+  if [[ -n ${OMARCHY_MAC_BOOT_STAGE_TOKEN:-} ]]; then
+    if [[ $OMARCHY_MAC_BOOT_STAGE_TOKEN =~ ^[0-9]+$ ]]; then
+      state="${state}.stage.${OMARCHY_MAC_BOOT_STAGE_TOKEN}"
+    else
+      exit 0
+    fi
+  fi
+  if ! current_hash=$(compute_hash); then
+    exit 0
+  fi
   record_outputs "$current_hash" "$@"
   exit 0
 fi
@@ -316,30 +496,37 @@ if ! has_presets; then
   exit 0
 fi
 
-current_hash=$(compute_hash)
-if collected=$(collect_preset_outputs); then
-  mapfile -t preset_outputs <<<"$collected"
-  if (( ${#preset_outputs[@]} > 0 )) &&
-     outputs_match_state "$current_hash" "${preset_outputs[@]}"; then
-    exit 0
+hash_ok=0
+current_hash=""
+if current_hash=$(compute_hash); then
+  hash_ok=1
+  if collected=$(collect_preset_outputs); then
+    mapfile -t preset_outputs <<<"$collected"
+    if (( ${#preset_outputs[@]} > 0 )) &&
+       outputs_match_state "$current_hash" "${preset_outputs[@]}"; then
+      exit 0
+    fi
   fi
 fi
 
-# Invalidate cached state before invoking mkinitcpio so any failed sub-preset
-# remains unrecorded and forces a retry on the next run.
-rm -f "$state"
+# Invalidate cached state before invoking mkinitcpio so only outputs certified
+# by the post hook during a zero-exit rebuild are promoted into state.
+state_dir=$(dirname "$state")
+install -d -m 0755 "$state_dir"
+stage_state="${state}.stage.$$"
+trap 'rm -f "$stage_state"' EXIT
+rm -f "$state" "$stage_state"
 
 if [[ -z $targets ]]; then
   targets="etc/mkinitcpio.conf.d/00-omarchy-hooks.conf"
 fi
-if ! printf '%s\n' "$targets" | OMARCHY_MAC_BOOT_SKIP_POST=1 "$mkinitcpio_hook" install; then
-  rm -f "$state"
+if ! printf '%s\n' "$targets" | OMARCHY_MAC_BOOT_STAGE_TOKEN="$$" "$mkinitcpio_hook" install; then
+  rm -f "$stage_state" "$state"
   exit 1
 fi
 
-if collected=$(collect_preset_outputs); then
-  mapfile -t post_outputs <<<"$collected"
-  if (( ${#post_outputs[@]} > 0 )); then
-    record_outputs "$current_hash" "${post_outputs[@]}"
-  fi
+if (( hash_ok )) && [[ -f $stage_state ]]; then
+  mv -f "$stage_state" "$state"
+else
+  rm -f "$stage_state" "$state"
 fi
