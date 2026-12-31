@@ -29,21 +29,25 @@ running_dtb_has() {
   LC_ALL=C tr '\0' '\n' <"$dtb" | LC_ALL=C grep -aEq "$2$"
 }
 
-# Whether the running kernel is Omarchy's linux-aurora at or above MAJOR.MINOR.PATCH-RELEASE.
+# Whether the running kernel is Omarchy's linux-aurora at or above
+# MAJOR.MINOR.PATCH-RELEASE (and optional minimum pkgrel $2, default 0).
 linux_aurora_at_least() {
-  local min_major min_minor min_patch min_rel release pkgbase
-  local cur_major cur_minor cur_patch cur_rel
+  local min_major min_minor min_patch min_rel min_pkgrel=${2:-0} release pkgbase
+  local cur_major cur_minor cur_patch cur_rel cur_pkgrel
   [[ $1 =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)-([0-9]+)$ ]] || return 1
   min_major=$((10#${BASH_REMATCH[1]}))
   min_minor=$((10#${BASH_REMATCH[2]}))
   min_patch=$((10#${BASH_REMATCH[3]}))
   min_rel=$((10#${BASH_REMATCH[4]}))
+  [[ $min_pkgrel =~ ^[0-9]+$ ]] || return 1
+  min_pkgrel=$((10#$min_pkgrel))
   release=$(uname -r 2>/dev/null) || return 1
-  [[ $release =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)-([0-9]+)-[0-9]+(\.[0-9]+)*-ARCH$ ]] || return 1
+  [[ $release =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)-([0-9]+)-([0-9]+)(\.[0-9]+)*-ARCH$ ]] || return 1
   cur_major=$((10#${BASH_REMATCH[1]}))
   cur_minor=$((10#${BASH_REMATCH[2]}))
   cur_patch=$((10#${BASH_REMATCH[3]}))
   cur_rel=$((10#${BASH_REMATCH[4]}))
+  cur_pkgrel=$((10#${BASH_REMATCH[5]}))
   pkgbase=$modules_dir/$release/pkgbase
   if [[ -e $pkgbase ]]; then
     grep -Fxq linux-aurora "$pkgbase" || return 1
@@ -57,7 +61,9 @@ linux_aurora_at_least() {
   (( cur_minor < min_minor )) && return 1
   (( cur_patch > min_patch )) && return 0
   (( cur_patch < min_patch )) && return 1
-  (( cur_rel >= min_rel ))
+  (( cur_rel > min_rel )) && return 0
+  (( cur_rel < min_rel )) && return 1
+  (( cur_pkgrel >= min_pkgrel ))
 }
 
 # Whether the running kernel's apple_sep declares both xart_guard and xart_guard_pins.
@@ -96,12 +102,12 @@ running_sep_has_guard_pins() {
 # linux-aurora 7.3.0-12 and newer read Touch ID factory records directly
 # from the Mac's iBoot System Container on ENOENT, without ESP copies.
 kernel_reads_factory_records() {
-  linux_aurora_at_least 7.3.0-12
+  linux_aurora_at_least 7.3.0-12 1
 }
 
 # linux-aurora 7.3.0-24 bounds xART locker pins for the 14- and 16-inch M1 Max.
 m1_max_kernel_ready() {
-  linux_aurora_at_least 7.3.0-24 && running_sep_has_guard_pins
+  linux_aurora_at_least 7.3.0-24 0 && running_sep_has_guard_pins
 }
 
 if [[ ${1:-} == "kernel-ready" || ${1:-} == "factory-ready" ]]; then

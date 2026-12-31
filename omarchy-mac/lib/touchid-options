@@ -113,6 +113,7 @@ has_xart_writes=0
 has_provision_keybag=0
 has_xart_guard=0
 has_xart_guard_pins=0
+all_have_xart_guard=1
 all_have_xart_guard_pins=1
 
 scan_parms() {
@@ -126,6 +127,8 @@ scan_parms() {
   fi
   if grep -Eq '^xart_guard(:|$)' <<<"$parms"; then
     has_xart_guard=1
+  else
+    all_have_xart_guard=0
   fi
   if grep -Eq '^xart_guard_pins(:|$)' <<<"$parms"; then
     has_xart_guard_pins=1
@@ -168,6 +171,7 @@ if (( ${#mods[@]} > 0 )); then
     if parms=$(modinfo -F parm "$mod" 2>/dev/null); then
       scan_parms "$parms"
     else
+      all_have_xart_guard=0
       all_have_xart_guard_pins=0
     fi
   done
@@ -181,7 +185,11 @@ if (( ! probed )) && (( running || ${#mods[@]} == 0 )) && [[ -d $module/paramete
   probed=1
   [[ -e $module/parameters/xart_writes ]] && has_xart_writes=1
   [[ -e $module/parameters/provision_keybag ]] && has_provision_keybag=1
-  [[ -e $module/parameters/xart_guard ]] && has_xart_guard=1
+  if [[ -e $module/parameters/xart_guard ]]; then
+    has_xart_guard=1
+  else
+    all_have_xart_guard=0
+  fi
   if [[ -e $module/parameters/xart_guard_pins ]]; then
     has_xart_guard_pins=1
   else
@@ -192,7 +200,11 @@ if (( ! probed )) && (( running )); then
   for diag in "$driver"/*.sep/diag; do
     if [[ -e $diag/xart_guard || -e $diag/xart_guard_pins ]]; then
       probed=1
-      [[ -e $diag/xart_guard ]] && has_xart_guard=1
+      if [[ -e $diag/xart_guard ]]; then
+        has_xart_guard=1
+      else
+        all_have_xart_guard=0
+      fi
       if [[ -e $diag/xart_guard_pins ]]; then
         has_xart_guard_pins=1
       else
@@ -213,6 +225,31 @@ if [[ -r $tree/compatible ]] && tr '\0' '\n' <"$tree/compatible" 2>/dev/null | g
   is_m1_max=1
 fi
 
+# Split whitespace-separated arguments honoring double quotes; when $1 is 1,
+# stop at a bare "--" token as Linux kernel/params.c does for /proc/cmdline.
+tokenize_args() {
+  awk -v stop_dd="${1:-0}" '
+    {
+      s = $0; n = length(s); i = 1
+      while (i <= n) {
+        while (i <= n && substr(s, i, 1) ~ /[[:space:]]/) i++
+        if (i > n) break
+        in_q = 0; raw = ""; tok = ""
+        while (i <= n) {
+          c = substr(s, i, 1)
+          if (!in_q && c ~ /[[:space:]]/) break
+          raw = raw c
+          if (c == "\"") { in_q = !in_q }
+          else { tok = tok c }
+          i++
+        }
+        if (stop_dd && raw == "--") exit 0
+        print tok
+      }
+    }
+  '
+}
+
 if [[ $mode == "--verify-load" ]]; then
   (( is_m1_max )) || exit 0
   if (( ! probed || ! has_xart_guard || ! has_xart_guard_pins )); then
@@ -220,16 +257,28 @@ if [[ $mode == "--verify-load" ]]; then
     exit 1
   fi
   config_text=""
+  runtime_dir=${OMARCHY_MAC_TOUCHID_RUNTIME_MODPROBE_DIR:-}
   if [[ -n ${OMARCHY_MAC_TOUCHID_MODPROBE_C:-} ]]; then
     config_text=$(cat "$OMARCHY_MAC_TOUCHID_MODPROBE_C" 2>/dev/null) || {
       echo "touchid-options: could not read modprobe configuration for apple_sep" >&2
       exit 1
     }
   elif [[ -z $root && -z ${OMARCHY_MAC_TOUCHID_OPTIONS:-} ]]; then
-    config_text=$(modprobe -c 2>/dev/null) || {
-      echo "touchid-options: could not inspect modprobe configuration for apple_sep" >&2
-      exit 1
-    }
+    if [[ -n $runtime_dir ]]; then
+      config_text=$(modprobe -C "$runtime_dir" \
+        -C /etc/modprobe.d -C /run/modprobe.d -C /usr/local/lib/modprobe.d -C /usr/lib/modprobe.d \
+        -c 2>/dev/null) || {
+        echo "touchid-options: could not inspect modprobe configuration for apple_sep" >&2
+        exit 1
+      }
+    else
+      config_text=$(modprobe -c 2>/dev/null) || {
+        echo "touchid-options: could not inspect modprobe configuration for apple_sep" >&2
+        exit 1
+      }
+    fi
+  elif [[ -n $runtime_dir && -r $runtime_dir/${options##*/} ]]; then
+    config_text=$(<"$runtime_dir/${options##*/}")
   elif [[ -r $options ]]; then
     config_text=$(<"$options")
   else
@@ -240,26 +289,38 @@ if [[ $mode == "--verify-load" ]]; then
   eff_pins=""
   while IFS= read -r line; do
     [[ $line =~ ^[[:space:]]*options[[:space:]]+(apple_sep|apple-sep)[[:space:]]+(.*)$ ]] || continue
-    read -r -a tokens <<<"${BASH_REMATCH[2]}"
-    for token in "${tokens[@]}"; do
-      case $token in
-        xart_guard=*) eff_guard=${token#xart_guard=} ;;
-        xart_guard_pins=*) eff_pins=${token#xart_guard_pins=} ;;
+    while IFS= read -r token; do
+      [[ $token == *=* ]] || continue
+      key=${token%%=*}
+      val=${token#*=}
+      key=${key//-/_}
+      case $key in
+        xart_guard) eff_guard=$val ;;
+        xart_guard_pins) eff_pins=$val ;;
       esac
-    done
+    done < <(tokenize_args 0 <<<"${BASH_REMATCH[2]}")
   done <<<"$config_text"
   cmdline_file=${OMARCHY_MAC_TOUCHID_CMDLINE:-}
   if [[ -z $cmdline_file && -z $root && -z ${OMARCHY_MAC_TOUCHID_OPTIONS:-} && -z ${OMARCHY_MAC_TOUCHID_MODPROBE_C:-} ]]; then
     cmdline_file=/proc/cmdline
   fi
   if [[ -n $cmdline_file && -r $cmdline_file ]]; then
-    read -r -a cmdline_tokens <"$cmdline_file" || true
-    for token in "${cmdline_tokens[@]}"; do
-      case $token in
-        apple_sep.xart_guard=* | apple-sep.xart_guard=*) eff_guard=${token#*.xart_guard=} ;;
-        apple_sep.xart_guard_pins=* | apple-sep.xart_guard_pins=*) eff_pins=${token#*.xart_guard_pins=} ;;
-      esac
-    done
+    while IFS= read -r token; do
+      [[ $token == *=* ]] || continue
+      lhs=${token%%=*}
+      val=${token#*=}
+      [[ $lhs == *.* ]] || continue
+      mod_name=${lhs%%.*}
+      key=${lhs#*.}
+      mod_name=${mod_name//-/_}
+      key=${key//-/_}
+      if [[ $mod_name == "apple_sep" ]]; then
+        case $key in
+          xart_guard) eff_guard=$val ;;
+          xart_guard_pins) eff_pins=$val ;;
+        esac
+      fi
+    done < <(tokenize_args 1 <"$cmdline_file")
   fi
   if [[ $eff_guard == "1" && $eff_pins == "1" ]]; then
     exit 0
@@ -273,7 +334,7 @@ if (( probed )); then
   (( has_xart_writes )) && driver_options+=("xart_writes=1")
   (( has_provision_keybag )) && driver_options+=("provision_keybag=1")
   if (( is_m1_max )); then
-    if (( has_xart_guard && has_xart_guard_pins && all_have_xart_guard_pins )); then
+    if (( has_xart_guard && all_have_xart_guard && has_xart_guard_pins && all_have_xart_guard_pins )); then
       driver_options+=("xart_guard=1" "xart_guard_pins=1")
     fi
   elif (( is_j616c && has_xart_guard )); then

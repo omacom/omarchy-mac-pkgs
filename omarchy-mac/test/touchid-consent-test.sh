@@ -1877,7 +1877,9 @@ run touchid-eligibility factory-ready && run touchid-eligibility kernel-ready ||
   fail 'the running Aurora kernel still qualifies after an upgrade removes its modules'
 echo 'Linux version 7.3.0-22-1-ARCH (linux-asahi@builder)' >"$fixture/version"
 ! run touchid-eligibility factory-ready || fail 'a different build without pkgbase cannot supply records'
-# Boundary: linux-aurora 7.3.0-12-1-ARCH qualifies.
+# Boundary: linux-aurora 7.3.0-12-0.1-ARCH does not qualify; 7.3.0-12-1-ARCH does.
+set_kernel 7.3.0-12-0.1-ARCH linux-aurora
+! run touchid-eligibility factory-ready || fail 'linux-aurora 7.3.0-12-0.1-ARCH does not qualify for in-kernel factory records'
 set_kernel 7.3.0-12-1-ARCH linux-aurora
 run touchid-eligibility factory-ready || fail 'linux-aurora 7.3.0-12-1-ARCH qualifies for in-kernel factory records'
 # linux-aurora 7.3.0-22-1-ARCH with native-Swift archive (or no archive): Neo and
@@ -2224,6 +2226,9 @@ case "$mod" in
   *7.3.0-23-* | *7.3.0-24-0.3-* | *7.3.0-1-92-*)
     printf 'xart_guard:Guard xART records (i8)\nkeystore_only:Initrd attach (byte)\n'
     ;;
+  *7.3.0-24-pins-only*)
+    printf 'xart_guard_pins:Pin cold-boot xART lockers (u8)\nkeystore_only:Initrd attach (byte)\n'
+    ;;
   *7.3.0-24-* | *7.3.1-* | *7.4.0-*)
     printf 'xart_guard:Guard xART records (i8)\nxart_guard_pins:Pin cold-boot xART lockers (u8)\nkeystore_only:Initrd attach (byte)\n'
     ;;
@@ -2314,21 +2319,49 @@ for board in j314c j316c; do
   ! run touchid-eligibility kernel-ready || fail "$board kernel-ready exits 1 when sensor is disabled"
   printf 'okay\0' >"$tree/soc/spi@39b108000/fingerprint@0/status"
 
-  # Finding 1c: touchid-options --verify-load gates omarchy-mac-touchid-load.service on M1 Max.
+  # Finding 1c + Round 3 Finding 1: touchid-options --verify-load gates omarchy-mac-touchid-load.service
+  # and live touchid-enable, normalizing hyphenated parameter names, honoring double quotes, and stopping at --.
   rm -f "$fixture/etc/modprobe.conf"
   ! run touchid-options --verify-load 2>/dev/null || fail "$board --verify-load refuses missing modprobe.conf"
   printf 'options apple_sep xart_guard=1\n' >"$fixture/etc/modprobe.conf"
   ! run touchid-options --verify-load 2>/dev/null || fail "$board --verify-load refuses xart_guard=1 without xart_guard_pins=1"
   printf 'options apple_sep xart_guard=1 xart_guard_pins=1\noptions apple_sep xart_guard=0\n' >"$fixture/etc/modprobe.conf"
   ! run touchid-options --verify-load 2>/dev/null || fail "$board --verify-load refuses overridden xart_guard=0"
+  printf 'options apple_sep xart_guard=1 xart_guard_pins=1\noptions apple_sep xart-guard-pins=0\n' >"$fixture/etc/modprobe.conf"
+  ! run touchid-options --verify-load 2>/dev/null || fail "$board --verify-load refuses hyphenated xart-guard-pins=0 in modprobe.conf"
+  printf 'options apple_sep xart_guard=1 xart_guard_pins=1\noptions apple_sep "xart-guard=0"\n' >"$fixture/etc/modprobe.conf"
+  ! run touchid-options --verify-load 2>/dev/null || fail "$board --verify-load refuses quoted hyphenated xart-guard=0 in modprobe.conf"
   printf 'options apple_sep xart_guard=1 xart_guard_pins=1\n' >"$fixture/etc/modprobe.conf"
-  printf 'root=/dev/nvme0n1p2 apple_sep.xart_guard_pins=0\n' >"$work/cmdline-off"
-  ! OMARCHY_MAC_TOUCHID_CMDLINE=$work/cmdline-off run touchid-options --verify-load 2>/dev/null ||
-    fail "$board --verify-load refuses cmdline apple_sep.xart_guard_pins=0"
+  for bad_cmdline in \
+    'root=/dev/nvme0n1p2 apple_sep.xart_guard_pins=0' \
+    'root=/dev/nvme0n1p2 apple_sep.xart-guard-pins=0' \
+    'root=/dev/nvme0n1p2 apple-sep.xart-guard=0' \
+    'root=/dev/nvme0n1p2 "apple_sep.xart_guard_pins=0"' \
+    'root=/dev/nvme0n1p2 apple_sep.xart_guard_pins="0"'; do
+    printf '%s\n' "$bad_cmdline" >"$work/cmdline-off"
+    ! OMARCHY_MAC_TOUCHID_CMDLINE=$work/cmdline-off run touchid-options --verify-load 2>/dev/null ||
+      fail "$board --verify-load refuses cmdline: $bad_cmdline"
+  done
+  printf 'root=/dev/nvme0n1p2 -- apple_sep.xart_guard_pins=0\n' >"$work/cmdline-after-dd"
+  OMARCHY_MAC_TOUCHID_CMDLINE=$work/cmdline-after-dd run touchid-options --verify-load ||
+    fail "$board --verify-load stops parsing /proc/cmdline at --"
   printf 'root=/dev/nvme0n1p2\n' >"$work/cmdline-ok"
   OMARCHY_MAC_TOUCHID_CMDLINE=$work/cmdline-ok run touchid-options --verify-load ||
     fail "$board --verify-load accepts valid xart_guard=1 xart_guard_pins=1"
   rm -f "$fixture/etc/modprobe.conf"
+
+  # Round 3 Finding 2: live touchid-enable runs --verify-load before modprobe,
+  # refusing cmdline or modprobe.d overrides and cleaning up agreement and managed options.
+  printf 'root=/dev/nvme0n1p2 apple_sep.xart-guard-pins=0\n' >"$work/cmdline-off"
+  ! out=$(OMARCHY_MAC_TOUCHID_CMDLINE=$work/cmdline-off run touchid-enable 2>&1) &&
+    [[ $out == *"effective modprobe or kernel command-line options"* && ! -e $fixture/etc/touchid-on && ! -e $fixture/etc/modprobe.conf ]] &&
+    ! grep -q modprobe "$fixture/calls" ||
+    fail "$board live touchid-enable refuses cmdline xart-guard-pins=0 before modprobe" "$out"
+  printf 'options apple_sep xart_guard=1 xart_guard_pins=1\noptions apple_sep xart-guard=0\n' >"$work/modprobe-override"
+  ! out=$(OMARCHY_MAC_TOUCHID_MODPROBE_C=$work/modprobe-override run touchid-enable 2>&1) &&
+    [[ $out == *"effective modprobe or kernel command-line options"* && ! -e $fixture/etc/touchid-on && ! -e $fixture/etc/modprobe.conf ]] &&
+    ! grep -q modprobe "$fixture/calls" ||
+    fail "$board live touchid-enable refuses overriding modprobe.d xart-guard=0 before modprobe" "$out"
 
   # Live enable writes xart_guard=1 xart_guard_pins=1, loads with them, and disable removes the managed file.
   echo ready >"$fixture/activation"
@@ -2419,20 +2452,22 @@ for board in j314c j316c; do
     [[ $out == *"installed kernel's Secure Enclave driver does not declare xart_guard and xart_guard_pins"* && ! -e $fixture/etc/touchid-on ]] ||
     fail "$board keystore-only refuses to save agreement when installed kernel lacks xart_guard_pins" "$out"
 
-  # Finding 4: multi-kernel install (7.3.0-24 + 7.3.0-23 both owned) uses intersection
-  # for xart_guard_pins so older kernels never get unknown xart_guard_pins=1.
-  rm -rf "$fixture/modules/"*
-  install_m1max_kernel 7.3.0-24-1-ARCH linux-aurora
-  install_m1max_kernel 7.3.0-23-155-ARCH linux-aurora
-  machine "apple,$board" apple,t6001 apple,arm-platform
-  mkdir -p "$fixture/etc"
-  touch "$fixture/etc/touchid-on"
-  printf '%s\n%s\n' \
-    "# The owner turned on Touch ID; omarchy-mac's disable-fingerprint removes this." \
-    "options apple_sep xart_guard=1 xart_guard_pins=1" >"$fixture/etc/modprobe.conf"
-  run touchid-options --sync
-  [[ ! -e $fixture/etc/modprobe.conf ]] ||
-    fail "$board multi-kernel sync with 7.3.0-23 + 7.3.0-24 drops xart_guard_pins=1" "$(cat "$fixture/etc/modprobe.conf")"
+  # Finding 4 + Round 3 Finding 3a: multi-kernel install uses intersection for BOTH
+  # xart_guard and xart_guard_pins so older/asymmetric kernels never get unsupported options.
+  for other in 7.3.0-23-155-ARCH 7.3.0-24-pins-only-ARCH; do
+    rm -rf "$fixture/modules/"*
+    install_m1max_kernel 7.3.0-24-1-ARCH linux-aurora
+    install_m1max_kernel "$other" linux-aurora
+    machine "apple,$board" apple,t6001 apple,arm-platform
+    mkdir -p "$fixture/etc"
+    touch "$fixture/etc/touchid-on"
+    printf '%s\n%s\n' \
+      "# The owner turned on Touch ID; omarchy-mac's disable-fingerprint removes this." \
+      "options apple_sep xart_guard=1 xart_guard_pins=1" >"$fixture/etc/modprobe.conf"
+    run touchid-options --sync
+    [[ ! -e $fixture/etc/modprobe.conf ]] ||
+      fail "$board multi-kernel sync with $other + 7.3.0-24 drops managed options" "$(cat "$fixture/etc/modprobe.conf")"
+  done
 done
 
 # Finding 4b: 91-omarchy-mac-touchid-options.hook triggers on Remove too and guards missing helper.

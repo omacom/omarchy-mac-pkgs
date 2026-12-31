@@ -323,6 +323,10 @@ if (( use_runtime_conf )); then
   # while leaving any earlier agreement's $options intact on disk.
   build_runtime_modprobe_dir "$runtime_opts" ||
     fail "the driver's runtime options could not be prepared"
+  if (( is_m1_max )); then
+    OMARCHY_MAC_TOUCHID_RUNTIME_MODPROBE_DIR="$tmp_modprobe_dir" "$helpers/touchid-options" --verify-load >/dev/null 2>&1 ||
+      fail "effective modprobe or kernel command-line options do not enable xart_guard=1 and xart_guard_pins=1"
+  fi
   modprobe -C "$tmp_modprobe_dir" \
     -C /etc/modprobe.d -C /run/modprobe.d -C /usr/local/lib/modprobe.d -C /usr/lib/modprobe.d \
     apple-sep || fail "the Secure Enclave driver did not load"
@@ -333,6 +337,10 @@ if (( use_runtime_conf )); then
 else
   "$helpers/touchid-options" --write --locked >/dev/null 2>&1 ||
     fail "the driver's options could not be written to $options"
+  if (( is_m1_max )); then
+    "$helpers/touchid-options" --verify-load >/dev/null 2>&1 ||
+      fail "effective modprobe or kernel command-line options do not enable xart_guard=1 and xart_guard_pins=1"
+  fi
   modprobe apple-sep || fail "the Secure Enclave driver did not load"
   (( preloaded )) || touch "$loaded"
 fi
