@@ -107,7 +107,7 @@ for setting in deep 'deep s2idle' 'shallow deep' '"deep"' "'deep' s2idle"; do
   [[ $(grep -c 'Keeping it, as MemorySleepMode=deep' "$work/log") == 1 ]] || fail "$setting: say once that the setting was kept"
   ! grep -q 'Using suspend-to-idle' "$work/log" || fail "$setting: must not claim a change that would not last"
 done
-for setting in comment s2idle overridden other-section reset-to-s2idle replace-with-s2idle; do
+for setting in comment s2idle overridden other-section reset-to-s2idle replace-with-s2idle quoted-words unfinished; do
   fixture
   case $setting in
     comment) sleep_conf 10-owner '#MemorySleepMode=deep' ;;
@@ -116,6 +116,8 @@ for setting in comment s2idle overridden other-section reset-to-s2idle replace-w
     other-section) mkdir -p "$root/etc/systemd/sleep.conf.d"; printf '[Other]\nMemorySleepMode=deep\n' >"$root/etc/systemd/sleep.conf.d/10-owner.conf" ;;
     reset-to-s2idle) sleep_conf 10-owner 'MemorySleepMode=deep'; sleep_conf 20-owner $'MemorySleepMode=\nMemorySleepMode=s2idle' ;;
     replace-with-s2idle) sleep_conf 10-owner 'MemorySleepMode=deep'; sleep_conf 20-owner 'MemorySleepMode=s2idle' ;;
+    quoted-words) sleep_conf 10-owner 'MemorySleepMode="shallow deep s2idle" s2idle' ;;
+    unfinished) sleep_conf 10-owner 'MemorySleepMode=s2idle'; sleep_conf 20-owner 'MemorySleepMode=deep "s2idle' ;;
   esac
   nap 1
   nap 1

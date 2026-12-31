@@ -185,6 +185,12 @@ printf '[Sleep]\nMemorySleepMode=shallow deep\n' >"$root/etc/systemd/sleep.conf.
 expect 'fallback deep sleep in sleep.conf' on default no 'the default on this Mac'
 printf '[Sleep]\nMemorySleepMode=shallow s2idle\n' >"$root/etc/systemd/sleep.conf.d/own.conf"
 expect 'fallback light sleep in sleep.conf' off systemd no 'MemorySleepMode=s2idle'
+printf '[Sleep]\nMemorySleepMode=" deep " s2idle\n' >"$root/etc/systemd/sleep.conf.d/own.conf"
+expect 'spaces inside double quotes belong to the first mode' off systemd no 'MemorySleepMode=s2idle'
+printf "[Sleep]\nMemorySleepMode=' s2idle ' deep\n" >"$root/etc/systemd/sleep.conf.d/own.conf"
+expect 'spaces inside single quotes belong to the first mode' on default no 'the default on this Mac'
+printf '[Sleep]\nMemorySleepMode="s2idle deep" deep\n' >"$root/etc/systemd/sleep.conf.d/own.conf"
+expect 'one quoted word cannot match two offered modes' on default no 'the default on this Mac'
 printf '[Other]\nMemorySleepMode=s2idle\n' >"$root/etc/systemd/sleep.conf.d/own.conf"
 expect 'MemorySleepMode outside [Sleep] is ignored' on default no 'the default on this Mac'
 printf '[Sleep]\nMemorySleepMode=s2idle\nMemorySleepMode=\n' >"$root/etc/systemd/sleep.conf.d/own.conf"
