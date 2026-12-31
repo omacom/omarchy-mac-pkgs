@@ -49,13 +49,20 @@ legacy_controls=0
 if grep -q '^xart_writes:' <<<"$parameters" || grep -q '^provision_keybag:' <<<"$parameters"; then
   legacy_controls=1
 fi
+# The read-only service defers to this loader while Touch ID is on.
+# Honor a separate microphone request only at boot and only on the M1 Air.
+microphone=0
+if [[ ${1:-} == "--boot" && -f ${agreed%/*}/m1-microphone ]] &&
+  compatible apple,j313 && compatible apple,t8103; then
+  microphone=1
+fi
 writable=1
 if ! "$helpers/touchid-kernel-ready" image "$image"; then
   # The M1 microphones also use SEP. On a kernel that normally autoloads
   # apple,sep (#180), keep that boot-time read-only function after a downgrade.
   [[ ${1:-} == "--boot" ]] || exit 1
   aliases=$("$modinfo" -F alias "$image") || exit 1
-  if ! grep -Fxq 'of:N*T*Capple,sep' <<<"$aliases"; then
+  if (( ! microphone )) && ! grep -Fxq 'of:N*T*Capple,sep' <<<"$aliases"; then
     echo "Skipping Touch ID. This kernel supports neither guarded setup nor a read-only SEP autoload." >&2
     exit 0
   fi
@@ -106,23 +113,23 @@ parse_showconfig() {
         $value =~ ^[+-]?([0-9]+|0[xX][[:xdigit:]]+|0[bB][01]+|0[oO][0-7]+)$ ]] || return 1
       case $key in
         xart_writes|provision_keybag)
-          if (( ! writable )); then
-            continue
-          elif [[ $value == "1" ]]; then
+          if (( microphone && legacy_controls )) && [[ $value == "0" ]]; then
+            writable=0
+          fi
+          if (( ! writable )) || [[ $value == "1" ]]; then
             continue
           fi
           echo "Touch ID cannot override apple_sep $field." >&2
           return 1 ;;
         keystore_only)
-          if (( writable )); then
-            if [[ $value == "0" ]]; then
-              continue
-            fi
-            echo "Touch ID cannot override apple_sep $field." >&2
-            return 1
-          else
+          if (( microphone && ! legacy_controls )) && [[ $value == "1" ]]; then
+            writable=0
+          fi
+          if (( ! writable )) || [[ $value == "0" ]]; then
             continue
-          fi ;;
+          fi
+          echo "Touch ID cannot override apple_sep $field." >&2
+          return 1 ;;
         xart_guard|xart_guard_pins)
           if (( ! writable )) || [[ $value == "1" ]]; then
             continue
@@ -158,13 +165,19 @@ fi
 
 # Only discount the package's own defaults in the merged configuration.
 # An identical line in an administrator file is an explicit denial.
-managed_passive=""
 if "$helpers/touchid-options" --is-managed; then
   managed_passive=$(sed -n '3s/^options apple_sep //p' "$options")
-elif (( writable )); then
-  echo "Skipping Touch ID. The driver options are manually managed." >&2
-  [[ ${1:-} == "--boot" ]] && exit 0
-  exit 1
+  parse_showconfig "$managed_passive" "$writable" || exit 1
+else
+  # A manual file can require read-only operation but never authorize writes.
+  if (( ! writable || microphone )); then
+    parse_showconfig "" 0 || exit 1
+  fi
+  if (( writable )); then
+    echo "Skipping Touch ID. The driver options are manually managed." >&2
+    [[ ${1:-} == "--boot" ]] && exit 0
+    exit 1
+  fi
 fi
 
 # insmod inserts exactly this image once, without merging options a second
@@ -183,7 +196,6 @@ else
     settings=(keystore_only=1)
   fi
 fi
-parse_showconfig "$managed_passive" "$writable" || exit 1
 settings+=("${additional[@]}")
 
 depends=$("$modinfo" -F depends "$image") || exit 1
@@ -193,7 +205,7 @@ if [[ -n $depends ]]; then
   modprobe -a -- "${dependencies[@]}" || exit 1
 fi
 if (( ! writable )); then
-  echo "This kernel cannot set up guarded Touch ID. Loading the Secure Enclave driver read-only for other functions." >&2
+  echo "Guarded Touch ID is unavailable. Loading the Secure Enclave driver read-only for other functions." >&2
   insmod "$image" "${settings[@]}"
   exit $?
 fi
