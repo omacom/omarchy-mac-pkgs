@@ -2804,6 +2804,11 @@ for mode in --migrate --sync; do
     'options apple_sep keystore_only=0' >"$fixture/etc/modprobe.conf"
   run touchid-options "$mode" && [[ $(tail -n +2 "$fixture/etc/modprobe.conf") == "$passive_v73"$'\noptions apple_sep keystore_only=0' ]] &&
     ! run touchid-options --is-managed || fail "$mode replaces legacy writable defaults but preserves a conflicting owner line"
+
+  printf '%s\n' "$legacy_header" 'blacklist apple_sep' 'options apple_sep xart_writes=0 provision_keybag=0' \
+    'options apple_sep xart_writes=1' >"$fixture/etc/modprobe.conf"
+  run touchid-options "$mode" && [[ $(tail -n +2 "$fixture/etc/modprobe.conf") == "$passive_v73"$'\noptions apple_sep xart_writes=1' ]] &&
+    ! run touchid-options --is-managed || fail "$mode refreshes 7.2 defaults on 7.3 without accepting a conflicting owner line"
 done
 for board in "apple,j313 apple,t8103" "apple,j314c apple,t6001" "apple,j316c apple,t6001"; do
   read -r model chip <<<"$board"
