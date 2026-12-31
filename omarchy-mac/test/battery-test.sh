@@ -85,6 +85,9 @@ if [[ $2 == $BATTERY/charge_control_end_threshold ]]; then
   else
     printf '100\n' >"$BATTERY/charge_control_start_threshold"
   fi
+  if [[ ${SMC_LOST:-} == "1" ]]; then
+    : >"$BATTERY/charge_control_start_threshold"
+  fi
 elif [[ $2 == $SAVED ]]; then
   [[ ${SAVE_FAIL:-} != 1 ]] || exit 1
   printf '%s\n' "$value" >"$2"
@@ -100,7 +103,7 @@ smc() {
   printf '%s\n' "$2" >"$battery/charge_control_end_threshold"
 }
 reads() {
-  [[ $(<"$battery/charge_control_start_threshold") == $1 && $(<"$battery/charge_control_end_threshold") == $2 ]]
+  [[ $(<"$battery/charge_control_start_threshold") == "$1" && $(<"$battery/charge_control_end_threshold") == "$2" ]]
 }
 smc 100 100
 
@@ -156,6 +159,30 @@ if "$command" >/dev/null 2>"$work/err"; then fail 'reports missing thresholds'; 
 grep -Fq 'not available' "$work/err" || fail 'explains missing thresholds'
 smc 100 100
 pass 'refuses on non-Apple platforms and on kernels without thresholds'
+
+# Both SMC files can pass the permission check and still fail on read.
+for threshold in start end; do
+  file=$battery/charge_control_${threshold}_threshold
+  mv "$file" "$file.good"
+  mkdir "$file"
+  if "$command" >"$work/out" 2>"$work/err"; then fail "reports a failed $threshold threshold read" "$(<"$work/out")"; fi
+  [[ ! -s $work/out ]] || fail 'status must not print a partial limit'
+  grep -Fq 'Could not read' "$work/err" || fail 'status explains the failed read'
+  rmdir "$file"
+  for bad in '' '?' 101; do
+    printf '%s\n' "$bad" >"$file"
+    if "$command" status >"$work/out" 2>"$work/err"; then fail "rejects an invalid $threshold threshold" "$bad"; fi
+  done
+  mv "$file.good" "$file"
+done
+smc 55 60
+[[ $("$command") == "Charge limit: 60% (restart charging at 55%)" ]] || fail 'reports a custom threshold set outside Omarchy'
+[[ ! -s $SUDO_LOG && $(<"$saved") == "CHARGE_CONTROL_END_THRESHOLD=100" ]] || fail 'failed reads leave charge settings alone'
+if SMC_LOST=1 "$command" 80 >"$work/out" 2>"$work/err"; then fail 'reports missing SMC readback after a write'; fi
+grep -Fq 'Could not read' "$work/err" || fail 'explains the failed SMC readback'
+[[ $(<"$saved") == "CHARGE_CONTROL_END_THRESHOLD=100" ]] || fail 'never save an unverified limit'
+smc 100 100
+pass 'status requires both SMC readings and accepts limits set outside Omarchy'
 
 # A reboot resets the fixture SMC to full charging; the udev helper reapplies
 # the saved limit.

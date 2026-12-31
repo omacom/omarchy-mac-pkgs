@@ -18,6 +18,15 @@ usage() {
   exit 2
 }
 
+read_thresholds() {
+  local percent='^([0-9]{1,2}|100)$'
+  if ! actual_start=$(<"$start_file") || ! actual_end=$(<"$end_file") ||
+    [[ ! $actual_start =~ $percent || ! $actual_end =~ $percent ]]; then
+    echo "Could not read both battery charge thresholds from the SMC." >&2
+    exit 1
+  fi
+}
+
 write_as_root() {
   if (( EUID == 0 )); then
     /usr/bin/tee "$1" >/dev/null
@@ -44,7 +53,8 @@ if [[ ! -r $start_file || ! -r $end_file ]]; then
 fi
 
 if [[ $limit == "status" ]]; then
-  printf 'Charge limit: %s%% (restart charging at %s%%)\n' "$(<"$end_file")" "$(<"$start_file")"
+  read_thresholds
+  printf 'Charge limit: %s%% (restart charging at %s%%)\n' "$actual_end" "$actual_start"
 else
   if [[ $limit == "80" ]]; then
     expected_start=75
@@ -56,9 +66,8 @@ else
   # writes to the start threshold.
   printf '%s\n' "$limit" | write_as_root "$end_file"
 
-  actual_start=$(<"$start_file")
-  actual_end=$(<"$end_file")
-  if [[ $actual_start != $expected_start || $actual_end != $limit ]]; then
+  read_thresholds
+  if [[ $actual_start != "$expected_start" || $actual_end != "$limit" ]]; then
     echo "Charge threshold update did not stick; the SMC reports ${actual_start}%/${actual_end}%." >&2
     exit 1
   fi
