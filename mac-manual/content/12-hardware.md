@@ -79,10 +79,6 @@ Everything below the desktop is the Asahi Linux project's work, and the authorit
 - [M2 feature support](https://asahilinux.org/docs/platform/feature-support/m2/)
 - [Overview across chips](https://asahilinux.org/docs/platform/feature-support/overview/)
 
-### MacBook battery charge limit
-
-Run `omarchy battery charge limit` on a MacBook to see when charging stops and when it starts again. If the Mac cannot read both percentages, the command reports an error. Run it again to check the active settings before changing the limit.
-
 ### Read-only Secure Enclave startup
 
 On some MacBooks the kernel can select `deep` but fall back to suspend-to-idle because the Secure Enclave did not prepare for sleep. On the M1 MacBook Air the built-in microphone can also record silence until the enclave starts. With Touch ID off, Omarchy can [start the enclave read-only]({{page:security}}#read-only-secure-enclave-startup) for both.
