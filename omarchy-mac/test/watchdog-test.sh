@@ -200,6 +200,24 @@ run(watch, 20)
 assert fake.stack_restarts == 0, 'a resumed session settles first'
 print('ok - a suspend in between forgets old failures')
 
+# The confirmation probe can itself be in flight while the Mac sleeps.
+fake = Fake(); watch = w.Watch(fake); run(watch, 60)
+fake.healthy = False; run(watch, 10)
+assert watch.failures == 1
+def sleeping_probe():
+    fake.boot += 300
+    return False
+with mock.patch.object(fake, 'probe', sleeping_probe):
+    watch.step()
+assert not fake.order and not w.history(fake), 'a probe spanning sleep must not stop the shell or spend a restart'
+assert watch.failures == 0
+run(watch, 30)
+assert not fake.order, 'the stack gets its full settling time after wake'
+run(watch, 20)
+assert fake.stack_restarts == 1, 'a fresh pair of failures can still trigger a repair'
+print('ok - an audio probe spanning suspend cannot trigger a repair on wake')
+
+
 # WirePlumber busy for a while only brings the next probe forward; its DSP
 # threads may legitimately be busy. A wedged one fails the probes too.
 fake = Fake(); watch = w.Watch(fake); run(watch, 40)

@@ -449,6 +449,11 @@ class Watch:
                     self.stuck = False
                 self.next_probe = now + PROBE_INTERVAL
                 return
+        # The service query or confirmation probe can straddle suspend. Its
+        # failure belongs to the old session state, even on this same tick.
+        if self.resumed():
+            self.reset(settle=True)
+            return
         self.healthy = 0
         self.failures += 1
         self.next_probe = now + TICK
