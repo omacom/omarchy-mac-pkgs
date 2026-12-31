@@ -71,6 +71,17 @@ assert "private" not in json.dumps(report)
 PY
 pass 'an M1 Pro with the module marker still reports the package decision and the missing live driver'
 
+echo unsupported:kernel >"$status"
+check --json >"$work/report"
+python3 - "$work/report" <<'PY'
+import json, sys
+report = json.load(open(sys.argv[1]))
+assert report["status"] == "unsupported:kernel"
+assert "kernel" in report["explanation"] and "guarded" in report["explanation"]
+assert report["module"]["xart_guard_pins_abi"] == "1"
+PY
+pass 'a kernel refusal stands even when the module file declares guard support'
+
 cat >"$work/bin/modinfo" <<'STUB'
 #!/bin/bash
 if [[ $* == "-F parm apple_sep" ]]; then
@@ -116,7 +127,21 @@ assert "private" not in sys.argv[1]
 PY
 pass 'a missing module file does not hide a blocked live driver or change the recorded status'
 
+echo blocked >"$status"
+check | grep -F 'a match cannot save its state' >/dev/null || fail 'live matching explains the block'
+echo 1 >"$diag/xart_guard"
+echo 0 >"$diag/xart_guard_pins"
+for matching in unverified unknown; do
+  echo "$matching" >"$diag/matching"
+  report=$(check)
+  [[ $report == *"Omarchy blocked Touch ID this boot."* && $report != *"a match"* ]] ||
+    fail 'a block before matching must not be described as a failed match' "$report"
+done
+pass 'a block only names a matching failure when the live driver confirms it'
+
 mkdir -p "$OMARCHY_MAC_TOUCHID_DRIVER/other.sep/diag"
+echo unsupported:kernel-private >"$status"
+check --json | python3 -c 'import json, sys; assert json.load(sys.stdin)["status"] is None'
 printf 'ready\nprivate\n' >"$status"
 report=$(check --json)
 python3 - "$report" <<'PY'

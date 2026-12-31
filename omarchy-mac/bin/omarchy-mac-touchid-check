@@ -14,6 +14,7 @@ STATUS = {
         "Omarchy did not offer setup on this M1. For guarded setup the driver must support "
         "xART guard pins and the Mac package must support this model."
     ),
+    "unsupported:kernel": "Omarchy could not confirm that the kernel and driver support guarded Touch ID setup.",
     "unsupported:board": "The Mac package does not offer Touch ID on this model.",
     "unsupported:no-os-identity": "The boot loader did not supply a readable identity for this installation.",
     "unsupported:no-calibration": "Setup could not find a way to supply the sensor calibration.",
@@ -24,7 +25,7 @@ STATUS = {
     "failed": "Touch ID activation failed this boot.",
     "not-ready": "The driver could not confirm that the reader was ready.",
     "unproven": "The driver could not confirm the stored fingerprints were restored.",
-    "blocked": "The driver reported that a match could not save its state.",
+    "blocked": "Omarchy blocked Touch ID this boot.",
 }
 
 # Only expose the driver's status words and counters. Never read the sensor,
@@ -108,11 +109,10 @@ def report():
     compatible = read(tree / "compatible").split("\0")
     driver_status = diagnostics(driver)
     explanation = STATUS.get(status, "No recognised Touch ID status is available for this boot.")
-    if status == "ready" and driver_status and driver_status["matching"] == "blocked":
-        explanation = (
-            "Omarchy recorded the reader as ready earlier this boot. "
-            "The live driver now reports that a match cannot save its state."
-        )
+    if status in ("ready", "blocked") and driver_status and driver_status["matching"] == "blocked":
+        if status == "ready":
+            explanation = "Omarchy recorded the reader as ready earlier this boot."
+        explanation += " The live driver reports that a match cannot save its state."
     return {
         "status": status if status in STATUS else None,
         "explanation": explanation,

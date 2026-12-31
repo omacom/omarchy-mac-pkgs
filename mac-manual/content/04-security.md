@@ -51,6 +51,8 @@ Run `omarchy-mac-touchid-check` in a terminal to see what Omarchy recorded this 
 
 On an M1 Mac, `unsupported:m1-family` means Omarchy did not offer setup. Guarded setup needs a driver that supports xART guard pins and a Mac package that supports your model. The report shows whether the driver file declares `xart_guard_pins` and, separately, what the running driver reports. A `ready` record by itself does not confirm a successful match.
 
+If you see `unsupported:kernel`, Omarchy could not confirm that the kernel and driver support guarded setup. A `blocked` status can occur before the reader tries a match. Check the live `matching` entry to see whether the driver reports trouble saving a match.
+
 ## Read-only Secure Enclave startup
 
 You can separately [start the Secure Enclave for sleep or the microphone]({{page:hardware}}#read-only-secure-enclave-startup) on some MacBooks. On the default models listed there, Omarchy does this automatically for [deep sleep]({{page:hardware}}#read-only-secure-enclave-startup); `omarchy-mac-deep-sleep off` switches to light sleep and stops starting the enclave for deep sleep from the next boot (on a 2020 M1 MacBook Air, `/etc/omarchy-mac/m1-microphone` still starts the enclave read-only for the microphone until you remove that file). It checks at startup that writes to the shared anti-replay records (xART), the trusted key service and the FileVault interface are disabled. It gives no permission to set up Touch ID. Back up macOS first.
