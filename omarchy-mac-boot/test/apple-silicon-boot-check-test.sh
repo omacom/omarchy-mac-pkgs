@@ -107,8 +107,8 @@ if [[ -f ${2:-} ]] && grep -q '^initrd of ' "$2"; then
   analyze=${TEST_UKI_INITRAMFS_ANALYZE:-$analyze}
 fi
 if [[ $1 == "-a" && -f $2 ]]; then
-  [[ ${TEST_LSINITCPIO_ANALYZE_FAIL:-0} != 1 ]] || exit 1
   cat "$analyze"
+  [[ ${TEST_LSINITCPIO_ANALYZE_FAIL:-0} != 1 ]] || exit 1
   exit 0
 fi
 [[ $1 == "-l" && -f $2 ]] || exit 1
@@ -1651,7 +1651,7 @@ run_check linux-aurora
 expect_pass "an encrypted root with cached systemd-cryptsetup entries"
 ! grep -Fq 'sudo:sha256sum ' "$calls" ||
   fail "identical vmlinuz files are not hashed with sha256sum after cmp -s" "$(cat "$calls")"
-grep -Fq 'sudo:lsinitcpio -l ' "$calls" ||
+(( $(grep -Fc 'sudo:lsinitcpio -l ' "$calls") == 1 )) ||
   fail "the initramfs is listed once with lsinitcpio -l" "$(cat "$calls")"
 ! grep -Fq 'sudo:lsinitcpio -a ' "$calls" ||
   fail "lsinitcpio -a is skipped when cached listing proves systemd sd-encrypt" "$(cat "$calls")"
