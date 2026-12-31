@@ -1087,6 +1087,15 @@ with tempfile.TemporaryDirectory() as temporary:
     def pass_(audio):
         try: m.reconcile(audio, directory / 'state.json')
         except m.Deferred: pass
+    # On an undocked J316c both display cards are off even with built-in audio on.
+    for profile, expected in (('HiFi', 1), ('off', 0)):
+        reset(); audio = Audio(); audio.no_dsp = True
+        audio.cards[0]['active_profile'] = profile
+        audio.cards.extend(dict(name='alsa_card.platform-' + address + '.audio-controller', active_profile='off',
+                                properties={'alsa.driver_name': 'appledrm'}) for address in ('39b540000', '39b580000'))
+        m.installed['pending'] = True; pass_(audio)
+        assert audio.restarts == expected, 'display outputs must not decide microphone recovery for ' + profile
+    reset()
     stamp = directory / 'repaired'; stamp.write_text(repr(time.monotonic()))
     audio = Audio(); audio.no_dsp = True; audio.stamp = stamp
     m.installed['pending'] = True; pass_(audio)

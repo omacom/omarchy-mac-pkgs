@@ -822,11 +822,13 @@ def repair_graph(audio, reason, force=False):
 
 def card_disabled(audio):
     # A built-in card the user switched off is no lost graph to repair.
+    # HDMI and DisplayPort are platform cards too, normally off when undocked.
     try:
         cards = audio.objects('cards')
     except Exception:
         return False
     return any(str(card.get('name', '')).startswith('alsa_card.platform-') and card.get('active_profile') == 'off'
+               and (card.get('properties') or {}).get('alsa.driver_name') != 'appledrm'
                for card in cards)
 
 
