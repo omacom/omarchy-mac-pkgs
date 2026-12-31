@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # omarchy:summary=Follow the colour of the room light with the display white point
-# omarchy:args=[on|off|status|--once|--available|--map-cct KELVIN]
+# omarchy:args=[on|off|status] | --once | --available | --map-cct <kelvin>
 # omarchy:examples=omarchy display white point auto on | omarchy display white point auto status | omarchy display white point auto off
 
 # Reads the room's colour temperature from the ambient light sensor and moves hyprsunset's white
@@ -40,7 +40,7 @@ map_cct=""
 
 usage() {
   cat <<'USAGE'
-Usage: omarchy-display-white-point-auto [on|off|status|--once|--available|--map-cct KELVIN]
+Usage: omarchy-display-white-point-auto [on|off|status] | --once | --available | --map-cct <kelvin>
 
   on      Follow the room light now and at each login.
   off     Stop following the room light.
