@@ -78,6 +78,7 @@ omarchy-hw-apple-silicon || return 0
           fi
         fi
       done
+      sudo sync -f "$esp" || rollback_failed=1
       if (( rollback_failed )); then
         echo "limine-boot: rollback incomplete; retained backup at $limine_backup" >&2
         exit 1

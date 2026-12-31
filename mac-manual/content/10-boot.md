@@ -29,6 +29,8 @@ An Apple Silicon Mac has no UEFI of its own. Everything up to U-Boot is Apple's 
 
 If the packaged `BOOTAA64.EFI` is empty, setup and updates leave the current loader in place. The boot check also stops if the loader on the EFI system partition is missing or empty, including after a snapshot restore.
 
+The loader update checks the copy before replacing the current loader, then flushes the EFI system partition. If that flush fails during an update, fix the write error and retry with `sudo omarchy-mac-boot-update` before rebooting. A retry flushes the partition even when the loader already matches. If setup reports an incomplete rollback, it prints the path to the backup it kept.
+
 GRUB stays only as a recovery fallback while older Macs are moved over. New installs never boot through it.
 
 ## The kernel
