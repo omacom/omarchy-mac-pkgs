@@ -352,7 +352,8 @@ read_modules() {
   bash -O extglob -n "$out.conf" 2>/dev/null || return 1
   KERNELVERSION=$kver bash --noprofile --norc -O extglob -c '
     readonly _omarchy_out=$1
-    MODULES=() _omarchy_status=
+    unset MODULES
+    _omarchy_status=
     source "$1.conf" >/dev/null 2>&1; set +eu; set -f
     [[ -n $_omarchy_status ]] || exit 2
     [[ ${MODULES@a} == *a* ]] || IFS=" " read -r -a MODULES <<<"$MODULES"
@@ -416,7 +417,7 @@ requested_hid_modules() {
       [[ -z $entry ]] || earlier[${entry//-/_}]=$((${earlier[${entry//-/_}]:-0} + 1))
     done <"$workdir/hid-modules.$((hid_index - 1))"
   fi
-  printf '\nMODULES=()\n' >"$workdir/hid-empty"
+  printf '\nunset MODULES\n' >"$workdir/hid-empty"
   status=0
   read_modules "$workdir/hid-own" "${hid_copies[@]:0:hid_index}" "$workdir/hid-empty" "${hid_copies[hid_index]}" || status=$?
   (( status == 0 || status == 3 )) || earlier=()
@@ -460,6 +461,10 @@ check_hid_modules() {
     local last=$((${#hid_names[@]} - 1)) i
     modules_after "$last" ||
       fail "$2; $(hid_config_problem "$last"): fix that file before you rebuild"
+    # Appending to a scalar can turn several names into one invalid array entry.
+    if grep -q ' ' "$workdir/hid-modules.$last"; then
+      fail "$2; a MODULES array entry contains spaces, put each driver in its own entry"
+    fi
     ! lists_module "$workdir/hid-modules.$last" "$1" || fail "$2"
     for (( i = last; i > hid_index; i-- )); do
       modules_after "$((i - 1))" || :

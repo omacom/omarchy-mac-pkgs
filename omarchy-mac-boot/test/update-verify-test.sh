@@ -396,6 +396,21 @@ expect_verified "an optional driver included and loaded by its module name"
 printf 'MODULES+=(usbhid "usbhid?" "hid_absent?")\n' >"$mac_root/$hid_conf"
 verify
 expect_verified "built-in HID drivers and an absent optional one"
+
+: >"$mac_root/etc/mkinitcpio.conf.d/99-local.conf"
+printf 'MODULES="dwc3-apple usbhid"\n' >"$mac_root/$hid_conf"
+verify
+expect_verified "a space-separated list of a modular and a built-in driver"
+printf 'MODULES="hid_absent"\n' >"$mac_root/etc/mkinitcpio.conf"
+printf 'MODULES="dwc3-apple hid_absent"\n' >"$mac_root/$hid_conf"
+verify
+expect_refused "a missing driver repeated in a space-separated list" "does not contain hid_absent"
+printf 'MODULES+=(unrelated)\n' >"$mac_root/etc/mkinitcpio.conf.d/99-local.conf"
+verify
+expect_refused "an append that joins two names in one array entry" "does not contain hid_absent"
+grep -Fq "MODULES array entry contains spaces" "$tmp/err" || fail "the check explains the invalid array" "$(cat "$tmp/err")"
+rm "$mac_root/etc/mkinitcpio.conf"
+
 printf 'MODULES+=(hid_absent)\n' >"$mac_root/$hid_conf"
 verify
 expect_refused "an absent driver that is not optional" "does not contain hid_absent"
