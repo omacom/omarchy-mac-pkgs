@@ -136,6 +136,14 @@ case "$*" in
     esac
     ;;
   "--user is-active --quiet $unit") [[ -e $active ]] ;;
+  "--user show --property=ActiveState --value $unit")
+    [[ -z ${QUERY_FAIL:-} ]] || exit 1
+    if [[ -e $active ]]; then
+      echo active
+    else
+      echo inactive
+    fi
+    ;;
   "--user stop $unit")
     [[ ! -e $toggle && -z ${STOP_FAIL:-} ]] || exit 1
     rm -f "$active"
@@ -144,7 +152,7 @@ case "$*" in
 esac
 SH
 chmod +x "$t/bin/systemctl"
-unset START_RESULT STOP_FAIL
+unset START_RESULT STOP_FAIL QUERY_FAIL
 
 # The M1 Air's sensor, an older kernel's sensor without colour channels, and the lid angle sensor alone.
 mkdir -p "$t/iio/iio:device0" "$t/old/iio:device0" "$t/lid/iio:device0"
@@ -287,30 +295,33 @@ reset 6000; room 300 2700
 [[ ! -s $CALLS && $(screen) == 6000 ]] || fail "without the on toggle nothing is written" "$(tr '\n' ' ' <"$CALLS")"
 pass "the loop does nothing until its toggle is created"
 
-[[ $("$auto" status) == *"is off"* ]] || fail "off by default"
 if "$auto" on --once >/dev/null 2>&1; then fail "on takes no options"; fi
 if "$auto" --once off >/dev/null 2>&1; then fail "off cannot be combined with the loop"; fi
 if OMARCHY_IIO_DEVICES_DIR="$t/old" "$auto" on >/dev/null 2>&1; then fail "on without a colour sensor"; fi
 [[ ! -e $toggle && ! -e $t/run/service-calls ]] || fail "unsupported controls leave settings and services alone"
 pass "the controls require Apple Silicon and on requires a colour sensor"
 
+[[ $("$auto" status) == $'Automatic white point is off.\nThe user service is inactive.' ]] || fail "off by default"
 for result in fail skip; do
   if START_RESULT=$result "$auto" on >/dev/null 2>&1; then fail "start reported success after $result"; fi
   [[ ! -e $toggle ]] || fail "a failed first start left the toggle on"
 done
 echo saved >"$toggle"
 if START_RESULT=fail "$auto" on >/dev/null 2>&1; then fail "failed start with a previous opt-in"; fi
-[[ $(<"$toggle") == saved && $("$auto" status) == *"not running"* ]] || fail "keep a previous opt-in and report an inactive unit"
+[[ $(<"$toggle") == saved && $("$auto" status) == *"is on."*"service is inactive."* ]] || fail "keep a previous opt-in and report an inactive unit"
 pass "a failed or skipped start rolls back only a new opt-in"
 
 "$auto" on >/dev/null
-[[ -e $t/run/active && $("$auto" status) == *"is on and running"* ]] || fail "start the user service"
-[[ $(OMARCHY_IIO_DEVICES_DIR="$t/old" "$auto" status) == *"sensor"* ]] || fail "report a missing sensor"
+[[ -e $t/run/active && $("$auto" status) == *"is on."*"service is active."* ]] || fail "start the user service"
+[[ $(OMARCHY_IIO_DEVICES_DIR="$t/old" "$auto" status) == *"service is active."*"No colour sensor"* ]] || fail "report both a running service and a missing sensor"
+[[ $(QUERY_FAIL=1 "$auto" status) == *"is on."*"Could not check the user service."* ]] || fail "report an unreachable user service"
 OMARCHY_IIO_DEVICES_DIR="$t/old" "$auto" off >/dev/null
 [[ ! -e $toggle && ! -e $t/run/active ]] || fail "off stops the unit even if the sensor is gone"
 "$auto" on >/dev/null
 if STOP_FAIL=1 "$auto" off >/dev/null 2>&1; then fail "report failure to stop"; fi
 [[ ! -e $toggle ]] || fail "the running loop must still see the off request"
+[[ $("$auto" status) == *"is off."*"service is active."* ]] || fail "report the active service after a failed stop"
+pass "status reports the saved setting, service state and missing sensor independently"
 "$auto" off >/dev/null
 "$auto" on >/dev/null
 [[ -f $toggle && ! -s $CALLS && ! -s $READS && ! -e $state ]] || fail "only the loop touches the display and night light state"

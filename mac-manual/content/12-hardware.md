@@ -73,7 +73,9 @@ This is the status on the reference Macs. <span class="status ok">works</span> i
 
 ### Automatic white point
 
-On Macs with a colour sensor, including the M1 MacBook Air, run `omarchy-display-white-point-auto on` to follow the room light now and at each login. This creates the toggle above and starts the service for your user. Run `omarchy-display-white-point-auto status` to check the setting and service, or `omarchy-display-white-point-auto off` to stop it and remove the toggle. Turning it off leaves a night light you set yourself in place.
+On Macs with a colour sensor, including the M1 MacBook Air, run `omarchy-display-white-point-auto on` to follow the room light now and at each login. This creates the toggle above and starts the service for your user. Run `omarchy-display-white-point-auto off` to stop the service and remove the toggle. Turning it off leaves a night light you set yourself in place.
+
+Run `omarchy-display-white-point-auto status` to see the saved setting and the current state of the service separately. It also tells you if the colour sensor is unavailable.
 
 ## What Asahi supports on your chip
 
