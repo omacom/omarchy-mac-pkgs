@@ -55,12 +55,17 @@ case "$*" in
     case ${TEST_QKK_FAIL:-} in
       "$2")
         printf 'warning: %s: /usr/lib/modules/6.17.0-aurora1-ARCH/vmlinuz (Size mismatch)\n' "$2" >&2
-        printf '%s: 2 total files, 1 altered files\n' "$2"
+        printf '%s: 2 total files, 1 altered file\n' "$2"
+        exit 1
+        ;;
+      "$2:modules-time")
+        printf 'warning: %s: /usr/lib/modules/6.17.0-aurora1-ARCH/modules.dep (Modification time mismatch)\n' "$2" >&2
+        printf '%s: 2 total files, 1 altered file\n' "$2"
         exit 1
         ;;
       "$2:modules-size")
         printf 'warning: %s: /usr/lib/modules/6.17.0-aurora1-ARCH/modules.dep (Size mismatch)\n' "$2" >&2
-        printf '%s: 2 total files, 1 altered files\n' "$2"
+        printf '%s: 2 total files, 1 altered file\n' "$2"
         exit 1
         ;;
       "$2:depmod-size")
@@ -70,12 +75,12 @@ case "$*" in
         ;;
       "$2:builtin-size")
         printf 'warning: %s: /usr/lib/modules/6.17.0-aurora1-ARCH/modules.builtin (Size mismatch)\n' "$2" >&2
-        printf '%s: 2 total files, 1 altered files\n' "$2"
+        printf '%s: 2 total files, 1 altered file\n' "$2"
         exit 1
         ;;
       "$2:missing")
         printf 'warning: %s: /usr/lib/modules/6.17.0-aurora1-ARCH/modules.dep (No such file or directory)\n' "$2" >&2
-        printf '%s: 2 total files, 1 altered files\n' "$2"
+        printf '%s: 2 total files, 1 altered file\n' "$2"
         exit 1
         ;;
       "$2:silent") exit 1 ;;
@@ -863,6 +868,8 @@ TEST_QKK_FAIL=m1n1-aurora run_check
 expect_fail "altered m1n1-aurora files" "m1n1-aurora files do not match the package mtree"
 unset TEST_QKK_FAIL
 # depmod rewrites the modules.* files the kernel package ships on every install.
+TEST_QKK_FAIL=linux-aurora:modules-time run_check
+expect_pass "one regenerated module index with only its modification time changed"
 TEST_QKK_DEPMOD=linux-aurora run_check
 expect_pass "depmod-rewritten modules.* files with only their modification time changed"
 unset TEST_QKK_DEPMOD
@@ -880,6 +887,8 @@ TEST_QKK_FAIL=linux-aurora:depmod-size run_check
 expect_fail "depmod maps that have not been regenerated after a DKMS module" "linux-aurora files do not match the package mtree"
 depmod -b "$root" -o "$test_tmp/depmod" "$kver" 2>/dev/null
 cp -a "$test_tmp/depmod/lib/modules/$kver/." "$modules/"
+TEST_QKK_FAIL=linux-aurora:modules-size run_check
+expect_pass "one changed module index reproduced by depmod"
 TEST_QKK_FAIL=linux-aurora:depmod-size run_check
 expect_pass "depmod maps regenerated after a DKMS module"
 printf 'corrupt\n' >>"$modules/modules.dep"

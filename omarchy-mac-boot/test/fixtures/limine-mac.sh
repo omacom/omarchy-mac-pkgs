@@ -32,7 +32,7 @@ case "$*" in
     # drift-<package> names the file that drifted.
     if [[ -e $MAC_STATE/drift-$2 ]]; then
       printf 'warning: %s: %s (Size mismatch)\n' "$2" "$(cat "$MAC_STATE/drift-$2")" >&2
-      printf '%s: 2 total files, 1 altered files\n' "$2"
+      printf '%s: 2 total files, 1 altered file\n' "$2"
       exit 1
     fi
     printf '%s: 2 total files, 0 altered files\n' "$2"

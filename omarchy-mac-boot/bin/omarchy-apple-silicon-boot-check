@@ -171,8 +171,10 @@ for package in "$kernel" "$bootloader"; do
   set -e
   modules_drop='\(Modification time mismatch\)$'
   depmod_maps_match "$mtree_output" && modules_drop='\((Modification time|Size|SHA256 checksum) mismatch\)$'
-  # A fresh image ships no sync databases; pacman warns about each on stderr.
-  altered=$(grep -Ev ' altered files$' <<<"$mtree_output" |
+  # pacman uses the singular when it checks or finds a change in one file.
+  # A fresh image ships no sync databases and pacman warns about each.
+  summary="^$package: [0-9]+ total files?, "
+  altered=$(grep -Ev "${summary}[0-9]+ altered files?$" <<<"$mtree_output" |
     grep -Ev "^warning: database file for '[^']+' does not exist" |
     grep -Ev "^warning: [^:]+: /usr/lib/modules/[^/]+/modules\.[A-Za-z.]+ $modules_drop" || true)
   # --boot-chain holds only the files the boot files are built from against
@@ -182,11 +184,13 @@ for package in "$kernel" "$bootloader"; do
     altered=$(awk '!/^warning: [^:]+: \// || /^warning: [^:]+: \/usr\/lib\/(modules\/[^\/]+\/(vmlinuz|dtbs\/)|asahi-boot\/)/' <<<"$altered")
   fi
   [[ -z $altered ]] || fail "installed $package files do not match the package mtree: $(head -n 1 <<<"$altered")"
-  # pacman exits 1 for the depmod lines alone, and with --boot-chain for the
-  # file drift it leaves out; any other failure is one.
-  (( mtree_status == 0 )) || grep -Fq '(Modification time mismatch)' <<<"$mtree_output" ||
-    { (( boot_chain )) && grep -Eq '^warning: [^:]+: /' <<<"$mtree_output"; } ||
-    fail "pacman -Qkk $package failed"
+  # An ignored warning accounts for exit 1 only if pacman finished the check.
+  if (( mtree_status != 0 )); then
+    if (( mtree_status != 1 )) || ! grep -Eq "${summary}[1-9][0-9]* altered files?$" <<<"$mtree_output" ||
+      ! grep -Eq "^warning: $package: /" <<<"$mtree_output"; then
+      fail "pacman -Qkk $package failed"
+    fi
+  fi
 done
 
 pacman -Qlq "$kernel" >"$workdir/kernel-files" 2>/dev/null || fail "cannot list the files of $kernel"
