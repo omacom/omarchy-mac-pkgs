@@ -39,7 +39,7 @@ It stands in for `linux-asahi`, and `linux-aurora-headers` for `linux-asahi-head
 
 When a kernel or boot package changes, `omarchy-mac-boot` rebuilds the initramfs and the Limine boot entries and keeps the device trees, m1n1 and U-Boot in step with the kernel. Then it checks the result: the kernel, the initramfs, the device trees, the m1n1 payload and the Limine entries must match what the installed packages say they should be.
 
-On an encrypted Mac running Linux Aurora with Limine, the check also looks inside the boot image for the keyboard and USB drivers requested by `92-omarchy-mac-hid.conf` for the installed kernel. Each driver built as a module must be present and listed for loading before the passphrase prompt. If a later file in `/etc/mkinitcpio.conf.d/` takes a driver out of `MODULES`, that driver is reported as a warning instead of stopping the update.
+On an encrypted Mac running Linux Aurora with Limine, the check also looks inside the boot image for the keyboard and USB drivers requested by `92-omarchy-mac-hid.conf` for the installed kernel. Each driver built as a module must be present and listed for loading before the passphrase prompt. If a later file in `/etc/mkinitcpio.conf.d/` takes a driver out of `MODULES`, that driver is reported as a warning instead of stopping the update. Take that warning seriously: a keyboard that needs the driver will not work at the disk password.
 
 If that check fails, the update refuses to finish, says what failed and does not offer a reboot. Do not reboot. Keep the output and [report it]({{page:hardware}}#reporting-a-problem).
 

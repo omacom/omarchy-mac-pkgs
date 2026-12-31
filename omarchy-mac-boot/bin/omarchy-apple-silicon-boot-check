@@ -321,94 +321,151 @@ extract_initramfs() {
     fail "$initramfs_label cannot be extracted"
 }
 
-# Read mkinitcpio's configuration in its own order and list each requested
-# driver that is gone at the end, with the file that dropped it.
-hid_dropped() {
-  local conf_d conf
-  local -a files=()
+# List the files mkinitcpio joins, in its order, and keep a copy of each.
+collect_hid_config() {
+  local conf_d conf i
   conf_d=$(path /etc/mkinitcpio.conf.d)
-  conf=$(path /etc/mkinitcpio.conf)
-  [[ ! -e $conf ]] || files+=("$conf")
+  hid_names=()
+  [[ ! -e $(path /etc/mkinitcpio.conf) ]] || hid_names+=(/etc/mkinitcpio.conf)
   while IFS= read -r -d '' conf; do
-    files+=("$conf_d/$conf")
+    hid_names+=("/etc/mkinitcpio.conf.d/$conf")
+    [[ $conf != "92-omarchy-mac-hid.conf" ]] || hid_index=$((${#hid_names[@]} - 1))
   done < <(LC_ALL=C.UTF-8 find "$conf_d" -maxdepth 1 -xtype f -name '*.conf' -print0 |
     sed -z 's/.*\///' | LC_ALL=C.UTF-8 sort -zVu)
-  KERNELVERSION=$kver _omarchy_root=$(path /) bash --noprofile --norc -O extglob -c '
-    readonly _omarchy_out=$1 _omarchy_root
-    readonly -a _omarchy_requested=("${@:3:$2}") _omarchy_files=("${@:3+$2}")
-    declare -A _omarchy_seen=() _omarchy_dropped=()
-    MODULES=() _omarchy_status=0
-    for _omarchy_file in "${_omarchy_files[@]}"; do
-      # mkinitcpio concatenates files verbatim. A missing newline can turn
-      # the next assignment into part of a comment.
-      [[ $_omarchy_file == "${_omarchy_files[-1]}" || -z $(tail -c 1 -- "$_omarchy_file") ]] || exit 1
-      bash -O extglob -n "$_omarchy_file" || exit 1
-      _omarchy_read=
-      # A comments-only file leaves the preceding command as the last one.
-      (exit "$_omarchy_status")
-      source <(cat -- "$_omarchy_file" && printf "\n_omarchy_read=\$?\n") >/dev/null
-      set +eu; set +f
-      [[ -n $_omarchy_read ]] || exit 1
-      _omarchy_status=$_omarchy_read
-      # Compare whole entries: a file may leave its own IFS behind.
-      declare -A _omarchy_listed=()
-      _omarchy_entries=("${MODULES[@]}")
-      [[ ${MODULES@a} == *a* ]] || IFS=" " read -r -a _omarchy_entries <<<"$MODULES"
-      for _omarchy_module in "${_omarchy_entries[@]}"; do
-        _omarchy_module=${_omarchy_module%\?}
-        [[ -z $_omarchy_module ]] || _omarchy_listed["${_omarchy_module//-/_}"]=1
-      done
-      for _omarchy_module in "${_omarchy_requested[@]//-/_}"; do
-        if [[ -n ${_omarchy_listed[$_omarchy_module]:-} ]]; then
-          _omarchy_seen[$_omarchy_module]=1
-          unset "_omarchy_dropped[$_omarchy_module]"
-        elif [[ -n ${_omarchy_seen[$_omarchy_module]:-} && -z ${_omarchy_dropped[$_omarchy_module]:-} ]]; then
-          _omarchy_dropped[$_omarchy_module]=/${_omarchy_file#"${_omarchy_root%/}/"}
-        fi
-      done
-    done
-    (( _omarchy_status == 0 )) || exit 1
-    for _omarchy_module in "${!_omarchy_dropped[@]}"; do
-      printf "%s\t%s\n" "$_omarchy_module" "${_omarchy_dropped[$_omarchy_module]}"
-    done >"$_omarchy_out"
-  ' _ "$workdir/hid-dropped.new" "$#" "$@" "${files[@]}" 2>/dev/null || return 1
-  [[ -f $workdir/hid-dropped.new ]] && mv "$workdir/hid-dropped.new" "$workdir/hid-dropped"
+  hid_copies=()
+  for i in "${!hid_names[@]}"; do
+    conf=$(path "${hid_names[i]}")
+    hid_copies+=("$workdir/hid-conf.$i")
+    cat -- "$conf" >"${hid_copies[i]}" 2>/dev/null || sudo cat -- "$conf" >"${hid_copies[i]}" 2>/dev/null ||
+      fail "cannot read ${hid_names[i]}"
+  done
+}
+
+# Join files as mkinitcpio does and write their MODULES to $1, one per line.
+# Returns 1 when they don't parse, 2 when they stop early, and 3 when the last
+# command fails, which mkinitcpio rejects.
+read_modules() {
+  local out=$1 status=0
+  shift
+  { cat -- "$@"; printf '\n_omarchy_status=$?\n'; } >"$out.conf"
+  : >"$out"
+  bash -O extglob -n "$out.conf" 2>/dev/null || return 1
+  KERNELVERSION=$kver bash --noprofile --norc -O extglob -c '
+    readonly _omarchy_out=$1
+    MODULES=() _omarchy_status=
+    source "$1.conf" >/dev/null 2>&1; set +eu; set -f
+    [[ -n $_omarchy_status ]] || exit 2
+    [[ ${MODULES@a} == *a* ]] || IFS=" " read -r -a MODULES <<<"$MODULES"
+    printf "%s\n" "${MODULES[@]}" >"$_omarchy_out"
+    (( _omarchy_status == 0 )) || exit 3
+  ' _ "$out" || status=$?
+  # An exit in a file leaves the list unwritten, whatever its status.
+  [[ -s $out ]] || return 2
+  return "$status"
+}
+
+# MODULES as it stands after file $1, in $workdir/hid-modules.$1.
+modules_after() {
+  if [[ -z ${hid_status[$1]:-} ]]; then
+    hid_status[$1]=0
+    read_modules "$workdir/hid-modules.$1" "${hid_copies[@]:0:$1+1}" || hid_status[$1]=$?
+  fi
+  return "${hid_status[$1]}"
+}
+
+lists_module() {
+  awk -v module="${2//-/_}" '
+    { sub(/\?$/, ""); gsub(/-/, "_") }
+    $0 == module { found = 1 }
+    END { exit !found }
+  ' "$1"
+}
+
+# Say which file keeps the configuration from being read through file $1.
+hid_config_problem() {
+  local i=$1 status=0 previous=0
+  modules_after "$i" || status=$?
+  while (( i > 0 )); do
+    previous=0
+    modules_after "$((i - 1))" || previous=$?
+    (( status == 3 ? previous != 0 : previous == 1 || previous == 2 )) || break
+    i=$((i - 1))
+  done
+  if (( i > 0 && status != 3 )) && [[ -n $(tail -c 1 -- "${hid_copies[i-1]}") ]]; then
+    echo "${hid_names[i-1]} has no newline at its end, which breaks ${hid_names[i]}"
+  elif (( status == 1 )); then
+    echo "cannot parse ${hid_names[i]}"
+  elif (( status == 2 )); then
+    echo "cannot read ${hid_names[i]}, which stops before its end"
+  else
+    echo "mkinitcpio rejects ${hid_names[i]}, whose last command fails"
+  fi
+}
+
+# List the drivers the Mac HID drop-in adds to MODULES. Earlier files can set
+# what it uses, so read it after them, once more with an empty list.
+requested_hid_modules() {
+  local entry name key file status=0
+  local -A earlier=() own=()
+  modules_after "$hid_index" || status=$?
+  (( status == 0 || status == 3 )) || fail "$(hid_config_problem "$hid_index")"
+  if (( hid_index > 0 )); then
+    modules_after "$((hid_index - 1))" || :
+    while IFS= read -r entry; do
+      entry=${entry%\?}
+      [[ -z $entry ]] || earlier[${entry//-/_}]=$((${earlier[${entry//-/_}]:-0} + 1))
+    done <"$workdir/hid-modules.$((hid_index - 1))"
+  fi
+  printf '\nMODULES=()\n' >"$workdir/hid-empty"
+  status=0
+  read_modules "$workdir/hid-own" "${hid_copies[@]:0:hid_index}" "$workdir/hid-empty" "${hid_copies[hid_index]}" || status=$?
+  (( status == 0 || status == 3 )) || earlier=()
+  while IFS= read -r entry; do
+    entry=${entry%\?}
+    [[ -z $entry ]] || own[${entry//-/_}]=1
+  done <"$workdir/hid-own"
+
+  while IFS= read -r entry; do
+    name=${entry%\?} key=${entry%\?}
+    key=${key//-/_}
+    [[ -n $key ]] || continue
+    # Leave out what only an earlier file listed.
+    if [[ -z ${own[$key]:-} ]] && (( ${earlier[$key]:-0} > 0 )); then
+      earlier[$key]=$((${earlier[$key]} - 1))
+      continue
+    fi
+    # mkinitcpio skips a built-in driver, and an optional one that is absent.
+    file=$(modinfo -k "$kver" -F filename "$name" 2>/dev/null) || file=""
+    [[ $file != "(builtin)"* && ( $entry != *\? || $file == /* ) ]] || continue
+    requested+=("$name")
+  done <"$workdir/hid-modules.$hid_index"
 }
 
 # Ask only the Mac HID drop-in what is modular for the kernel about to boot.
 # A dependency can put a driver in the image without loading it at unlock.
 check_hid_modules() {
-  local drop_in module
-  local -a requested=() present=()
+  local drop_in module hid_index=0
+  local -a requested=() present=() hid_names=() hid_copies=() hid_status=()
   drop_in=$(path /etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf)
   [[ -f $drop_in ]] || return 0
-  [[ -r $drop_in ]] || fail "cannot read /etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf"
   command -v modinfo >/dev/null 2>&1 ||
     fail "modinfo (kmod) is not installed; cannot check the HID drivers for $kver"
-  bash -O extglob -n "$drop_in" 2>/dev/null ||
-    fail "cannot parse /etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf"
-  # The last line shows an early return, which a false last command does not.
-  { cat -- "$drop_in"; printf '\n_omarchy_read=1\n'; } >"$workdir/hid.conf"
-  if ! KERNELVERSION=$kver bash --noprofile --norc -O extglob -c '
-    MODULES=() _omarchy_read=
-    source "$2" >/dev/null; set +eu; set -f
-    [[ -n $_omarchy_read ]] || exit 1
-    [[ ${MODULES@a} == *a* ]] || IFS=" " read -r -a MODULES <<<"$MODULES"
-    printf "%s\n" "${MODULES[@]%\?}" >"$1"
-  ' _ "$workdir/hid-modules" "$workdir/hid.conf" || [[ ! -f $workdir/hid-modules ]]; then
-    fail "cannot read /etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf"
-  fi
-  mapfile -t requested < <(awk 'NF { print }' "$workdir/hid-modules")
+  collect_hid_config
+  requested_hid_modules
   (( ${#requested[@]} )) || return 0
 
   # Warn only about a driver that a later file really took out of MODULES.
   # A stale image, or a config that can't be read, still fails.
   hid_missing() {
-    local module=${1//-/_} dropped=""
-    [[ -f $workdir/hid-dropped ]] || hid_dropped "${requested[@]}" || : >"$workdir/hid-dropped"
-    dropped=$(awk -F '\t' -v module="$module" '$1 == module { print $2 }' "$workdir/hid-dropped")
-    [[ -n $dropped ]] || fail "$2"
-    echo "Apple Silicon boot check: warning: $2 ($dropped takes it out of MODULES)" >&2
+    local last=$((${#hid_names[@]} - 1)) i
+    modules_after "$last" ||
+      fail "$2; $(hid_config_problem "$last"): fix that file before you rebuild"
+    ! lists_module "$workdir/hid-modules.$last" "$1" || fail "$2"
+    for (( i = last; i > hid_index; i-- )); do
+      modules_after "$((i - 1))" || :
+      ! lists_module "$workdir/hid-modules.$((i - 1))" "$1" || break
+    done
+    echo "Apple Silicon boot check: warning: $2 (${hid_names[i]} takes it out of MODULES); a keyboard that needs it will not work at the disk password" >&2
   }
 
   awk -v prefix="usr/lib/modules/$kver/" '

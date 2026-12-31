@@ -392,6 +392,49 @@ printf 'MODULES+=(dwc3-apple?)\n' >"$mac_root/$hid_conf"
 verify
 expect_verified "an optional driver included and loaded by its module name"
 
+# mkinitcpio builds without a built-in driver, or an optional one that is absent.
+printf 'MODULES+=(usbhid "usbhid?" "hid_absent?")\n' >"$mac_root/$hid_conf"
+verify
+expect_verified "built-in HID drivers and an absent optional one"
+printf 'MODULES+=(hid_absent)\n' >"$mac_root/$hid_conf"
+verify
+expect_refused "an absent driver that is not optional" "does not contain hid_absent"
+: >"$mac_state/thunderbolt"
+printf 'MODULES+=("thunderbolt_apple?")\n' >"$mac_root/$hid_conf"
+verify
+expect_refused "an optional driver the kernel has and the image lacks" "does not contain thunderbolt_apple"
+
+# The HID drop-in is read after the files before it, as mkinitcpio reads it.
+printf 'OWNER_HID=thunderbolt_apple\n' >"$mac_root/etc/mkinitcpio.conf"
+printf 'MODULES+=($OWNER_HID)\n' >"$mac_root/$hid_conf"
+verify
+expect_refused "a driver named by a variable in mkinitcpio.conf" "does not contain thunderbolt_apple"
+rm "$mac_root/etc/mkinitcpio.conf"
+printf 'OWNER_HID=thunderbolt_apple' >"$mac_root/etc/mkinitcpio.conf.d/10-owner.conf"
+printf '\nMODULES+=($OWNER_HID)\n' >"$mac_root/$hid_conf"
+verify
+expect_refused "a driver named by a variable in an earlier drop-in" "does not contain thunderbolt_apple"
+printf 'MODULES=(thunderbolt_apple)\n' >"$mac_root/etc/mkinitcpio.conf.d/10-owner.conf"
+printf 'MODULES+=(dwc3-apple)\n' >"$mac_root/$hid_conf"
+verify
+expect_verified "a missing driver that only an earlier drop-in asks for"
+for owner_conf in 'MODULES+=(thunderbolt_apple)' 'MODULES=(thunderbolt_apple)' '(( ${#MODULES[@]} )) && MODULES+=(thunderbolt_apple dwc3-apple)'; do
+  printf '%s\n' "$owner_conf" >"$mac_root/$hid_conf"
+  verify
+  expect_refused "a missing driver the HID drop-in asks for again ($owner_conf)" "does not contain thunderbolt_apple"
+done
+printf 'if true; then\n' >"$mac_root/etc/mkinitcpio.conf.d/10-owner.conf"
+cp "$tmp/good-hid.conf" "$mac_root/$hid_conf"
+verify
+expect_refused "an earlier drop-in with a syntax error" "cannot parse /etc/mkinitcpio.conf.d/10-owner.conf"
+rm "$mac_root/etc/mkinitcpio.conf.d/10-owner.conf" "$mac_state/thunderbolt"
+
+for owner_exit in 0 3; do
+  printf 'exit %s\n' "$owner_exit" >"$mac_root/$hid_conf"
+  verify
+  expect_refused "a HID drop-in that exits $owner_exit" "cannot read /etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf"
+done
+
 cp "$tmp/good-hid.conf" "$mac_root/$hid_conf"
 MODULES=unrelated verify
 expect_verified "a MODULES variable in the caller's environment"
@@ -411,7 +454,7 @@ printf 'MODULES=(btrfs)\n' >"$mac_root/etc/mkinitcpio.conf.d/99-local.conf"
 verify
 expect_verified "a later drop-in that replaces MODULES warns instead of refusing"
 grep -Fq "warning:" "$tmp/err" && grep -Fq "/etc/mkinitcpio.conf.d/99-local.conf" "$tmp/err" &&
-  grep -Fq "thunderbolt_apple" "$tmp/err" ||
+  grep -Fq "thunderbolt_apple" "$tmp/err" && grep -Fq "will not work at the disk password" "$tmp/err" ||
   fail "the warning names the overriding drop-in and missing driver" "$(cat "$tmp/err")"
 
 # mkinitcpio concatenates files without inserting a newline.
@@ -442,6 +485,7 @@ for owner_conf in \
   'MODULES=(btrfs "thunderbolt_apple?")' \
   $'MODULES=(btrfs)\nfalse' \
   $'MODULES=(btrfs)\nexit 0' \
+  $'MODULES=(btrfs)\nexit 3' \
   $'MODULES=(btrfs)\nreturn 0' \
   $'MODULES=(btrfs)\nif true; then'; do
   printf '%s\n' "$owner_conf" >"$mac_root/etc/mkinitcpio.conf.d/99-local.conf"
@@ -449,6 +493,23 @@ for owner_conf in \
   expect_refused "a stale UKI with a later drop-in that keeps the driver or can't be read ($owner_conf)" \
     "omarchy_linux-aurora.efi does not contain thunderbolt_apple"
 done
+# A config mkinitcpio can't use is named, since rebuilding won't help until it is fixed.
+expect_named() {
+  verify
+  expect_refused "$1" "does not contain thunderbolt_apple"
+  grep -Fq "$2" "$tmp/err" || fail "$1 is named" "$(cat "$tmp/err")"
+}
+local_conf=$mac_root/etc/mkinitcpio.conf.d/99-local.conf
+printf 'MODULES=(btrfs)\nif true; then\n' >"$local_conf"
+expect_named "a later drop-in with a syntax error" "cannot parse /etc/mkinitcpio.conf.d/99-local.conf"
+printf 'MODULES=(btrfs)\nreturn 0\n' >"$local_conf"
+expect_named "a later drop-in that stops early" "cannot read /etc/mkinitcpio.conf.d/99-local.conf, which stops before its end"
+printf 'MODULES=(btrfs)\nfalse\n' >"$local_conf"
+expect_named "a last drop-in whose last command fails" "mkinitcpio rejects /etc/mkinitcpio.conf.d/99-local.conf, whose last command fails"
+printf 'FILES=(/etc/a)' >"$mac_root/etc/mkinitcpio.conf.d/98-owner.conf"
+printf 'MODULES=(btrfs)\n' >"$local_conf"
+expect_named "a later drop-in without a final newline" \
+  "/etc/mkinitcpio.conf.d/98-owner.conf has no newline at its end, which breaks /etc/mkinitcpio.conf.d/99-local.conf"
 printf 'MODULES=(btrfs)\nfalse\n' >"$mac_root/etc/mkinitcpio.conf.d/98-owner.conf"
 printf '# no commands here\n' >"$mac_root/etc/mkinitcpio.conf.d/99-local.conf"
 verify
