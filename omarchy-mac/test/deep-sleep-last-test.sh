@@ -13,7 +13,7 @@ echo "${PLATFORM:-aarch64-apple}"
 STUB
 cat >"$work/bin/journalctl" <<'STUB'
 #!/bin/bash
-[[ $* == "-b -k -q --no-pager --no-hostname -o short-iso" ]] || exit 2
+[[ $* == "--system -b -k -q --no-pager --no-hostname -o short-iso" ]] || exit 2
 cat "${0%/*}/../journal"
 exit "${journal_status:-0}"
 STUB
@@ -34,6 +34,8 @@ retry="$last kernel: PM: dark wake: suspending again (deep)"
 other="$last kernel: t6041-sleep 300700000.sleep-controller:"
 fallback="$last kernel: PM: deep sleep refused (-16), falling back to s2idle"
 refused="$apple refused: SEP has no prepared irreversible sleep request"
+early="$last kernel: PM: Some devices failed to suspend, or early wake event detected"
+before_sleep="$apple refused before SEP SLEEP was sent"
 
 expect() {
   local expected=$1 result
@@ -59,11 +61,24 @@ done
 for line in "$apple wake source: SMC" "$apple deep sleep is the default: boot object resumes 1"; do
   expect 'Deep sleep is unconfirmed' "$deep" "$resume 1 -> 2" "$end" "$deep" "$line" "$end"
 done
-expect 'Deep sleep is unconfirmed' "$deep" "$resume 1 -> 2" "$retry" "$end"
-expect 'rose from 2 to 3' "$deep" "$resume 1 -> 2" "$retry" "$resume 2 -> 3" "$end"
+expect 'Secure Enclave was not ready' "$deep" "$before_sleep" "$end"
 expect 'Secure Enclave was not ready' "$deep" "$refused" "$end"
 expect 'Secure Enclave was not ready' "$deep" "$other refused: no SEP has a sleep request ready" "$end"
 pass 'last never confirms deep sleep from a stale count, a refused request or a previous attempt'
+
+failed_retry='The Mac could not return to deep sleep.'
+expect $'rose from 1 to 2.\n'"$failed_retry" "$deep" "$resume 1 -> 2" "$retry" "$end"
+expect $'rose from 4 to 5.\n'"$failed_retry" "$deep" "$resume 4 -> 5" "$retry" "$early" "$end"
+expect "$failed_retry The Secure Enclave was not ready." "$deep" "$resume 1 -> 2" "$retry" "$before_sleep" "$end"
+expect $'recorded a wake source.\n'"$failed_retry" "$deep" "$other wake source: 49" "$retry" "$end"
+expect 'rose from 2 to 3' "$deep" "$resume 1 -> 2" "$retry" "$resume 2 -> 3" "$end"
+expect $'rose from 2 to 3.\n'"$failed_retry" "$deep" "$resume 1 -> 2" "$retry" "$resume 2 -> 3" "$retry" "$end"
+expect 'rose from 2 to 3' "$deep" "$resume 1 -> 2" "$retry" "$refused" "$retry" "$resume 2 -> 3" "$end"
+expect $'rose from 1 to 2.\nDeep sleep was refused. The kernel tried light sleep' "$deep" "$resume 1 -> 2" "$retry" "$fallback" "$end"
+expect 'Deep sleep is unconfirmed' "$deep" "$resume 1 -> 2" "$refused" "$retry" "$end"
+expect 'Deep sleep is unconfirmed' "$deep" "$resume 1 -> 2" "$retry" "$end" "$deep" "$end"
+expect 'incomplete' "$deep" "$resume 1 -> 2" "$retry"
+pass 'last keeps confirmed deep sleep across a failed retry within the same entry and exit'
 
 expect 'tried light sleep (s2idle) instead' "$veto" "$light" "$end"
 expect 'tried light sleep (s2idle) instead' "$other deep sleep vetoed: apple_sep PM is not registered" "$light" "$end"

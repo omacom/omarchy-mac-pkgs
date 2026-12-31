@@ -68,10 +68,13 @@ last_sleep() {
   local report
   # Pair each entry with its own exit. A retry can select a different mode,
   # and the kernel prints an exit even when the attempt failed.
-  if ! report=$(SYSTEMD_COLORS=0 journalctl -b -k -q --no-pager --no-hostname -o short-iso | LC_ALL=C awk '
+  if ! report=$(SYSTEMD_COLORS=0 journalctl --system -b -k -q --no-pager --no-hostname -o short-iso | LC_ALL=C awk '
     # Compare decimal digits so even adjacent 64-bit counts stay distinct.
     function smaller(left, right) {
       return length(left) < length(right) || (length(left) == length(right) && "n" left < "n" right)
+    }
+    function confirmed() {
+      return mode == "(deep)" && !fallback && !refused && evidence != ""
     }
     $2 != "kernel:" { next }
     {
@@ -85,7 +88,7 @@ last_sleep() {
       mode = $4
       fallback = veto && mode == "(s2idle)"
       veto = refused = incomplete = 0
-      finished = evidence = ""
+      finished = evidence = earlier = ""
       next
     }
     $0 == "PM: suspend exit" {
@@ -96,10 +99,13 @@ last_sleep() {
     {
       if ($0 ~ /^PM: deep sleep refused \(-?[0-9]+\), falling back to s2idle$/) {
         fallback = 1
-      } else if ($0 ~ /^PM: dark wake: suspending again /) {
+      } else if ($0 ~ /^PM: dark wake: suspending again( |$)/) {
+        # A brief wake starts another try inside the same entry and exit.
+        if (confirmed()) earlier = evidence
+        if (NF >= 6) mode = $6
         evidence = ""
-        refused = 0
-      } else if ($0 ~ /^(apple-sleep|t6041-sleep) [^ ]+: refused: .*SEP/) {
+        refused = fallback = 0
+      } else if ($0 ~ /^(apple-sleep|t6041-sleep) [^ ]+: refused(: .*SEP| before SEP SLEEP was sent)/) {
         refused = 1
       } else if (sub(/^apple-sleep [^ ]+: back from sleep, boot object resumes( |$)/, "")) {
         evidence = ""
@@ -124,14 +130,18 @@ last_sleep() {
         print "No suspend attempt is visible in the kernel journal for this boot."
       else {
         print "Last suspend attempt from " entered " to " finished
+        if (earlier && !confirmed())
+          print "The Mac reached deep sleep before a brief wake. " earlier
         if (fallback)
           print "Deep sleep was refused. The kernel tried light sleep (s2idle) instead."
         else if (mode == "(s2idle)")
           print "The kernel requested light sleep (s2idle)."
+        else if (confirmed())
+          print "The Mac woke from deep sleep. " evidence
+        else if (earlier)
+          print "The Mac could not return to deep sleep." (refused ? " The Secure Enclave was not ready." : "")
         else if (refused)
           print "The Secure Enclave was not ready. Deep sleep is unconfirmed."
-        else if (mode == "(deep)" && evidence)
-          print "The Mac woke from deep sleep. " evidence
         else
           print "Deep sleep is unconfirmed. The kernel logged no matching resume."
       }
