@@ -31,13 +31,11 @@ crypttab=${OMARCHY_CRYPTTAB:-/etc/crypttab}
 [[ -f $grub_default && -f $limine_default ]] || exit 0
 
 grub_value() {
-  local raw assignment="^(\"([^\"\\\\]|\\\\.)*\"|'[^']*'|[^[:space:]\"']*)([[:space:]]+(#.*)?)$"
-  raw=$(sed -n "s/^$1=//p" "$grub_default" | tail -n 1)
-  [[ ! $raw =~ $assignment ]] || raw=${BASH_REMATCH[1]}
-  if [[ $raw == \"*\" || $raw == \'*\' ]]; then
-    raw=${raw:1:-1}
-  fi
-  printf '%s' "$raw"
+  local rest='([[:blank:]]+(#.*)?)?$'
+  sed -n "s/^[[:blank:]]*$1=//p" "$grub_default" | tail -n 1 |
+    sed -E -e "s/^\"(([^\"\\\\]|\\\\.)*)\"$rest/\\1/; t" \
+      -e "s/^'([^']*)'$rest/\\1/; t" \
+      -e "s/^([^[:space:]\"']*)$rest/\\1/"
 }
 
 # The installed system's root filesystem, as fstab names it (also right from

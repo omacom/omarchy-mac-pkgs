@@ -408,7 +408,9 @@ pass "provision-commit drops and restores rd.luks.key= in an indented assignment
 for line in 'GRUB_CMDLINE_LINUX="unterminated' "GRUB_CMDLINE_LINUX='a'\"b\"" 'GRUB_CMDLINE_LINUX=a\ b' \
   $'GRUB_CMDLINE_LINUX="old"\nGRUB_CMDLINE_LINUX=\'a\'"b"' "GRUB_CMDLINE_LINUX=\$(echo quiet)" \
   'GRUB_CMDLINE_LINUX="a"; GRUB_CMDLINE_LINUX="b"' 'GRUB_CMDLINE_LINUX="a" GRUB_CMDLINE_LINUX="b"' \
-  'GRUB_CMDLINE_LINUX="quiet"#note'; do
+  "GRUB_CMDLINE_LINUX='quiet'\" $key_line\"" "GRUB_CMDLINE_LINUX=\"quiet $key_line\"; :" \
+  'GRUB_CMDLINE_LINUX=quiet&&GRUB_CMDLINE_LINUX=debug' 'GRUB_CMDLINE_LINUX=quiet>/dev/null' \
+  'GRUB_CMDLINE_LINUX=$(echo)' 'GRUB_CMDLINE_LINUX="quiet"#note'; do
   fixture
   set_grub_defaults "$line"
   touch "$test_tmp/fail-mkinitcpio"
