@@ -85,7 +85,10 @@ By default, a MacBook on battery suspends about 15 minutes after its last input.
 
 To wake it, press the power button: on M1 and M2 MacBooks a key press or trackpad click does nothing. If the lid is closed, opening it wakes the Mac.
 
-This is the same sleep as closing the lid, so on many models it is [deep sleep](#read-only-secure-enclave-startup). A Mac that fails to wake from that restarts, and unsaved work is lost, so save your work before you leave the Mac on battery. On a MacBook with the base M4 chip, disconnect Thunderbolt docks too: a dock can crash the Mac on wake, and one that brings neither power nor a monitor does not keep it awake.
+This is the same sleep as closing the lid, so on many models it is [deep sleep](#read-only-secure-enclave-startup). If the Mac fails to wake from deep sleep, it restarts and unsaved work is lost, so save your work before you leave it on battery. Two things to disconnect first:
+
+- A monitor you have switched off. It can look unplugged and then does not keep the Mac awake, and on some models deep sleep with a display attached can fail to wake.
+- A Thunderbolt dock on a MacBook with the base M4 chip. It can crash the Mac on wake, and a dock that brings neither power nor a monitor does not keep the Mac awake.
 
 These keep the Mac awake, and the count starts over when the last of them ends:
 
@@ -164,7 +167,7 @@ The microphone option is for the M1 MacBook Air only, with any OS firmware and k
 
 Check the board with `tr '\0' '\n' < /proc/device-tree/compatible` and the OS firmware with `tr -d '\0' < /proc/device-tree/chosen/asahi,os-fw-version`. For the system firmware build, run `tr -d '\0' < /proc/device-tree/chosen/aurora,iboot1-version`. If that file is missing or unreadable, run `tr -d '\0' < /proc/device-tree/chosen/asahi,iboot1-version` instead. System firmware 27.0 starts at `mBoot-20457.1.29`. The separate `asahi,system-fw-version` property can read `unknown` on macOS releases newer than the boot loader's table. Older kernels can restart an M1 MacBook if the charger changes while it falls asleep, or leave an M4 MacBook's keyboard and trackpad dead after waking. Sleep also needs a kernel that offers `deep` in `/sys/power/mem_sleep` and a boot loader that supplies `/chosen/aurora,s2r-mailbox`. It leaves `mem_sleep_default=s2idle` on the kernel command line alone.
 
-On a 13-inch M1 MacBook Pro (J293) with system firmware older than 27.0 or unknown, an earlier opt-in can leave deep sleep active after an upgrade even though `omarchy-mac-deep-sleep status` reports it unavailable. Run `omarchy-mac-deep-sleep off` before closing the lid or restart the Mac to apply the new firmware check.
+On a 13-inch M1 MacBook Pro (J293) with system firmware older than 27.0 or unknown, an earlier opt-in can leave deep sleep active after an upgrade even though `omarchy-mac-deep-sleep status` reports it unavailable. Run `omarchy-mac-deep-sleep off` before the Mac next sleeps, or restart it, to apply the new firmware check.
 
 Where deep sleep is off until you turn it on, run `omarchy-mac-deep-sleep on` and restart. On an M2 MacBook Air with Touch ID on, if you selected deep sleep by hand in `/sys/power/mem_sleep`, run `omarchy-mac-deep-sleep on` to keep it after a restart. For the microphone, create its file and restart:
 
