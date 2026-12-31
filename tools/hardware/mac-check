@@ -49,6 +49,7 @@ have_sudo=0
 sudo -n true 2>/dev/null && have_sudo=1
 
 runtime="$root/run/user/$(id -u)"
+hypr_signature=""
 hypr_signatures=()
 for dir in "$runtime"/hypr/*/; do
   [[ -e $dir.socket.sock ]] || continue
@@ -264,15 +265,19 @@ fi
 if (( ${#hypr_signatures[@]} == 0 )); then
   report SKIP displays "no Hyprland session; log in at the greeter first"
 else
-  # A crash can leave a stale socket. Accept the first session that answers,
-  # even when it reports no active display.
+  # A crash can leave a stale socket. hyprctl can also exit successfully
+  # without receiving a list. An actual empty list is a valid reply.
   monitors=()
-  for hypr_signature in "${hypr_signatures[@]}"; do
-    reply=$(XDG_RUNTIME_DIR=$runtime HYPRLAND_INSTANCE_SIGNATURE=$hypr_signature timeout 5 hyprctl monitors -j 2>/dev/null) || continue
+  for signature in "${hypr_signatures[@]}"; do
+    reply=$(XDG_RUNTIME_DIR=$runtime HYPRLAND_INSTANCE_SIGNATURE=$signature timeout 5 hyprctl monitors -j 2>/dev/null) || continue
+    jq -es 'length == 1 and (.[0] | type == "array")' <<<"$reply" >/dev/null 2>&1 || continue
+    hypr_signature=$signature
     mapfile -t monitors < <(jq -r '.[] | select(.name != "FALLBACK") | "\(.name) \(.width)x\(.height)@\(.refreshRate | round)"' <<<"$reply" 2>/dev/null)
     break
   done
-  if (( ${#monitors[@]} )); then
+  if [[ -z $hypr_signature ]]; then
+    report FAIL displays "no Hyprland session returned a monitor list"
+  elif (( ${#monitors[@]} )); then
     report PASS displays "${#monitors[@]} active: $(joined "${monitors[@]}")"
   else
     report FAIL displays "Hyprland reports no active display"

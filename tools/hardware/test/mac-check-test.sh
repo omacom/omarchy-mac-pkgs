@@ -119,6 +119,10 @@ SH
 stub hyprctl <<'SH'
 #!/bin/bash
 if [[ $HYPRLAND_INSTANCE_SIGNATURE == "instance0" ]]; then
+  if [[ -v TEST_FIRST_REPLY ]]; then
+    printf '%s' "$TEST_FIRST_REPLY"
+    exit 0
+  fi
   [[ -n ${TEST_SECOND_DISPLAY:-} ]] || exit 1
   echo '[{"name":"DP-1","width":1920,"height":1080,"refreshRate":60}]'
   exit 0
@@ -350,10 +354,17 @@ mkdir -p "$fixture/run/user/$uid/hypr/instance0"
 : >"$fixture/run/user/$uid/hypr/instance0/.socket.sock"
 HYPRLAND_INSTANCE_SIGNATURE="" run_check || fail "a stale socket cannot hide a working desktop" "$(cat "$test_tmp/out")"
 grep -Fq "PASS  displays         2 active: eDP-1" "$test_tmp/out" || fail "the live session reports its displays" "$(cat "$test_tmp/out")"
+for reply in '' 'no reply' 'null' '{}'; do
+  HYPRLAND_INSTANCE_SIGNATURE="" TEST_FIRST_REPLY="$reply" run_check ||
+    fail "hyprctl can exit successfully without a monitor list" "$(cat "$test_tmp/out")"
+  grep -Fq "PASS  displays         2 active: eDP-1" "$test_tmp/out" || fail "a valid monitor list wins after an incomplete reply"
+done
 HYPRLAND_INSTANCE_SIGNATURE=instance1 TEST_SECOND_DISPLAY=1 run_check || fail "two live sessions are readable"
 grep -Fq "PASS  displays         2 active: eDP-1" "$test_tmp/out" || fail "the caller's own monitors win" "$(cat "$test_tmp/out")"
 HYPRLAND_INSTANCE_SIGNATURE=instance1 TEST_SECOND_DISPLAY=1 TEST_MONITORS='[]' run_check && fail "another desktop cannot mask an empty monitor list"
 grep -Fq "FAIL  displays" "$test_tmp/out" || fail "the caller's empty monitor list fails" "$(cat "$test_tmp/out")"
+HYPRLAND_INSTANCE_SIGNATURE="" TEST_MONITORS='no reply' run_check && fail "unanswered queries cannot prove a display is active"
+grep -Fq "no Hyprland session returned a monitor list" "$test_tmp/out" || fail "a failed query is distinct from an empty list"
 rm -r "$fixture/run/user/$uid/hypr/instance0"
 pass "the display check skips stale sockets and prefers the caller's session"
 
