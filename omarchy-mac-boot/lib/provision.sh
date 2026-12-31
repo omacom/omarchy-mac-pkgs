@@ -53,9 +53,13 @@ grub_stage_rd_luks_key() {
   local double='([^"\\]|\\.)*' single="[^']*" bare="[^\"'\\\\;&|<>()~\`[:space:]]*"
 
   if [[ -z $token ]]; then
+    local value="(\"$double\"|'$single'|$bare)"
+    local comment="^[[:blank:]]*([[:alnum:]_]+=${value}[[:blank:]]+)?#"
     # Do not drop the key if the last assignment cannot take it back on failure.
-    grep -E "$name" "$file" | tail -n 1 | grep -Eq "$name(\"$double\"|'$single'|$bare)$rest" || return 1
-    sed -E 's/[[:space:]]*rd\.luks\.key=[^[:space:]"'\'']+//g' "$file" >"$tmp" &&
+    grep -E "$name" "$file" | tail -n 1 | grep -Eq "$name$value$rest" || return 1
+    # Verification checks comments too. Only there can a match consume quotes.
+    sed -E -e ':comment' -e "s/($comment.*)rd\.luks\.key=[^[:space:]]*/\\1/; t comment" \
+      -e 's/[[:space:]]*rd\.luks\.key=[^[:space:]"'\'']+//g' "$file" >"$tmp" &&
       ! grep -Fq 'rd.luks.key=' "$tmp" && grep -Eq "$name" "$tmp"
   else
     # An unquoted value needs quotes around it and the extra argument.

@@ -314,6 +314,12 @@ run provision-commit || fail "a repeated commit succeeds" "$(cat "$test_tmp/err"
 run provision-verify || fail "verify still passes after a repeated commit"
 pass "provision-commit is idempotent"
 
+fixture
+printf '%s\n' "# rd.luks.key='u=p'" '  # rd.luks.key="u=p"' '# rd.luks.key=' >>"$root/etc/default/grub"
+run provision-commit || fail "commented key examples allow commit" "$(cat "$test_tmp/err")"
+run provision-verify || fail "no commented key reference remains" "$(cat "$test_tmp/err")"
+pass "quoted and empty key examples in GRUB comments do not block provisioning"
+
 limine_fixture
 run provision-commit || fail "commit succeeds on a Limine Mac" "$(cat "$test_tmp/err")"
 ! grep -q 'rd.luks.key=' "$root/etc/default/limine" || fail "the Limine command line drops rd.luks.key="
@@ -378,6 +384,8 @@ quoting_case() {
 }
 quoting_case "single quotes" "GRUB_CMDLINE_LINUX='quiet $key_line'" \
   "GRUB_CMDLINE_LINUX='quiet'" "GRUB_CMDLINE_LINUX='quiet $key_line'"
+quoting_case "trailing comment" "GRUB_CMDLINE_LINUX='quiet #tag $key_line' # rd.luks.key='u=p'" \
+  "GRUB_CMDLINE_LINUX='quiet #tag' # " "GRUB_CMDLINE_LINUX='quiet #tag $key_line' # "
 quoting_case "double quotes inside single quotes" "GRUB_CMDLINE_LINUX='dyndbg=\"file a +p\" $key_line' # mine" \
   "GRUB_CMDLINE_LINUX='dyndbg=\"file a +p\"' # mine" "GRUB_CMDLINE_LINUX='dyndbg=\"file a +p\" $key_line' # mine"
 quoting_case "escaped double quotes" "GRUB_CMDLINE_LINUX=\"dyndbg=\\\"file a +p\\\" $key_line\"" \
