@@ -162,7 +162,7 @@ To undo the microphone option (which `omarchy-mac-deep-sleep off` leaves enabled
 
 On the 14-inch and 16-inch M1 Pro MacBook Pro (`apple,j314s` and `apple,j316s`), entering deep sleep can restart the Mac and lose unsaved work. Omarchy puts these Macs to sleep with suspend-to-idle (`s2idle`) instead. It sets this at every boot, and when `omarchy-mac` is installed or updated. The Mac sleeps and wakes the same way, but uses more battery while asleep. This M1 Pro policy leaves other Macs alone.
 
-Check the mode in use with `cat /sys/power/mem_sleep`. The brackets mark the current one. Writing `deep` there by hand lasts only until the next restart or `omarchy-mac` update, both of which choose suspend-to-idle again unless you opt in as below.
+Check the mode in use with `cat /sys/power/mem_sleep`. The brackets mark the current one. Writing `deep` there by hand lasts only until the next restart or `omarchy-mac` update, both of which choose suspend-to-idle again unless you opt in as below. This also applies if an SD card in use had temporarily switched the Mac to light sleep.
 
 To keep the kernel's deep sleep anyway, create the opt-in file and restart. This file alone gives no permission to load the Secure Enclave driver. The 8-core 14-inch model with 13.5 OS firmware needs only the file for [read-only startup](#read-only-secure-enclave-startup), not this one. Successful tests used the built-in display only. Disconnect external displays before the Mac sleeps. The 10-core model can restart even with the driver running.
 

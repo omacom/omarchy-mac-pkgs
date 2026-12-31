@@ -169,6 +169,34 @@ for bound in yes no; do
 done
 pass 'an s2idle already chosen, a kernel without s2idle and a missing mem_sleep are left alone'
 
+# A sleep cut short before its post hook leaves a restore pending. An upgrade
+# must apply the M1 Pro policy even though the SD card already chose s2idle.
+sleep_hook=$work/stage/usr/lib/systemd/system-sleep/omarchy-mac-sep-sleep
+for scenario in default unbound opted-in m1-max; do
+  case $scenario in
+    default) fixture j316s t6000 10 ;;
+    unbound | opted-in) fixture j314s t6000 8; touch "$opt_in" ;;
+    m1-max) fixture j314c t6001 10 ;;
+  esac
+  [[ $scenario == "unbound" ]] || mkdir "$driver/396400000.sep"
+  card=$root/sys/block/mmcblk0
+  mkdir -p "$card/holders"
+  echo 179:0 >"$card/dev"
+  touch "$card/holders/dm-1"
+  OMARCHY_MAC_SEP_ROOT=$root "$sleep_hook" pre suspend 2>"$work/log"
+  [[ $(<"$mode") == "s2idle" && -e $root/run/omarchy-mac/sep-sleep-spares-sd-card ]] || fail 'the first sleep must spare the SD card'
+  echo '[s2idle] deep' >"$mode"
+  rm "$card/holders/dm-1"
+  run "update after a cut-short SD card sleep ($scenario)"
+  OMARCHY_MAC_SEP_ROOT=$root "$sleep_hook" pre suspend 2>"$work/log"
+  if [[ $scenario == @(default|unbound) ]]; then
+    [[ $(<"$mode") == '[s2idle] deep' && -e $root/run/omarchy-mac/sep-held-deep ]] || fail "the update must prevent a stale restore ($scenario)" "$(<"$mode")"
+  else
+    [[ $(<"$mode") == "deep" ]] || fail "the update must allow a normal restore ($scenario)" "$(<"$mode")"
+  fi
+done
+pass 'an interrupted SD card sleep cannot undo the M1 Pro default after an update'
+
 # Opt-in with a bound Secure Enclave: the kernel's mode stays, with warnings
 # where deep sleep has reset 10-core Macs.
 check_opt_in() {
