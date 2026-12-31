@@ -1284,20 +1284,9 @@ omarchy_mac_encrypt_main() {
         fi
         [[ -n $STATE_PARTITION && $STATE_PARTITION != unknown ]] || STATE_PARTITION=$current_part
         case $STATE_PHASE in
-            plaintext)
+            plaintext|shrunk)
                 [[ $fstype == btrfs ]] ||
-                    omarchy_mac_encrypt_inconsistent "phase=plaintext but type=$fstype"
-                omarchy_mac_encrypt_ensure_key
-                omarchy_mac_encrypt_unmount_plaintext
-                omarchy_mac_encrypt_measure_shrunk
-                omarchy_mac_encrypt_write_state reencrypting
-                omarchy_mac_encrypt_reencrypt encrypt
-                omarchy_mac_encrypt_finish
-                omarchy_mac_encrypt_point_sysroot
-                ;;
-            shrunk)
-                [[ $fstype == btrfs ]] ||
-                    omarchy_mac_encrypt_inconsistent "phase=shrunk but type=$fstype"
+                    omarchy_mac_encrypt_inconsistent "phase=$STATE_PHASE but type=$fstype"
                 omarchy_mac_encrypt_ensure_key
                 omarchy_mac_encrypt_unmount_plaintext
                 omarchy_mac_encrypt_measure_shrunk
