@@ -82,6 +82,28 @@ assert report["module"]["xart_guard_pins_abi"] == "1"
 PY
 pass 'a kernel refusal stands even when the module file declares guard support'
 
+python3 - "$tool" "$status" "$work/bin" <<'PY'
+import json, os, subprocess, sys
+from pathlib import Path
+
+tool, status, stubs = sys.argv[1:]
+for raw, expected, explanation in (
+    (b"available\n", "available", "recorded Touch ID setup as available this boot"),
+    (b"failed\n", "failed", "activation failed this boot"),
+    (b"not-ready\n", "not-ready", "could not confirm that the reader was ready"),
+    (b"unproven\n", "unproven", "could not confirm the stored fingerprints were restored"),
+    (b"unsupported:kernel-private\n", None, "No recognised Touch ID status"),
+    (b"ready\nprivate\n", None, "No recognised Touch ID status"),
+    (b"available\x00private\n", None, "No recognised Touch ID status"),
+):
+    Path(status).write_bytes(raw)
+    output = subprocess.check_output([tool, "--json"], env={**os.environ, "PATH": stubs})
+    report = json.loads(output)
+    assert report["status"] == expected and explanation in report["explanation"], raw
+    assert b"private" not in output
+PY
+pass 'the report explains recorded setup and activation results and omits unknown or malformed values'
+
 cat >"$work/bin/modinfo" <<'STUB'
 #!/bin/bash
 if [[ $* == "-F parm apple_sep" ]]; then
@@ -140,17 +162,15 @@ done
 pass 'a block only names a matching failure when the live driver confirms it'
 
 mkdir -p "$OMARCHY_MAC_TOUCHID_DRIVER/other.sep/diag"
-echo unsupported:kernel-private >"$status"
-check --json | python3 -c 'import json, sys; assert json.load(sys.stdin)["status"] is None'
-printf 'ready\nprivate\n' >"$status"
+echo ready >"$status"
 report=$(check --json)
 python3 - "$report" <<'PY'
 import json, sys
 report = json.loads(sys.argv[1])
-assert report["status"] is None and report["driver"] is None
+assert report["status"] == "ready" and report["driver"] is None
 assert "private" not in sys.argv[1]
 PY
-pass 'an unknown status and ambiguous driver attributes are never published'
+pass 'ambiguous driver attributes are never published'
 
 rm "$status"
 check --json | python3 -c 'import json, sys; assert json.load(sys.stdin)["status"] is None'

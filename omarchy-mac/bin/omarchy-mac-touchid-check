@@ -20,7 +20,7 @@ STATUS = {
     "unsupported:no-calibration": "Setup could not find a way to supply the sensor calibration.",
     "unsupported:no-root-key": "Setup could not find a way to supply the sensor key.",
     "unsupported:runtime": "This version of Omarchy lacks the Touch ID setup hook.",
-    "available": "Omarchy offers Touch ID under Setup > Security > Fingerprint.",
+    "available": "Omarchy recorded Touch ID setup as available this boot under Setup > Security > Fingerprint.",
     "ready": "Omarchy recorded the reader as ready this boot. This check does not test a fingerprint.",
     "failed": "Touch ID activation failed this boot.",
     "not-ready": "The driver could not confirm that the reader was ready.",
