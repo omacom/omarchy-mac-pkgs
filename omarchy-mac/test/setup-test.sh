@@ -12,6 +12,7 @@ STUB
 stub_apple_predicate "$work/bin"
 cat >"$work/bin/lspci" <<'STUB'
 #!/bin/bash
+[[ -z ${PCI_CALLS:-} ]] || echo lspci >>"$PCI_CALLS"
 echo "Broadcom [14e4:${WIFI_ID:-4433}]"
 STUB
 cat >"$work/bin/systemctl" <<'STUB'
@@ -31,7 +32,8 @@ mkdir -p "${unit%/*}"
 "$setup" "$stage"
 [[ ! -e $unit ]] || fail 'fresh setup uses vendor unit'
 grep -q 'enable omarchy-wifi-resume-fix.service' "$CALLS" || fail 'fresh setup enables recovery'
-"$setup" "$stage"
+PCI_CALLS="$work/repeated-pci" "$setup" "$stage"
+[[ ! -e $work/repeated-pci ]] || fail 'repeated setup skips PCI discovery once Wi-Fi is configured'
 printf 'custom service\n' >"$unit"
 : >"$CALLS"
 "$setup" "$stage"

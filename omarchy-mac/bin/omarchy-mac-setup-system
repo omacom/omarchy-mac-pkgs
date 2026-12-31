@@ -68,7 +68,7 @@ fi
 
 unit=omarchy-wifi-resume-fix.service
 marker="$root/var/lib/omarchy-mac/wifi-configured"
-if "$root/usr/lib/omarchy-mac/wifi-supported" && [[ ! -f $marker ]]; then
+if [[ ! -f $marker ]] && OMARCHY_PCI_DEVICES_PATH="$root/sys/bus/pci/devices" "$root/usr/lib/omarchy-mac/wifi-supported"; then
   if [[ -e $root/etc/systemd/system/$unit || -L $root/etc/systemd/system/$unit || -e $root/run/systemd/system/$unit || -L $root/run/systemd/system/$unit ]]; then
     echo "Preserving Wi-Fi unit override: $root/etc/systemd/system/$unit"
   else
