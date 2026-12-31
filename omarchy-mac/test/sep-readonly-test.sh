@@ -3170,18 +3170,23 @@ for m4pro in t6040-j614s t6040-j616s; do
       fail "$m4pro ($fw, 7.3.0-23) with Touch ID fault must not select deep" "$(<"$mode") $(cat "$work/log")"
     [[ $("$shipped_helper" --status) == $'unavailable\tkernel\tno\t'*'linux#7901'* ]] ||
       fail "$m4pro ($fw, 7.3.0-23) status must report unavailable (#7901)" "$("$shipped_helper" --status)"
-    touchid_s2idle_deep_optin "$m4pro" "$fw" 7.3.0-24-1-ARCH
-    "$shipped_helper" --needed ||
-      fail "healthy $m4pro ($fw, 7.3.0-24) with Touch ID and apple_sleep.deep=1 must need start"
-    "$shipped_helper" >"$work/log" 2>&1 ||
-      fail "healthy $m4pro ($fw, 7.3.0-24) with Touch ID and apple_sleep.deep=1 must exit 0" "$(cat "$work/log")"
-    [[ $(<"$mode") == "deep" && ! -s $root/calls ]] ||
-      fail "healthy $m4pro ($fw, 7.3.0-24) with Touch ID and apple_sleep.deep=1 must select deep" "$(<"$mode") $(cat "$work/log")"
+    # A default Mac needs no opt-in file.
+    for chosen in yes no; do
+      touchid_s2idle_deep_optin "$m4pro" "$fw" 7.3.0-24-1-ARCH
+      [[ $chosen == "yes" ]] || rm "$settings/sep-deep-sleep"
+      "$shipped_helper" --needed ||
+        fail "healthy $m4pro ($fw, 7.3.0-24) with Touch ID and apple_sleep.deep=1 (opt-in file: $chosen) must need start"
+      "$shipped_helper" >"$work/log" 2>&1 ||
+        fail "healthy $m4pro ($fw, 7.3.0-24) with Touch ID and apple_sleep.deep=1 (opt-in file: $chosen) must exit 0" "$(cat "$work/log")"
+      [[ $(<"$mode") == "deep" && ! -s $root/calls ]] ||
+        fail "healthy $m4pro ($fw, 7.3.0-24) with Touch ID and apple_sleep.deep=1 (opt-in file: $chosen) must select deep" "$(<"$mode") $(cat "$work/log")"
+    done
   done
 done
 pass 'touchid_may_select_deep refuses deep sleep while a Touch ID fault is active and still selects deep on healthy Macs'
 
-# Moving M4 MacBook Pros from 26.6.2 to 27.2 must never lose default deep sleep.
+# From 7.3.0-24, moving M4 MacBook Pros from 26.6.2 to 27.2 must never lose
+# default deep sleep.
 helper=$shipped_helper
 for m4 in t8132-j604 t6040-j614s t6040-j616s t6041-j614c t6041-j616c; do
   default_mac "$m4" 26.6.2 7.3.0-24-1-ARCH
@@ -3195,4 +3200,4 @@ for m4 in t8132-j604 t6040-j614s t6040-j616s t6041-j614c t6041-j616c; do
   fi
 done
 helper=$opt_in_helper
-pass 'every M4 MacBook Pro that defaults to deep sleep on 26.6.2 also defaults on 27.2'
+pass 'from 7.3.0-24, every M4 MacBook Pro that defaults to deep sleep on 26.6.2 also defaults on 27.2'

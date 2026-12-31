@@ -915,21 +915,6 @@ STUB
   rm -f "$root/proc/device-tree/chosen/aurora,s2r-mailbox"
   expect "1B: $m4pro without aurora,s2r-mailbox never promises restart" unavailable model no 'deep sleep mailbox'
   if out=$("$tool" on 2>&1); then fail "1B: on must refuse $m4pro without aurora,s2r-mailbox" "$out"; fi
-  # 1C: opt-in row (j616c on 26.6.2) with Touch ID on and [s2idle] deep. Without
-  # apple_sleep.deep=1, never promise a restart; with apple_sleep.deep=1, report
-  # opt-in not-chosen (matching other opt-in Touch ID Macs) without promising a
-  # restart.
-  mac j616c t6041 26.6.2 7.3.0-24-1-ARCH opt-in
-  export OMARCHY_MAC_SEP_HELPER=$shipped
-  touchid
-  echo '[s2idle] deep' >"$mode"
-  expect "1C: j616c on 26.6.2 in [s2idle] deep without sep-held-deep never promises restart" unavailable kernel no 'suspend-to-idle is already selected'
-  if out=$("$tool" on 2>&1); then fail "1C: on must refuse j616c on 26.6.2 in unheld [s2idle] deep" "$out"; fi
-  mkdir -p "$root/sys/module/apple_sleep/parameters"
-  echo Y >"$root/sys/module/apple_sleep/parameters/deep"
-  expect "1C: j616c on 26.6.2 in [s2idle] deep with apple_sleep.deep=1 stays opt-in not-chosen" off not-chosen no 'not turned on'
-  out=$("$tool" on 2>&1) || fail "1C: on must opt in j616c on 26.6.2 with apple_sleep.deep=1" "$out"
-  [[ -f $settings/sep-deep-sleep ]] || fail "1C: on must write sep-deep-sleep for j616c on 26.6.2 with apple_sleep.deep=1" "$out"
   # 1D: 0.2.14-6 upgrade path — j614s/j616s on 26.6.2 and 27.2 + 7.3.0-24,
   # Touch ID on, unheld [s2idle] deep, mailbox present, and no available sleep
   # node with apple,sleep-default-s2idle (a disabled one is ignored). A restart
@@ -1034,6 +1019,21 @@ STUB
   echo linux-other >"$root/usr/lib/modules/7.3.0-24-1-ARCH/pkgbase"
   expect "Touch ID on shipped $m4pro on non-Aurora kernel with s2idle stays unavailable" unavailable model no 'needs linux-aurora 7.3.0-24 or newer'
 done
+# 1C: opt-in row (j616c on 26.6.2) with Touch ID on and [s2idle] deep. Without
+# apple_sleep.deep=1, never promise a restart; with apple_sleep.deep=1, report
+# opt-in not-chosen (matching other opt-in Touch ID Macs) without promising a
+# restart.
+mac j616c t6041 26.6.2 7.3.0-24-1-ARCH opt-in
+export OMARCHY_MAC_SEP_HELPER=$shipped
+touchid
+echo '[s2idle] deep' >"$mode"
+expect "1C: j616c on 26.6.2 in [s2idle] deep without sep-held-deep never promises restart" unavailable kernel no 'suspend-to-idle is already selected'
+if out=$("$tool" on 2>&1); then fail "1C: on must refuse j616c on 26.6.2 in unheld [s2idle] deep" "$out"; fi
+mkdir -p "$root/sys/module/apple_sleep/parameters"
+echo Y >"$root/sys/module/apple_sleep/parameters/deep"
+expect "1C: j616c on 26.6.2 in [s2idle] deep with apple_sleep.deep=1 stays opt-in not-chosen" off not-chosen no 'not turned on'
+out=$("$tool" on 2>&1) || fail "1C: on must opt in j616c on 26.6.2 with apple_sleep.deep=1" "$out"
+[[ -f $settings/sep-deep-sleep ]] || fail "1C: on must write sep-deep-sleep for j616c on 26.6.2 with apple_sleep.deep=1" "$out"
 # Honesty on J815: 0.2.14-6 did not hold J815, so kernel-selected s2idle on 7.3.0-24 stays unavailable.
 mac j815 t8142 27.2 7.3.0-24-1-ARCH default
 magsafe_node t8142 magsafe
