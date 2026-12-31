@@ -128,15 +128,43 @@ running_kernel() {
   printf '%s\n' "${OMARCHY_BOOT_CHECK_UNAME:-$(uname -r)}"
 }
 
+# systemd-fstab-generator reads even the words after --. It removes paired
+# quotes, keeps backslashes, takes the last root and joins every rootflags.
+read_boot_root() {
+  local char quote="" word=""
+  boot_root="" boot_rootflags=""
+  [[ -r $cmdline_file ]] || return 1
+  boot_cmdline=$(<"$cmdline_file") || return 1
+  while IFS= read -r -N 1 char; do
+    if [[ -n $quote ]]; then
+      if [[ $char == "$quote" ]]; then
+        quote=""
+      else
+        word+=$char
+      fi
+    elif [[ $char == '"' || $char == "'" ]]; then
+      quote=$char
+    elif [[ $char == [[:space:]] ]]; then
+      case $word in
+        root=*) boot_root=${word#root=} ;;
+        rootflags=*) boot_rootflags+="${boot_rootflags:+,}${word#rootflags=}" ;;
+      esac
+      word=""
+    else
+      word+=$char
+    fi
+  done <<<"$boot_cmdline"
+  [[ -z $quote ]]
+}
+
 # The btrfs top level, read-only: the restored @ and every snapshot are there,
 # even from a snapshot boot, whose /.snapshots is an empty directory.
 mount_top() {
-  local uuid
   [[ -z $top ]] || return 0
-  uuid=$(grep -Eo '(^|[[:space:]])root=UUID=[^[:space:]]+' "$cmdline_file" 2>/dev/null | tail -n 1 | sed 's/.*root=UUID=//')
-  [[ -n $uuid ]] || return 1
+  read_boot_root || return 1
+  [[ $boot_root == UUID=?* ]] || return 1
   top=$(mktemp -d "$top_parent/omarchy-snapshot-top.XXXXXX") || return 1
-  if ! mount -o ro,subvolid=5 "/dev/disk/by-uuid/$uuid" "$top"; then
+  if ! mount -o ro,subvolid=5 "/dev/disk/by-uuid/${boot_root#UUID=}" "$top"; then
     rmdir "$top"
     top=""
     return 1
@@ -160,23 +188,31 @@ refuse() {
   exit 100
 }
 
-# The snapshot the running system booted, from rootflags=subvol=...
-booted_snapshot() {
-  local word flag
-  local -a words=() flags
-  [[ -r $cmdline_file ]] || return 1
-  read -r -a words <"$cmdline_file" || true
-  for word in "${words[@]}"; do
+# As in omarchy-mac-snapshot-overlay, the last subvol= across rootflags.
+boot_subvolume() {
+  local word flag subvol=""
+  local -a flags
+  for word; do
     [[ $word == rootflags=* ]] || continue
     IFS=, read -r -a flags <<<"${word#rootflags=}"
     for flag in "${flags[@]}"; do
-      if [[ $flag =~ ^subvol=.*/\.snapshots/([0-9]+)/snapshot/?$ ]]; then
-        printf '%s\n' "${BASH_REMATCH[1]}"
-        return 0
-      fi
+      [[ $flag == subvol=* ]] && subvol=${flag#subvol=}
     done
   done
-  return 1
+  printf '%s' "$subvol"
+}
+
+# The overlay reads literal words. When quotes make it disagree with the
+# initramfs mount, neither selection alone proves a snapshot boot.
+booted_snapshot() {
+  local subvol
+  local -a words
+  read_boot_root || return 1
+  subvol=$(boot_subvolume "rootflags=$boot_rootflags")
+  read -r -a words <<<"$boot_cmdline"
+  [[ $subvol == "$(boot_subvolume "${words[@]}")" ]] || return 1
+  [[ $subvol =~ ^.*/\.snapshots/([0-9]+)/snapshot/?$ ]] || return 1
+  printf '%s\n' "${BASH_REMATCH[1]}"
 }
 
 # The kernel, boot firmware and Limine packages installed in the running root.

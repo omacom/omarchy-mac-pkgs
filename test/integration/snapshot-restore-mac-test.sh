@@ -220,6 +220,16 @@ LSS_PICK=$tmp/picked run_restore aarch64-apple limine "$tmp/hooks"
   fail "a matching snapshot picked from the list is restored and offered the reboot" "$(cat "$tmp/out" "$tmp/err")"
 pass "a matching snapshot picked from limine-snapper-restore's list is restored"
 
+# A later rootflags selects the live root after a snapshot option.
+limine_mac
+for suffix in 'rootflags=subvol=@' '-- rootflags=subvol=@' "rootflags='subvol=@'"; do
+  TEST_CMDLINE="$snapshot_cmdline $suffix" run_restore aarch64-apple limine "$tmp/hooks"
+  if (( status == 0 )) || grep -Fxq restored "$tmp/calls" || ! grep -Fq "open Snapshots" "$tmp/err"; then
+    fail "a later '$suffix' stops the restore before it replaces the root" "$(cat "$tmp/calls" "$tmp/err")"
+  fi
+done
+pass "a superseded snapshot option cannot start a restore from the current system"
+
 # Omarchy's restore always runs limine-snapper-restore and has no subvolume
 # swap, so the pre hook refuses a GRUB Mac without sending it back to one.
 limine_mac
