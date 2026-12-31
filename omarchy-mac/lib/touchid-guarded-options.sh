@@ -300,7 +300,14 @@ fi
 if [[ $mode == "--migrate" ]]; then
   [[ -f $options ]] || exit 0
   if [[ -r $tree/compatible ]] && ! systemd-detect-virt --quiet --chroot; then
-    guarded_m1 || exit 0
+    if ! guarded_m1; then
+      # A retained consent marker cannot keep package-generated writable
+      # defaults on a board that this running system does not support.
+      if [[ -z $root ]] && ! other_touchid_board && is_managed; then
+        rm -f -- "$options"
+      fi
+      exit 0
+    fi
   else
     # An offline target may see the builder's device tree.
     (( managed_lines || saved_lines || saved_tail )) || exit 0

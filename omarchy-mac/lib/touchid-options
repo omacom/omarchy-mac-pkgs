@@ -221,7 +221,7 @@ else
   if [[ $mode == "--ensure" ]]; then exit 2; fi
   if [[ $mode == "--sync" || $mode == "--remove" ]]; then
     lock_options
-    if [[ $mode == "--remove" || ! -e $agreed ]] && is_managed; then
+    if is_managed; then
       rm -f -- "$options"
     fi
     exit 0
