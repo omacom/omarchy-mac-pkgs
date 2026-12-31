@@ -921,3 +921,38 @@ has "+sha256sums=('$fixture_sha'" "mac-aurora-pin archive checksum"
 assert_has_stdin_auth 1 "mac-aurora-pin hop 1"
 assert_no_auth 2 "mac-aurora-pin off-GitHub redirect"
 echo "ok - non-GitHub URLs, off-GitHub redirects, non-HTTP redirects, redirect loops, bad tokens, and mac-aurora-pin keep the token safe"
+
+# ── Aurora boot packages require hardware evidence ──────────────────────────
+aurora_boot_packages=(aura aurora-fwextract aurora-scripts)
+aurora_runtime_packages=(aurora-audio aurora-bless mesa-aurora aura-helper aurora-fwextract-extra aurora-scripts-extra)
+for package in "${aurora_boot_packages[@]}" "${aurora_runtime_packages[@]}"; do
+  recipe "$package" 1.0-2 "$mac2" '["edge", "rc"]'
+done
+git -C "$tmp/pkgs-work" add -A
+git -C "$tmp/pkgs-work" commit --quiet -m "aurora boot-gate fixture"
+git -C "$tmp/pkgs-work" push --quiet origin master
+
+for boot_package in "${aurora_boot_packages[@]}"; do
+  db edge aarch64 "$boot_package|$boot_package|1.0-2"
+  db rc aarch64 "$boot_package|$boot_package|1.0-1"
+  run "$release" --dry-run --package "$boot_package" || fail "the dry run for $boot_package failed"
+  has "kernel or boot:  $boot_package 1.0-2" "$boot_package boot gate in dry run"
+  digest=$(sed -n 's/.*set digest:      \([0-9a-f]\{64\}\).*/\1/p' "$tmp/out")
+  printf 'format=1\nset_sha256=%s\nstatus=accepted\n' "$digest" >"$tmp/vm-$boot_package"
+  run "$release" --package "$boot_package" --vm-evidence "$tmp/vm-$boot_package" &&
+    fail "$boot_package promoted without hardware evidence"
+  has "this promotion moves $boot_package 1.0-2" "$boot_package hardware gate"
+  has "  boot=$boot_package 1.0-2" "$boot_package hardware gate line"
+done
+for runtime_package in "${aurora_runtime_packages[@]}"; do
+  db edge aarch64 "$runtime_package|$runtime_package|1.0-2"
+  db rc aarch64 "$runtime_package|$runtime_package|1.0-1"
+  run "$release" --dry-run --package "$runtime_package" || fail "the dry run for $runtime_package failed"
+  has "kernel or boot:  none" "$runtime_package must not trigger the boot gate"
+  digest=$(sed -n 's/.*set digest:      \([0-9a-f]\{64\}\).*/\1/p' "$tmp/out")
+  printf 'format=1\nset_sha256=%s\nstatus=accepted\n' "$digest" >"$tmp/vm-$runtime_package"
+  run "$release" --package "$runtime_package" --vm-evidence "$tmp/vm-$runtime_package" &&
+    fail "$runtime_package advanced without a build host"
+  has "set OMARCHY_REPO_HOST" "$runtime_package should clear check_gates without hardware evidence"
+done
+echo "ok - aura, aurora-fwextract and aurora-scripts require hardware evidence without matching unrelated Aurora packages"
