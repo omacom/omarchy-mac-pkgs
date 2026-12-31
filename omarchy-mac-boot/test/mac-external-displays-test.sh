@@ -92,6 +92,29 @@ for case in shut unknown desktop no-chassis no-splash released no-panel bad-name
 done
 pass "a shut or unknown lid, a desktop Mac, no splash, a finished splash or no built-in panel holds nothing"
 
+# Let the panel register on the first poll, with or without a change.
+for change in none shut no-splash; do
+  new_mac
+  mv "$sys/class/drm/card2-eDP-1" "$tmp/panel"
+  {
+    echo '#!/bin/bash'
+    case $change in
+      shut) printf 'echo closed >%q\n' "$tmp/lid" ;;
+      no-splash) printf 'rm %q\n' "$tmp/splash" ;;
+    esac
+    printf 'mv %q %q\n' "$tmp/panel" "$sys/class/drm/card2-eDP-1"
+  } >"$tmp/bin/sleep"
+  chmod +x "$tmp/bin/sleep"
+  PATH="$tmp/bin:$PATH" displays hold card2 || fail "hold succeeds after waiting for the panel ($change)"
+  if [[ $change == "none" ]]; then
+    [[ $(externals) == "off off off off " ]] || fail "a late panel still holds the external displays"
+  else
+    [[ $(externals) == "    " && ! -s $tmp/run/external-displays-held ]] ||
+      fail "a change while waiting for the panel leaves external displays on ($change)"
+  fi
+done
+pass "hold checks the lid and splash again when the built-in panel is late"
+
 # ── release ────────────────────────────────────────────────────────────────
 new_mac
 displays hold card2
