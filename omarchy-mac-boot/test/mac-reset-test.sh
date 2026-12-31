@@ -674,9 +674,11 @@ grep -Fxq -- "$comment_line" "$probe/grub" &&
   [[ $(grub_cmdline_eval "$probe/grub") == "$token" ]] ||
   fail "commented-only file stays untouched and gets active GRUB_CMDLINE_LINUX" "$(cat "$probe/grub")"
 
-if probe_grub 'GRUB_CMDLINE_LINUX="unterminated'; then
-  fail "unterminated GRUB_CMDLINE_LINUX quote is refused"
-fi
-grep -Fxq 'GRUB_CMDLINE_LINUX="unterminated' "$probe/grub" ||
-  fail "refused malformed GRUB_CMDLINE_LINUX leaves the file unchanged" "$(cat "$probe/grub")"
+for line in 'GRUB_CMDLINE_LINUX="unterminated' 'GRUB_CMDLINE_LINUX=quiet;GRUB_TIMEOUT=5'; do
+  if probe_grub "$line"; then
+    fail "refuse to rewrite $line"
+  fi
+  grep -Fxq "$line" "$probe/grub" ||
+    fail "refusing $line leaves the file unchanged" "$(cat "$probe/grub")"
+done
 pass "grub_add_rd_luks_key handles double-quoted, single-quoted, unquoted, existing and commented rd.luks.key="

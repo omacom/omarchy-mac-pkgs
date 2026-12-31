@@ -132,7 +132,7 @@ grub_add_rd_luks_key() {
         if (value ~ /"/) exit 1
         if (substr($0, 1, 1) == "\047") gsub(/[\\$\140]/, "\\\\&", value)
       } else {
-        match($0, /^[^ \t"\047\\]*/)
+        match($0, /^[^ \t"\047\\;&|<>()~\140]*/)
         value = substr($0, 1, RLENGTH)
         suffix = substr($0, RLENGTH + 1)
       }
