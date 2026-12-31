@@ -1026,15 +1026,17 @@ for broken in enclave-compatible no-mboxes other-mailbox; do
 done
 pass 'the enclave is found in every M1 to M6 device tree that has a usable one, and only there'
 
-# mac TREE FIRMWARE RELEASE [CPUS]: an opted-in Mac with that tree's nodes.
+# mac TREE FIRMWARE RELEASE [CPUS]: an opted-in Mac with that tree's nodes. The
+# M5 Pro and M5 Max have 18 cores unless told otherwise.
 mac() {
-  local name board chip enclave enclave_status mailbox mailbox_status
+  local name board chip enclave enclave_status mailbox mailbox_status cpus=8
+  if [[ $1 == t6050-* ]]; then cpus=18; fi
   IFS=$'\t' read -r name board chip enclave enclave_status mailbox mailbox_status < <(grep -P "^$1\t" "$ROOT/test/sep-device-trees.tsv")
   fixture "$board" "$chip"
   enclave_nodes "$enclave" "$enclave_status" "$mailbox" "$mailbox_status"
   printf '%s\0' "$2" >"$tree/chosen/asahi,os-fw-version"
   kernel "$3"
-  echo "0-$((${4:-8} - 1))" >"$root/sys/devices/system/cpu/present"
+  echo "0-$((${4:-cpus} - 1))" >"$root/sys/devices/system/cpu/present"
   touch "$settings/sep-deep-sleep" "$settings/m1-pro-deep-sleep"
 }
 touchid_mac() {
@@ -1058,6 +1060,7 @@ declare -A oldest=(
   [t8132-j715/26.6.2]=7.3.0-22 [t8132-j715/27.2]=7.3.0-24
   [t6041-j614c/26.6.2]=7.3.0-22 [t6041-j614c/27.2]=7.3.0-22 [t6041-j616c/26.6.2]=7.3.0-22 [t6041-j616c/27.2]=7.3.0-22
   [t8142-j815/27.2]=7.3.0-22 [t8142-j813/27.2]=7.3.0-22
+  [t8142-j704/27.2]=7.3.0-24 [t6050-j714s/27.2]=7.3.0-24 [t6050-j714c/27.2]=7.3.0-24 [t6050-j716c/27.2]=7.3.0-24
   [t6040-j614s/26.6.2]=7.3.0-24 [t6040-j616s/26.6.2]=7.3.0-24
   [t6040-j614s/27.2]=7.3.0-24 [t6040-j616s/27.2]=7.3.0-24
   [t8112-j413/13.5]=7.3.0-23 [t8112-j415/13.5]=7.3.0-23 [t6001-j314c/13.5]=7.3.0-23 [t6001-j316c/13.5]=7.3.0-24
@@ -1089,7 +1092,7 @@ for key in "${!oldest[@]}"; do
   release=${oldest[$key]}
   mac "${key%/*}" "${key#*/}" "$release-1-ARCH"
   loads "$key" || fail "$key must sleep deeply from linux-aurora $release" "$(cat "$work/log")"
-  if [[ $key == @(t60[02]*|t8103-j313/*|t8103-j293/*|t8142-j81[35]/*) ]]; then advice=1; else advice=0; fi
+  if [[ $key == @(t60[02]*|t8103-j313/*|t8103-j293/*|t8142-*|t6050-*) ]]; then advice=1; else advice=0; fi
   [[ $(grep -c '^Unplug external displays before this Mac sleeps' "$work/log") == "$advice" ]] || fail "$key must be told about displays only where deep sleep was tested without one" "$(cat "$work/log")"
   [[ $release != *-11 ]] || continue
   mac "${key%/*}" "${key#*/}" "7.3.0-$((${release##*-} - 1))-9-ARCH"
@@ -1103,6 +1106,7 @@ for unsafe in 't6000-j314s 13.5 10 restarted' 't6000-j314s 27.2 10 restarted' 't
   't6020-j414s 27.2 12 untested' 't6020-j416s 27.2 12 untested' 't6021-j416c 27.2 12 untested' 't6021-j414c 27.2 12 untested' \
   't8112-j413 27.2 8 read-only' 't8112-j415 27.2 8 read-only' 't8112-j493 13.5 8 untested' 't8112-j493 27.2 8 untested' \
   't6001-j316c 27.2 10 untested' 't6030-j514s 27.2 11 unfinished' 't6001-j314c 27.2 10 untested' \
+  't6050-j714s 27.2 15 fewer' 't6050-j714c 27.2 15 fewer' 't6050-j716c 27.2 15 fewer' \
   't8122-j613 14.8.3 8 untested' 't8132-j773g 26.6.2 10 desktop'; do
   read -r name firmware cpus reason <<<"$unsafe"
   mac "$name" "$firmware" 7.9.0-99-1-ARCH "$cpus"

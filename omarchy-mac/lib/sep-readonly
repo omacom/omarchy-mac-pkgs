@@ -175,6 +175,12 @@ j516c t6031 - 27.2 - 7.3.0-22 opt-in
 # 13-inch M5 Air rests on J815 until a J813 unit passes.
 j813 t8142 - 27.2 - $m5_air_default_kernel default magsafe-veto
 j813 t8142 - 27.2 - 7.3.0-22 opt-in
+# M5 MacBook Pros: Aurora has slept and woken each one, but no Omarchy release has.
+j704 t8142 - 27.2 - 7.3.0-24 opt-in
+j714s t6050 18 27.2 - 7.3.0-24 opt-in
+j714c t6050 18 27.2 - 7.3.0-24 opt-in
+j716c t6050 18 27.2 - 7.3.0-24 opt-in
+j714s,j714c,j716c t6050 - 27.2 - - not-yet the kernel holds deep sleep back on this model with fewer than 18 CPU cores
 j604 t8132 - 26.6.2 - 7.3.0-22 default
 j604 t8132 - 27.2 - 7.3.0-24 default
 j713 t8132 - 26.6.2 - 7.3.0-24 default
@@ -744,6 +750,8 @@ display_advice() {
     echo "Unplug external displays before this Mac sleeps: its deep sleep has been tested only with the built-in one."
   elif compatible "$tree" t8142 && compatible "$tree" j813; then
     echo "Unplug external displays before this Mac sleeps: deep sleep on the M5 Air has been tested only on the 15-inch model with its built-in display."
+  elif one_of_boards j704,j714s,j714c,j716c; then
+    echo "Unplug external displays before this Mac sleeps, and any dock: on some M5 MacBook Pros a display has stayed black after deep sleep, or a dock has restarted the Mac."
   fi
 }
 
@@ -1126,6 +1134,9 @@ if [[ ${1:-} == "--sleep-warning" ]]; then
   evaluate_model 1
   if [[ $sleep_decision == "allow" && -n $sleep_magsafe_warning ]]; then
     echo "$sleep_magsafe_warning"
+  fi
+  if [[ $sleep_decision == "allow" ]] && one_of_boards j704,j714s,j714c,j716c; then
+    display_advice
   fi
   exit 0
 fi

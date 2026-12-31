@@ -749,6 +749,72 @@ if (( EUID != 0 )); then
   [[ $(<"$mode") == 's2idle [deep]' && ! -e $settings/no-deep-sleep && ! -s $work/out ]] || fail 'a canceled password must change nothing'
   printf '#!/bin/bash\necho "$*" >>"%s/sudo"\nexec "$@"\n' "$work" >"$work/bin/sudo"
 fi
+# Shipped table: the M5 MacBook Pros whose kernel sleeps deeply are opt-in on
+# 27.2 from 7.3.0-24, and nothing turns deep sleep on without their owner.
+m5pro_mac() {
+  mac "$1" "$2" "$3" "$4" opt-in
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  echo "0-$((${5:-18} - 1))" >"$root/sys/devices/system/cpu/present"
+}
+for m5pro in 'j704 t8142' 'j714s t6050' 'j714c t6050' 'j716c t6050'; do
+  read -r board chip <<<"$m5pro"
+  m5pro_mac "$board" "$chip" 27.2 7.3.0-24-1-ARCH
+  echo 's2idle [deep]' >"$mode"
+  if "$shipped" --needed; then fail "shipped $board must not start the enclave until its owner asks"; fi
+  expect "shipped $board on 27.2/7.3.0-24 is opt-in" off not-chosen no 'not turned on'
+  out=$("$tool" on 2>&1) || fail "shipped $board on 27.2/7.3.0-24 must allow on" "$out"
+  [[ -f $settings/sep-deep-sleep && $out == *[Rr]estart* && $out != *"MagSafe charger fix"* ]] ||
+    fail "shipped $board on 27.2/7.3.0-24 must opt in and ask for a restart" "$out"
+  [[ $out == *"Unplug external displays before this Mac sleeps, and any dock"* ]] || fail "on must mention displays and docks on shipped $board" "$out"
+  "$shipped" --needed || fail "shipped $board must start the enclave once its owner asked"
+  running
+  : >"$work/sudo"
+  expect "shipped $board after the restart" on chosen no 'you turned it on'
+  "$tool" off >/dev/null || fail "off must work on shipped $board"
+  [[ $(<"$mode") == "s2idle" ]] || fail "off must select light sleep at once on shipped $board"
+  : >"$work/sudo"
+  echo '[s2idle] deep' >"$mode"
+  expect "off wins on shipped $board" off turned-off no 'you turned it off'
+
+  for refused in '7.3.0-23-9-ARCH 27.2 7.3.0-24' '7.3.0-24-1-ARCH 26.6.2 untested'; do
+    read -r release firmware reason <<<"$refused"
+    m5pro_mac "$board" "$chip" "$firmware" "$release"
+    echo 's2idle [deep]' >"$mode"
+    expect "shipped $board on $firmware/$release" unavailable model no "$reason"
+    if "$tool" on >/dev/null 2>&1; then fail "shipped $board on $firmware/$release must refuse on"; fi
+    [[ ! -e $settings/sep-deep-sleep ]] || fail "a refused on must not opt in shipped $board"
+  done
+
+  # On never gets around a kernel that hides deep sleep.
+  m5pro_mac "$board" "$chip" 27.2 7.3.0-24-1-ARCH
+  echo '[s2idle]' >"$mode"
+  expect "shipped $board without deep offered" unavailable kernel no 'this kernel does not offer it here'
+  if "$tool" on >/dev/null 2>&1; then fail "shipped $board must refuse on where the kernel does not offer deep sleep"; fi
+  [[ ! -e $settings/sep-deep-sleep ]] || fail "shipped $board must not opt in where the kernel does not offer deep sleep"
+done
+# The kernel hides deep sleep with fewer than 18 cores. apple_sleep.deep=1 shows
+# it again, but doesn't let on through.
+for board in j714s j714c j716c; do
+  for modes in '[s2idle] deep' 's2idle [deep]'; do
+    m5pro_mac "$board" t6050 27.2 7.3.0-24-1-ARCH 15
+    mkdir -p "$root/sys/module/apple_sleep/parameters"
+    echo Y >"$root/sys/module/apple_sleep/parameters/deep"
+    echo "$modes" >"$mode"
+    expect "15-core $board with apple_sleep.deep=1 ($modes)" unavailable model no 'fewer than 18 CPU cores'
+    if "$tool" on >/dev/null 2>&1; then fail "15-core $board must refuse on with apple_sleep.deep=1"; fi
+    [[ ! -e $settings/sep-deep-sleep ]] || fail "15-core $board must not opt in with apple_sleep.deep=1"
+  done
+done
+# linux-aurora 7.3.0-24 has no deep sleep on J716s, K114c or K116c. It has on K114s
+# and K116s, which wait for a row of their own.
+for board in j716s k114s k114c k116s k116c; do
+  m5pro_mac "$board" t6050 27.2 7.3.0-24-1-ARCH
+  echo 's2idle [deep]' >"$mode"
+  expect "shipped $board has no row" unavailable model no 'untested'
+  if "$tool" on >/dev/null 2>&1; then fail "shipped $board must refuse on"; fi
+done
+pass 'the M5 MacBook Pros with deep sleep in the kernel are opt-in on 27.2 from 7.3.0-24, and the others stay refused'
+
 # Both M5 Airs require the live MagSafe fix for default deep sleep.
 for air in j815 j813; do
   for opt_kr in 7.3.0-22-1-ARCH 7.3.0-23-143-ARCH; do
