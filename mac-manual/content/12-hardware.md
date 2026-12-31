@@ -73,7 +73,7 @@ This is the status on the reference Macs. <span class="status ok">works</span> i
 
 ### Audio after waking
 
-The audio watchdog gives PipeWire and WirePlumber 30 seconds to settle after it detects a wake. If a check was still running when the Mac went to sleep, a late failure no longer counts toward a restart. Two new failures after that wait can still trigger a repair.
+The audio watchdog gives PipeWire and WirePlumber 30 seconds to settle after it detects a wake. If the Mac slept during a failed audio check or the final checks before stopping the shell, the watchdog discards that result without stopping the shell or using a restart attempt. Two new failures after that wait can still trigger a repair.
 
 ## What Asahi supports on your chip
 
