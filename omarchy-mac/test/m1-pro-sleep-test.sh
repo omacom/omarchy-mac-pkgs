@@ -226,7 +226,7 @@ echo 'root=UUID=1 rw mem_sleep_default=deep quiet' >"$root/proc/cmdline"
 check_opt_in 'mem_sleep_default on the command line' 'stub'
 pass "with a bound Secure Enclave, the opt-in file or mem_sleep_default=deep keeps deep sleep, warning on 10-core Macs"
 
-# An opt-in without a bound Secure Enclave is refused: that resets every M1 Pro.
+# An opt-in without a bound Secure Enclave is refused even on kernels that fall back to light sleep.
 for scenario in file cmdline loaded touchid; do
   fixture j314s t6000 8 13.5
   case $scenario in
