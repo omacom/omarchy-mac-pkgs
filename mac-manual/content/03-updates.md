@@ -37,9 +37,7 @@ It stands in for `linux-asahi`, and `linux-aurora-headers` for `linux-asahi-head
 2. It updates packages from `[omarchy]` on your channel and from the live Arch Linux ARM and Asahi mirrors, as upstream.
 3. It runs pending migrations.
 
-When a kernel or boot package changes, `omarchy-mac-boot` rebuilds the initramfs and the Limine boot entries and keeps the device trees, m1n1 and U-Boot in step with the kernel. Then it checks the result: the kernel, the initramfs, the device trees, the m1n1 payload and the Limine entries must match what the installed packages say they should be.
-
-The first kernel entry in the Limine menu needs its own boot image path and command line. If either is missing, the check stops the update even when a fallback entry has both.
+When a kernel or boot package changes, `omarchy-mac-boot` rebuilds the initramfs and the Limine boot entries and keeps the device trees, m1n1 and U-Boot in step with the kernel. Then it checks that the kernel, the initramfs, the device trees, the m1n1 payload and the Limine entries match the installed packages. The first kernel entry in the Limine menu needs its own boot image path and command line. If either is missing, the check stops the update even when a fallback entry has both.
 
 On an encrypted Mac running Linux Aurora with Limine, the check also looks inside the boot image for the keyboard and USB drivers requested by `92-omarchy-mac-hid.conf` for the installed kernel. Each driver built as a module must be present and listed for loading before the passphrase prompt.
 
