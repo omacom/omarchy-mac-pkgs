@@ -112,6 +112,16 @@ OMARCHY_MAC_SLEEP_CONFIG=$work/missing "$shipped" --sleep-warning >/dev/null
 [[ $(<"$mode") == "s2idle [deep]" && ! -e ${stamp%/*}/sep-held-deep && ! -e ${stamp%/*}/sep-not-started ]] ||
   fail 'reading a sleep warning must leave the mode and startup records alone'
 
+mac j815 t8142 27.2 7.3.0-24-1-ARCH opt-in
+export OMARCHY_MAC_SEP_HELPER=$shipped
+running
+mkdir -p "$settings"
+touch "$settings/sep-deep-sleep"
+out=$("$tool" on)
+[[ $out == *"MagSafe charger fix"* && ! -s $work/sudo ]] || fail 'on must warn about MagSafe for an existing opt-in without asking for sudo' "$out"
+magsafe_node t8142 magsafe
+[[ $("$tool" on) != *"MagSafe charger fix"* ]] || fail 'a running Mac with the charger fix needs no warning'
+
 j604 opt-in; expect 'an opt-in Mac' off not-chosen no 'available, but not turned on'
 j604 default; expect 'a default Mac not started yet' off not-running yes 'restart this Mac to start it'
 j604 default; running; expect 'a default Mac' on default no 'the default on this Mac'
