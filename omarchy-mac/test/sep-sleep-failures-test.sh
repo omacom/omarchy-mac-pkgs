@@ -589,6 +589,27 @@ set_kernel() {
   fi
 }
 
+# A platform veto changes the sleep itself to s2idle without changing
+# /sys/power/mem_sleep. The kernel's failure counter still includes it.
+fixture
+set_kernel 7.3.0-22-1-ARCH linux-aurora
+bound=$root/sys/bus/platform/drivers/apple_sep/396400000.sep
+mkdir -p "$bound"
+nap 1
+nap 1
+rmdir "$bound"
+for action in suspend suspend-after-failed-hibernate suspend-after-failed-hybrid-sleep; do
+  SYSTEMD_SLEEP_ACTION=$action nap 1
+  [[ $(<"$mode") == "s2idle [deep]" && ! -e $root/run/omarchy-mac/sep-sleep-gave-up ]] ||
+    fail "$action must not turn off deep sleep after a veto"
+done
+nap 0
+mkdir "$bound"
+nap 1
+[[ $(<"$mode") == "s2idle" && -e $root/run/omarchy-mac/sep-sleep-gave-up ]] ||
+  fail 'the third genuine deep sleep failure still counts after a veto'
+pass 'a vetoed sleep neither adds to nor clears previous deep sleep failures'
+
 # On linux-aurora 7.3.0-22+, every Apple Silicon SoC vetoes deep sleep to s2idle
 # before freeze when apple_sep is not bound and attached, so pre-sleep skips
 # deep-sleep-started (including when real sysfs bind/unbind/uevent/module entries

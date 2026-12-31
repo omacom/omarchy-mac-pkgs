@@ -10,6 +10,7 @@ mode=$root/sys/power/mem_sleep
 driver=$root/sys/bus/platform/drivers/apple_sep
 failures=$root/sys/power/suspend_stats/fail
 record=$root/run/omarchy-mac/sep-sleep-failures
+record_pattern='^([0-9]+|light) ([0-9]+)$'
 off=$root/etc/omarchy-mac/no-deep-sleep
 # Written before a deep sleep and removed after the wake: "BOOT KERNEL". One left
 # by an earlier start means the Mac restarted or lost power in that sleep.
@@ -35,7 +36,8 @@ hold_s2idle() {
 omarchy-hw-apple-silicon && [[ -r $mode ]] || exit 0
 # Hibernation powers the Mac off, so nothing here applies to it, or to the second
 # half of suspend-then-hibernate. hybrid-sleep does suspend, in the mode chosen here.
-[[ ${SYSTEMD_SLEEP_ACTION:-${2:-}} != "hibernate" ]] || exit 0
+action=${SYSTEMD_SLEEP_ACTION:-${2:-}}
+[[ $action != "hibernate" ]] || exit 0
 
 # Apply the owner's off switch before loading any helper, so a missing,
 # unreadable or half-upgraded sleep-config can never let deep sleep through.
@@ -142,6 +144,7 @@ should_note_deep_sleep() {
 # nothing about its name, so the directory is synced too.
 note_deep_sleep() {
   local dir=${started%/*}
+  [[ -n $boot ]] || return 0
   if [[ ! -d $dir ]]; then
     install -d -m 0755 "$dir" && sync "${dir%/*}" || return 1
   fi
@@ -213,9 +216,21 @@ if [[ ${1:-} == "pre" && $(<"$mode") == *deep* && $(<"$mode") != *"[s2idle]"* ]]
   exit 0
 fi
 # Gone from the disk again once the Mac is back.
-if [[ ${1:-} == "pre" && -n $boot && $(<"$mode") == *"[deep]"* ]] && should_note_deep_sleep; then
-  note_deep_sleep ||
-    echo "Cannot note this deep sleep in ${started#"$root"}. If this Mac restarts instead of waking, deep sleep stays on." >&2
+if [[ ${1:-} == "pre" && $(<"$mode") == *"[deep]"* ]]; then
+  if should_note_deep_sleep; then
+    note_deep_sleep ||
+      echo "Cannot note this deep sleep in ${started#"$root"}. If this Mac restarts instead of waking, deep sleep stays on." >&2
+  elif [[ $action == "suspend" || $action == suspend-after-failed-* ]]; then
+    # pm_suspend() changes the attempt to s2idle, leaving [deep] selected.
+    # Its failure still raises suspend_stats/fail. Keep earlier failures,
+    # but drop the baseline so the wake cannot count this light sleep.
+    if [[ -r $record && $(<"$record") =~ $record_pattern ]]; then
+      echo "light ${BASH_REMATCH[2]}" >"$record"
+    else
+      rm -f "$record"
+    fi
+    exit 0
+  fi
 elif [[ ${1:-} == "post" && -n $boot && $(cat "$started" 2>/dev/null) == "$boot "* ]]; then
   rm -f "$started" && sync "${started%/*}" || true
 fi
@@ -231,13 +246,13 @@ fi
 # A record cut short, as by a full /run, starts the count again.
 now=$(<"$failures")
 before=$now streak=0
-if [[ -r $record && $(<"$record") =~ ^([0-9]+)\ ([0-9]+)$ ]]; then
+if [[ -r $record && $(<"$record") =~ $record_pattern ]]; then
   before=${BASH_REMATCH[1]} streak=${BASH_REMATCH[2]}
 fi
 if [[ ${1:-} == "pre" ]]; then
   install -d -m 0755 "${record%/*}"
   echo "$((10#$now)) $((10#$streak))" >"$record"
-elif [[ ${1:-} == "post" && -r $record ]]; then
+elif [[ ${1:-} == "post" && -r $record && $before != "light" ]]; then
   if (( 10#$now > 10#$before )); then
     streak=$((10#$streak + 1))
   else
