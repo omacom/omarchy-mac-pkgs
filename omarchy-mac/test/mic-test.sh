@@ -1070,6 +1070,14 @@ with tempfile.TemporaryDirectory() as temporary:
     assert not watched.changed() and not m.installed['pending'], 'nothing happens while pacman holds the database'
     pacman[0] = False
     assert watched.changed() and m.installed['pending'] and not watched.changed(), 'a finished update wakes one pass'
+    # An audio query can time out before this pass sees the new plugin.
+    with mock.patch.object(audio, 'objects', side_effect=subprocess.TimeoutExpired('pactl', 5)):
+        try:
+            m.reconcile(audio, directory / 'first.json')
+        except subprocess.TimeoutExpired:
+            pass
+    assert m.installed['pending'] and m.outage_due() == 0.1, 'retry an interrupted update check without waiting for an event'
+    assert m.outage_due() is None, 'a persistent failure must not leave the watcher polling'
     # A watcher that reloads before the pending repair ran keeps it.
     retry = m.installed['retry_at']
     reset(); reloaded = watcher()
@@ -1078,7 +1086,11 @@ with tempfile.TemporaryDirectory() as temporary:
     reset(); watcher()
     assert not m.installed['pending'], 'a repair that ran is not run again after a reload'
     os.utime(lv2 / 'lsp-plugins.lv2', ns=(2 * 10**18, 2 * 10**18))
-    assert watcher().changed(), 'a changed plugin bundle counts too'
+    with mock.patch.object(m.time, 'monotonic', return_value=550.0):
+        m.record_wp_upgrade(False, 'previous', retry_at=565.0)
+        m.recheck['retry_at'] = m.wp_upgrade['retry_at']
+        assert watcher().changed(), 'a changed plugin bundle counts too'
+        assert m.outage_due() == 15.0, 'keep a WirePlumber retry that is already scheduled'
     record.write_text('not json'); reset()
     assert not watcher().changed() and m.installed['pending'] and m.installed['retry_at'] is not None, 'a damaged record starts from the current tree, with a first look'
     m.record_installed(False)

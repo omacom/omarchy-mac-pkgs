@@ -1716,8 +1716,13 @@ class Installed:
         current = self.signature()
         if current is None or current == installed['signature'] or (self.lock.exists() and self.running()):
             return False
-        # A repair already deferred keeps its retry time.
-        record_installed(True, current, installed['retry_at'] if installed['pending'] else None)
+        # The first query can time out before the pass handles this update.
+        # Give it one retry unless a deferred repair already has one.
+        retry_at = installed['retry_at']
+        if retry_at is None and recheck['retry_at'] is None:
+            retry_at = time.monotonic()
+            recheck['retry_at'] = retry_at
+        record_installed(True, current, retry_at)
         return True
 
 
