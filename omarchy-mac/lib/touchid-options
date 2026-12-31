@@ -225,10 +225,10 @@ if [[ -r $tree/compatible ]] && tr '\0' '\n' <"$tree/compatible" 2>/dev/null | g
   is_m1_max=1
 fi
 
-# Split whitespace-separated arguments honoring double quotes; when $1 is 1,
-# stop at a bare "--" token as Linux kernel/params.c does for /proc/cmdline.
-tokenize_args() {
-  awk -v stop_dd="${1:-0}" '
+# Split whitespace-separated module options honoring double quotes.
+# Prints raw<TAB>unquoted per token so callers can detect bare "--".
+tokenize_options() {
+  awk '
     {
       s = $0; n = length(s); i = 1
       while (i <= n) {
@@ -243,8 +243,7 @@ tokenize_args() {
           else { tok = tok c }
           i++
         }
-        if (stop_dd && raw == "--") exit 0
-        print tok
+        print raw "\t" tok
       }
     }
   '
@@ -253,79 +252,76 @@ tokenize_args() {
 if [[ $mode == "--verify-load" ]]; then
   (( is_m1_max )) || exit 0
   if (( ! probed || ! has_xart_guard || ! has_xart_guard_pins )); then
-    echo "touchid-options: refusing to load apple_sep on M1 Max because the running kernel lacks xart_guard and xart_guard_pins" >&2
+    echo "touchid-options: refusing to load apple_sep on M1 Max: running kernel lacks xart_guard and xart_guard_pins" >&2
     exit 1
   fi
-  config_text=""
+  modprobe_args=()
   runtime_dir=${OMARCHY_MAC_TOUCHID_RUNTIME_MODPROBE_DIR:-}
-  if [[ -n ${OMARCHY_MAC_TOUCHID_MODPROBE_C:-} ]]; then
-    config_text=$(cat "$OMARCHY_MAC_TOUCHID_MODPROBE_C" 2>/dev/null) || {
-      echo "touchid-options: could not read modprobe configuration for apple_sep" >&2
+  if [[ -n $runtime_dir ]]; then
+    modprobe_args=(-C "$runtime_dir" -C /etc/modprobe.d -C /run/modprobe.d -C /usr/local/lib/modprobe.d -C /usr/lib/modprobe.d)
+  elif [[ -n $root ]]; then
+    modprobe_args=(-C "$root/etc/modprobe.d" -C "$root/run/modprobe.d" -C "$root/usr/local/lib/modprobe.d" -C "$root/usr/lib/modprobe.d")
+  fi
+  if ! config_text=$(modprobe "${modprobe_args[@]}" -c 2>/dev/null); then
+    echo "touchid-options: refusing to load apple_sep on M1 Max: modprobe -c failed" >&2
+    exit 1
+  fi
+  while IFS= read -r line; do
+    if [[ $line =~ ^[[:space:]]*softdep[[:space:]]+(apple_sep|apple-sep)([[:space:]]|$) ]]; then
+      echo "touchid-options: refusing to load apple_sep on M1 Max: softdep directive present ($line)" >&2
       exit 1
-    }
-  elif [[ -z $root && -z ${OMARCHY_MAC_TOUCHID_OPTIONS:-} ]]; then
-    if [[ -n $runtime_dir ]]; then
-      config_text=$(modprobe -C "$runtime_dir" \
-        -C /etc/modprobe.d -C /run/modprobe.d -C /usr/local/lib/modprobe.d -C /usr/lib/modprobe.d \
-        -c 2>/dev/null) || {
-        echo "touchid-options: could not inspect modprobe configuration for apple_sep" >&2
-        exit 1
-      }
-    else
-      config_text=$(modprobe -c 2>/dev/null) || {
-        echo "touchid-options: could not inspect modprobe configuration for apple_sep" >&2
-        exit 1
-      }
     fi
-  elif [[ -n $runtime_dir && -r $runtime_dir/${options##*/} ]]; then
-    config_text=$(<"$runtime_dir/${options##*/}")
-  elif [[ -r $options ]]; then
-    config_text=$(<"$options")
-  else
-    echo "touchid-options: refusing to load apple_sep on M1 Max because $options is missing" >&2
+  done <<<"$config_text"
+  if ! depends_text=$(modprobe "${modprobe_args[@]}" --show-depends apple-sep 2>/dev/null); then
+    echo "touchid-options: refusing to load apple_sep on M1 Max: modprobe --show-depends apple-sep failed" >&2
+    exit 1
+  fi
+  sep_insmods=0
+  sep_line=""
+  sep_opts=""
+  while IFS= read -r line; do
+    [[ -n $line ]] || continue
+    if [[ $line =~ ^[[:space:]]*install[[:space:]] ]]; then
+      echo "touchid-options: refusing to load apple_sep on M1 Max: install directive present ($line)" >&2
+      exit 1
+    elif [[ $line =~ ^[[:space:]]*builtin[[:space:]]+(apple_sep|apple-sep)([[:space:]]|$) ]]; then
+      echo "touchid-options: refusing to load apple_sep on M1 Max: built-in apple_sep cannot take modprobe options ($line)" >&2
+      exit 1
+    elif [[ $line =~ ^[[:space:]]*insmod[[:space:]]+([^[:space:]]+)([[:space:]]+(.*))?$ ]]; then
+      mod_base=${BASH_REMATCH[1]##*/}
+      mod_base=${mod_base%%.ko*}
+      mod_base=${mod_base//-/_}
+      if [[ $mod_base == "apple_sep" ]]; then
+        sep_insmods=$((sep_insmods + 1))
+        sep_line=$line
+        sep_opts=${BASH_REMATCH[3]:-}
+      fi
+    fi
+  done <<<"$depends_text"
+  if (( sep_insmods != 1 )); then
+    echo "touchid-options: refusing to load apple_sep on M1 Max: expected one insmod apple_sep line, found $sep_insmods" >&2
     exit 1
   fi
   eff_guard=""
   eff_pins=""
-  while IFS= read -r line; do
-    [[ $line =~ ^[[:space:]]*options[[:space:]]+(apple_sep|apple-sep)[[:space:]]+(.*)$ ]] || continue
-    while IFS= read -r token; do
-      [[ $token == *=* ]] || continue
-      key=${token%%=*}
-      val=${token#*=}
-      key=${key//-/_}
-      case $key in
-        xart_guard) eff_guard=$val ;;
-        xart_guard_pins) eff_pins=$val ;;
-      esac
-    done < <(tokenize_args 0 <<<"${BASH_REMATCH[2]}")
-  done <<<"$config_text"
-  cmdline_file=${OMARCHY_MAC_TOUCHID_CMDLINE:-}
-  if [[ -z $cmdline_file && -z $root && -z ${OMARCHY_MAC_TOUCHID_OPTIONS:-} && -z ${OMARCHY_MAC_TOUCHID_MODPROBE_C:-} ]]; then
-    cmdline_file=/proc/cmdline
-  fi
-  if [[ -n $cmdline_file && -r $cmdline_file ]]; then
-    while IFS= read -r token; do
-      [[ $token == *=* ]] || continue
-      lhs=${token%%=*}
-      val=${token#*=}
-      [[ $lhs == *.* ]] || continue
-      mod_name=${lhs%%.*}
-      key=${lhs#*.}
-      mod_name=${mod_name//-/_}
-      key=${key//-/_}
-      if [[ $mod_name == "apple_sep" ]]; then
-        case $key in
-          xart_guard) eff_guard=$val ;;
-          xart_guard_pins) eff_pins=$val ;;
-        esac
-      fi
-    done < <(tokenize_args 1 <"$cmdline_file")
-  fi
+  while IFS=$'\t' read -r raw token; do
+    if [[ $raw == "--" ]]; then
+      echo "touchid-options: refusing to load apple_sep on M1 Max: bare -- in module options ($sep_line)" >&2
+      exit 1
+    fi
+    [[ $token == *=* ]] || continue
+    key=${token%%=*}
+    val=${token#*=}
+    key=${key//-/_}
+    case $key in
+      xart_guard) eff_guard=$val ;;
+      xart_guard_pins) eff_pins=$val ;;
+    esac
+  done < <(tokenize_options <<<"$sep_opts")
   if [[ $eff_guard == "1" && $eff_pins == "1" ]]; then
     exit 0
   fi
-  echo "touchid-options: refusing to load apple_sep on M1 Max without effective xart_guard=1 and xart_guard_pins=1" >&2
+  echo "touchid-options: refusing to load apple_sep on M1 Max: effective options lack xart_guard=1 and xart_guard_pins=1 ($sep_line)" >&2
   exit 1
 fi
 

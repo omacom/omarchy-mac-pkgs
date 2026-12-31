@@ -40,6 +40,51 @@ printf '#!/bin/sh\nexit 0\n' >"$fixture/bin/omarchy-hw-apple-silicon"
 # at the load boundary and supports simulating a concurrent owner edit on failure.
 cat >"$fixture/bin/modprobe" <<STUB
 #!/bin/sh
+mode=load
+cdir=""
+prev=""
+for arg in "\$@"; do
+  if [ "\$prev" = -C ] && [ -z "\$cdir" ]; then
+    cdir="\$arg"
+  fi
+  case "\$arg" in
+    -c) mode=config ;;
+    --show-depends) mode=depends ;;
+  esac
+  prev="\$arg"
+done
+if [ "\$mode" = config ]; then
+  if [ -n "\${TEST_MODPROBE_C:-}" ] && [ -r "\$TEST_MODPROBE_C" ]; then
+    cat "\$TEST_MODPROBE_C"
+  elif [ -n "\$cdir" ] && [ -f "\$cdir/modprobe.conf" ]; then
+    cat "\$cdir/modprobe.conf"
+  elif [ -r "$fixture/etc/modprobe.conf" ]; then
+    cat "$fixture/etc/modprobe.conf"
+  fi
+  exit 0
+fi
+if [ "\$mode" = depends ]; then
+  if [ -n "\${TEST_SHOW_DEPENDS:-}" ] && [ -r "\$TEST_SHOW_DEPENDS" ]; then
+    cat "\$TEST_SHOW_DEPENDS"
+    exit 0
+  fi
+  src=""
+  if [ -n "\$cdir" ] && [ -f "\$cdir/modprobe.conf" ]; then
+    src="\$cdir/modprobe.conf"
+  elif [ -r "$fixture/etc/modprobe.conf" ]; then
+    src="$fixture/etc/modprobe.conf"
+  fi
+  opts=""
+  if [ -n "\$src" ]; then
+    opts=\$(sed -n -E 's/^[[:space:]]*options[[:space:]]+(apple_sep|apple-sep)[[:space:]]+//p' "\$src" | tr '\n' ' ')
+  fi
+  if [ -n "\${TEST_CMDLINE_OPTS:-}" ]; then
+    opts="\${opts}\${opts:+ }\$TEST_CMDLINE_OPTS"
+  fi
+  printf 'insmod /usr/lib/modules/7.3.0-24-1-ARCH/kernel/crypto/ecdh_generic.ko\n'
+  printf 'insmod /usr/lib/modules/7.3.0-24-1-ARCH/kernel/drivers/soc/apple/apple-sep.ko%s\n' "\${opts:+ \$opts}"
+  exit 0
+fi
 echo modprobe "\$@" >>"$fixture/calls"
 [ ! -d "$fixture/firmware/updates" ] || find "$fixture/firmware/updates" -name '*.bin' >"$fixture/at-load"
 cp "$fixture/etc/modprobe.conf" "$fixture/etc-options-at-load" 2>/dev/null || rm -f "$fixture/etc-options-at-load"
@@ -2319,8 +2364,9 @@ for board in j314c j316c; do
   ! run touchid-eligibility kernel-ready || fail "$board kernel-ready exits 1 when sensor is disabled"
   printf 'okay\0' >"$tree/soc/spi@39b108000/fingerprint@0/status"
 
-  # Finding 1c + Round 3 Finding 1: touchid-options --verify-load gates omarchy-mac-touchid-load.service
-  # and live touchid-enable, normalizing hyphenated parameter names, honoring double quotes, and stopping at --.
+  # Round 4 Check 1: touchid-options --verify-load asks kmod (modprobe --show-depends
+  # and modprobe -c), refusing missing/partial/overridden/hyphenated/quoted options,
+  # bare --, install directives, softdep directives, built-in apple_sep, and aliases.
   rm -f "$fixture/etc/modprobe.conf"
   ! run touchid-options --verify-load 2>/dev/null || fail "$board --verify-load refuses missing modprobe.conf"
   printf 'options apple_sep xart_guard=1\n' >"$fixture/etc/modprobe.conf"
@@ -2328,40 +2374,48 @@ for board in j314c j316c; do
   printf 'options apple_sep xart_guard=1 xart_guard_pins=1\noptions apple_sep xart_guard=0\n' >"$fixture/etc/modprobe.conf"
   ! run touchid-options --verify-load 2>/dev/null || fail "$board --verify-load refuses overridden xart_guard=0"
   printf 'options apple_sep xart_guard=1 xart_guard_pins=1\noptions apple_sep xart-guard-pins=0\n' >"$fixture/etc/modprobe.conf"
-  ! run touchid-options --verify-load 2>/dev/null || fail "$board --verify-load refuses hyphenated xart-guard-pins=0 in modprobe.conf"
+  ! run touchid-options --verify-load 2>/dev/null || fail "$board --verify-load refuses hyphenated xart-guard-pins=0"
   printf 'options apple_sep xart_guard=1 xart_guard_pins=1\noptions apple_sep "xart-guard=0"\n' >"$fixture/etc/modprobe.conf"
-  ! run touchid-options --verify-load 2>/dev/null || fail "$board --verify-load refuses quoted hyphenated xart-guard=0 in modprobe.conf"
+  ! run touchid-options --verify-load 2>/dev/null || fail "$board --verify-load refuses quoted hyphenated xart-guard=0"
   printf 'options apple_sep xart_guard=1 xart_guard_pins=1\n' >"$fixture/etc/modprobe.conf"
-  for bad_cmdline in \
-    'root=/dev/nvme0n1p2 apple_sep.xart_guard_pins=0' \
-    'root=/dev/nvme0n1p2 apple_sep.xart-guard-pins=0' \
-    'root=/dev/nvme0n1p2 apple-sep.xart-guard=0' \
-    'root=/dev/nvme0n1p2 "apple_sep.xart_guard_pins=0"' \
-    'root=/dev/nvme0n1p2 apple_sep.xart_guard_pins="0"'; do
-    printf '%s\n' "$bad_cmdline" >"$work/cmdline-off"
-    ! OMARCHY_MAC_TOUCHID_CMDLINE=$work/cmdline-off run touchid-options --verify-load 2>/dev/null ||
-      fail "$board --verify-load refuses cmdline: $bad_cmdline"
+  for bad_cmdline in 'xart_guard_pins=0' 'xart-guard-pins=0' 'xart-guard=0' '"xart_guard_pins=0"' 'xart_guard_pins="0"'; do
+    ! TEST_CMDLINE_OPTS=$bad_cmdline run touchid-options --verify-load 2>/dev/null ||
+      fail "$board --verify-load refuses merged option: $bad_cmdline"
   done
-  printf 'root=/dev/nvme0n1p2 -- apple_sep.xart_guard_pins=0\n' >"$work/cmdline-after-dd"
-  OMARCHY_MAC_TOUCHID_CMDLINE=$work/cmdline-after-dd run touchid-options --verify-load ||
-    fail "$board --verify-load stops parsing /proc/cmdline at --"
-  printf 'root=/dev/nvme0n1p2\n' >"$work/cmdline-ok"
-  OMARCHY_MAC_TOUCHID_CMDLINE=$work/cmdline-ok run touchid-options --verify-load ||
-    fail "$board --verify-load accepts valid xart_guard=1 xart_guard_pins=1"
+  # Finding 3: bare -- in module options is refused with a clear message naming the line.
+  printf 'insmod /usr/lib/modules/7.3.0-24-1-ARCH/kernel/drivers/soc/apple/apple-sep.ko -- xart_guard=1 xart_guard_pins=1\n' >"$work/show-dd"
+  ! out=$(TEST_SHOW_DEPENDS=$work/show-dd run touchid-options --verify-load 2>&1) && [[ $out == *"bare --"* ]] ||
+    fail "$board --verify-load refuses bare -- in insmod options" "$out"
+  # Finding 2: install directive and softdep directive on apple_sep are refused.
+  printf 'install /usr/bin/modprobe --ignore-install apple-sep xart_guard=0\n' >"$work/show-install"
+  ! out=$(TEST_SHOW_DEPENDS=$work/show-install run touchid-options --verify-load 2>&1) && [[ $out == *"install directive"* ]] ||
+    fail "$board --verify-load refuses install directive" "$out"
+  printf 'softdep apple_sep pre: dummy\noptions apple_sep xart_guard=1 xart_guard_pins=1\n' >"$work/cfg-softdep"
+  ! out=$(TEST_MODPROBE_C=$work/cfg-softdep run touchid-options --verify-load 2>&1) && [[ $out == *"softdep directive"* ]] ||
+    fail "$board --verify-load refuses softdep directive on apple_sep" "$out"
+  # Finding 1: built-in apple_sep and aliased-away module are refused.
+  printf 'builtin apple_sep\n' >"$work/show-builtin"
+  ! out=$(TEST_SHOW_DEPENDS=$work/show-builtin run touchid-options --verify-load 2>&1) && [[ $out == *"built-in"* ]] ||
+    fail "$board --verify-load refuses built-in apple_sep" "$out"
+  printf 'insmod /usr/lib/modules/7.3.0-24-1-ARCH/kernel/drivers/net/dummy.ko\n' >"$work/show-alias"
+  ! out=$(TEST_SHOW_DEPENDS=$work/show-alias run touchid-options --verify-load 2>&1) && [[ $out == *"expected one insmod"* ]] ||
+    fail "$board --verify-load refuses aliased module" "$out"
+  # Last-one-wins: 0 overridden by 1 passes.
+  printf 'insmod /usr/lib/modules/7.3.0-24-1-ARCH/kernel/crypto/ecdh_generic.ko\ninsmod /usr/lib/modules/7.3.0-24-1-ARCH/kernel/drivers/soc/apple/apple-sep.ko xart-guard=0 xart_guard="1" xart-guard-pins=1\n' >"$work/show-ok"
+  TEST_SHOW_DEPENDS=$work/show-ok run touchid-options --verify-load ||
+    fail "$board --verify-load accepts plain insmod with final xart_guard=1 and xart_guard_pins=1"
   rm -f "$fixture/etc/modprobe.conf"
 
-  # Round 3 Finding 2: live touchid-enable runs --verify-load before modprobe,
-  # refusing cmdline or modprobe.d overrides and cleaning up agreement and managed options.
-  printf 'root=/dev/nvme0n1p2 apple_sep.xart-guard-pins=0\n' >"$work/cmdline-off"
-  ! out=$(OMARCHY_MAC_TOUCHID_CMDLINE=$work/cmdline-off run touchid-enable 2>&1) &&
+  # Live touchid-enable runs --verify-load before modprobe, refusing overrides,
+  # install, softdep, or built-in and leaving no agreement or options file behind.
+  ! out=$(TEST_CMDLINE_OPTS='xart-guard-pins=0' run touchid-enable 2>&1) &&
     [[ $out == *"effective modprobe or kernel command-line options"* && ! -e $fixture/etc/touchid-on && ! -e $fixture/etc/modprobe.conf ]] &&
     ! grep -q modprobe "$fixture/calls" ||
-    fail "$board live touchid-enable refuses cmdline xart-guard-pins=0 before modprobe" "$out"
-  printf 'options apple_sep xart_guard=1 xart_guard_pins=1\noptions apple_sep xart-guard=0\n' >"$work/modprobe-override"
-  ! out=$(OMARCHY_MAC_TOUCHID_MODPROBE_C=$work/modprobe-override run touchid-enable 2>&1) &&
+    fail "$board live touchid-enable refuses xart-guard-pins=0 before modprobe" "$out"
+  ! out=$(TEST_SHOW_DEPENDS=$work/show-install run touchid-enable 2>&1) &&
     [[ $out == *"effective modprobe or kernel command-line options"* && ! -e $fixture/etc/touchid-on && ! -e $fixture/etc/modprobe.conf ]] &&
     ! grep -q modprobe "$fixture/calls" ||
-    fail "$board live touchid-enable refuses overriding modprobe.d xart-guard=0 before modprobe" "$out"
+    fail "$board live touchid-enable refuses install directive before modprobe" "$out"
 
   # Live enable writes xart_guard=1 xart_guard_pins=1, loads with them, and disable removes the managed file.
   echo ready >"$fixture/activation"
@@ -2391,8 +2445,9 @@ for board in j314c j316c; do
     ! grep -q modprobe "$fixture/calls" ||
     fail "$board normal enable fails closed when installed kernel lacks xart_guard_pins" "$out"
 
-  # Finding 3: already-loaded unguarded apple_sep (live parameters 0 or diag 0) never activates;
-  # writes next-boot options and requires a restart instead.
+  # Finding 3 + Round 4 Finding 1: already-loaded unguarded apple_sep refuses to activate;
+  # if next-boot load cannot pass --verify-load (e.g. cmdline pins=0 or built-in), leaves no
+  # agreement or options file behind instead of asking for a restart.
   rm -rf "$fixture/modules/"*
   install_m1max_kernel 7.3.0-24-1-ARCH linux-aurora
   machine "apple,$board" apple,t6001 apple,arm-platform
@@ -2402,6 +2457,10 @@ for board in j314c j316c; do
   echo 0 >"$fixture/module/parameters/xart_guard_pins"
   touch "$fixture/sep-bio" "$fixture/keybag"
   echo ready >"$fixture/activation"
+  ! out=$(TEST_CMDLINE_OPTS='xart_guard_pins=0' run touchid-enable 2>&1) &&
+    [[ $out == *"effective modprobe or kernel command-line options"* && ! -e $fixture/etc/touchid-on && ! -e $fixture/etc/modprobe.conf ]] &&
+    ! grep -qE '^(modprobe|systemctl start)' "$fixture/calls" ||
+    fail "$board preloaded-unguarded leaves no agreement or options when --verify-load fails" "$out"
   ! out=$(run touchid-enable 2>&1) &&
     [[ $out == *"without xart_guard=1 and xart_guard_pins=1"* && -e $fixture/etc/touchid-on ]] &&
     grep -Fxq 'options apple_sep xart_guard=1 xart_guard_pins=1' "$fixture/etc/modprobe.conf" &&
@@ -2425,10 +2484,15 @@ for board in j314c j316c; do
   run touchid-enable >/dev/null 2>&1 ||
     fail "$board activates normally when already-loaded apple_sep reports live diag xart_guard=1 and xart_guard_pins=1"
 
-  # Keystore-only (read-only SEP already loaded for deep sleep) writes options and asks to restart.
+  # Keystore-only (read-only SEP already loaded for deep sleep) verifies next-boot load
+  # before asking to restart, leaving no agreement or options if --verify-load fails.
   machine "apple,$board" apple,t6001 apple,arm-platform
   mkdir -p "$fixture/module/parameters"
   echo 1 >"$fixture/module/parameters/keystore_only"
+  ! out=$(TEST_CMDLINE_OPTS='xart_guard_pins=0' run touchid-enable 2>&1) &&
+    [[ $out == *"effective modprobe or kernel command-line options"* && ! -e $fixture/etc/touchid-on && ! -e $fixture/etc/modprobe.conf ]] &&
+    ! grep -q modprobe "$fixture/calls" ||
+    fail "$board keystore-only leaves no agreement or options when --verify-load fails" "$out"
   ! out=$(run touchid-enable 2>&1) &&
     [[ $out == *"keystore-only mode"* && -e $fixture/etc/touchid-on ]] &&
     grep -Fxq 'options apple_sep xart_guard=1 xart_guard_pins=1' "$fixture/etc/modprobe.conf" &&

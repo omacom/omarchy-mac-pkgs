@@ -257,6 +257,10 @@ if [[ ! -e $node_path && -r $module/parameters/keystore_only && $(<"$module/para
   fi
   "$helpers/touchid-options" --write --locked >/dev/null 2>&1 ||
     fail "the driver's options could not be written to $options"
+  if (( is_m1_max )); then
+    "$helpers/touchid-options" --verify-load >/dev/null 2>&1 ||
+      fail "effective modprobe or kernel command-line options do not enable xart_guard=1 and xart_guard_pins=1"
+  fi
   restart_for_touchid "its driver was already running in keystore-only mode"
 fi
 
@@ -282,6 +286,8 @@ fi
 if (( is_m1_max )) && [[ -d $module ]] && ! live_m1_max_guard_active; then
   "$helpers/touchid-options" --write --locked >/dev/null 2>&1 ||
     fail "the driver's options could not be written to $options"
+  "$helpers/touchid-options" --verify-load >/dev/null 2>&1 ||
+    fail "effective modprobe or kernel command-line options do not enable xart_guard=1 and xart_guard_pins=1"
   restart_for_touchid "its driver was already running without xart_guard=1 and xart_guard_pins=1"
 fi
 build_runtime_modprobe_dir() {

@@ -73,7 +73,9 @@ attributes() {
 }
 run_script() {
   : >"$fixture/sleeps"
-  (umask 077 && PATH="$fixture/bin:$PATH" OMARCHY_MAC_TOUCHID_NODE=$fixture/sep-bio OMARCHY_MAC_TOUCHID_DRIVER=$fixture/apple_sep \
+  (umask 077 && PATH="$fixture/bin:$PATH" OMARCHY_MAC_TOUCHID_NODE=$fixture/sep-bio \
+    OMARCHY_MAC_TOUCHID_TREE=$fixture/tree OMARCHY_MAC_TOUCHID_MODULE=$fixture/module \
+    OMARCHY_MAC_TOUCHID_DRIVER=$fixture/apple_sep \
     OMARCHY_MAC_TOUCHID_STATUS=$status "$ROOT/lib/touchid-activate" 2>"$fixture/journal")
 }
 activate() {
@@ -180,6 +182,61 @@ attributes ready attached restored legacy
 ! run_script && [[ $(<"$status") == "not-ready" && $(wc -l <"$fixture/sleeps") == 0 ]] ||
   fail 'a re-run records not-ready immediately over ready when matching reads legacy'
 pass "a re-run keeps this boot's ready unless Touch ID can no longer match"
+
+# On 14- and 16-inch M1 Max, touchid-activate checks live xart_guard=1 and
+# xart_guard_pins=1 before opening /dev/sep-bio, refusing built-in or early-loaded
+# unguarded modules even when diag/matching reads usable.
+mkdir -p "$fixture/tree" "$fixture/module/parameters"
+for board in j314c j316c; do
+  printf 'apple,%s\0apple,t6001\0apple,arm-platform\0' "$board" >"$fixture/tree/compatible"
+  attributes ready attached restored usable
+  # Built-in/early-loaded unguarded via /sys/module/apple_sep/parameters/*=0:
+  # refused as blocked before opening /dev/sep-bio (a FIFO with no writer blocks if opened).
+  rm -f "$fixture/sep-bio"
+  mkfifo "$fixture/sep-bio"
+  echo 0 >"$fixture/module/parameters/xart_guard"
+  echo 0 >"$fixture/module/parameters/xart_guard_pins"
+  rc=0
+  rm -rf "${status%/*}"
+  timeout 2 env PATH="$fixture/bin:$PATH" OMARCHY_MAC_TOUCHID_NODE=$fixture/sep-bio \
+    OMARCHY_MAC_TOUCHID_TREE=$fixture/tree OMARCHY_MAC_TOUCHID_MODULE=$fixture/module \
+    OMARCHY_MAC_TOUCHID_DRIVER=$fixture/apple_sep OMARCHY_MAC_TOUCHID_STATUS=$status \
+    "$ROOT/lib/touchid-activate" 2>"$fixture/journal" || rc=$?
+  [[ $rc == 1 && $(<"$status") == "blocked" && $(wc -l <"$fixture/sleeps") == 0 ]] ||
+    fail "$board refuses unguarded live parameters (0/0) as blocked before opening sep-bio" "rc=$rc $(cat "$status" "$fixture/journal" 2>&1)"
+  echo 1 >"$fixture/module/parameters/xart_guard"
+  rc=0
+  rm -rf "${status%/*}"
+  timeout 2 env PATH="$fixture/bin:$PATH" OMARCHY_MAC_TOUCHID_NODE=$fixture/sep-bio \
+    OMARCHY_MAC_TOUCHID_TREE=$fixture/tree OMARCHY_MAC_TOUCHID_MODULE=$fixture/module \
+    OMARCHY_MAC_TOUCHID_DRIVER=$fixture/apple_sep OMARCHY_MAC_TOUCHID_STATUS=$status \
+    "$ROOT/lib/touchid-activate" 2>"$fixture/journal" || rc=$?
+  [[ $rc == 1 && $(<"$status") == "blocked" && $(wc -l <"$fixture/sleeps") == 0 ]] ||
+    fail "$board refuses live xart_guard=1 with xart_guard_pins=0 before opening sep-bio" "rc=$rc"
+  rm -f "$fixture/sep-bio"
+  touch "$fixture/sep-bio"
+  echo 1 >"$fixture/module/parameters/xart_guard_pins"
+  attributes ready attached restored unverified
+  activate && [[ $(<"$status") == "ready" ]] ||
+    fail "$board activates when live parameters report xart_guard=1 and xart_guard_pins=1"
+  # Kernel 24 Rust module params have perm 0 (no sysfs parameters/*); fall back to diag/*.
+  rm -f "$fixture/module/parameters/xart_guard" "$fixture/module/parameters/xart_guard_pins"
+  echo 0 >"$diag/xart_guard"
+  echo 0 >"$diag/xart_guard_pins"
+  attributes ready attached restored usable
+  ! activate && [[ $(<"$status") == "blocked" && $(wc -l <"$fixture/sleeps") == 0 ]] ||
+    fail "$board refuses unguarded live diag (0/0) as blocked"
+  echo 1 >"$diag/xart_guard"
+  echo 1 >"$diag/xart_guard_pins"
+  attributes ready attached restored unverified
+  activate && [[ $(<"$status") == "ready" ]] ||
+    fail "$board activates when live diag reports xart_guard=1 and xart_guard_pins=1"
+  rm -f "$diag/xart_guard" "$diag/xart_guard_pins"
+  ! activate && [[ $(<"$status") == "blocked" && $(wc -l <"$fixture/sleeps") == 0 ]] ||
+    fail "$board fails closed as blocked when neither parameters nor diag confirm live guard+pins"
+done
+rm -rf "$fixture/tree" "$fixture/module"
+pass 'M1 Max refuses activation before opening sep-bio unless live xart_guard=1 and xart_guard_pins=1'
 
 # The update that installs the rule finds /dev/sep-bio already there, so a
 # pacman hook starts the unit itself rather than waiting for a reboot.
