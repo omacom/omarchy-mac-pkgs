@@ -41,13 +41,9 @@ wifi_state() {
     awk -F: -v d="$1" '$1 == d { print $2; exit }'
 }
 
-# Repeated association status-16 rejects or -52 (EBADE) scan errors confirm a
-# wedge without touching a healthy driver when no known network is in range.
-# Newer brcmfmac kernels detect join wedges directly and log KERNEL_WEDGE_SIGNATURE
-# only when the bus could not reload firmware itself.
-# Keep wpa_supplicant ASSOC-REJECT and SCAN-FAILED forms for T2 journals.
-# Kernel and supplicant scan errors are counted separately so one scan cannot count twice.
-# The \b keeps status_code=160-169 and ret=-520..-529 from matching.
+# Confirm a wedge from an unrecovered kernel join-wedge line, repeated status-16
+# rejects, or repeated -52 scan errors counted per layer so one scan counts once.
+# Keep wpa_supplicant forms for T2 journals; \b excludes 160-169 and -520..-529.
 KERNEL_WEDGE_SIGNATURE='the firmware was not reloaded; reload brcmfmac to recover'
 REJECT_SIGNATURE='ASSOC-REJECT.*status_code=16\b|Association failed: status 16\b'
 KERNEL_SCAN_SIGNATURE='brcmf_cfg80211_scan: scan error \(-52\)'
