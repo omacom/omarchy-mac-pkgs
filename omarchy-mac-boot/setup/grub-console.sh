@@ -16,35 +16,40 @@ omarchy-hw-apple-silicon || return 0
   [[ ! -e $pending ]] || changed=1
 
   # Preserve the last active assignment and collapse duplicates, as upstream.
-  grub_console_get() {
-    sed -n "s/^$1=//p" "$grub_default" | tail -n 1 | sed -E "s/^\"(.*)\"$/\1/; s/^'(.*)'$/\1/"
+  grub_console_read() {
+    local raw assignment="^(\"([^\"\\\\]|\\\\.)*\"|'[^']*'|[^[:space:]\"']*)([[:space:]]+(#.*)?)$"
+    raw=$(sed -n "s/^$1=//p" "$grub_default" | tail -n 1)
+    grub_suffix=""
+    if [[ $raw =~ $assignment ]]; then
+      raw=${BASH_REMATCH[1]}
+      grub_suffix=${BASH_REMATCH[3]}
+    fi
+    grub_quote='"'
+    grub_value=$raw
+    if [[ $raw == \"*\" || $raw == \'*\' ]]; then
+      grub_quote=${raw:0:1}
+      grub_value=${raw:1:-1}
+    fi
   }
 
   grub_console_set() {
     local key=$1 value=$2 staged
-    if [[ $(grub_console_get "$key") == "$value" && $(grep -Ec "^$key=" "$grub_default") == "1" ]]; then
+    grub_console_read "$key"
+    if [[ $grub_value == "$value" && $(grep -Ec "^$key=" "$grub_default") == "1" ]]; then
       return 0
     fi
+    if [[ $grub_quote == "'" && $value == *"'"* ]]; then
+      grub_quote='"'
+    fi
     staged=$(mktemp) || return 1
-    if ! KEY=$key VAL=$value awk '
-      function quote_for(raw, val) {
-        if (length(raw) >= 2 && substr(raw, 1, 1) == "\047" && substr(raw, length(raw), 1) == "\047" && index(val, "\047") == 0)
-          return "\047"
-        return "\""
-      }
-      FNR == NR {
-        if (index($0, ENVIRON["KEY"] "=") == 1) raw = substr($0, length(ENVIRON["KEY"]) + 2)
-        next
-      }
+    if ! KEY=$key LINE="$key=$grub_quote$value$grub_quote$grub_suffix" awk '
       $0 ~ "^#?" ENVIRON["KEY"] "=" {
-        if (!done) { q = quote_for(raw, ENVIRON["VAL"]); print ENVIRON["KEY"] "=" q ENVIRON["VAL"] q; done = 1 }
+        if (!done) { print ENVIRON["LINE"]; done = 1 }
         next
       }
       { print }
-      END {
-        if (!done) { q = quote_for(raw, ENVIRON["VAL"]); print ENVIRON["KEY"] "=" q ENVIRON["VAL"] q }
-      }
-    ' "$grub_default" "$grub_default" >"$staged"; then
+      END { if (!done) print ENVIRON["LINE"] }
+    ' "$grub_default" >"$staged"; then
       rm -f "$staged"
       return 1
     fi
@@ -123,6 +128,41 @@ omarchy-hw-apple-silicon || return 0
       [[ $name != "apple_dart.j713_dcp" && $name != "apple_dart.j713_display" ]] || return 0
     done
     printf '%s' 'apple_dart.j713_dcp=1 apple_dart.j713_display=1'
+  }
+
+  # MTE stays off on the M5 (T8142) until qualified there; M5 Pro and Max
+  # (T6050) reserve tag storage via aura and boot without arm64.nomte.
+  grub_console_t8142_nomte() {
+    local compatible=${OMARCHY_DEVICE_TREE_COMPATIBLE:-/proc/device-tree/compatible}
+    local word present=0
+    local -a line
+    [[ -d ${OMARCHY_SYSTEMD_RUN:-/run/systemd/system} ]] || return 0
+    ! systemd-detect-virt --quiet --chroot 2>/dev/null || return 0
+    [[ -r $compatible ]] && grep -Fxq 'apple,t8142' < <(tr '\0' '\n' <"$compatible") || return 0
+    read -ra line <<<"$wanted_cmdline"
+    for word in "${line[@]}"; do
+      [[ $word != "arm64.nomte" ]] || present=1
+      # The arm64 feature parser stops at the first --.
+      if [[ $word == "--" ]]; then
+        (( present )) || wanted_cmdline="arm64.nomte $wanted_cmdline"
+        return 0
+      fi
+    done
+    (( present )) || wanted_cmdline="${wanted_cmdline:+$wanted_cmdline }arm64.nomte"
+
+    # Recovery omits _DEFAULT. Move only the standalone flag, leaving quoted values and init arguments alone.
+    local rest=$wanted_default prefix="" token="^([[:space:]]*)(([^[:space:]\"']|\"[^\"]*\"|'[^']*')+)(.*)$"
+    while [[ $rest =~ $token ]]; do
+      word=${BASH_REMATCH[2]}
+      rest=${BASH_REMATCH[4]}
+      [[ $word != "--" ]] || break
+      if [[ $word == "arm64.nomte" ]]; then
+        wanted_default="${prefix}${rest}"
+        wanted_default=${wanted_default# }
+        break
+      fi
+      prefix+=${BASH_REMATCH[1]}$word
+    done
   }
 
   # Match systemd-cryptsetup's safe_atou() (base-0 uint32: 0b/0o, -0/-0x0, or optional +).
@@ -310,8 +350,10 @@ omarchy-hw-apple-silicon || return 0
     fi
   }
 
-  cmdline=$(grub_console_get GRUB_CMDLINE_LINUX)
-  default_cmdline=$(grub_console_get GRUB_CMDLINE_LINUX_DEFAULT)
+  grub_console_read GRUB_CMDLINE_LINUX
+  cmdline=$grub_value
+  grub_console_read GRUB_CMDLINE_LINUX_DEFAULT
+  default_cmdline=$grub_value
   hooks=$(omarchy-mac-initramfs-hooks 2>/dev/null || true)
   read -ra words <<<"$cmdline"
   wanted_cmdline=$(grub_console_device_wait "$hooks" "$cmdline")
@@ -332,12 +374,14 @@ omarchy-hw-apple-silicon || return 0
   fi
   display=$(grub_console_t8132_display "$cmdline $wanted_default")
   wanted_cmdline="$wanted_cmdline${wanted_cmdline:+${display:+ }}$display"
+  grub_console_t8142_nomte
   # Words unchanged: the line stays as the Mac wrote it, spacing and all.
   [[ $wanted_cmdline == "${words[*]}" ]] && wanted_cmdline=$cmdline
+  # Save the shared flag before removing a normal-only copy.
+  grub_console_set GRUB_CMDLINE_LINUX "$wanted_cmdline" || exit 1
   if [[ $wanted_default != "$default_cmdline" ]]; then
     grub_console_set GRUB_CMDLINE_LINUX_DEFAULT "$wanted_default" || exit 1
   fi
-  grub_console_set GRUB_CMDLINE_LINUX "$wanted_cmdline" || exit 1
 
   if (( changed )); then
     if omarchy-mac-limine-active; then
