@@ -47,15 +47,35 @@ require_boot_partition() {
     refuse "This Mac's Boot partition is not mounted at /boot."
 }
 
-grub_drop_rd_luks_key() {
-  local file=${1:-$GRUB_DEFAULT} tmp
-  [[ -f $file ]] || return 1
-  grep -q 'rd.luks.key=' "$file" || return 0
+grub_stage_rd_luks_key() {
+  local file=$1 tmp=$2 token=$3
+  local name='^[[:blank:]]*GRUB_CMDLINE_LINUX=' rest='([[:blank:]]+(#.*)?)?$'
+  local double='([^"\\]|\\.)*' single="[^']*" bare="[^\"'\\\\;&|<>()~\`[:space:]]*"
+
+  if [[ -z $token ]]; then
+    local value="(\"$double\"|'$single'|$bare)"
+    local comment="^[[:blank:]]*([[:alnum:]_]+=${value}[[:blank:]]+)?#"
+    # Do not drop the key if the last assignment cannot take it back on failure.
+    grep -E "$name" "$file" | tail -n 1 | grep -Eq "$name$value$rest" || return 1
+    # Verification checks comments too. Only there can a match consume quotes.
+    sed -E -e ':comment' -e "s/($comment.*)rd\.luks\.key=[^[:space:]]*/\\1/; t comment" \
+      -e 's/[[:space:]]*rd\.luks\.key=[^[:space:]"'\'']+//g' "$file" >"$tmp" &&
+      ! grep -Fq 'rd.luks.key=' "$tmp" && grep -Eq "$name" "$tmp"
+  else
+    # An unquoted value needs quotes around it and the extra argument.
+    sed -E -e "s~($name\"$double)\"$rest~\\1 $token\"\\3~" \
+      -e "s~($name'$single)'$rest~\\1 $token'\\2~" \
+      -e "s~($name)($bare)$rest~\\1\"\\2 $token\"\\3~" "$file" >"$tmp" &&
+      grep -E "$name" "$tmp" | tail -n 1 | grep -Fq -- "$token"
+  fi
+}
+
+grub_write_rd_luks_key() {
+  local file=$1 token=$2 tmp
   # Runs under `||`, where errexit is off: check every step and replace the
   # defaults durably, never truncating them on a failed write.
   tmp=$(mktemp "$file.XXXXXX") || return 1
-  if sed -E 's/[[:space:]]*rd\.luks\.key=[^[:space:]"]+//g' "$file" >"$tmp" &&
-    ! grep -q 'rd.luks.key=' "$tmp" && grep -q '^GRUB_CMDLINE_LINUX' "$tmp" &&
+  if grub_stage_rd_luks_key "$file" "$tmp" "$token" &&
     chmod --reference="$file" "$tmp" && sync "$tmp" && mv -f "$tmp" "$file"; then
     sync "$(dirname "$file")"
     return
@@ -64,22 +84,21 @@ grub_drop_rd_luks_key() {
   return 1
 }
 
+grub_drop_rd_luks_key() {
+  local file=${1:-$GRUB_DEFAULT}
+  [[ -f $file ]] || return 1
+  grep -Fq 'rd.luks.key=' "$file" || return 0
+  grub_write_rd_luks_key "$file" ""
+}
+
 # While the boot-partition key exists, GRUB's command line names it, as
 # omarchy-mac-encrypt wrote it, so sd-encrypt unlocks unattended too.
 grub_restore_rd_luks_key() {
-  local uuid tmp
-  [[ -f $GRUB_DEFAULT ]] && ! grep -q 'rd.luks.key=' "$GRUB_DEFAULT" || return 0
+  local uuid
+  [[ -f $GRUB_DEFAULT ]] && ! grep -Fq 'rd.luks.key=' "$GRUB_DEFAULT" || return 0
   uuid=$(encrypt_state_get luks_uuid || true)
   [[ $uuid =~ ^[0-9a-fA-F-]+$ ]] || return 1
-  tmp=$(mktemp "$GRUB_DEFAULT.XXXXXX") || return 1
-  if sed -E "s|^(GRUB_CMDLINE_LINUX=\"[^\"]*)\"|\\1 rd.luks.key=$uuid=/omarchy/luks-key:UUID=$BOOT_UUID\"|" "$GRUB_DEFAULT" >"$tmp" &&
-    grep -q 'rd.luks.key=' "$tmp" && chmod --reference="$GRUB_DEFAULT" "$tmp" && sync "$tmp" &&
-    mv -f "$tmp" "$GRUB_DEFAULT"; then
-    sync "$(dirname "$GRUB_DEFAULT")"
-    return
-  fi
-  rm -f "$tmp"
-  return 1
+  grub_write_rd_luks_key "$GRUB_DEFAULT" "rd.luks.key=$uuid=/omarchy/luks-key:UUID=$BOOT_UUID"
 }
 
 apple_rekey_boot() {

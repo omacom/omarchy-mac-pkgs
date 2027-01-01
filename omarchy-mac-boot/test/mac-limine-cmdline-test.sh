@@ -108,6 +108,13 @@ OMARCHY_GRUB_DEFAULT="$test_tmp/missing" OMARCHY_LIMINE_DEFAULT="$limine" OMARCH
 cmp -s "$limine" "$test_tmp/before" || fail "a missing GRUB default file changes nothing"
 pass "no GRUB defaults, no change"
 
+printf 'UUID=%s / btrfs subvol=@ 0 0\n' "$root_uuid" >"$fstab"
+printf "GRUB_CMDLINE_LINUX=old\n  GRUB_CMDLINE_LINUX='rd.luks.name=%s=root rd.luks.key=%s=/omarchy/luks-key:UUID=boot' # retry\n" "$luks" "$luks" >"$grub"
+run || fail "run after a failed re-key succeeds"
+grep -Fxq "KERNEL_CMDLINE[default]+=\"root=UUID=$root_uuid rw rootflags=subvol=@ rd.luks.name=$luks=root rd.luks.key=$luks=/omarchy/luks-key:UUID=boot rd.luks.options=$luks=tries=0\"" "$limine" ||
+  fail "Limine reads the restored key from the last assignment without its comment" "$(cat "$limine")"
+pass "an indented GRUB assignment restores the staged unlock for Limine"
+
 # The root filesystem decides the subvolume: ext4 takes no subvol= (the kernel
 # refuses it and the boot stops in the emergency shell), btrfs its own.
 printf '#!/bin/bash\nexit 1\n' >"$stub_bin/findmnt"
