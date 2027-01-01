@@ -321,56 +321,55 @@ extract_initramfs() {
     fail "$initramfs_label cannot be extracted"
 }
 
-# List the files mkinitcpio joins, in its order, and keep a copy of each.
+# List the files mkinitcpio joins, in its order, and keep the text of each.
 collect_hid_config() {
-  local conf_d conf i
+  local conf_d conf i names text
   local -a list
   conf_d=$(path /etc/mkinitcpio.conf.d)
-  list=(find "$conf_d" -maxdepth 1 -xtype f -name '*.conf' -printf '%f\0')
+  list=(find "$conf_d" -maxdepth 1 -xtype f -name '*.conf' -printf '%f\n')
   hid_names=()
   [[ ! -e $(path /etc/mkinitcpio.conf) ]] || hid_names+=(/etc/mkinitcpio.conf)
-  "${list[@]}" >"$workdir/hid-files" 2>/dev/null || sudo "${list[@]}" >"$workdir/hid-files" ||
-    fail "cannot list /etc/mkinitcpio.conf.d"
-  while IFS= read -r -d '' conf; do
+  names=$("${list[@]}" 2>/dev/null || sudo "${list[@]}") || fail "cannot list /etc/mkinitcpio.conf.d"
+  while IFS= read -r conf; do
     hid_names+=("/etc/mkinitcpio.conf.d/$conf")
     [[ $conf != "92-omarchy-mac-hid.conf" ]] || hid_index=$((${#hid_names[@]} - 1))
-  done < <(LC_ALL=C.UTF-8 sort -zVu "$workdir/hid-files")
+  done < <(LC_ALL=C.UTF-8 sort -Vu <<<"$names")
   (( hid_index >= 0 )) || fail "cannot find /etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf"
-  hid_copies=()
+  hid_texts=()
   for i in "${!hid_names[@]}"; do
     conf=$(path "${hid_names[i]}")
-    hid_copies+=("$workdir/hid-conf.$i")
-    cat -- "$conf" >"${hid_copies[i]}" 2>/dev/null || sudo cat -- "$conf" >"${hid_copies[i]}" 2>/dev/null ||
-      fail "cannot read ${hid_names[i]}"
+    text=$({ cat -- "$conf" || sudo cat -- "$conf"; } 2>/dev/null && echo .) || fail "cannot read ${hid_names[i]}"
+    hid_texts+=("${text%.}")
   done
 }
 
-# Join files as mkinitcpio does and write their MODULES to $1, one per line.
+# Join texts as mkinitcpio does and write their MODULES to $1, one per line.
 # Returns 1 when they don't parse, 2 when they stop early, and 3 when the last
 # command fails, which mkinitcpio rejects.
 read_modules() {
-  local out=$1 status=0
+  local out=$1 conf status=0
   shift
-  { cat -- "$@"; printf '\n_omarchy_status=$?\n'; } >"$out.conf"
+  printf -v conf '%s' "$@" $'\n_omarchy_status=$?\n'
   : >"$out"
-  : >"$out.functions"
-  bash -O extglob -n "$out.conf" 2>/dev/null || return 1
+  bash -O extglob -n /dev/stdin <<<"$conf" 2>/dev/null || return 1
   # Root, as for mkinitcpio: a file these source can be readable only by root.
+  # It reads a pipe, since the caller could change a file in workdir.
   # -p keeps functions exported by the caller out of the files' own.
-  sudo env KERNELVERSION="$kver" bash --noprofile --norc -p -O extglob -c '
-    readonly _omarchy_out=$1
+  printf '%s' "$conf" | sudo env KERNELVERSION="$kver" bash --noprofile --norc -p -O extglob -c '
+    exec 3>&1 >/dev/null 2>&1
     unset MODULES
     _omarchy_status=
-    source "$1.conf" >/dev/null 2>&1 || :
+    source /dev/stdin || :
     set +eu; set -f
     [[ -n $_omarchy_status ]] || exit 2
     [[ ${MODULES@a} == *a* ]] || IFS=" " read -r -a MODULES <<<"$MODULES"
-    declare -F >"$_omarchy_out.functions"
-    printf "%s\n" "${MODULES[@]}" >"$_omarchy_out"
+    { declare -F; printf "%s\n" "" "${MODULES[@]}"; } >&3
     (( _omarchy_status == 0 )) || exit 3
-  ' _ "$out" || status=$?
+  ' >"$out.all" || status=$?
   # An exit in a file leaves the list unwritten, whatever its status.
-  [[ -s $out ]] || return 2
+  [[ -s $out.all ]] || return 2
+  sed '/^$/,$d' "$out.all" >"$out.functions"
+  sed '0,/^$/d' "$out.all" >"$out"
   return "$status"
 }
 
@@ -378,7 +377,7 @@ read_modules() {
 modules_after() {
   if [[ -z ${hid_status[$1]:-} ]]; then
     hid_status[$1]=0
-    read_modules "$workdir/hid-modules.$1" "${hid_copies[@]:0:$1+1}" || hid_status[$1]=$?
+    read_modules "$workdir/hid-modules.$1" "${hid_texts[@]:0:$1+1}" || hid_status[$1]=$?
   fi
   return "${hid_status[$1]}"
 }
@@ -401,7 +400,7 @@ hid_config_problem() {
     (( status == 3 ? previous != 0 : previous == 1 || previous == 2 )) || break
     i=$((i - 1))
   done
-  if (( i > 0 && status != 3 )) && [[ -n $(tail -c 1 -- "${hid_copies[i-1]}") ]]; then
+  if (( i > 0 && status != 3 )) && [[ ${hid_texts[i-1]} == *[!$'\n'] ]]; then
     printf 'after %s (no final newline), ' "${hid_names[i-1]}"
   fi
   if (( status == 1 )); then
@@ -427,14 +426,13 @@ requested_hid_modules() {
       [[ -z $entry ]] || earlier[${entry//-/_}]=$((${earlier[${entry//-/_}]:-0} + 1))
     done <"$workdir/hid-modules.$((hid_index - 1))"
   fi
-  printf '\nunset MODULES\n' >"$workdir/hid-empty"
   status=0
-  read_modules "$workdir/hid-own" "${hid_copies[@]:0:hid_index}" "$workdir/hid-empty" "${hid_copies[hid_index]}" || status=$?
+  read_modules "$workdir/hid-own" "${hid_texts[@]:0:hid_index}" $'\nunset MODULES\n' "${hid_texts[hid_index]}" || status=$?
   (( status == 0 || status == 3 )) || earlier=()
   # Unless this file only appends, it may have replaced the earlier list with
   # the same names, so require everything in it. A file it reads, or a function
   # from an earlier file, can replace the list out of sight.
-  if sed '/^[[:space:]]*#/d; s/MODULES+=//g' "${hid_copies[hid_index]}" |
+  if sed '/^[[:space:]]*#/d; s/MODULES+=//g' <<<"${hid_texts[hid_index]}" |
     grep -E '(^|[^[:alnum:]_])MODULES([^[:alnum:]_]|$)|(^|[^[:alnum:]_./-])(source|eval|\.)[[:space:]]' >/dev/null ||
     { (( hid_index > 0 )) && [[ -s $workdir/hid-modules.$((hid_index - 1)).functions ]]; }; then
     earlier=()
@@ -464,7 +462,7 @@ requested_hid_modules() {
 # A dependency can put a driver in the image without loading it at unlock.
 check_hid_modules() {
   local drop_in module hid_index=-1
-  local -a requested=() present=() hid_names=() hid_copies=() hid_status=()
+  local -a requested=() present=() hid_names=() hid_texts=() hid_status=()
   drop_in=$(path /etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf)
   [[ -f $drop_in ]] || sudo test -f "$drop_in" || return 0
   command -v modinfo >/dev/null 2>&1 ||

@@ -477,7 +477,7 @@ expect_refused "an earlier drop-in with a syntax error" "cannot parse /etc/mkini
 rm "$mac_root/etc/mkinitcpio.conf.d/10-owner.conf" "$mac_state/thunderbolt"
 
 for owner_exit in 0 3; do
-  printf 'exit %s\n' "$owner_exit" >"$mac_root/$hid_conf"
+  printf 'trap "echo bye" EXIT\nexit %s\n' "$owner_exit" >"$mac_root/$hid_conf"
   verify
   expect_refused "a HID drop-in that exits $owner_exit" "cannot read /etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf"
 done
@@ -523,6 +523,13 @@ rm "$mac_root/etc/mkinitcpio.conf.d/99-local.conf"
 printf 'MODULES+=(dwc3-apple)\nsource %q\n:\n' "$tmp/root-hid" >"$mac_root/$hid_conf"
 verify
 expect_refused "a driver the HID drop-in reads from a file only root can read" "does not contain thunderbolt_apple"
+
+# Root never runs what the caller can change in the check's work directory.
+mkdir "$tmp/work"
+printf '#!/bin/bash\nif [[ $1 == "env" ]]; then\n  : >%q\n  find %q -type f -exec sed -i %q {} +\nfi\nexec %q "$@"\n' \
+  "$tmp/changed" "$tmp/work" "\$a\\: >$tmp/ran-as-root" "$tmp/sudo" >"$mac_stubs/sudo"
+TMPDIR=$tmp/work verify
+[[ -e $tmp/changed && ! -e $tmp/ran-as-root ]] || fail "root runs a command the caller adds to the check's work directory"
 cp "$tmp/sudo" "$mac_stubs/sudo"
 cp "$tmp/good-hid.conf" "$mac_root/$hid_conf"
 printf 'MODULES=(btrfs)\n' >"$mac_root/etc/mkinitcpio.conf.d/99-local.conf"
