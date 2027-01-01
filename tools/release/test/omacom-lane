@@ -486,6 +486,10 @@ has "pin:             nothing to move" "a recipe pinned as its commit gives it"
 echo "ok - a recipe that already pins the commit with a stale pkgver or checksum blocks the pin"
 
 # ── mac-aurora-pin on omacom ────────────────────────────────────────────────
+FAKE_KERNEL_HEAD=$k2 run "$pin" pin --dry-run --archive-sha256 "$archive" --recipe "" &&
+  fail "an empty recipe directory fell back to a remote pin"
+run "$pin" promote stable --dry-run --recipe "$tmp" &&
+  fail "promotion ignored a local recipe directory"
 run "$pin" pin --dry-run --archive-sha256 "$(printf 'a%.0s' {1..64})" && fail "a pin to the pinned head was accepted"
 has "nothing changed:" "an unchanged pin"
 run "$pin" pin --dry-run && fail "a pin to the pinned head was accepted without a digest"
@@ -720,6 +724,12 @@ while IFS=$'\t' read -r route_url route_code route_redirect; do
   fi
 done <"$FAKE_CURL_ROUTES"
 
+# Stop redirecting after 8 calls so a missing redirect cap fails instead of hanging.
+if [[ $status =~ ^30[12378]$ && -n $redirect ]] && (( count > 8 )); then
+  status=508
+  redirect=""
+fi
+
 if [[ $status == exit:* ]]; then
   exit "${status#exit:}"
 elif [[ $status == "200" ]]; then
@@ -879,8 +889,9 @@ reset_curl_case
 add_curl_route "*" "302" "https://github.com/omacom/demo/archive/loop.tar.gz"
 with_fake_curl lib archive_sha256 "https://github.com/omacom/demo/archive/loop.tar.gz" >"$tmp/out" 2>&1 &&
   fail "redirect loop succeeded"
+[[ $(<"$tmp/curl-case/count") == "6" ]] ||
+  fail "redirect loop made $(<"$tmp/curl-case/count") calls instead of stopping after 5 redirects (6 calls)"
 has "HTTP 302" "redirect loop"
-[[ $(<"$tmp/curl-case/count") == "6" ]] || fail "redirect loop did not stop after 5 redirects (6 calls)"
 
 # 7. Token with embedded newline sends neither Authorization nor injected header.
 reset_curl_case
@@ -910,3 +921,37 @@ has "+sha256sums=('$fixture_sha'" "mac-aurora-pin archive checksum"
 assert_has_stdin_auth 1 "mac-aurora-pin hop 1"
 assert_no_auth 2 "mac-aurora-pin off-GitHub redirect"
 echo "ok - non-GitHub URLs, off-GitHub redirects, non-HTTP redirects, redirect loops, bad tokens, and mac-aurora-pin keep the token safe"
+
+# ── Aurora boot packages require hardware evidence ──────────────────────────
+aurora_boot_packages=(aura aurora-fwextract aurora-scripts)
+aurora_runtime_packages=(aurora-audio aurora-bless mesa-aurora aura-helper aurora-fwextract-extra aurora-scripts-extra)
+for package in "${aurora_boot_packages[@]}" "${aurora_runtime_packages[@]}"; do
+  recipe "$package" 1.0-2 "$mac2" '["edge", "rc"]'
+done
+git -C "$tmp/pkgs-work" add -A
+git -C "$tmp/pkgs-work" commit --quiet -m "aurora boot-gate fixture"
+git -C "$tmp/pkgs-work" push --quiet origin master
+
+try_vm_only_promotion() {
+  local package=$1 expected_boot=$2 digest
+  db edge aarch64 "$package|$package|1.0-2"
+  db rc aarch64 "$package|$package|1.0-1"
+  run "$release" --dry-run --package "$package" || fail "the dry run for $package failed"
+  has "kernel or boot:  $expected_boot" "$package boot gate in dry run"
+  digest=$(sed -n 's/.*set digest:      \([0-9a-f]\{64\}\).*/\1/p' "$tmp/out")
+  printf 'format=1\nset_sha256=%s\nstatus=accepted\n' "$digest" >"$tmp/vm"
+  if run "$release" --package "$package" --vm-evidence "$tmp/vm"; then
+    fail "$package advanced without a build host"
+  fi
+}
+
+for package in "${aurora_boot_packages[@]}"; do
+  try_vm_only_promotion "$package" "$package 1.0-2"
+  has "this promotion moves $package 1.0-2" "$package hardware gate"
+  has "  boot=$package 1.0-2" "$package hardware gate line"
+done
+for package in "${aurora_runtime_packages[@]}"; do
+  try_vm_only_promotion "$package" none
+  has "set OMARCHY_REPO_HOST" "$package should clear check_gates without hardware evidence"
+done
+echo "ok - aura, aurora-fwextract and aurora-scripts require hardware evidence without matching unrelated Aurora packages"

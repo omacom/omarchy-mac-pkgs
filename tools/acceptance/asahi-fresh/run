@@ -278,8 +278,8 @@ if docker container inspect "$container" >/dev/null 2>&1; then
   exit 1
 fi
 
-# Another state directory's retained VM (a --keep run) still owns these ports.
-busy_ports=$(docker ps --format '{{.Names}} {{.Ports}}' | grep -E "127\.0\.0\.1:($ssh_port|$vnc_port)->" || true)
+# A TCP port published on all IPv4 addresses also holds it on loopback.
+busy_ports=$(docker ps --format '{{.Names}} {{.Ports}}' | grep -E "(^|[ ,])(127\.0\.0\.1|0\.0\.0\.0):($ssh_port|$vnc_port)->[0-9]+/tcp(,| |$)" || true)
 if [[ -n $busy_ports ]]; then
   echo "Port $ssh_port or $vnc_port is already forwarded by a running container:" >&2
   printf '  %s\n' "$busy_ports" >&2

@@ -36,6 +36,22 @@ grep -qx 'Operation = Remove' "$hook" && grep -qx 'When = PreTransaction' "$hook
   fail 'the removal hook cleans up in PreTransaction including chroots without failing'
 [[ -x $root/usr/lib/omarchy-mac/powerprofiles-floor-remove ]] ||
   fail 'the package ships the executable floor removal helper'
+enable_hook="$root/usr/share/libalpm/hooks/92-omarchy-mac-powerprofiles-floor.hook"
+[[ -f $enable_hook && ! -L $enable_hook ]] || fail 'the package ships the floor enable hook'
+grep -qx 'Type = Package' "$enable_hook" &&
+  grep -qx 'Target = omarchy-mac' "$enable_hook" &&
+  grep -qx 'Type = Path' "$enable_hook" &&
+  grep -qx 'Target = usr/bin/omarchy-powerprofiles-floor' "$enable_hook" &&
+  grep -qx 'Operation = Install' "$enable_hook" &&
+  grep -qx 'Operation = Upgrade' "$enable_hook" &&
+  grep -qx 'When = PostTransaction' "$enable_hook" &&
+  grep -Fq 'systemd-detect-virt --quiet --chroot' "$enable_hook" &&
+  grep -Fq '! systemd-notify --booted' "$enable_hook" &&
+  grep -Fq '/usr/lib/omarchy-mac/powerprofiles-floor-enable || true' "$enable_hook" ||
+  fail 'the enable hook runs PostTransaction on omarchy-mac and runtime floor updates on booted roots without failing'
+[[ -x $root/usr/lib/omarchy-mac/powerprofiles-floor-enable ]] &&
+  [[ $(stat -c %a "$root/usr/lib/omarchy-mac/powerprofiles-floor-enable") == "755" ]] ||
+  fail 'the package ships the executable floor enable helper'
 grep -qx 'ExecStart=/usr/bin/omarchy-powerprofiles-floor monitor' "$root/usr/lib/systemd/system/$unit" ||
   fail 'the unit runs the runtime command'
 grep -qx 'ConditionPathExists=/usr/bin/omarchy-powerprofiles-floor' "$root/usr/lib/systemd/system/$unit" ||
@@ -245,6 +261,315 @@ OMARCHY_MAC_ROOT="$live_rm_root" OMARCHY_MAC_RUN_SYSTEMD="$work/missing-run-syst
 STOP_RC=1 run_live_rm ||
   fail 'a failed systemctl stop never fails removal'
 pass 'live removal stops the monitor only on a booted Apple Silicon system and never fails the transaction'
+
+# Live upgrade helper and hook: verify deferral, atomic marker publication,
+# newly-enabled live starts, override preservation, and chroot/unbooted guards.
+live_enable_root="$work/live-enable-root"
+"$ROOT"/install "$live_enable_root"
+mkdir -p "$work/live-enable-run" "$work/live-enable-bin" "$live_enable_root/usr/lib/systemd/system-preset"
+echo 'disable *' >"$live_enable_root/usr/lib/systemd/system-preset/99-default.preset"
+live_enable_helper="$live_enable_root/usr/lib/omarchy-mac/powerprofiles-floor-enable"
+live_enable_wants="$live_enable_root/etc/systemd/system/graphical.target.wants/$unit"
+live_enable_marker="$live_enable_root/var/lib/omarchy-mac/powerprofiles-floor-configured"
+enable_calls="$work/enable-calls"
+printf '#!/bin/bash\necho "${PLATFORM:-aarch64-apple}"\n' >"$work/live-enable-bin/omarchy-hw-platform"
+stub_apple_predicate "$work/live-enable-bin"
+cat >"$work/live-enable-bin/systemctl" <<'STUB'
+#!/bin/bash
+if [[ ${1:-} == --root=* ]]; then
+  exec /usr/bin/systemctl "$@"
+fi
+printf '%s\n' "$*" >>"$ENABLE_CALLS"
+case "$*" in
+  "show -p ActiveState --value omarchy-mac-powerprofiles-floor.service")
+    printf '%s\n' "${UNIT_ACTIVE_STATE:-inactive}"
+    exit 0
+    ;;
+  "show -p Result,ConditionResult,ConditionTimestampMonotonic omarchy-mac-powerprofiles-floor.service")
+    printf 'Result=%s\nConditionResult=%s\nConditionTimestampMonotonic=%s\n' \
+      "${UNIT_RESULT:-success}" "${UNIT_COND_RESULT:-no}" "${UNIT_COND_TS:-0}"
+    exit 0
+    ;;
+  "start --no-block omarchy-mac-powerprofiles-floor.service") exit "${START_RC:-0}" ;;
+  *) exit 0 ;;
+esac
+STUB
+printf '#!/bin/bash\nexit "${CHROOT_RC:-1}"\n' >"$work/live-enable-bin/systemd-detect-virt"
+printf '#!/bin/bash\nexit "${BOOTED_RC:-0}"\n' >"$work/live-enable-bin/systemd-notify"
+chmod +x "$work/live-enable-bin/"*
+
+# Exercise the pacman hook's own Exec= shell guard with stubs.
+hook_exec=$(sed -n 's/^Exec = \/usr\/bin\/sh -c //p' "$enable_hook")
+hook_command=${hook_exec#\'}
+hook_command=${hook_command%\'}
+hook_log="$work/hook-exec.log"
+cat >"$work/stub-enable-helper" <<'SH'
+#!/bin/bash
+echo "ran" >>"$HOOK_LOG"
+exit "${HELPER_RC:-0}"
+SH
+chmod 755 "$work/stub-enable-helper"
+hook_command=${hook_command//\/usr\/lib\/omarchy-mac\/powerprofiles-floor-enable/$work/stub-enable-helper}
+: >"$hook_log"
+CHROOT_RC=0 BOOTED_RC=0 HOOK_LOG="$hook_log" PATH="$work/live-enable-bin:$PATH" /usr/bin/sh -c "$hook_command"
+[[ ! -s $hook_log ]] || fail 'enable hook skips the helper inside a chroot' "$(cat "$hook_log")"
+: >"$hook_log"
+CHROOT_RC=1 BOOTED_RC=1 HOOK_LOG="$hook_log" PATH="$work/live-enable-bin:$PATH" /usr/bin/sh -c "$hook_command"
+[[ ! -s $hook_log ]] || fail 'enable hook skips the helper on an unbooted root' "$(cat "$hook_log")"
+: >"$hook_log"
+CHROOT_RC=1 BOOTED_RC=0 HOOK_LOG="$hook_log" PATH="$work/live-enable-bin:$PATH" /usr/bin/sh -c "$hook_command"
+[[ $(<"$hook_log") == "ran" ]] || fail 'enable hook invokes the helper on a booted non-chroot root' "$(cat "$hook_log")"
+: >"$hook_log"
+CHROOT_RC=1 BOOTED_RC=0 HELPER_RC=1 HOOK_LOG="$hook_log" PATH="$work/live-enable-bin:$PATH" /usr/bin/sh -c "$hook_command" ||
+  fail 'enable hook never fails the pacman transaction when the helper fails'
+pass 'enable hook Exec= skips chroot/unbooted roots and never fails the transaction'
+
+if (( EUID != 0 )); then
+  run_live_enable() {
+    OMARCHY_MAC_ROOT="$live_enable_root" OMARCHY_MAC_RUN_SYSTEMD="${RUN_SYSTEMD:-$work/live-enable-run}" \
+      ENABLE_CALLS="$enable_calls" PATH="$work/live-enable-bin:$PATH" "$live_enable_helper" "$@" 2>&1
+  }
+
+  # Missing omarchy-powerprofiles-floor defers without marker or live start.
+  : >"$enable_calls"
+  output=$(run_live_enable)
+  [[ ! -L $live_enable_wants && ! -e $live_enable_wants && ! -e $live_enable_marker && ! -s $enable_calls &&
+    $output == *"Deferring the CPU frequency floor"* ]] ||
+    fail 'enable helper defers when omarchy-powerprofiles-floor is missing' "$output | $(cat "$enable_calls")"
+
+  # Older runtime without smallest-core defers without marker or live start.
+  cat >"$live_enable_root/usr/bin/omarchy-powerprofiles-floor" <<'SH'
+#!/bin/bash
+exit 1
+SH
+  chmod 755 "$live_enable_root/usr/bin/omarchy-powerprofiles-floor"
+  : >"$enable_calls"
+  output=$(run_live_enable)
+  [[ ! -L $live_enable_wants && ! -e $live_enable_wants && ! -e $live_enable_marker && ! -s $enable_calls &&
+    $output == *"cannot follow the efficiency cores"* ]] ||
+    fail 'enable helper defers when runtime lacks smallest-core support' "$output | $(cat "$enable_calls")"
+
+  # Pre-existing enablement (e.g. image apply_presets before smallest-core) records
+  # the marker without starting so a later disable sticks after runtime upgrade.
+  mkdir -p "${live_enable_wants%/*}"
+  ln -s "/usr/lib/systemd/system/$unit" "$live_enable_wants"
+  : >"$enable_calls"
+  UNIT_RESULT=exec-condition UNIT_COND_RESULT=no UNIT_COND_TS=12345 run_live_enable >/dev/null
+  [[ $(readlink "$live_enable_wants") == "/usr/lib/systemd/system/$unit" && -f $live_enable_marker && ! -s $enable_calls ]] ||
+    fail 'pre-existing enablement records marker without starting before smallest-core' "$(cat "$enable_calls")"
+  systemctl --root="$live_enable_root" disable "$unit" >/dev/null 2>&1
+  cat >"$live_enable_root/usr/bin/omarchy-powerprofiles-floor" <<'SH'
+#!/bin/bash
+[[ ${1:-} == "supports" && ${2:-} == "smallest-core" ]]
+SH
+  chmod 755 "$live_enable_root/usr/bin/omarchy-powerprofiles-floor"
+  : >"$enable_calls"
+  run_live_enable >/dev/null
+  [[ ! -L $live_enable_wants && ! -e $live_enable_wants && -f $live_enable_marker && ! -s $enable_calls ]] ||
+    fail 'disable after pre-existing image enablement sticks once smallest-core arrives' "$(cat "$enable_calls")"
+  rm -f "$live_enable_marker"
+
+  # Capable runtime on non-Apple Silicon is skipped completely.
+  : >"$enable_calls"
+  PLATFORM=x86_64 run_live_enable >/dev/null
+  [[ ! -L $live_enable_wants && ! -e $live_enable_wants && ! -e $live_enable_marker && ! -s $enable_calls ]] ||
+    fail 'enable helper skips non-Apple Silicon hosts' "$(cat "$enable_calls")"
+
+  # Once capable on Apple Silicon, enable helper presets, stamps marker, reloads, and starts.
+  : >"$enable_calls"
+  run_live_enable >/dev/null
+  [[ $(readlink "$live_enable_wants") == "/usr/lib/systemd/system/$unit" && -f $live_enable_marker ]] &&
+    grep -Fxq 'daemon-reload' "$enable_calls" &&
+    grep -Fxq "start --no-block $unit" "$enable_calls" ||
+    fail 'enable helper enables, writes marker, reloads, and starts on booted Apple Silicon' "$(cat "$enable_calls")"
+
+  # Repeat runs are idempotent and never restart an active or stopped unit once marked.
+  : >"$enable_calls"
+  UNIT_ACTIVE_STATE=active run_live_enable >/dev/null
+  [[ $(readlink "$live_enable_wants") == "/usr/lib/systemd/system/$unit" && -f $live_enable_marker ]] &&
+    ! grep -Eq '^(show -p Result|daemon-reload|start )' "$enable_calls" ||
+    fail 'repeat enable helper runs do not reload or start an active unit once marked' "$(cat "$enable_calls")"
+  : >"$enable_calls"
+  UNIT_RESULT=success UNIT_COND_RESULT=yes UNIT_COND_TS=12345 run_live_enable >/dev/null
+  ! grep -Eq '^(daemon-reload|start )' "$enable_calls" ||
+    fail 'repeat enable helper runs do not restart an admin-stopped unit once marked' "$(cat "$enable_calls")"
+
+  # Explicit admin disable survives repeat hook runs and remove/reinstall cycles.
+  systemctl --root="$live_enable_root" disable "$unit" >/dev/null 2>&1
+  : >"$enable_calls"
+  UNIT_RESULT=exec-condition UNIT_COND_RESULT=no UNIT_COND_TS=12345 run_live_enable >/dev/null
+  [[ ! -L $live_enable_wants && ! -e $live_enable_wants && -f $live_enable_marker && ! -s $enable_calls ]] ||
+    fail 'explicit disable survives enable helper rerun' "$(cat "$enable_calls")"
+  PATH="$work/live-enable-bin:$PATH" "$live_enable_root/usr/lib/omarchy-mac/powerprofiles-floor-remove" "$live_enable_root"
+  "$ROOT"/install "$live_enable_root"
+  : >"$enable_calls"
+  run_live_enable >/dev/null
+  [[ ! -L $live_enable_wants && ! -e $live_enable_wants && -f $live_enable_marker && ! -s $enable_calls ]] ||
+    fail 'explicit disable survives remove, reinstall, and enable helper' "$(cat "$enable_calls")"
+
+  # Persistent and runtime masks stay masked without marker or live start.
+  rm -f "$live_enable_marker"
+  ln -s /dev/null "$live_enable_root/etc/systemd/system/$unit"
+  : >"$enable_calls"
+  run_live_enable >/dev/null
+  [[ $(readlink "$live_enable_root/etc/systemd/system/$unit") == /dev/null &&
+    ! -L $live_enable_wants && ! -e $live_enable_wants && ! -e $live_enable_marker && ! -s $enable_calls ]] ||
+    fail 'persistent mask stays masked without marker or live start' "$(cat "$enable_calls")"
+  rm -f "$live_enable_root/etc/systemd/system/$unit"
+  mkdir -p "$live_enable_root/run/systemd/system"
+  ln -s /dev/null "$live_enable_root/run/systemd/system/$unit"
+  : >"$enable_calls"
+  run_live_enable >/dev/null
+  [[ $(readlink "$live_enable_root/run/systemd/system/$unit") == /dev/null &&
+    ! -L $live_enable_wants && ! -e $live_enable_wants && ! -e $live_enable_marker && ! -s $enable_calls ]] ||
+    fail 'runtime mask stays masked without marker or live start' "$(cat "$enable_calls")"
+  rm -f "$live_enable_root/run/systemd/system/$unit"
+
+  # Earlier-sorting, same-name disable, and ignore presets keep unit disabled without live start.
+  mkdir -p "$live_enable_root/etc/systemd/system-preset"
+  echo "disable $unit" >"$live_enable_root/etc/systemd/system-preset/10-local.preset"
+  : >"$enable_calls"
+  run_live_enable >/dev/null
+  [[ ! -L $live_enable_wants && ! -e $live_enable_wants && -f $live_enable_marker && ! -s $enable_calls ]] ||
+    fail 'earlier-sorting admin disable preset keeps unit disabled and skips live start' "$(cat "$enable_calls")"
+  rm -f "$live_enable_root/etc/systemd/system-preset/10-local.preset" "$live_enable_marker"
+  echo "disable $unit" >"$live_enable_root/etc/systemd/system-preset/80-omarchy-mac-powerprofiles-floor.preset"
+  : >"$enable_calls"
+  run_live_enable >/dev/null
+  [[ ! -L $live_enable_wants && ! -e $live_enable_wants && -f $live_enable_marker && ! -s $enable_calls ]] ||
+    fail 'same-name admin disable preset keeps unit disabled and skips live start' "$(cat "$enable_calls")"
+  rm -f "$live_enable_root/etc/systemd/system-preset/80-omarchy-mac-powerprofiles-floor.preset" "$live_enable_marker"
+  echo "ignore $unit" >"$live_enable_root/etc/systemd/system-preset/10-local.preset"
+  : >"$enable_calls"
+  run_live_enable >/dev/null
+  [[ ! -L $live_enable_wants && ! -e $live_enable_wants && -f $live_enable_marker && ! -s $enable_calls ]] ||
+    fail 'admin ignore preset leaves disabled unit disabled and skips live start' "$(cat "$enable_calls")"
+  rm -f "$live_enable_root/etc/systemd/system-preset/10-local.preset" "$live_enable_marker"
+
+  # Already-enabled unit with a local disable preset is disabled and marked without starting.
+  echo "disable $unit" >"$live_enable_root/etc/systemd/system-preset/10-local.preset"
+  mkdir -p "${live_enable_wants%/*}"
+  ln -s "/usr/lib/systemd/system/$unit" "$live_enable_wants"
+  : >"$enable_calls"
+  run_live_enable >/dev/null
+  [[ ! -L $live_enable_wants && ! -e $live_enable_wants && -f $live_enable_marker && ! -s $enable_calls ]] ||
+    fail 'already-enabled unit with local disable preset is disabled and marked without starting' "$(cat "$enable_calls")"
+  rm -f "$live_enable_root/etc/systemd/system-preset/10-local.preset" "$live_enable_marker"
+
+  # Already-enabled inactive unit (including with an ignore preset) is marked, not started.
+  echo "ignore $unit" >"$live_enable_root/etc/systemd/system-preset/10-local.preset"
+  mkdir -p "${live_enable_wants%/*}"
+  ln -s "/usr/lib/systemd/system/$unit" "$live_enable_wants"
+  : >"$enable_calls"
+  run_live_enable >/dev/null
+  [[ $(readlink "$live_enable_wants") == "/usr/lib/systemd/system/$unit" && -f $live_enable_marker ]] &&
+    ! grep -Eq '^(daemon-reload|start )' "$enable_calls" ||
+    fail 'already-enabled inactive unit with ignore preset is marked without starting' "$(cat "$enable_calls")"
+  rm -f "$live_enable_root/etc/systemd/system-preset/10-local.preset" "$live_enable_marker"
+
+  # Admin-stopped unit (ran earlier, ConditionResult=yes) is marked without restarting.
+  : >"$enable_calls"
+  UNIT_RESULT=success UNIT_COND_RESULT=yes UNIT_COND_TS=12345 run_live_enable >/dev/null
+  [[ $(readlink "$live_enable_wants") == "/usr/lib/systemd/system/$unit" && -f $live_enable_marker ]] &&
+    ! grep -Eq '^(daemon-reload|start )' "$enable_calls" ||
+    fail 'admin-stopped unit is marked without restarting' "$(cat "$enable_calls")"
+
+  # Pre-enabled unit whose boot skipped via ExecCondition= starts once smallest-core arrives.
+  rm -f "$live_enable_marker"
+  : >"$enable_calls"
+  UNIT_RESULT=exec-condition UNIT_COND_RESULT=yes UNIT_COND_TS=12345 run_live_enable >/dev/null
+  [[ $(readlink "$live_enable_wants") == "/usr/lib/systemd/system/$unit" && -f $live_enable_marker ]] &&
+    grep -Fxq 'daemon-reload' "$enable_calls" &&
+    grep -Fxq "start --no-block $unit" "$enable_calls" ||
+    fail 'pre-enabled unit skipped by ExecCondition= starts after upgrade' "$(cat "$enable_calls")"
+
+  # Already-marked enabled unit whose boot skipped via ConditionPathExists= starts once supported.
+  : >"$enable_calls"
+  UNIT_RESULT=success UNIT_COND_RESULT=no UNIT_COND_TS=12345 run_live_enable >/dev/null
+  grep -Fxq 'daemon-reload' "$enable_calls" &&
+    grep -Fxq "start --no-block $unit" "$enable_calls" ||
+    fail 'already-marked unit skipped by ConditionPathExists= starts once supported' "$(cat "$enable_calls")"
+  rm -f "$live_enable_wants" "$live_enable_marker"
+
+  # Non-inactive units (active, activating, failed) are preset and marked without starting.
+  for active_state in active activating failed; do
+    rm -f "$live_enable_wants" "$live_enable_marker"
+    : >"$enable_calls"
+    UNIT_ACTIVE_STATE="$active_state" run_live_enable >/dev/null
+    [[ $(readlink "$live_enable_wants") == "/usr/lib/systemd/system/$unit" && -f $live_enable_marker ]] &&
+      ! grep -Eq '^(daemon-reload|start )' "$enable_calls" ||
+      fail "non-inactive ($active_state) unit is not started by enable helper" "$(cat "$enable_calls")"
+  done
+
+  # Failed live start warns without failing the helper.
+  rm -f "$live_enable_wants" "$live_enable_marker"
+  : >"$enable_calls"
+  output=$(START_RC=1 run_live_enable) || fail 'failed live start does not fail enable helper'
+  [[ $(readlink "$live_enable_wants") == "/usr/lib/systemd/system/$unit" && -f $live_enable_marker &&
+    $output == *"CPU frequency floor did not start"* ]] ||
+    fail 'failed live start reports a warning and keeps preset/marker' "$output"
+
+  # Unexpected marker types and marker write/publish failures never leave half-enabled state.
+  rm -f "$live_enable_wants" "$live_enable_marker"
+  mkdir -p "$live_enable_marker"
+  : >"$enable_calls"
+  output=$(run_live_enable)
+  [[ -d $live_enable_marker && ! -e $live_enable_marker/null &&
+    ! -L $live_enable_wants && ! -e $live_enable_wants && ! -s $enable_calls &&
+    $output == *"preserving unexpected"* ]] ||
+    fail 'directory at marker path is rejected without creating null or enabling' "$output"
+  rmdir "$live_enable_marker"
+  ln -s "$work/unused-marker-target" "$live_enable_marker"
+  : >"$enable_calls"
+  output=$(run_live_enable)
+  [[ -L $live_enable_marker && ! -L $live_enable_wants && ! -e $live_enable_wants && ! -s $enable_calls &&
+    $output == *"preserving unexpected"* ]] ||
+    fail 'symlink at marker path is rejected without enabling' "$output"
+  rm -f "$live_enable_marker"
+  chmod 555 "$live_enable_root/var/lib/omarchy-mac"
+  : >"$enable_calls"
+  output=$(run_live_enable)
+  chmod 755 "$live_enable_root/var/lib/omarchy-mac"
+  [[ ! -L $live_enable_wants && ! -e $live_enable_wants && ! -e $live_enable_marker && ! -s $enable_calls &&
+    $output == *"marker could not be prepared"* ]] ||
+    fail 'unwritable marker directory aborts before presetting' "$output"
+  mkdir -p "$work/fail-mv-bin"
+  printf '#!/bin/bash\nexit 1\n' >"$work/fail-mv-bin/mv"
+  chmod 755 "$work/fail-mv-bin/mv"
+  : >"$enable_calls"
+  output=$(OMARCHY_MAC_ROOT="$live_enable_root" OMARCHY_MAC_RUN_SYSTEMD="$work/live-enable-run" \
+    ENABLE_CALLS="$enable_calls" PATH="$work/fail-mv-bin:$work/live-enable-bin:$PATH" "$live_enable_helper" 2>&1)
+  [[ ! -L $live_enable_wants && ! -e $live_enable_wants && ! -e $live_enable_marker && ! -s $enable_calls &&
+    $output == *"marker could not be saved"* ]] ||
+    fail 'failed marker publication rolls back newly created enablement and skips start' "$output"
+  [[ -z $(find "$live_enable_root/var/lib/omarchy-mac" -mindepth 1) ]] ||
+    fail 'failed marker publication leaves no temporary marker files'
+
+  # Chroot, unbooted root, missing /run/systemd/system, and explicit ROOT arg skip live start.
+  rm -f "$live_enable_wants" "$live_enable_marker"
+  : >"$enable_calls"
+  CHROOT_RC=0 run_live_enable >/dev/null
+  [[ $(readlink "$live_enable_wants") == "/usr/lib/systemd/system/$unit" && -f $live_enable_marker && ! -s $enable_calls ]] ||
+    fail 'enable helper skips live start in a chroot' "$(cat "$enable_calls")"
+  rm -f "$live_enable_wants" "$live_enable_marker"
+  : >"$enable_calls"
+  BOOTED_RC=1 run_live_enable >/dev/null
+  [[ $(readlink "$live_enable_wants") == "/usr/lib/systemd/system/$unit" && -f $live_enable_marker && ! -s $enable_calls ]] ||
+    fail 'enable helper skips live start on an unbooted root' "$(cat "$enable_calls")"
+  rm -f "$live_enable_wants" "$live_enable_marker"
+  : >"$enable_calls"
+  RUN_SYSTEMD="$work/missing-run" run_live_enable >/dev/null
+  [[ $(readlink "$live_enable_wants") == "/usr/lib/systemd/system/$unit" && -f $live_enable_marker && ! -s $enable_calls ]] ||
+    fail 'enable helper skips live start when /run/systemd/system is absent' "$(cat "$enable_calls")"
+  rm -f "$live_enable_wants" "$live_enable_marker"
+  : >"$enable_calls"
+  run_live_enable "$live_enable_root" >/dev/null
+  [[ $(readlink "$live_enable_wants") == "/usr/lib/systemd/system/$unit" && -f $live_enable_marker && ! -s $enable_calls ]] ||
+    fail 'enable helper skips live start when called with explicit ROOT argument' "$(cat "$enable_calls")"
+  pass 'enable helper handles deferral, atomic marker, live start, overrides, and chroot/unbooted guards'
+else
+  pass 'live enable helper cases skipped as root'
+fi
 
 other="$work/other"
 "$ROOT"/install "$other"

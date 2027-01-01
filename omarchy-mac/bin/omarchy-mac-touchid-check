@@ -1,0 +1,178 @@
+#!/usr/bin/python3
+# omarchy:summary=Explain this Mac's Touch ID status without activating the reader
+# omarchy:args=[--json]
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+
+STATUS = {
+    "unsupported:m1-family": (
+        "Omarchy did not offer setup on this M1. For guarded setup the driver must support "
+        "xART guard pins and the Mac package must support this model."
+    ),
+    "unsupported:kernel": "Omarchy could not confirm that the kernel and driver support guarded Touch ID setup.",
+    "unsupported:restart": (
+        "The running driver could not confirm guarded setup this boot. "
+        "Omarchy recorded that a restart was needed."
+    ),
+    "unsupported:recovery": "Omarchy could not confirm that it was safe to retry Touch ID setup.",
+    "unsupported:board": "The Mac package does not offer Touch ID on this model.",
+    "unsupported:no-os-identity": "The boot loader did not supply a readable identity for this installation.",
+    "unsupported:no-calibration": "Setup could not find a way to supply the sensor calibration.",
+    "unsupported:no-root-key": "Setup could not find a way to supply the sensor key.",
+    "unsupported:runtime": "This version of Omarchy lacks the Touch ID setup hook.",
+    "available": "Omarchy recorded Touch ID setup as available this boot under Setup > Security > Fingerprint.",
+    "ready": "Omarchy recorded the reader as ready this boot. This check does not test a fingerprint.",
+    "failed": "Touch ID activation failed this boot.",
+    "not-ready": "The driver could not confirm that the reader was ready.",
+    "unproven": "The driver could not confirm the stored fingerprints were restored.",
+    "blocked": "Omarchy blocked Touch ID this boot.",
+}
+
+# Only expose the driver's status words and counters. Never read the sensor,
+# the key store, device identities or the kernel log.
+DIAGNOSTICS = {
+    "touchid": "unknown|ready|not-ready|failed|absent",
+    "sensor_attach": "unknown|attached|retrying|not-ready",
+    "restore": "unknown|restored|empty|unproven|refused",
+    "matching": "usable|legacy|unverified|blocked",
+    "xart_guard": "[012]",
+    "xart_guard_pins": "[01]",
+    "xart_guard_list": "none|loaded|unavailable",
+    "xart_guard_refusals": "[0-9]{1,10}",
+    "xarm_failures": "[0-9]{1,10}",
+}
+
+
+def read(path):
+    try:
+        if not path.is_file():
+            return ""
+        return path.read_text(encoding="ascii").rstrip("\n\0")
+    except (OSError, UnicodeError):
+        return ""
+
+
+def probe(*args):
+    try:
+        return subprocess.run(
+            args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            encoding="ascii", errors="replace", timeout=3,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def output(*args):
+    result = probe(*args)
+    return result.stdout.rstrip("\n") if result and result.returncode == 0 else None
+
+
+def checked(value, pattern):
+    return value if re.fullmatch(pattern, value or "") else None
+
+
+def packages():
+    versions = dict.fromkeys(("linux-aurora", "omarchy-mac", "aura", "libfprint-git", "fprintd"))
+    result = probe("pacman", "-Q", *versions)
+    # A missing optional package gives pacman a nonzero exit even for a partial list.
+    if result:
+        for line in result.stdout.splitlines():
+            name, _, version = line.partition(" ")
+            if name in versions:
+                versions[name] = checked(version, r"[0-9][a-zA-Z0-9.:_+~-]*")
+    return versions
+
+
+def module():
+    parameters = output("modinfo", "-F", "parm", "apple_sep")
+    names = {line.partition(":")[0] for line in (parameters or "").splitlines()}
+    report = {
+        key: key in names if parameters is not None else None
+        for key in ("xart_guard", "xart_guard_pins", "keystore_only")
+    }
+    marker = output("modinfo", "-F", "xart_guard_pins_abi", "apple_sep")
+    report["xart_guard_pins_abi"] = "absent" if marker == "" else checked(marker, "[0-9]+")
+    return report
+
+
+def diagnostics(driver):
+    directories = list(driver.glob("*.sep/diag"))
+    if len(directories) != 1:
+        return None
+    return {key: checked(read(directories[0] / key), values) for key, values in DIAGNOSTICS.items()}
+
+
+def report():
+    tree = Path(os.environ.get("OMARCHY_MAC_TOUCHID_TREE", "/proc/device-tree"))
+    driver = Path(os.environ.get("OMARCHY_MAC_TOUCHID_DRIVER", "/sys/bus/platform/drivers/apple_sep"))
+    status = read(Path(os.environ.get("OMARCHY_MAC_TOUCHID_STATUS", "/run/omarchy-mac/touchid")))
+    compatible = read(tree / "compatible").split("\0")
+    driver_status = diagnostics(driver)
+    explanation = STATUS.get(status, "No recognised Touch ID status is available for this boot.")
+    if status in ("ready", "blocked") and driver_status and driver_status["matching"] == "blocked":
+        if status == "ready":
+            explanation = "Omarchy recorded the reader as ready earlier this boot."
+        explanation += " The live driver reports that a match cannot save its state."
+    return {
+        "status": status if status in STATUS else None,
+        "explanation": explanation,
+        "board": next((s for s in compatible if re.fullmatch("apple,[jk][0-9]{3}[a-z]?", s)), None),
+        "soc": next((s for s in compatible if re.fullmatch("apple,t[0-9]{4}", s)), None),
+        "os_firmware": checked(read(tree / "chosen/asahi,os-fw-version"), r"[0-9]+(\.[0-9]+)+"),
+        "system_firmware": checked(read(tree / "chosen/asahi,system-fw-version"), r"[0-9]+(\.[0-9]+)+"),
+        "kernel": checked(output("uname", "-r"), r"[0-9][a-zA-Z0-9._+-]*"),
+        "packages": packages(),
+        "module": module(),
+        "driver": driver_status,
+    }
+
+
+def show(data):
+    def fields(values):
+        for name, value in values.items():
+            if isinstance(value, bool):
+                value = "declared" if value else "not declared"
+            print(f"  {name:<23} {value or 'unknown'}")
+
+    print(f"Touch ID this boot: {data['status'] or 'unknown'}")
+    print(data["explanation"])
+    print()
+    print(f"Mac: {data['board'] or 'unknown'} / {data['soc'] or 'unknown'}")
+    print(f"Firmware: OS {data['os_firmware'] or 'unknown'}, system {data['system_firmware'] or 'unknown'}")
+    print("Running kernel:", data["kernel"] or "unknown")
+    print("Installed packages")
+    fields(data["packages"])
+    print("apple_sep on disk for this kernel")
+    fields(data["module"])
+    if data["driver"]:
+        print("Live driver diagnostics")
+        fields(data["driver"])
+    else:
+        print("Live driver diagnostics unavailable")
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Report Touch ID status without activating the reader.", allow_abbrev=False,
+    )
+    parser.add_argument("--json", action="store_true", help="Print the report as JSON.")
+    args = parser.parse_args()
+    detector = probe("omarchy-hw-apple-silicon")
+    if detector is None:
+        parser.error("The Apple Silicon platform check could not run.")
+    if detector.returncode:
+        parser.error("An Apple Silicon Mac is required.")
+    data = report()
+    if args.json:
+        print(json.dumps(data, indent=2))
+    else:
+        show(data)
+
+
+if __name__ == "__main__":
+    main()

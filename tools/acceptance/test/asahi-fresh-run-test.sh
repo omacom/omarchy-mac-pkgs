@@ -12,6 +12,23 @@ harness="$ROOT/tools/acceptance/asahi-fresh"
 test_tmp=$(mktemp -d)
 trap 'rm -rf "$test_tmp"' EXIT
 
+# The guest must attempt the last required transaction even without a final newline.
+(
+  export OMARCHY_OPTIONAL_PACKAGES_FILE="$test_tmp/manifest"
+  export OMARCHY_OPTIONAL_REQUIRED_FILE="$test_tmp/required"
+  export OMARCHY_OPTIONAL_LOG_DIR="$test_tmp/optional-logs"
+  printf 'install.good|good' >"$OMARCHY_OPTIONAL_PACKAGES_FILE"
+  printf 'install.good' >"$OMARCHY_OPTIONAL_REQUIRED_FILE"
+  bash() { [[ $1 == "/root/omarchy-vm-alarm-snapshot" ]]; }
+  pacman() { echo "$*" >>"$OMARCHY_OPTIONAL_LOG_DIR/pacman-calls"; }
+  export -f bash pacman
+  "$harness/guest/optional-packages" >"$test_tmp/optional-output" ||
+    fail "the guest reads the last package definition" "$(cat "$test_tmp/optional-output")"
+  [[ -f $OMARCHY_OPTIONAL_LOG_DIR/pacman-calls && $(<"$OMARCHY_OPTIONAL_LOG_DIR/pacman-calls") == $'-S --noconfirm --needed good\n-Q good' ]] ||
+    fail "the guest installs and checks the last required package" "$(cat "$test_tmp/optional-output")"
+)
+pass "optional package lists work without a final newline"
+
 # The runner reads its whole configuration from OMARCHY_VM_*; start clean.
 unset "${!OMARCHY_VM_@}"
 
@@ -576,6 +593,12 @@ TEST_DOCKER_PS=$'omarchy-asahi-fresh-vm-old 127.0.0.1:22222->22/tcp, 127.0.0.1:2
   fail "a run refuses ports another container forwards, naming it" "$output"
 ! grep -q '^build ' "$TEST_DOCKER_LOG" || fail "a run refused for its ports builds nothing"
 lease_is_free || fail "a refused run releases the lease"
+TEST_DOCKER_PS='other 0.0.0.0:25900->1234/tcp' OMARCHY_VM_RUN_ID=wildcard run_harness --evidence-dir "$evidence_root"
+(( status != 0 )) && [[ $output == *'other 0.0.0.0:25900->1234/tcp'* ]] ||
+  fail "a wildcard TCP binding also owns the loopback port" "$output"
+! grep -q '^build ' "$TEST_DOCKER_LOG" || fail "a wildcard port conflict builds nothing"
+TEST_DOCKER_PS='other 127.0.0.1:22222->53/udp' OMARCHY_VM_RUN_ID=udp run_harness --evidence-dir "$evidence_root"
+(( status == 0 )) || fail "a UDP binding leaves the TCP port free" "$output"
 pass "a run refuses ports a retained VM still forwards"
 
 # --- Failed runs -------------------------------------------------------------

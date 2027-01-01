@@ -62,7 +62,11 @@ cat >"$stub_bin/nmcli" <<'SH'
 #!/bin/bash
 
 if [[ $* == "radio wifi" ]]; then
-  echo "${RADIO_STATE:-enabled}"
+  if [[ -e $TEST_LOG.radio-off ]]; then
+    echo disabled
+  else
+    echo "${RADIO_STATE:-enabled}"
+  fi
   exit 0
 fi
 state="${WIFI_STATE:-disconnected}"
@@ -133,6 +137,10 @@ if (( ${#lines[@]} == 0 )); then
   (( quiet == 0 )) && echo '-- No entries --'
   exit 0
 fi
+# The user can switch off Wi-Fi while the service reads earlier scan errors.
+if [[ ${DISABLE_DURING_POLL:-0} == 1 ]]; then
+  touch "$TEST_LOG.radio-off"
+fi
 printf '%s\n' "${lines[@]}"
 SH
 
@@ -170,7 +178,7 @@ export PLATFORM=aarch64-apple WIFI_ID=4433
 # The recovery command itself: wedge detection and the decision to reload.
 run_fix() {
   : >"$calls"
-  rm -f "$reload_marker"
+  rm -f "$reload_marker" "$calls.radio-off"
 
   RADIO_STATE="${RADIO_STATE:-enabled}" WIFI_STATE="${WIFI_STATE:-disconnected}" \
     REJECT_LINES="${REJECT_LINES:-0}" KERNEL_SCAN_LINES="${KERNEL_SCAN_LINES:-0}" \
@@ -191,6 +199,14 @@ grep -q 'radio is disabled' <<<"$out" ||
 [[ ! -s $calls ]] ||
   fail "a disabled radio leaves the driver untouched" "$(cat "$calls")"
 pass "a disabled radio exits without touching the driver"
+
+out=$(WIFI_ID=4425 DISABLE_DURING_POLL=1 KERNEL_SCAN_LINES=2 run_fix) ||
+  fail "turning Wi-Fi off during resume exits cleanly" "$out"
+grep -q 'radio is disabled' <<<"$out" ||
+  fail "turning Wi-Fi off during resume reports the disabled radio" "$out"
+[[ -e $calls.radio-off && ! -s $calls ]] ||
+  fail "turning Wi-Fi off during resume prevents a driver reload" "$(cat "$calls")"
+pass "turning Wi-Fi off during resume leaves the driver alone"
 
 out=$(WIFI_STATE=connected run_fix) || fail "a healthy resume exits cleanly" "$out"
 grep -q 'no reload needed' <<<"$out" ||

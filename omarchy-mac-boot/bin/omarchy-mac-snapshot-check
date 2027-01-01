@@ -233,6 +233,16 @@ let_through() {
   exit 0
 }
 
+backup_available() {
+  local snapshot=$top/@/.snapshots/$1
+  [[ -n $top && $1 =~ ^[0-9]+$ && -f $snapshot/info.xml && -d $snapshot/snapshot ]]
+}
+
+backup_unavailable() {
+  echo "Do not reboot yet. Cannot confirm the original backup is available." >&2
+  echo "Stop here and check your snapshots before attempting recovery." >&2
+}
+
 before_restore() {
   local mode number reason packages tree id platform=0 backup
   mode=$(restore_mode)
@@ -312,13 +322,13 @@ MESSAGE
     # checks what this restore puts back.
     if [[ -f $state/undo ]]; then
       backup=$(<"$state/undo")
-      if [[ -n $backup ]] && mount_top && [[ ! -d $top/@/.snapshots/$backup ]]; then
-        backup=""
+      if ! mount_top || ! backup_available "$backup"; then
+        backup_unavailable
+        refuse
       fi
       cat <<MESSAGE
-The last restore put back a root this Mac's boot files do not match, so this
-one is let through to put the previous root back.
-Press l and pick ${backup:+snapshot $backup, }the backup that restore made.
+The original restore failed its boot checks. This restore can put the previous root back.
+Press l and pick snapshot $backup, the backup that restore made.
 It is checked afterwards.
 MESSAGE
       mkdir -p "$state" 2>/dev/null && : >"$state/undoing"
@@ -494,9 +504,10 @@ sync_boot_files() {
     reason="Cannot put the restored kernel and initramfs on the boot partition."
   elif ! reason=$(OMARCHY_BOOT_CHECK_ROLLBACK_ESP=1 omarchy-apple-silicon-boot-check --boot-chain 2>&1 >/dev/null); then
     reason=${reason:-omarchy-apple-silicon-boot-check failed}
+  elif ! sync -f "$boot_dir"; then
+    reason="Cannot flush the restored kernel and initramfs to the boot partition."
   else
     rm -f "$image.previous" "$initramfs.previous"
-    sync "$boot_dir" 2>/dev/null
     return 0
   fi
   # Each one is tried, and the marker stays unless both came back.
@@ -505,10 +516,34 @@ sync_boot_files() {
   (( put_back )) ||
     reason+=$'\n'"The previous kernel and initramfs could not be put back: see $image.previous and $initramfs.previous."
   rm -f "$new_image" "$new_initramfs"
+  if ! sync -f "$boot_dir"; then
+    reason+=$'\n'"Cannot flush the previous kernel and initramfs to the boot partition."
+    put_back=0
+  fi
   (( had_marker || ! put_back )) || rm -f "$rollback_marker"
-  sync "$boot_dir" 2>/dev/null
   printf '%s\n' "$reason"
   return 1
+}
+
+explain_undo() {
+  local backup=$1
+  if ! backup_available "$backup"; then
+    backup_unavailable
+  elif [[ $2 == "retry" ]]; then
+    cat >&2 <<MESSAGE
+Do not reboot yet. Resolve the problem above before retrying the undo.
+Run omarchy-snapshot restore again, press l, and pick snapshot $backup, the original backup.
+MESSAGE
+  else
+    cat >&2 <<MESSAGE
+Do not reboot yet.
+To put the previous root back, run omarchy-snapshot restore again, press l,
+and pick snapshot $backup, the backup this restore just made.
+To restore another snapshot, boot it from the Limine menu and restore it there.
+MESSAGE
+  fi
+  echo 'Ignore the "Please reboot manually" that limine-snapper-restore prints next.' >&2
+  exit 100
 }
 
 after_restore() {
@@ -533,19 +568,15 @@ after_restore() {
   else
     [[ ! -f $state/undoing ]] || undoing=1
     [[ ! -f $state/rollback ]] || rollback_kver=$(<"$state/rollback")
-    reason=$(restored_mismatch "$top/@")
-    if [[ -z $reason && -n $rollback_kver ]]; then
-      reason=$(sync_boot_files "$top/@") && reason=""
-    fi
   fi
 
-  # Only a root found not to match arms the undo: one that could not be read
-  # must not let the next restore skip its check.
+  # An unreadable root must not let the next restore skip its check.
   if [[ -n $unchecked ]]; then
     {
       echo "The restored root was not checked against this Mac's boot files:"
       printf '  %s\n' "$unchecked"
     } >&2
+    [[ ! -f $state/undo ]] || explain_undo "$(<"$state/undo")" retry
     cat >&2 <<'MESSAGE'
 Nothing proves it boots with the boot files outside it. If the Mac does not
 boot it, pick the backup this restore made under Snapshots in the Limine menu,
@@ -553,6 +584,21 @@ and restore that.
 MESSAGE
     exit 100
   fi
+  reason=$(restored_mismatch "$top/@")
+  if [[ -n $reason ]]; then
+    echo "The restore put back a root this Mac's boot files do not match:" >&2
+    printf '  %s\n' "$reason" >&2
+    why_outside
+  elif [[ -n $rollback_kver ]]; then
+    if ! reason=$(sync_boot_files "$top/@"); then
+      reason=${reason:-Cannot update the boot partition.}
+      printf '%s\n' "$reason" >&2
+    fi
+  elif [[ -f $state/undo ]] && ! sync -f "$boot_dir"; then
+    echo "The boot partition still cannot be flushed." >&2
+    explain_undo "$(<"$state/undo")" retry
+  fi
+
   if [[ -z $reason ]]; then
     rm -f "$state/undo" "$state/undoing" "$state/rollback"
     if [[ -n $rollback_kver ]]; then
@@ -567,6 +613,9 @@ MESSAGE
     exit 0
   fi
 
+  # A retry can pass the pre-check and lose "undoing". Its new backup holds the refused root.
+  [[ ! -f $state/undo ]] || explain_undo "$(<"$state/undo")" retry
+
   # The backup is the snapshot the restore wrote since the pre hook let it through.
   if [[ -f $state/started && -n $top ]]; then
     backup=$(find "$top/@/.snapshots" -mindepth 2 -maxdepth 2 -name info.xml -newer "$state/started" -printf '%h\n' 2>/dev/null |
@@ -574,20 +623,7 @@ MESSAGE
   fi
   mkdir -p "$state" 2>/dev/null && printf '%s\n' "$backup" >"$state/undo"
   rm -f "$state/rollback" "$state/undoing"
-  {
-    echo "The restore put back a root this Mac's boot files do not match:"
-    printf '  %s\n' "$reason"
-  } >&2
-  why_outside
-  cat >&2 <<MESSAGE
-Do not reboot yet. Only the snapshot booted from the Limine menu is checked
-before a restore, and this one was picked from the restore's own list.
-To put the previous root back, run omarchy-snapshot restore again, press l,
-and pick ${backup:+snapshot $backup, }the backup this restore just made.
-To restore another snapshot, boot it from the Limine menu and restore it there.
-Ignore the "Please reboot manually" that limine-snapper-restore prints next.
-MESSAGE
-  exit 100
+  explain_undo "$backup" first
 }
 
 case $# in
