@@ -160,9 +160,17 @@ rm -f "$work/config"
 stock_update_m1n1
 pass "Aurora's update-m1n1 keeps its own replacement"
 
-units=$ROOT/files/usr/lib/systemd
+stage=$work/stage
+bash "$ROOT/install" "$stage"
+units=$stage/usr/lib/systemd
 service=$units/system/omarchy-mac-stage2-retry.service
 notice=$units/user/omarchy-mac-stage2-notice.service
+install -Dm755 /dev/null "$stage/bin/bash"
+# systemd-analyze does not support --user with --root. Load both directories from the staged package.
+SYSTEMD_UNIT_PATH=/usr/lib/systemd/system:/usr/lib/systemd/user \
+  systemd-analyze verify --root="$stage" --recursive-errors=yes "${service##*/}" "${notice##*/}"
+pass 'systemd accepts the installed retry and notice units'
+
 unit_command() { sed -n "s/^$1=.* -c '\\(.*\\)'$/\\1/p" "$2"; }
 for unit in "$service" "$notice"; do
   for condition in /boot/.omarchy-mac-stage2-pending '!/boot/.omarchy-mac-rolled-back' '!/etc/omarchy-mac-boot/owner-boot-chain'; do
