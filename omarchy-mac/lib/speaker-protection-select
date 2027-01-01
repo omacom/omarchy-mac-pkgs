@@ -27,15 +27,28 @@ if [[ -x $usr_root/libexec/speakerguardd/speakerguardd-gate ||
   exit 0
 fi
 
-# Split speakerguardd-v2 packages may still authorize legacy on unswitched Macs.
-split_gate=""
-if [[ -x $usr_root/libexec/speakerguardd-v2/speakerguardd-gate ]]; then
-  split_gate="$usr_root/libexec/speakerguardd-v2/speakerguardd-gate"
-elif [[ -x $usr_root/lib/speakerguardd-v2/speakerguardd-gate ]]; then
-  split_gate="$usr_root/lib/speakerguardd-v2/speakerguardd-gate"
+# Split speakerguardd-v2 packages may still authorize legacy on unswitched Macs:
+# their own gate for the older daemons first (speakerguardd-legacy-gate, which
+# takes no arguments), then the split gate's "legacy".
+legacy_gate=()
+for gate in "$usr_root/libexec/speakerguardd-v2/speakerguardd-legacy-gate" \
+  "$usr_root/lib/speakerguardd-v2/speakerguardd-legacy-gate"; do
+  if [[ -x $gate ]]; then
+    legacy_gate=("$gate")
+    break
+  fi
+done
+if (( ${#legacy_gate[@]} == 0 )); then
+  for gate in "$usr_root/libexec/speakerguardd-v2/speakerguardd-gate" \
+    "$usr_root/lib/speakerguardd-v2/speakerguardd-gate"; do
+    if [[ -x $gate ]]; then
+      legacy_gate=("$gate" legacy)
+      break
+    fi
+  done
 fi
-if [[ -n $split_gate ]]; then
-  if ! "$split_gate" legacy >/dev/null 2>&1; then
+if (( ${#legacy_gate[@]} > 0 )); then
+  if ! "${legacy_gate[@]}" >/dev/null 2>&1; then
     exit 0
   fi
 elif [[ -x $usr_root/libexec/speakerguardd-v2/speakerguardd-provision ||

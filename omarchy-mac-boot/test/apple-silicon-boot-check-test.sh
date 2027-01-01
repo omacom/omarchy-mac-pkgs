@@ -7,6 +7,7 @@ source "$(dirname "$0")/base-test.sh"
 require_command gzip
 require_command realpath
 require_command locale
+require_command dtc
 require_command python3
 
 check="$ROOT/bin/omarchy-apple-silicon-boot-check"
@@ -108,6 +109,7 @@ if [[ -f ${2:-} ]] && grep -q '^initrd of ' "$2"; then
 fi
 if [[ $1 == "-a" && -f $2 ]]; then
   cat "$analyze"
+  [[ ${TEST_LSINITCPIO_ANALYZE_FAIL:-0} != 1 ]] || exit 1
   exit 0
 fi
 [[ $1 == "-l" && -f $2 ]] || exit 1
@@ -185,6 +187,10 @@ case "$*" in
   "-ndo UUID "*) [[ -z ${TEST_LUKS_UUID:-} ]] || echo "$TEST_LUKS_UUID" ;;
 esac
 exit 0
+SH
+cat >"$stub_bin/blkid" <<'SH'
+#!/bin/bash
+[[ $* == "-o value -s UUID /dev/mapper/root" ]] && echo r
 SH
 # The dtc tools on the fixture's device trees (magic, size, then a text body):
 # fdtoverlay appends "overlay NAME" to the body, dtc prints or accepts it, and
@@ -362,6 +368,7 @@ run_check() {
     TEST_QKK_FAIL="${TEST_QKK_FAIL:-}" \
     TEST_QKK_DEPMOD="${TEST_QKK_DEPMOD:-}" \
     TEST_QKK_NODB="${TEST_QKK_NODB:-}" \
+    TEST_LSINITCPIO_ANALYZE_FAIL="${TEST_LSINITCPIO_ANALYZE_FAIL:-}" \
     OMARCHY_BOOT_CHECK_ROOT="$root" \
     OMARCHY_BOOT_CHECK_UNAME="${TEST_UNAME:-$kver}" \
     OMARCHY_APPLE_SILICON_CHANNEL_ROOT="$root" \
@@ -643,6 +650,73 @@ rm "$root/etc/default/update-m1n1"
 run_check --boot-chain
 expect_fail "an overlay no package owns" "device tree overlay /usr/lib/omarchy-mac-boot/dtb-overlays/t8103/omarchy-ane.dtbo is not owned by a package"
 pass "package-owned device tree overlays are rebuilt into m1n1 stage 2 where the configuration applies them, and an unowned one fails"
+
+# The Mac's own device tree: /etc/default/update-m1n1 gives stock update-m1n1
+# only the tree with the running Mac's first compatible. The boot check passes
+# that image as well as a pre-upgrade full-DTB image of the same installed
+# kernel, fails a stale image, honors OMARCHY_DTB_MACHINE=0 from the caller,
+# and skips unrelated overlay warnings while restoring default for matched ones.
+system linux-aurora
+cp "$ROOT/files/etc/default/update-m1n1" "$root/etc/default/update-m1n1"
+mkdir -p "$root/proc/device-tree"
+printf 'apple,j274\0apple,t8103\0apple,arm-platform\0' >"$root/proc/device-tree/compatible"
+printf '/dts-v1/;\n/ { compatible = "apple,j274", "apple,t8103", "apple,arm-platform"; };\n' |
+  dtc -q -I dts -O dtb -o "$root${dtbs[2]}" - || fail "dtc builds the Mac's device tree"
+# A pre-upgrade full-DTB image of the same installed kernel still passes.
+write_boot_bin "${dtbs[@]}"
+run_check --boot-chain
+expect_pass "a pre-upgrade full-DTB image of the same installed kernel"
+# A stale image (wrong bytes) still fails even with the fallback enabled.
+printf 'stale-image' >"$root/boot/efi/m1n1/boot.bin"
+run_check --boot-chain
+expect_fail "a stale m1n1 image beside the machine-dtb configuration" "m1n1/boot.bin on the system ESP (/boot/efi) is not m1n1"
+# A single-DTB image built by stock update-m1n1 passes.
+write_boot_bin "${dtbs[2]}"
+run_check --boot-chain
+expect_pass "an m1n1 image update-m1n1 built with the Mac's own device tree"
+# OMARCHY_DTB_MACHINE=0 in the caller environment forces the full-DTB check.
+OMARCHY_DTB_MACHINE=0 run_check --boot-chain
+expect_fail "single-DTB image refused when caller sets OMARCHY_DTB_MACHINE=0" "m1n1/boot.bin on the system ESP (/boot/efi) is not m1n1"
+write_boot_bin "${dtbs[@]}"
+OMARCHY_DTB_MACHINE=0 run_check --boot-chain
+expect_pass "full-DTB image passes when caller sets OMARCHY_DTB_MACHINE=0"
+write_boot_bin "${dtbs[2]}"
+mkdir -p "$root/usr/lib/omarchy-mac-boot/dtb-overlays/t6000"
+printf 'overlay\n' >"$root/usr/lib/omarchy-mac-boot/dtb-overlays/t6000/omarchy-ane.dtbo"
+printf '/usr/lib/omarchy-mac-boot/dtb-overlays/t6000/omarchy-ane.dtbo omarchy-ane\n' >"$test_tmp/files/owners"
+run_check --boot-chain
+expect_pass "the Mac's own device tree beside an overlay for another one"
+! grep -Fq "leaves the device tree overlays out" "$test_tmp/err" ||
+  fail "an overlay for another device tree draws no warning" "$(cat "$test_tmp/err")"
+mkdir -p "$root/usr/lib/omarchy-mac-boot/dtb-overlays/t8103"
+printf 'overlay\n' >"$root/usr/lib/omarchy-mac-boot/dtb-overlays/t8103/omarchy-ane.dtbo"
+printf '/usr/lib/omarchy-mac-boot/dtb-overlays/t8103/omarchy-ane.dtbo omarchy-ane\n' >>"$test_tmp/files/owners"
+run_check --boot-chain
+expect_fail "an overlay for the Mac's own device tree, which brings back the default" "m1n1/boot.bin on the system ESP (/boot/efi) is not m1n1"
+pass "the Mac's own device tree is rebuilt as update-m1n1 builds it, preserves package-only upgrades, honors OMARCHY_DTB_MACHINE=0, and restores default for matched overlays"
+
+# A T8132 can reject a full image even when it fits in the CTXR slot.
+machine_system() {
+  local board=$1 soc=$2
+  system linux-aurora t6000-j314s.dtb "$soc-$board.dtb"
+  cp "$ROOT/files/etc/default/update-m1n1" "$root/etc/default/update-m1n1"
+  mkdir -p "$root/proc/device-tree"
+  printf 'apple,%s\0apple,%s\0apple,arm-platform\0' "$board" "$soc" >"$root/proc/device-tree/compatible"
+  printf '/dts-v1/;\n/ { compatible = "apple,%s", "apple,%s"; };\n' "$board" "$soc" |
+    dtc -q -I dts -O dtb -o "$root${dtbs[1]}" -
+}
+machine_system j604 t8132
+write_boot_bin "${dtbs[@]}"
+run_check --boot-chain
+expect_fail "a full image on T8132" "run sudo update-m1n1"
+cp "$esp/m1n1/boot.bin" "$esp/m1n1/boot-ctxr.bin"
+write_boot_bin "${dtbs[1]}"
+run_check --boot-chain
+expect_fail "a full confined image on T8132" "run sudo /usr/share/libalpm/scripts/omarchy-mac-boot-ctxr"
+cp "$esp/m1n1/boot.bin" "$esp/m1n1/boot-ctxr.bin"
+run_check --boot-chain
+expect_pass "both T8132 images with just the selected tree"
+pass "a T8132 with a unique match needs both images rebuilt with its own tree"
 
 # update-m1n1's defaults: := fills unset and empty settings alike.
 for config in '' 'DTBS=\nSOURCE=""\n' 'CONFIG=\nM1N1=\nU_BOOT=\n' 'M1N1_UPDATE_DISABLED=\n'; do
@@ -939,10 +1013,13 @@ mkdir -p "$root/var/lib/omarchy/mac-first-boot"
 printf 'root UUID=0422663f-9969-4953-900f-b342703b7e84 none luks\n' >"$root/etc/crypttab"
 rm "$root/boot/initramfs-linux-asahi.img"
 TEST_PATH="$no_objcopy_path" run_check --boot-chain
-mv "$test_tmp/objcopy" "$stub_bin/objcopy"
 expect_pass "an encrypted Limine Mac without binutils and without /boot/initramfs"
 grep -Fq "objcopy (binutils) is not installed; not checking the initramfs inside the UKI" "$test_tmp/err" ||
   fail "a skipped encrypted initramfs check is named" "$(cat "$test_tmp/err")"
+sed -i 's/root=UUID=r/root=UUID=wrong/' "$esp/limine.conf"
+TEST_PATH="$no_objcopy_path" run_check --boot-chain
+mv "$test_tmp/objcopy" "$stub_bin/objcopy"
+expect_fail "a Limine entry naming the wrong root UUID" "does not name the filesystem on /dev/mapper/root"
 pass "the Limine entry's hash and the UKI's kernel and initramfs are checked"
 
 limine_system /boot/efi 'UUID=r / ext4 rw,relatime 0 1' 'root=UUID=r rw quiet'
@@ -1155,6 +1232,19 @@ run_check --boot-chain
 expect_fail "rebuilt image of exactly 16 MiB with stale boot-ctxr.bin" \
   "m1n1/boot-ctxr.bin on the system ESP (/boot/efi) $ctxr_mismatch; run sudo /usr/share/libalpm/scripts/omarchy-mac-boot-ctxr, then omarchy update"
 pass "stock update-m1n1 enforces aura's 16 MiB slot for m1n1/boot-ctxr.bin before stale advice, without affecting pre-M4 Macs or stand-downs"
+
+machine_system j616c t6041
+size_m1n1_for_image "$ctxr_slot"
+cp "$esp/m1n1/boot.bin" "$esp/m1n1/boot-ctxr.bin"
+write_boot_bin "${dtbs[1]}"
+run_check --boot-chain
+expect_pass "full confined image at the slot limit beside a single-tree boot.bin"
+size_m1n1_for_image "$ctxr_over"
+cp "$esp/m1n1/boot.bin" "$esp/m1n1/boot-ctxr.bin"
+write_boot_bin "${dtbs[1]}"
+run_check --boot-chain
+expect_fail "full confined image one byte over the slot limit" "run sudo /usr/share/libalpm/scripts/omarchy-mac-boot-ctxr"
+pass "the full-image fallback respects the confined slot size"
 
 # Aurora's update-m1n1 (asahi-scripts 20261023-9, test/fixtures/aurora) builds
 # Stage 2 with bootchain.py. On an M4 with aura's monitor-free marker that is
@@ -1560,3 +1650,123 @@ TEST_AURORA_VER=7.3.0.aurora2-2 TEST_INSTALLED="linux-aurora mesa-aurora vulkan-
 [[ ! -s $test_tmp/mesa-hook.err ]] ||
   fail "mesa check hook stays quiet once mesa-aurora/vulkan-aurora are installed"
 pass "linux-aurora 7.3 boot check and pacman hook catch stock mesa/vulkan-asahi while allowing paired and headless installs"
+
+# On an Aurora Limine Mac, the Aurora Stage 2 path exits before the stock
+# check, so it must compare Limine, its menu and UKI against the system ESP.
+aurora_system
+mkdir -p "$root/usr/share/limine" "$esp/EFI/Linux" "$esp/EFI/BOOT" "$existing"
+: >"$root/var/lib/omarchy/limine.enabled"
+printf 'ESP_PATH="/boot/efi"\nENABLE_UKI=yes\n' >"$root/etc/default/limine"
+printf 'UUID=r / btrfs rw,subvol=/@ 0 0\n' >"$root/etc/fstab"
+printf 'LIMINE\n' >"$root/usr/share/limine/BOOTAA64.EFI"
+cp "$root/usr/share/limine/BOOTAA64.EFI" "$esp/EFI/BOOT/BOOTAA64.EFI"
+uki="$esp/EFI/Linux/omarchy_linux-aurora.efi"
+{ cat "$modules/vmlinuz"; printf 'initrd\n'; } >"$uki"
+printf '/+Omarchy\n  //linux-aurora\n    protocol: efi\n    path: boot():/EFI/Linux/omarchy_linux-aurora.efi#%s\n    cmdline: root=UUID=r rw rootflags=subvol=@ quiet\n' \
+  "$(b2sum "$uki" | cut -d' ' -f1)" >"$esp/limine.conf"
+rm -f "$root/boot/grub/grub.cfg"
+printf '%s\0' "$partuuid" >"$root/proc/device-tree/chosen/asahi,efi-system-partition"
+cp -a "$esp/." "$existing/"
+esp_mismatch="is not the one on the system ESP (PARTUUID=$partuuid), which U-Boot boots"
+for mode in --boot-chain ""; do
+  TEST_EXISTING_MOUNT="$existing" run_check ${mode:+"$mode"}
+  expect_pass "an Aurora Limine Mac whose system ESP holds the Limine files (${mode:-full check})"
+  grep -Fq "running linux-aurora $kver; installed boot files match" "$test_tmp/out" ||
+    fail "an Aurora Limine Mac reports the installed kernel identity (${mode:-full check})" "$(cat "$test_tmp/out")"
+  grep -Fq "aurora-stage2.py plan" "$calls" ||
+    fail "an Aurora Limine Mac takes the Aurora Stage 2 path (${mode:-full check})" "$(cat "$calls")"
+done
+rm -rf "$existing/EFI" "$existing/limine.conf"
+TEST_EXISTING_MOUNT="$existing" run_check --boot-chain
+expect_fail "an Aurora Limine Mac whose ESP_PATH is another ESP than the system one" "/boot/efi/EFI/BOOT/BOOTAA64.EFI $esp_mismatch"
+cp -a "$esp/EFI" "$esp/limine.conf" "$existing/"
+printf 'GRUB\n' >"$existing/EFI/BOOT/BOOTAA64.EFI"
+TEST_EXISTING_MOUNT="$existing" run_check --boot-chain
+expect_fail "an Aurora Limine Mac whose system ESP loader slot is not the checked Limine" "/boot/efi/EFI/BOOT/BOOTAA64.EFI $esp_mismatch"
+TEST_EXISTING_MOUNT="$existing" run_check
+expect_fail "an Aurora Limine Mac whose system ESP loader slot diverges in the full check" "/boot/efi/EFI/BOOT/BOOTAA64.EFI $esp_mismatch"
+cp "$esp/EFI/BOOT/BOOTAA64.EFI" "$existing/EFI/BOOT/BOOTAA64.EFI"
+printf 'older\n' >>"$existing/EFI/Linux/omarchy_linux-aurora.efi"
+TEST_EXISTING_MOUNT="$existing" run_check --boot-chain
+expect_fail "an Aurora Limine Mac whose system ESP holds another UKI" "/boot/efi/EFI/Linux/omarchy_linux-aurora.efi $esp_mismatch"
+cp "$esp/EFI/Linux/omarchy_linux-aurora.efi" "$existing/EFI/Linux/omarchy_linux-aurora.efi"
+sed -i 's/quiet$/quiet splash/' "$existing/limine.conf"
+TEST_EXISTING_MOUNT="$existing" run_check --boot-chain
+expect_fail "an Aurora Limine Mac whose system ESP holds another menu" "/boot/efi/limine.conf $esp_mismatch"
+cp "$esp/limine.conf" "$existing/limine.conf"
+cp "$test_tmp/aurora-previous.bin" "$existing/m1n1/boot-ctxr.bin"
+OMARCHY_BOOT_CHECK_ROLLBACK_ESP=1 TEST_EXISTING_MOUNT="$existing" run_check --boot-chain
+expect_pass "a snapshot restore on an Aurora Limine Mac whose system ESP holds the checked Limine files"
+grep -Fq "m1n1/boot-ctxr.bin and Limine on the system ESP are the ones that booted this snapshot" "$test_tmp/out" ||
+  fail "a snapshot restore on an Aurora Limine Mac reports the Stage 2 and Limine that booted" "$(cat "$test_tmp/out")"
+printf 'GRUB\n' >"$existing/EFI/BOOT/BOOTAA64.EFI"
+OMARCHY_BOOT_CHECK_ROLLBACK_ESP=1 TEST_EXISTING_MOUNT="$existing" run_check --boot-chain
+expect_fail "a snapshot restore on an Aurora Limine Mac whose system ESP loader diverges" "/boot/efi/EFI/BOOT/BOOTAA64.EFI $esp_mismatch"
+aurora_system
+mkdir -p "$existing"
+printf '%s\0' "$partuuid" >"$root/proc/device-tree/chosen/asahi,efi-system-partition"
+cp -a "$esp/." "$existing/"
+mkdir -p "$esp/EFI/BOOT"
+printf 'ESP_PATH="/boot/efi"\nENABLE_UKI=yes\n' >"$root/etc/default/limine"
+printf 'LIMINE\n' >"$esp/EFI/BOOT/BOOTAA64.EFI"
+printf 'menu\n' >"$esp/limine.conf"
+TEST_EXISTING_MOUNT="$existing" run_check --boot-chain
+expect_pass "an Aurora GRUB Mac without limine.enabled ignores absent Limine files on the system ESP"
+mkdir -p "$existing/EFI/BOOT"
+printf 'GRUB\n' >"$existing/EFI/BOOT/BOOTAA64.EFI"
+TEST_EXISTING_MOUNT="$existing" run_check --boot-chain
+expect_pass "an Aurora GRUB Mac without limine.enabled ignores differing Limine files on the system ESP"
+pass "an Aurora Limine Mac compares Limine, its menu and UKI against the system ESP"
+
+# Matching kernels need no redundant sha256sum pass after cmp -s, and an
+# initramfs listing that already proves sd-encrypt skips lsinitcpio -a.
+system linux-aurora
+mkdir -p "$root/etc" "$root/var/lib/omarchy/mac-first-boot" "$root/boot/omarchy"
+printf '/dev/mapper/root / btrfs subvol=@ 0 0\n' >"$root/etc/fstab"
+printf 'root UUID=0422663f-9969-4953-900f-b342703b7e84 none luks\n' >"$root/etc/crypttab"
+printf 'linux /vmlinuz-linux-aurora root=/dev/mapper/root rd.luks.name=0422663f-9969-4953-900f-b342703b7e84=root rd.luks.key=0422663f-9969-4953-900f-b342703b7e84=/omarchy/luks-key:UUID=b\ninitrd /initramfs-linux-aurora.img\n' >"$root/boot/grub/grub.cfg"
+: >"$root/var/lib/omarchy/mac-first-boot/pending"
+printf 'usr/lib/modules/%s/kernel/drivers/gpu/drm/apple/appledrm.ko.zst\nusr/bin/init\nusr/bin/systemd-cryptsetup\nusr/lib/systemd/system-generators/systemd-cryptsetup-generator\n' "$kver" >"$test_tmp/initramfs"
+printf '==> Image: initramfs\n==> Early hook run order:\n  asahi\n' >"$test_tmp/initramfs.analyze"
+run_check linux-aurora
+expect_pass "an encrypted root with cached systemd-cryptsetup entries"
+! grep -Fq 'sudo:sha256sum ' "$calls" ||
+  fail "identical vmlinuz files are not hashed with sha256sum after cmp -s" "$(cat "$calls")"
+(( $(grep -Fc 'sudo:lsinitcpio -l ' "$calls") == 1 )) ||
+  fail "the initramfs is listed once with lsinitcpio -l" "$(cat "$calls")"
+! grep -Fq 'sudo:lsinitcpio -a ' "$calls" ||
+  fail "lsinitcpio -a is skipped when cached listing proves systemd sd-encrypt" "$(cat "$calls")"
+
+printf 'usr/lib/modules/%s/kernel/drivers/gpu/drm/apple/appledrm.ko.zst\nusr/lib/initcpio/hooks/sd-encrypt\n' "$kver" >"$test_tmp/initramfs"
+run_check linux-aurora
+expect_pass "an encrypted root with cached hooks/sd-encrypt entry"
+! grep -Fq 'sudo:lsinitcpio -a ' "$calls" ||
+  fail "lsinitcpio -a is skipped when cached listing proves hooks/sd-encrypt" "$(cat "$calls")"
+
+printf 'usr/lib/modules/%s/kernel/drivers/gpu/drm/apple/appledrm.ko.zst\nusr/bin/init\n' "$kver" >"$test_tmp/initramfs"
+printf 'HOOKS="base systemd autodetect block sd-encrypt filesystems fsck"\n' >"$test_tmp/initramfs.analyze"
+run_check linux-aurora
+expect_pass "an encrypted root whose sd-encrypt is only reported by lsinitcpio -a"
+grep -Fq 'sudo:lsinitcpio -a ' "$calls" ||
+  fail "lsinitcpio -a runs as fallback when cached listing does not prove sd-encrypt" "$(cat "$calls")"
+
+printf 'usr/lib/modules/%s/kernel/drivers/gpu/drm/apple/appledrm.ko.zst\nusr/bin/systemd-cryptsetup\n' "$kver" >"$test_tmp/initramfs"
+printf 'HOOKS="base systemd autodetect block filesystems fsck"\n' >"$test_tmp/initramfs.analyze"
+run_check linux-aurora
+expect_fail "an encrypted root with only systemd-cryptsetup and no sd-encrypt in lsinitcpio -a" "/boot/initramfs-linux-aurora.img does not contain sd-encrypt"
+grep -Fq 'sudo:lsinitcpio -a ' "$calls" ||
+  fail "lsinitcpio -a fallback runs before failing on incomplete systemd-cryptsetup entries" "$(cat "$calls")"
+
+printf 'usr/lib/modules/%s/kernel/drivers/gpu/drm/apple/appledrm.ko.zst\nusr/bin/init\n' "$kver" >"$test_tmp/initramfs"
+printf 'HOOKS="base systemd autodetect block sd-encrypt filesystems fsck"\n' >"$test_tmp/initramfs.analyze"
+TEST_LSINITCPIO_ANALYZE_FAIL=1 run_check linux-aurora
+expect_fail "an encrypted root when lsinitcpio -a fails and listing lacks sd-encrypt proof" "/boot/initramfs-linux-aurora.img does not contain sd-encrypt"
+grep -Fq 'sudo:lsinitcpio -a ' "$calls" ||
+  fail "lsinitcpio -a runs before failing when listing lacks sd-encrypt proof" "$(cat "$calls")"
+
+printf 'usr/lib/modules/%s/kernel/drivers/gpu/drm/apple/appledrm.ko.zst\nusr/bin/systemd-cryptsetup\nusr/lib/systemd/system-generators/systemd-cryptsetup-generator\n' "$kver" >"$test_tmp/initramfs"
+TEST_LSINITCPIO_ANALYZE_FAIL=1 run_check linux-aurora
+expect_pass "an encrypted root when lsinitcpio -a would fail but listing proves sd-encrypt"
+! grep -Fq 'sudo:lsinitcpio -a ' "$calls" ||
+  fail "lsinitcpio -a is not called when cached listing proves sd-encrypt" "$(cat "$calls")"
+pass "boot check skips redundant vmlinuz sha256sum and lsinitcpio -a while preserving the lsinitcpio -a fallback"

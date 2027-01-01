@@ -137,7 +137,12 @@ evidence_root=$(realpath -m -- "$evidence_root")
 [[ $evidence_root != "$state_real" && $evidence_root != "$state_real"/* ]] ||
   fail "the evidence directory $evidence_root is inside the state directory $state_real"
 work=$state_real/runs/$run_id
-mkdir -p "$work" "$evidence_root/mac-image-$run_id"
+mkdir -p "$state_real/runs" "$evidence_root"
+mkdir "$work" || fail "cannot create $work for a new run"
+if ! mkdir "$evidence_root/mac-image-$run_id"; then
+  rmdir "$work"
+  fail "cannot create evidence for run $run_id under $evidence_root"
+fi
 evidence_dir=$evidence_root/mac-image-$run_id
 : >"$evidence_dir/run.txt"
 serial_sock=$work/serial.sock

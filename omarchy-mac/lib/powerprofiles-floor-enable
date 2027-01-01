@@ -1,0 +1,144 @@
+#!/bin/bash
+# Apply the CPU frequency floor vendor preset once on Apple Silicon and start
+# the unit on a booted live system when newly enabled or skipped at boot.
+set -euo pipefail
+
+if (( $# > 1 )); then
+  echo "Usage: powerprofiles-floor-enable [ROOT]" >&2
+  exit 2
+fi
+
+arg_root=${1:-}
+if [[ -n $arg_root ]]; then
+  [[ $arg_root == /* ]] || { echo "Use an absolute root directory" >&2; exit 2; }
+  root=${arg_root%/}
+elif (( EUID != 0 )) && [[ -n ${OMARCHY_MAC_ROOT:-} ]]; then
+  [[ $OMARCHY_MAC_ROOT == /* ]] || { echo "Use an absolute root directory" >&2; exit 2; }
+  root=${OMARCHY_MAC_ROOT%/}
+else
+  root=""
+fi
+
+if (( EUID != 0 )) && [[ -n ${OMARCHY_MAC_RUN_SYSTEMD:-} ]]; then
+  run_systemd=$OMARCHY_MAC_RUN_SYSTEMD
+else
+  run_systemd=/run/systemd/system
+fi
+
+omarchy-hw-apple-silicon 2>/dev/null || exit 0
+
+unit=omarchy-mac-powerprofiles-floor.service
+vendor_unit="/usr/lib/systemd/system/$unit"
+wants="$root/etc/systemd/system/graphical.target.wants/$unit"
+marker="$root/var/lib/omarchy-mac/powerprofiles-floor-configured"
+marker_dir=${marker%/*}
+floor_command="$root/usr/bin/omarchy-powerprofiles-floor"
+temp_marker=""
+newly_enabled=0
+post_state=""
+
+cleanup() {
+  if [[ -n $temp_marker ]]; then
+    rm -f -- "$temp_marker" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT
+
+prepare_marker() {
+  mkdir -p -m 0755 "$marker_dir" 2>/dev/null || return 1
+  temp_marker=$(mktemp "$marker_dir/.powerprofiles-floor-configured.XXXXXX" 2>/dev/null) || {
+    temp_marker=""
+    return 1
+  }
+  chmod 0644 "$temp_marker" 2>/dev/null || return 1
+}
+
+skipped_at_boot() {
+  local result="" condition_result="" condition_ts="" key value
+  while IFS='=' read -r key value; do
+    case $key in
+      Result) result=$value ;;
+      ConditionResult) condition_result=$value ;;
+      ConditionTimestampMonotonic) condition_ts=$value ;;
+    esac
+  done < <(systemctl show -p Result,ConditionResult,ConditionTimestampMonotonic "$unit" 2>/dev/null || true)
+  [[ $result == "exec-condition" || ($condition_result == "no" && -n $condition_ts && $condition_ts != "0") ]]
+}
+
+# schedutil ramps too slowly for bursty work on Apple Silicon; apply the vendor
+# preset once, so earlier-sorting or same-name /etc presets, masks and later
+# explicit disables stay the administrator's choice.
+if [[ -f $marker && ! -L $marker ]]; then
+  :
+elif [[ -e $marker || -L $marker ]]; then
+  echo "Warning: preserving unexpected CPU frequency floor marker: $marker" >&2
+elif [[ ! -L $wants && ! -x $floor_command ]]; then
+  echo "Deferring the CPU frequency floor: this Omarchy has no omarchy-powerprofiles-floor"
+elif [[ ! -L $wants ]] && ! "$floor_command" supports smallest-core >/dev/null 2>&1; then
+  echo "Deferring the CPU frequency floor: this Omarchy's floor cannot follow the efficiency cores"
+else
+  unit_state=$(systemctl --root="${root:-/}" is-enabled "$unit" 2>/dev/null || true)
+  if [[ $unit_state == masked* ]]; then
+    echo "Preserving masked CPU frequency floor unit: $unit"
+  elif [[ $unit_state != "enabled" && ! -x $floor_command ]]; then
+    echo "Deferring the CPU frequency floor: this Omarchy has no omarchy-powerprofiles-floor"
+  elif [[ $unit_state != "enabled" ]] && ! "$floor_command" supports smallest-core >/dev/null 2>&1; then
+    echo "Deferring the CPU frequency floor: this Omarchy's floor cannot follow the efficiency cores"
+  elif ! prepare_marker; then
+    echo "Warning: the CPU frequency floor marker could not be prepared; the next run tries again." >&2
+  else
+    was_enabled=0
+    if [[ $unit_state == "enabled" ]]; then
+      was_enabled=1
+    fi
+    had_wants=0
+    if [[ -e $wants || -L $wants ]]; then
+      had_wants=1
+    fi
+    # A failed preset must not stop setup or pacman; no marker, so the next run tries again.
+    if systemctl --root="${root:-/}" preset "$unit"; then
+      if mv -fT "$temp_marker" "$marker" 2>/dev/null; then
+        temp_marker=""
+        post_state=$(systemctl --root="${root:-/}" is-enabled "$unit" 2>/dev/null || true)
+        if (( ! was_enabled )) && [[ $post_state == "enabled" ]]; then
+          newly_enabled=1
+        fi
+      else
+        if (( ! had_wants )) && [[ -L $wants && $(readlink "$wants") == "$vendor_unit" ]]; then
+          rm -f -- "$wants" || true
+          rmdir "${wants%/*}" 2>/dev/null || true
+        fi
+        echo "Warning: the CPU frequency floor marker could not be saved; the next run tries again." >&2
+      fi
+    else
+      echo "Warning: the CPU frequency floor could not be enabled; the next run tries again." >&2
+    fi
+  fi
+fi
+
+# Start on a booted live system when this run newly enabled the unit, or when
+# an already-enabled unit skipped boot before smallest-core support arrived.
+if [[ -z $arg_root && -d $run_systemd && -f $marker && ! -L $marker ]]; then
+  should_check_start=0
+  if (( newly_enabled )); then
+    should_check_start=1
+  elif [[ -x $floor_command ]] && "$floor_command" supports smallest-core >/dev/null 2>&1; then
+    enabled_state=${post_state:-$(systemctl --root="${root:-/}" is-enabled "$unit" 2>/dev/null || true)}
+    if [[ $enabled_state == "enabled" ]]; then
+      should_check_start=1
+    fi
+  fi
+  if (( should_check_start )) &&
+    command -v systemd-detect-virt >/dev/null 2>&1 &&
+    ! systemd-detect-virt --quiet --chroot &&
+    command -v systemd-notify >/dev/null 2>&1 &&
+    systemd-notify --booted; then
+    active_state=$(systemctl show -p ActiveState --value "$unit" 2>/dev/null || true)
+    if [[ $active_state == "inactive" ]] && { (( newly_enabled )) || skipped_at_boot; }; then
+      systemctl daemon-reload || true
+      systemctl start --no-block "$unit" || echo "Warning: the CPU frequency floor did not start." >&2
+    fi
+  fi
+fi
+
+exit 0

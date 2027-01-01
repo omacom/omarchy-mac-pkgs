@@ -325,6 +325,52 @@ rm "$mac_root/boot/initramfs-linux-aurora.img"
 verify
 expect_verified "an encrypted Limine Mac whose UKI initramfs has sd-encrypt while /boot/initramfs is absent"
 
+# Model a package adding dwc3-apple to the HID drop-in before the UKI catches up.
+limine_mac
+limine_mac_luks
+hid_conf=etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf
+install -Dm644 "$tmp/stage/$hid_conf" "$mac_root/$hid_conf"
+cat >"$mac_stubs/modinfo" <<'SH'
+#!/bin/bash
+case "$*" in
+  "-k $TEST_TARGET -F filename dwc3-apple") [[ -e $MAC_STATE/modular ]] || exit 1; echo "/lib/modules/$TEST_TARGET/kernel/dwc3-apple.ko" ;;
+  "-k $TEST_TARGET -F filename usbhid") echo "(builtin)" ;;
+  *) exit 1 ;;
+esac
+SH
+chmod +x "$mac_stubs/modinfo"
+export TEST_TARGET=$mac_kver
+printf 'MODULES+=(unrelated)\n' >"$mac_root/etc/mkinitcpio.conf.d/99-local.conf"
+verify
+expect_verified "a kernel with built-in and absent HID drivers and no modular HID drivers"
+
+: >"$mac_state/modular"
+cat >>"$mac_root/$hid_conf" <<'SH'
+if [[ $(modinfo -k "$KERNELVERSION" -F filename dwc3-apple) == /* ]]; then
+  MODULES+=(dwc3-apple)
+fi
+SH
+cp "$mac_state/initramfs" "$mac_state/uki-initramfs"
+printf 'usr/lib/modules/%s/kernel/dwc3-apple.ko\n' "$mac_kver" >>"$mac_state/initramfs"
+printf '%s\n' "usr/lib/modules/$mac_kver/kernel/dwc3-apple-extra.ko" "usr/lib/modules/$mac_kver/kernel/dwc3-apple.ko.bak" \
+  "usr/lib/modules/6.16.0-aurora9-ARCH/kernel/dwc3-apple.ko" >>"$mac_state/uki-initramfs"
+verify 6.16.0-aurora9-ARCH
+expect_refused "a driver only in the standalone image or another kernel" "omarchy_linux-aurora.efi does not contain dwc3-apple"
+
+printf './usr/lib/modules/%s/kernel/dwc3_apple.ko.zst\n' "$mac_kver" >>"$mac_state/uki-initramfs"
+verify
+expect_refused "a UKI without the early load list" "lacks etc/modules-load.d/MODULES.conf"
+mkdir -p "$mac_state/initrd-tree/etc/modules-load.d"
+load_list=$mac_state/initrd-tree/etc/modules-load.d/MODULES.conf
+printf '# dwc3-apple\ndwc3-apple-extra\n' >"$load_list"
+verify
+expect_refused "a driver included but not requested at unlock" "does not load dwc3-apple"
+printf 'dwc3_apple\n' >>"$load_list"
+verify 6.16.0-aurora9-ARCH
+expect_verified "the updated kernel's compressed driver and early load entry"
+unset TEST_TARGET
+pass "update-verify checks the HID drivers requested for the next kernel in the UKI"
+
 limine_mac
 limine_mac_luks
 mac_cmdline="root=UUID=r rw rootflags=subvol=@ quiet"

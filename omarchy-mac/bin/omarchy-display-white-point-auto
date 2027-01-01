@@ -150,6 +150,8 @@ stepped_aside=0
 aside_target=""
 aside_value=""
 polls=0
+reset_average=0
+resumed_from_dark=0
 
 load_state() {
   local saved=""
@@ -246,8 +248,9 @@ read_room() {
   [[ $lux =~ ^[0-9]+$ && $kelvin =~ ^[1-9][0-9]*$ ]] || return 0
   (( lux >= MIN_LUX && kelvin >= 1500 && kelvin <= 20000 )) || return 0
   reading=$(( 1000000000 / kelvin ))
-  if [[ -z $average ]]; then
+  if [[ -z $average ]] || (( reset_average )); then
     average=$reading
+    reset_average=0
   else
     average=$(( average + (reading - average) * SMOOTH_PERCENT / 100 ))
   fi
@@ -262,7 +265,7 @@ let_go() {
 # hyprsunset is asked when the room asks for another white point, and otherwise once every RECHECK_POLLS,
 # so a night light turned off, or a hyprsunset restart, is noticed.
 tick() {
-  local effective moved status
+  local effective moved status was_resumed
   read_room
   [[ -n $average ]] || return 0
   millimired_to_target "$average"
@@ -280,6 +283,8 @@ tick() {
     stepped_aside=1
     return 0
   fi
+  was_resumed=$resumed_from_dark
+  resumed_from_dark=0
 
   if [[ -n $aside_target ]]; then
     if [[ $current == "$aside_value" ]] && (( moved < DEADBAND_KELVIN )); then
@@ -296,8 +301,9 @@ tick() {
       stepped_aside=1
       return 0
     fi
-    # Native white over a white point the loop was holding is the night light toggle: leave it.
-    if [[ -n $last_set ]] && (( current >= NATIVE_KELVIN )); then
+    # Native white over a white point the loop was holding is the night light toggle: leave it,
+    # except right after waking from DPMS off when night light may have turned on and off while dark.
+    if (( ! was_resumed )) && [[ -n $last_set ]] && (( current >= NATIVE_KELVIN )); then
       let_go
       stepped_aside=1
       aside_target=$target
@@ -355,31 +361,90 @@ restore_native() {
   refresh_bar
 }
 
+# True when any connected display has DPMS on, or when DRM sysfs has no
+# connected connectors to inspect (safe fallback).
+any_display_active() {
+  local drm_dir=${OMARCHY_DRM_DEVICES_DIR:-/sys/class/drm}
+  local conn status dpms saw_connected=0
+
+  for conn in "$drm_dir"/card*-*; do
+    [[ -r $conn/status ]] || continue
+    status=""
+    read -r status <"$conn/status" 2>/dev/null || [[ -n $status ]] || continue
+    [[ $status == "connected" ]] || continue
+    saw_connected=1
+    [[ -r $conn/dpms ]] || return 0
+    dpms=""
+    read -r dpms <"$conn/dpms" 2>/dev/null || [[ -n $dpms ]] || return 0
+    [[ $dpms == "On" ]] && return 0
+  done
+
+  (( saw_connected == 0 ))
+}
+
+sleep_pid=""
+
+cleanup_and_exit() {
+  if [[ -n $sleep_pid ]]; then
+    kill "$sleep_pid" 2>/dev/null || true
+    wait "$sleep_pid" 2>/dev/null || true
+    sleep_pid=""
+  fi
+  restore_native
+  exit 0
+}
+
 exec 9>>"$LOCK_FILE"
 if ! flock -n 9; then
   echo "omarchy-display-white-point-auto is already running" >&2
   exit 75
 fi
 load_state
-trap 'restore_native; exit 0' TERM INT
-tick
+trap cleanup_and_exit TERM INT
 
 if (( once )); then
+  tick
   exit 0
+fi
+
+display_paused=0
+wake_pending=0
+if any_display_active; then
+  tick
+else
+  display_paused=1
 fi
 
 while true; do
   sleep "$POLL_SECONDS" 9>&- &
-  wait $! || true
-  polls=$(( polls + 1 ))
+  sleep_pid=$!
+  wait "$sleep_pid" || true
+  sleep_pid=""
   if [[ ! -e $ON_TOGGLE ]]; then
     restore_native
     exit 0
   fi
+  if ! any_display_active; then
+    display_paused=1
+    continue
+  fi
+  if (( display_paused )); then
+    display_paused=0
+    wake_pending=1
+    reset_average=1
+    resumed_from_dark=1
+  fi
   # Look for the sensor again only when it has gone (resume, a driver reload).
-  if [[ ! -e $sensor/in_colortemp_input ]]; then
+  if [[ -z $sensor || ! -e $sensor/in_colortemp_input ]]; then
     sensor=$(find_sensor || true)
     [[ -n $sensor ]] || continue
+  fi
+  if (( wake_pending )); then
+    # Recheck hyprsunset on the first tick after wake in case night light changed while dark.
+    polls=0
+    wake_pending=0
+  else
+    polls=$(( polls + 1 ))
   fi
   tick
 done

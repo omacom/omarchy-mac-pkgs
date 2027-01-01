@@ -4,7 +4,7 @@ description: Command as Super, the top row, screenshots without a Print Screen k
 section: Using it
 ---
 
-On an Apple keyboard, Command is Omarchy's `Super` key, so every binding in [Hotkeys](https://omarchy.org/manual/hotkeys/) works with Command wherever it says Super.
+On an Apple keyboard, Command is Omarchy's `Super` key, so every binding in [Hotkeys](https://omarchy.org/manual/hotkeys/) works with Command wherever it says Super. Option is Omarchy's `Alt`; once the keybindings menu reads modifier names from the platform, it labels Option `OPT`.
 
 The top row behaves as it does in macOS: press a key on its own for its media function, or hold `Fn` to send F1 to F12.
 
@@ -13,6 +13,10 @@ External keyboards that are not Apple keyboards but use the same driver, such as
 ## Touch Bar
 
 On the 13-inch M1 and M2 MacBook Pros with a Touch Bar, `tiny-dfr` (when installed) drives the bar and keeps its display and touch digitizer isolated from the desktop (`seat-touchbar`). By default, `omarchy-mac` installs `/etc/tiny-dfr/config.toml` with `MediaLayerDefault = true` and `AdaptiveBrightness = true`, so the bar shows brightness, volume and media controls directly (hold `Fn` for F1 to F12) and tracks the built-in display's brightness. Edit `/etc/tiny-dfr/config.toml` to customize the layout or set `MediaLayerDefault = false` for F1 to F12 first; `tiny-dfr` reloads edits to an existing config automatically, and updates keep your file. If `tiny-dfr` was already running before `/etc/tiny-dfr/config.toml` was first created on an upgrade, run `sudo systemctl restart tiny-dfr` or reboot so it loads the new file. On Macs without a Touch Bar, `tiny-dfr` stays inactive.
+
+Run `omarchy-mac-touchbar-brightness` to see the saved setting. To keep the Touch Bar at a fixed brightness while you adjust the screen, run `omarchy-mac-touchbar-brightness 40%`. Choose any whole percentage from 1% to 100%. Use `+5%` or `5%-` in place of `40%` to raise or lower it by five percentage points. Dimming stops at 1% and leaves any lower level you set by hand in `/etc/tiny-dfr/config.toml` unchanged.
+
+`omarchy-mac-touchbar-brightness auto` makes the bar follow the screen again, with the current setting as its maximum. In this mode, the same steps adjust that maximum. Changes use `sudo` and apply to everyone on the Mac. Your button layout and the keyboard backlight stay as they were.
 
 ## Screenshots and recording
 

@@ -91,7 +91,8 @@ layout=\$(. "$root/etc/vconsole.conf"; echo "\$XKBLAYOUT")
 SH
 cat >"$stub_bin/omarchy-mac-boot-update" <<SH
 #!/bin/bash
-cmdline=\$(sed -n 's/^GRUB_CMDLINE_LINUX="\(.*\)"/\1/p' "$root/etc/default/grub")
+# grub-mkconfig sources the defaults, so a broken quote fails the rebuild.
+cmdline=\$(. "$root/etc/default/grub" && printf '%s' "\$GRUB_CMDLINE_LINUX") || exit 1
 echo "omarchy-mac-boot-update \$cmdline" >>"$calls"
 [[ ! -e $test_tmp/fail-boot-update ]] || exit 1
 if [[ -e $root/var/lib/omarchy/limine.enabled ]]; then
@@ -313,6 +314,12 @@ run provision-commit || fail "a repeated commit succeeds" "$(cat "$test_tmp/err"
 run provision-verify || fail "verify still passes after a repeated commit"
 pass "provision-commit is idempotent"
 
+fixture
+printf '%s\n' "# rd.luks.key='u=p'" '  # rd.luks.key="u=p"' '# rd.luks.key=' >>"$root/etc/default/grub"
+run provision-commit || fail "commented key examples allow commit" "$(cat "$test_tmp/err")"
+run provision-verify || fail "no commented key reference remains" "$(cat "$test_tmp/err")"
+pass "quoted and empty key examples in GRUB comments do not block provisioning"
+
 limine_fixture
 run provision-commit || fail "commit succeeds on a Limine Mac" "$(cat "$test_tmp/err")"
 ! grep -q 'rd.luks.key=' "$root/etc/default/limine" || fail "the Limine command line drops rd.luks.key="
@@ -349,6 +356,77 @@ for failure in fail-mkinitcpio fail-boot-update build-without-firmware; do
   run provision-verify || fail "$failure: the retry leaves nothing behind"
 done
 pass "a failed rebuild, or one without the firmware ordering, keeps the unattended unlock for the retry"
+
+# Every quoting the shell accepts loses rd.luks.key= without losing its quotes,
+# and gets it back in the assignment the shell reads when the rebuild fails.
+set_grub_defaults() {
+  printf '%s\nGRUB_CMDLINE_LINUX_DEFAULT="splash"\n' "$1" >"$root/etc/default/grub"
+}
+grub_defaults_are() {
+  [[ $(cat "$root/etc/default/grub") == "$1"$'\nGRUB_CMDLINE_LINUX_DEFAULT="splash"' ]]
+}
+quoting_case() {
+  local label=$1 staged=$2 dropped=$3 restored=$4
+  fixture
+  set_grub_defaults "$staged"
+  run provision-commit || fail "$label: commit succeeds" "$(cat "$test_tmp/err" "$root/etc/default/grub")"
+  grub_defaults_are "$dropped" || fail "$label: only rd.luks.key= goes" "$(cat "$root/etc/default/grub")"
+  run provision-verify || fail "$label: nothing of the staged unlock remains" "$(cat "$test_tmp/err")"
+  fixture
+  set_grub_defaults "$staged"
+  touch "$test_tmp/fail-mkinitcpio"
+  if run provision-commit; then fail "$label: a failed rebuild fails commit"; fi
+  grub_defaults_are "$restored" || fail "$label: rd.luks.key= is restored" "$(cat "$root/etc/default/grub")"
+  [[ $(tail -n 1 "$calls") == "omarchy-mac-boot-update "*"$key_line"* ]] ||
+    fail "$label: the boot files name the restored key" "$(cat "$calls")"
+  rm "$test_tmp/fail-mkinitcpio"
+  run provision-commit || fail "$label: the retry commits" "$(cat "$test_tmp/err")"
+}
+quoting_case "single quotes" "GRUB_CMDLINE_LINUX='quiet $key_line'" \
+  "GRUB_CMDLINE_LINUX='quiet'" "GRUB_CMDLINE_LINUX='quiet $key_line'"
+quoting_case "trailing comment" "GRUB_CMDLINE_LINUX='quiet #tag $key_line' # rd.luks.key='u=p'" \
+  "GRUB_CMDLINE_LINUX='quiet #tag' # " "GRUB_CMDLINE_LINUX='quiet #tag $key_line' # "
+quoting_case "double quotes inside single quotes" "GRUB_CMDLINE_LINUX='dyndbg=\"file a +p\" $key_line' # mine" \
+  "GRUB_CMDLINE_LINUX='dyndbg=\"file a +p\"' # mine" "GRUB_CMDLINE_LINUX='dyndbg=\"file a +p\" $key_line' # mine"
+quoting_case "escaped double quotes" "GRUB_CMDLINE_LINUX=\"dyndbg=\\\"file a +p\\\" $key_line\"" \
+  "GRUB_CMDLINE_LINUX=\"dyndbg=\\\"file a +p\\\"\"" "GRUB_CMDLINE_LINUX=\"dyndbg=\\\"file a +p\\\" $key_line\""
+quoting_case "no quotes" "GRUB_CMDLINE_LINUX=$key_line" \
+  "GRUB_CMDLINE_LINUX=" "GRUB_CMDLINE_LINUX=\" $key_line\""
+quoting_case "a later single-quoted assignment" $'GRUB_CMDLINE_LINUX="old"\n'"GRUB_CMDLINE_LINUX='quiet $key_line'" \
+  $'GRUB_CMDLINE_LINUX="old"\nGRUB_CMDLINE_LINUX=\'quiet\'' \
+  "GRUB_CMDLINE_LINUX=\"old $key_line\""$'\n'"GRUB_CMDLINE_LINUX='quiet $key_line'"
+pass "provision-commit keeps GRUB's defaults valid in every quoting, dropping and restoring rd.luks.key="
+
+# An indented assignment counts, also when no other one starts the line.
+fixture
+printf "  GRUB_CMDLINE_LINUX='quiet %s'\n" "$key_line" >"$root/etc/default/grub"
+touch "$test_tmp/fail-mkinitcpio"
+if run provision-commit; then fail "an indented assignment: a failed rebuild fails commit"; fi
+[[ $(cat "$root/etc/default/grub") == "  GRUB_CMDLINE_LINUX='quiet $key_line'" ]] ||
+  fail "an indented assignment gets rd.luks.key= back" "$(cat "$root/etc/default/grub")"
+[[ $(tail -n 1 "$calls") == "omarchy-mac-boot-update quiet $key_line" ]] ||
+  fail "an indented assignment: the boot files name the restored key" "$(cat "$calls")"
+rm "$test_tmp/fail-mkinitcpio"
+run provision-commit || fail "an indented assignment: the retry commits" "$(cat "$test_tmp/err")"
+[[ $(cat "$root/etc/default/grub") == "  GRUB_CMDLINE_LINUX='quiet'" ]] ||
+  fail "an indented assignment loses only rd.luks.key=" "$(cat "$root/etc/default/grub")"
+pass "provision-commit drops and restores rd.luks.key= in an indented assignment"
+
+# An assignment that cannot be edited safely is left as it is.
+for line in 'GRUB_CMDLINE_LINUX="unterminated' "GRUB_CMDLINE_LINUX='a'\"b\"" 'GRUB_CMDLINE_LINUX=a\ b' \
+  $'GRUB_CMDLINE_LINUX="old"\nGRUB_CMDLINE_LINUX=\'a\'"b"' "GRUB_CMDLINE_LINUX=\$(echo quiet)" \
+  'GRUB_CMDLINE_LINUX="a"; GRUB_CMDLINE_LINUX="b"' 'GRUB_CMDLINE_LINUX="a" GRUB_CMDLINE_LINUX="b"' \
+  "GRUB_CMDLINE_LINUX='quiet'\" $key_line\"" "GRUB_CMDLINE_LINUX=\"quiet $key_line\"; :" \
+  'GRUB_CMDLINE_LINUX=quiet&&GRUB_CMDLINE_LINUX=debug' 'GRUB_CMDLINE_LINUX=quiet>/dev/null' \
+  'GRUB_CMDLINE_LINUX=$(echo)' 'GRUB_CMDLINE_LINUX="quiet"#note'; do
+  fixture
+  set_grub_defaults "$line"
+  touch "$test_tmp/fail-mkinitcpio"
+  if run provision-commit; then fail "a failed rebuild fails commit: $line"; fi
+  grub_defaults_are "$line" || fail "an unsupported assignment stays unchanged: $line" "$(cat "$root/etc/default/grub")"
+  [[ -z $(find "$root/etc/default" -name 'grub.*') ]] || fail "no staged copy is left behind: $line"
+done
+pass "a GRUB_CMDLINE_LINUX that cannot be edited safely is left unchanged"
 
 # An attempt killed after it rewrote GRUB's defaults, then a retry whose
 # rebuild fails: the key is still on the boot partition, so the command line

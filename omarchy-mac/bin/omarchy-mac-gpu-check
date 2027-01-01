@@ -399,6 +399,18 @@ def read_gpu_dt_status(dt_root):
     return rel, status
 
 
+def gpu_waiting_for_supplier(root, gpu_node):
+    # Match the device-tree node, not a board-specific address or DRM number.
+    node = root / "proc/device-tree" / gpu_node.lstrip("/")
+    for pending in root.glob("sys/bus/platform/devices/*/waiting_for_supplier"):
+        try:
+            if (pending.parent / "of_node").samefile(node):
+                return read_text(pending) == "1"
+        except OSError:
+            continue
+    return False
+
+
 def scan_drm_devices(root):
     sys_drm = root / "sys/class/drm"
     dev_dri = root / "dev/dri"
@@ -956,6 +968,20 @@ def diagnose(root, renderer, is_sw, log_text, log_available, environ=None):
                 "This Mac's GPU is not yet supported by the running kernel/bootloader. "
                 "Run omarchy-mac-gpu-check for details."
             ),
+        }
+
+    if gpu_dt_status in ("okay", "ok") and gpu_waiting_for_supplier(root, gpu_node):
+        return {
+            **base,
+            "status": "fallback",
+            "cause": "gpu_waiting_for_supplier",
+            "headline": "Apple GPU is waiting for a device dependency",
+            "summary": f"Linux reports waiting_for_supplier=1 for {gpu_node}. The GPU cannot probe until its dependencies are ready.",
+            "steps": [
+                "Save the report below and the current boot's kernel log before rebooting. Run journalctl -b -k or, if access is restricted, sudo journalctl -b -k.",
+                "If the next boot works, include both boots' logs when reporting the issue.",
+            ],
+            "notify_body": "Run omarchy-mac-gpu-check before rebooting.",
         }
 
     steps = []

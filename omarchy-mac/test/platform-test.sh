@@ -25,7 +25,7 @@ chmod +x "$work/bin/"*
 export CALLS="$work/calls"
 for entry in "$ROOT"/bin/* "$ROOT"/lib/*; do
   name=${entry##*/}
-  sed "s|/usr/lib/omarchy-mac/|$ROOT/lib/|g" "$entry" >"$work/entry/$name"
+  sed -e "s|/usr/lib/omarchy-mac/|$ROOT/lib/|g" -e "s|\"/usr/bin\"|\"$work/bin\"|g" "$entry" >"$work/entry/$name"
   chmod +x "$work/entry/$name"
   args=()
   case $name in
