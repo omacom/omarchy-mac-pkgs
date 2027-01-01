@@ -50,7 +50,7 @@ KERNEL_SCAN_SIGNATURE='brcmf_cfg80211_scan: scan error \(-52\)'
 SUPPLICANT_SCAN_SIGNATURE='CTRL-EVENT-SCAN-FAILED ret=-52\b'
 
 wedged() {
-  local log n_kwedge n_rejects n_kscans n_uscans
+  local log n_rejects n_kscans n_uscans
   if [[ -n $CURSOR ]]; then
     log=$(journalctl -q --after-cursor "$CURSOR" -t iwd -t NetworkManager -t wpa_supplicant -t kernel --no-pager 2>/dev/null)
   else
@@ -59,11 +59,11 @@ wedged() {
     # script stands down - history from before suspend must not count.
     log=$(journalctl -q --since "$START" -t iwd -t NetworkManager -t wpa_supplicant -t kernel --no-pager 2>/dev/null)
   fi
-  n_kwedge=$(grep -cF "$KERNEL_WEDGE_SIGNATURE" <<<"$log" || true)
+  [[ $log == *"$KERNEL_WEDGE_SIGNATURE"* ]] && return 0
   n_rejects=$(grep -cE "$REJECT_SIGNATURE" <<<"$log" || true)
   n_kscans=$(grep -cE "$KERNEL_SCAN_SIGNATURE" <<<"$log" || true)
   n_uscans=$(grep -cE "$SUPPLICANT_SCAN_SIGNATURE" <<<"$log" || true)
-  ((${n_kwedge:-0} >= 1 || ${n_rejects:-0} >= REJECTS || ${n_kscans:-0} >= SCAN_ERRORS || ${n_uscans:-0} >= SCAN_ERRORS))
+  ((${n_rejects:-0} >= REJECTS || ${n_kscans:-0} >= SCAN_ERRORS || ${n_uscans:-0} >= SCAN_ERRORS))
 }
 
 exit_if_wifi_disabled() {
