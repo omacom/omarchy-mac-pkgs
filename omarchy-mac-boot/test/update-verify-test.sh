@@ -449,6 +449,22 @@ for owner_conf in \
   verify
   expect_refused "a missing driver the HID drop-in asks for again ($owner_conf)" "does not contain thunderbolt_apple"
 done
+# The replacement can also sit in a file the HID drop-in reads, or in an earlier drop-in's function.
+owner_replace='if (( ${#MODULES[@]} )); then MODULES=(thunderbolt_apple dwc3-apple); fi'
+printf '%s\n' "$owner_replace" >"$tmp/owner-hid"
+for owner_conf in "source $tmp/owner-hid" ". $tmp/owner-hid" "true; . $tmp/owner-hid" "eval \"\$(<$tmp/owner-hid)\""; do
+  printf '%s\n' "$owner_conf" >"$mac_root/$hid_conf"
+  verify
+  expect_refused "a missing driver a file the HID drop-in reads asks for again ($owner_conf)" "does not contain thunderbolt_apple"
+done
+printf 'MODULES=(thunderbolt_apple)\nowner_hid() {\n  %s\n}\n' "$owner_replace" >"$mac_root/etc/mkinitcpio.conf.d/10-owner.conf"
+printf 'owner_hid\n' >"$mac_root/$hid_conf"
+verify
+expect_refused "a missing driver an earlier drop-in's function asks for again" "does not contain thunderbolt_apple"
+printf 'MODULES=(thunderbolt_apple)\n' >"$mac_root/etc/mkinitcpio.conf.d/10-owner.conf"
+printf '# source . eval\nMODULES+=(dwc3-apple)\n' >"$mac_root/$hid_conf"
+verify
+expect_verified "a missing driver only an earlier drop-in asks for, with a comment that names source"
 printf 'if true; then\n' >"$mac_root/etc/mkinitcpio.conf.d/10-owner.conf"
 cp "$tmp/good-hid.conf" "$mac_root/$hid_conf"
 verify
@@ -576,7 +592,23 @@ expect_refused "a failed drop-in listing" "cannot list /etc/mkinitcpio.conf.d"
 printf '#!/bin/bash\n' >"$mac_stubs/find"
 verify
 expect_refused "a listing without the HID drop-in" "cannot find /etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf"
-rm "$mac_stubs/find" "$mac_root/etc/mkinitcpio.conf" "$mac_state/thunderbolt"
+rm "$mac_stubs/find" "$mac_root/etc/mkinitcpio.conf"
+
+# A directory only root can enter: sudo opens it for each command and closes it again.
+if (( EUID != 0 )); then
+  (
+    tree_state() { :; }
+    drop_ins=$mac_root/etc/mkinitcpio.conf.d
+    printf '#!/bin/bash\nchmod 755 %q\n%q "$@"\nstatus=$?\nchmod 000 %q\nexit "$status"\n' \
+      "$drop_ins" "$tmp/sudo" "$drop_ins" >"$mac_stubs/sudo"
+    chmod 000 "$drop_ins"
+    verify
+    chmod 755 "$drop_ins"
+    expect_refused "a stale UKI when only root can enter the drop-in directory" "does not contain thunderbolt_apple"
+  )
+  cp "$tmp/sudo" "$mac_stubs/sudo"
+fi
+rm "$mac_state/thunderbolt"
 
 # Broken or unreadable HID drop-ins fail with a clear reason.
 printf 'if true; then\n' >"$mac_root/$hid_conf"

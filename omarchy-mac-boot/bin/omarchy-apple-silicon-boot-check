@@ -362,6 +362,7 @@ read_modules() {
     set +eu; set -f
     [[ -n $_omarchy_status ]] || exit 2
     [[ ${MODULES@a} == *a* ]] || IFS=" " read -r -a MODULES <<<"$MODULES"
+    declare -F >"$_omarchy_out.functions"
     printf "%s\n" "${MODULES[@]}" >"$_omarchy_out"
     (( _omarchy_status == 0 )) || exit 3
   ' _ "$out" || status=$?
@@ -428,8 +429,11 @@ requested_hid_modules() {
   read_modules "$workdir/hid-own" "${hid_copies[@]:0:hid_index}" "$workdir/hid-empty" "${hid_copies[hid_index]}" || status=$?
   (( status == 0 || status == 3 )) || earlier=()
   # Unless this file only appends, it may have replaced the earlier list with
-  # the same names, so require everything in it.
-  if sed '/^[[:space:]]*#/d; s/MODULES+=//g' "${hid_copies[hid_index]}" | grep -Fw MODULES >/dev/null; then
+  # the same names, so require everything in it. A file it reads, or a function
+  # from an earlier file, can replace the list out of sight.
+  if sed '/^[[:space:]]*#/d; s/MODULES+=//g' "${hid_copies[hid_index]}" |
+    grep -E '(^|[^[:alnum:]_])MODULES([^[:alnum:]_]|$)|(^|[^[:alnum:]_./-])(source|eval|\.)[[:space:]]' >/dev/null ||
+    { (( hid_index > 0 )) && [[ -s $workdir/hid-modules.$((hid_index - 1)).functions ]]; }; then
     earlier=()
   fi
   while IFS= read -r entry; do
