@@ -94,27 +94,10 @@ if [[ ! -f $safety_marker ]]; then
   fi
 fi
 
-# schedutil ramps too slowly for bursty work on Apple Silicon; apply the vendor
-# preset once, so earlier-sorting or same-name /etc presets, masks and later
-# explicit disables stay the administrator's choice.
+# schedutil ramps too slowly for bursty work on Apple Silicon; delegate to
+# powerprofiles-floor-enable so setup and the pacman hook share one path.
 floor=omarchy-mac-powerprofiles-floor.service
-floor_marker="$root/var/lib/omarchy-mac/powerprofiles-floor-configured"
-if [[ ! -f $floor_marker ]]; then
-  if [[ ! -x $root/usr/bin/omarchy-powerprofiles-floor ]]; then
-    echo "Deferring the CPU frequency floor: this Omarchy has no omarchy-powerprofiles-floor"
-  elif ! "$root/usr/bin/omarchy-powerprofiles-floor" supports smallest-core >/dev/null 2>&1; then
-    echo "Deferring the CPU frequency floor: this Omarchy's floor cannot follow the efficiency cores"
-  elif [[ $(systemctl --root="${root:-/}" is-enabled "$floor" 2>/dev/null) == masked* ]]; then
-    echo "Preserving masked CPU frequency floor unit: $floor"
-  else
-    # A failed preset must not stop the rest of setup; no marker, so the next run tries again.
-    if systemctl --root="${root:-/}" preset "$floor"; then
-      install -Dm644 /dev/null "$floor_marker"
-    else
-      echo "Warning: the CPU frequency floor could not be enabled; the next setup run tries again." >&2
-    fi
-  fi
-fi
+"$root/usr/lib/omarchy-mac/powerprofiles-floor-enable" "${root:-/}"
 
 if [[ -z $root && -d /run/systemd/system ]]; then
   systemctl daemon-reload
