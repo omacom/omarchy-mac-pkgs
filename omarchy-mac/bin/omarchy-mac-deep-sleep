@@ -1,8 +1,12 @@
 #!/bin/bash
 
-# omarchy:summary=Turn deep sleep on or off, or show whether it is on
-# omarchy:args=[on|off|status [--json]]
-# omarchy:examples=omarchy mac deep sleep status | omarchy mac deep sleep off | omarchy mac deep sleep status --json
+# omarchy:summary=Turn deep sleep on or off, check its status or inspect the last suspend
+# omarchy:args=[[--help] | on | off | last | status [--json]]
+# omarchy:subcommand=on — Turn deep sleep on at the next restart
+# omarchy:subcommand=off — Turn deep sleep off now
+# omarchy:subcommand=status [--json] — Show the configured sleep mode and why (default)
+# omarchy:subcommand=last — Inspect the last suspend attempt this boot
+# omarchy:examples=omarchy mac deep sleep status --json | omarchy mac deep sleep last | omarchy mac deep sleep off
 
 set -euo pipefail
 
@@ -17,13 +21,14 @@ held=$root/run/omarchy-mac/sep-held-deep
 
 usage() {
   cat <<'USAGE'
-Usage: omarchy-mac-deep-sleep [on|off|status [--json]]
+Usage: omarchy-mac-deep-sleep [on|off|status|last] | status --json
 
   on      Turn deep sleep on. It starts with the next restart.
   off     Turn deep sleep off now. This Mac uses light sleep instead.
   status  Say whether deep sleep is on, off or not available here, and why.
           This is the default. --json prints state (on, off or unavailable),
           code, restart_needed and reason.
+  last    Check the kernel journal for the last suspend attempt this boot.
 
 Deep sleep uses much less battery with the lid closed. Back up macOS before you
 turn it on: it starts the Secure Enclave, which Linux and macOS share.
@@ -59,13 +64,105 @@ print_status() {
   esac
 }
 
+last_sleep() {
+  local report
+  # Pair each entry with its own exit. A retry can select a different mode,
+  # and the kernel prints an exit even when the attempt failed.
+  if ! report=$(SYSTEMD_COLORS=0 journalctl --system -b -k -q --no-pager --no-hostname -o short-iso | LC_ALL=C awk '
+    # Compare decimal digits so even adjacent 64-bit counts stay distinct.
+    function smaller(left, right) {
+      return length(left) < length(right) || (length(left) == length(right) && "n" left < "n" right)
+    }
+    function confirmed() {
+      return mode == "(deep)" && !fallback && !refused && evidence != ""
+    }
+    $2 != "kernel:" { next }
+    {
+      stamp = $1
+      sub(/^[^ ]+ kernel: /, "")
+    }
+    $0 == "PM: deep sleep vetoed by the platform, suspending to idle" ||
+      /^(apple-sleep|t6041-sleep) [^ ]+: deep sleep vetoed(:| by )/ { veto = 1; next }
+    /^PM: suspend entry( |$)/ {
+      entered = stamp
+      mode = $4
+      fallback = veto && mode == "(s2idle)"
+      veto = refused = early_wake = incomplete = 0
+      finished = evidence = earlier = ""
+      next
+    }
+    $0 == "PM: suspend exit" {
+      if (!entered || finished) incomplete = 1
+      finished = stamp
+      next
+    }
+    {
+      if ($0 ~ /^PM: deep sleep refused \(-?[0-9]+\), falling back to s2idle$/) {
+        fallback = 1
+      } else if ($0 ~ /^PM: dark wake: suspending again( |$)/) {
+        # A brief wake starts another try inside the same entry and exit.
+        if (confirmed()) earlier = evidence
+        if (NF >= 6) mode = $6
+        evidence = ""
+        refused = fallback = early_wake = 0
+      } else if ($0 == "PM: Some devices failed to suspend, or early wake event detected") {
+        early_wake = 1
+      } else if ($0 ~ /^(apple-sleep|t6041-sleep) [^ ]+: refused(: .*SEP| before SEP SLEEP was sent)/) {
+        refused = 1
+      } else if (sub(/^apple-sleep [^ ]+: back from sleep, boot object resumes( |$)/, "")) {
+        evidence = ""
+        if ($0 ~ /^(0|[1-9][0-9]*) -> [1-9][0-9]*$/ && smaller($1, $3) && smaller($3, "18446744073709551616"))
+          evidence = "The resume count rose from " $1 " to " $3 "."
+      } else if (sub(/^t6041-sleep [^ ]+: wake source:( |$)/, "")) {
+        evidence = ""
+        if ($0 ~ /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+ \([0-9]+\)$/) {
+          sub(/^[^ ]+ \(/, "")
+          sub(/\)$/, "")
+        }
+        if ($0 ~ /^(0|[1-9][0-9]*)$/ && smaller($0, "4294967296"))
+          evidence = "The sleep controller recorded a wake source."
+      } else next
+      # A newer attempt with a missing entry supersedes a complete one.
+      if (!entered || finished) incomplete = 1
+    }
+    END {
+      if (incomplete || veto || (entered && !finished))
+        print "The last suspend record is incomplete. Deep sleep is unconfirmed."
+      else if (!entered)
+        print "No suspend attempt is visible in the kernel journal for this boot."
+      else {
+        print "Last suspend attempt from " entered " to " finished
+        if (earlier)
+          print "The Mac reached deep sleep before a brief wake. " earlier
+        if (fallback)
+          print "Deep sleep was refused. The kernel tried light sleep (s2idle) instead."
+        else if (mode == "(s2idle)")
+          print "The kernel requested light sleep (s2idle)."
+        else if (confirmed())
+          print (earlier ? "The Mac returned to deep sleep. " : "The Mac woke from deep sleep. ") evidence
+        else if (earlier && (refused || early_wake))
+          print "The Mac could not return to deep sleep." (refused ? " The Secure Enclave was not ready." : "")
+        else if (earlier)
+          print "The journal does not confirm a return to deep sleep."
+        else if (refused)
+          print "The Secure Enclave was not ready. Deep sleep is unconfirmed."
+        else
+          print "Deep sleep is unconfirmed. The kernel logged no matching resume."
+      }
+    }'); then
+    echo "Could not read the kernel journal for this boot." >&2
+    return 1
+  fi
+  echo "$report"
+}
+
 command=${1:-status} json=""
 if [[ $command == "-h" || $command == "--help" ]]; then
   usage
   exit 0
 elif [[ $command == "status" && ${2:-} == "--json" ]]; then
   json=1
-elif (( $# > 1 )) || [[ $command != @(on|off|status) ]]; then
+elif (( $# > 1 )) || [[ $command != @(on|off|status|last) ]]; then
   usage >&2
   exit 2
 fi
@@ -76,7 +173,9 @@ if ! omarchy-hw-apple-silicon; then
   exit 1
 fi
 
-if [[ $command == "status" ]]; then
+if [[ $command == "last" ]]; then
+  last_sleep
+elif [[ $command == "status" ]]; then
   read_status
   if [[ -n $json ]]; then
     if [[ $restart == "yes" ]]; then restart=true; else restart=false; fi
