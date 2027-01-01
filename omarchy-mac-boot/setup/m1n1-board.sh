@@ -10,20 +10,30 @@ grep -Fxzqs 'apple,t8132' "${OMARCHY_DEVICE_TREE_COMPATIBLE:-/proc/device-tree/c
 # One image is built beside the live ones, checked, and flushed before it replaces either.
 # Stage 1 has no fallback, and FAT can keep a rename without the data behind it.
 m1n1_board_rebuild() {
-  local images=$1/m1n1 new=$1/m1n1/.stage2-rebuild name size
+  local images=$1/m1n1 new=$1/m1n1/.stage2-rebuild name size disabled="" target=""
+  local config=${OMARCHY_MAC_UPDATE_M1N1_CONFIG:-/etc/default/update-m1n1}
+  # Read as omarchy-mac-boot-ctxr does: what update-m1n1 takes from its configuration.
+  { IFS= read -r -d '' disabled; IFS= read -r -d '' target; } < <(env -i PATH=/usr/bin:/bin OMARCHY_DTB_OVERLAYS=0 OMARCHY_DTB_MACHINE=0 bash --noprofile --norc -c '
+    . "$1" >/dev/null 2>&1
+    printf "%s\0%s\0" "${M1N1_UPDATE_DISABLED-}" "${TARGET-}"
+  ' _ "$config") || true
+  if [[ -n $disabled ]]; then
+    echo "m1n1-board: $config sets M1N1_UPDATE_DISABLED; remove it to have this Mac's stage 2 rebuilt" >&2
+    return 1
+  fi
   if grep -Fqs AURORA_BOOTCHAIN "$(command -v update-m1n1)"; then
     # Aurora's replaces and tries both images itself.
     sudo update-m1n1 && sudo sync -f "$1"
     return
   fi
-  # update-m1n1 takes this over the staged path, and would write there unchecked.
-  if grep -Eqs '^[[:space:]]*(export[[:space:]]+)?TARGET=' "${OMARCHY_MAC_UPDATE_M1N1_CONFIG:-/etc/default/update-m1n1}"; then
-    echo "m1n1-board: /etc/default/update-m1n1 sets TARGET; remove it to have this Mac's stage 2 rebuilt" >&2
+  # update-m1n1 takes TARGET over the staged path, and would write there unchecked.
+  if [[ -n $target ]]; then
+    echo "m1n1-board: $config sets TARGET; remove it to have this Mac's stage 2 rebuilt" >&2
     return 1
   fi
   sudo rm -f "$new" && sudo update-m1n1 "$new" || return 1
   size=$(sudo stat -c %s "$new") || {
-    echo "m1n1-board: update-m1n1 wrote no image; check M1N1_UPDATE_DISABLED in /etc/default/update-m1n1" >&2
+    echo "m1n1-board: update-m1n1 wrote no image" >&2
     return 1
   }
   if (( size == 0 || size > 16 << 20 )); then

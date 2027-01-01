@@ -120,11 +120,17 @@ for build in none empty large; do
   leaf BUILD="$build"
   [[ -e $pending && $(<"$images/boot.bin") == old && $(<"$images/boot-ctxr.bin") == old ]] || fail "a build that is $build replaces nothing" "$(cat "$work/out")"
 done
-echo 'TARGET=/boot/efi/m1n1/boot.bin' >"$work/config"
-old_images
+echo 'TARGET=/boot/efi/m1n1/boot.bin' >"$work/fragment"
+for setting in 'TARGET=/boot/efi/m1n1/boot.bin' ": \${TARGET:=/boot/efi/m1n1/boot.bin}" ". $work/fragment" 'M1N1_UPDATE_DISABLED=1'; do
+  echo "$setting" >"$work/config"
+  old_images
+  leaf
+  if grep -q '^update-m1n1' "$work/ran"; then fail "nothing is built with $setting" "$(cat "$work/ran")"; fi
+  [[ -e $pending ]] && grep -Eq 'sets (TARGET|M1N1_UPDATE_DISABLED)' "$work/out" || fail "$setting is reported and retried" "$(cat "$work/out")"
+done
+printf 'TARGET=""\nM1N1_UPDATE_DISABLED=\n# TARGET=/x\n' >"$work/config"
 leaf
-if grep -q '^update-m1n1' "$work/ran"; then fail 'a configured TARGET is never built into' "$(cat "$work/ran")"; fi
-[[ -e $pending ]] && grep -Fq 'sets TARGET' "$work/out" || fail 'a configured TARGET is reported' "$(cat "$work/out")"
+rebuilt && [[ ! -e $pending ]] || fail 'empty settings do not stop the rebuild' "$(cat "$work/out")"
 rm -f "$work/config"
 pass 'an image that is missing, empty or over 16 MiB replaces nothing'
 
@@ -143,6 +149,10 @@ pass 'a marker that cannot be saved does not stop the rebuild'
 printf '#!/bin/bash\n# AURORA_BOOTCHAIN\n[[ $# == 0 ]]\n' >"$work/bin/update-m1n1"
 leaf
 [[ ! -e $pending ]] && ! grep -q '^mv' "$work/ran" || fail "Aurora's update-m1n1 replaces the images itself" "$(cat "$work/ran")"
+echo 'M1N1_UPDATE_DISABLED=1' >"$work/config"
+leaf
+[[ -e $pending ]] || fail "Aurora's update-m1n1, turned off, does not count as a rebuild"
+rm -f "$work/config"
 stock_update_m1n1
 pass "Aurora's update-m1n1 keeps its own replacement"
 

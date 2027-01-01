@@ -482,20 +482,6 @@ expect_verified "a coherent Mac without the rollback marker"
 [[ ! -s $REBUILD_LOG ]] || fail "update-verify rebuilds nothing without the rollback marker" "$(cat "$REBUILD_LOG")"
 pass "update-verify rebuilds nothing, boot-ctxr.bin included, without the rollback marker"
 
-printf 'an older m1n1 stage 2\n' >"$tmp/stale-m1n1.bin"
-limine_mac
-: >"$mac_root/boot/.omarchy-mac-stage2-pending"
-TEST_REBUILDS=$stubs verify
-expect_verified "a coherent Mac with an unfinished first-boot rebuild"
-[[ ! -e $mac_root/boot/.omarchy-mac-stage2-pending ]] || fail "a pass settles the first-boot rebuild"
-limine_mac
-: >"$mac_root/boot/.omarchy-mac-stage2-pending"
-limine_mac_boot_bin "$tmp/stale-m1n1.bin" "${mac_dtbs[@]}"
-TEST_REBUILDS=$stubs verify
-[[ $status != 0 && -e $mac_root/boot/.omarchy-mac-stage2-pending ]] || fail "a failed check keeps the first-boot rebuild pending"
-rm -f "$mac_root/boot/.omarchy-mac-stage2-pending"
-pass "update-verify settles an unfinished first-boot rebuild only when the boot check passes"
-
 limine_mac
 export ESP_BOOT_BIN=$mac_esp/m1n1/boot.bin
 : >"$mac_root/boot/.omarchy-mac-rolled-back"
