@@ -297,6 +297,13 @@ existing_files["/opt/custom/libspa-custom-cam.so"] = true
 assert(loadfile(script_path))()
 assert(#spa_calls == 1)
 
+-- PipeWire can still use the wildcard when the exact mapping is missing.
+reset()
+spa_libs_section["api.libcamera.enum.manager"] = "custom/missing"
+existing_files["/usr/lib/spa-0.2/libcamera/libspa-libcamera.so"] = true
+assert(loadfile(script_path))()
+assert(#spa_calls == 1, "a missing exact mapping must not hide a working wildcard")
+
 -- 5. Seat monitoring activates on active seat and deactivates + clears cam_data on inactive seat.
 reset()
 seat_monitoring = true

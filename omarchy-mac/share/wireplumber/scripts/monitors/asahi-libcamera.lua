@@ -1,23 +1,10 @@
 -- SPDX-License-Identifier: MIT
 -- Skip the libcamera monitor unless PipeWire's libcamera SPA plugin is installed.
 
-local function findSpaLibrary ()
-  local spa_libs = Conf.get_section_as_properties ("context.spa-libs")
-  if spa_libs then
-    local exact = spa_libs ["api.libcamera.enum.manager"]
-    if exact and exact ~= "" then
-      return exact
-    end
-    local wildcard = spa_libs ["api.libcamera.*"]
-    if wildcard and wildcard ~= "" then
-      return wildcard
-    end
+local function hasSpaLibrary (library)
+  if not library or library == "" then
+    return false
   end
-  return "libcamera/libspa-libcamera"
-end
-
-local function hasLibcameraSpaPlugin ()
-  local library = findSpaLibrary ()
   if not library:match ("%.so$") then
     library = library .. ".so"
   end
@@ -36,10 +23,18 @@ local function hasLibcameraSpaPlugin ()
   return false
 end
 
-if not hasLibcameraSpaPlugin () then
+-- PipeWire can match the wildcard before a later exact mapping.
+local spa_libs = Conf.get_section_as_properties ("context.spa-libs") or {}
+local wildcard = spa_libs ["api.libcamera.*"]
+if not wildcard or wildcard == "" then
+  wildcard = "libcamera/libspa-libcamera"
+end
+if not hasSpaLibrary (wildcard) and not hasSpaLibrary (spa_libs ["api.libcamera.enum.manager"]) then
   return
 end
 
+-- Adapted from WirePlumber 0.5.21 monitors/libcamera/enumerate-device.lua
+-- Copyright © 2023 Collabora Ltd. (Ashok Sidipotu)
 mutils = require ("monitor-utils")
 log = Log.open_topic ("s-monitors-libcamera")
 
