@@ -19,7 +19,7 @@ CRYPTTAB=$MAC_BOOT_ROOT/etc/crypttab
 REKEY_STATE=$MAC_BOOT_ROOT/var/lib/omarchy/provisioning/luks-rekey.state
 INSTALL_CONF=$MAC_BOOT_ROOT/var/lib/omarchy/mac-first-boot/install.conf
 VCONSOLE_CONF=$MAC_BOOT_ROOT/etc/vconsole.conf
-# The image's Boot partition, as omarchy-mac-encrypt names it in rd.luks.key=.
+# The image's Boot partition UUID; rd.luks.key= names the partition by PARTUUID.
 BOOT_UUID=4f4d5801-424f-4f54-8000-000000000001
 
 # shellcheck source=boot-image-layout.sh
@@ -47,6 +47,93 @@ require_boot_partition() {
     refuse "This Mac's Boot partition is not mounted at /boot."
 }
 
+BOOT_PARTUUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+
+sysfs_partuuid() {
+  local value
+  value=$(sed -n 's/^PARTUUID=//p' "$1/uevent" 2>/dev/null | head -n 1)
+  if [[ -z $value ]]; then
+    value=$(sed -n 's/^DEVNAME=//p' "$1/uevent" 2>/dev/null | head -n 1)
+    [[ -z $value || $value == */* ]] ||
+      value=$(blkid -c /dev/null -o value -s PARTUUID "/dev/$value" 2>/dev/null || true)
+  fi
+  printf '%s\n' "${value,,}"
+}
+
+boot_keydev() {
+  local node=/proc/device-tree/chosen/asahi,efi-system-partition sys=/sys/class/block
+  local fstype uuid partuuid anchor dir boot_dir="" esp_dir="" disk start esp_start next="" next_start="" matches boots
+  if (( EUID != 0 )); then
+    node=${OMARCHY_ESP_PARTUUID_FILE:-$node}
+    sys=${OMARCHY_SYSFS_BLOCK:-$sys}
+  fi
+  fstype=$(findmnt -n -o FSTYPE --mountpoint "$MAC_BOOT_ROOT/boot" 2>/dev/null || true)
+  uuid=$(findmnt -n -o UUID --mountpoint "$MAC_BOOT_ROOT/boot" 2>/dev/null || true)
+  partuuid=$(findmnt -n -o PARTUUID --mountpoint "$MAC_BOOT_ROOT/boot" 2>/dev/null || true)
+  partuuid=${partuuid,,}
+  if [[ $fstype != ext4 || ${uuid,,} != "$BOOT_UUID" ]]; then
+    log_step "/boot is not the image's ext4 Boot partition (UUID=$BOOT_UUID)"
+    return 1
+  fi
+  if [[ ! $partuuid =~ $BOOT_PARTUUID_RE ]]; then
+    log_step "the Boot partition at /boot has no GPT PARTUUID to name as the key device"
+    return 1
+  fi
+  matches=0
+  for dir in "$sys"/*; do
+    [[ -f $dir/partition ]] || continue
+    [[ $(sysfs_partuuid "$dir") == "$partuuid" ]] || continue
+    boot_dir=$dir
+    matches=$((matches + 1))
+  done
+  if (( matches != 1 )); then
+    log_step "$matches partitions carry the Boot partition's PARTUUID $partuuid"
+    return 1
+  fi
+  anchor=""
+  [[ ! -r $node ]] || anchor=$(tr -d '\0' <"$node")
+  anchor=${anchor,,}
+  if [[ $anchor =~ $BOOT_PARTUUID_RE ]]; then
+    matches=0
+    for dir in "$sys"/*; do
+      [[ -f $dir/partition ]] || continue
+      [[ $(sysfs_partuuid "$dir") == "$anchor" ]] || continue
+      esp_dir=$dir
+      matches=$((matches + 1))
+    done
+    if (( matches != 1 )); then
+      log_step "$matches partitions carry the PARTUUID $anchor of the ESP this Mac booted from"
+      return 1
+    fi
+    disk=$(cd -P -- "$esp_dir/.." 2>/dev/null && pwd) || disk=""
+    esp_start=$(cat "$esp_dir/start" 2>/dev/null) || esp_start=""
+    if [[ -z $disk || $(cd -P -- "$boot_dir/.." 2>/dev/null && pwd) != "$disk" || ! $esp_start =~ ^[0-9]+$ ]]; then
+      log_step "the Boot partition at /boot is not on the disk of the ESP this Mac booted from"
+      return 1
+    fi
+    for dir in "$disk"/*; do
+      [[ -f $dir/partition ]] || continue
+      start=$(cat "$dir/start" 2>/dev/null) || continue
+      [[ $start =~ ^[0-9]+$ ]] && (( start > esp_start )) || continue
+      if [[ -z $next ]] || (( start < next_start )); then
+        next=$dir
+        next_start=$start
+      fi
+    done
+    if [[ -z $next || $(cd -P -- "$next" && pwd) != "$(cd -P -- "$boot_dir" && pwd)" ]]; then
+      log_step "the Boot partition at /boot does not follow the ESP this Mac booted from (PARTUUID $anchor)"
+      return 1
+    fi
+  else
+    boots=$(blkid -c /dev/null -o device -t "UUID=$BOOT_UUID" 2>/dev/null | awk 'NF { n++ } END { print n + 0 }')
+    if (( boots > 1 )); then
+      log_step "$boots partitions carry the image's Boot UUID and the device tree names no ESP"
+      return 1
+    fi
+  fi
+  printf 'PARTUUID=%s\n' "$partuuid"
+}
+
 grub_drop_rd_luks_key() {
   local file=${1:-$GRUB_DEFAULT} tmp
   [[ -f $file ]] || return 1
@@ -67,12 +154,13 @@ grub_drop_rd_luks_key() {
 # While the boot-partition key exists, GRUB's command line names it, as
 # omarchy-mac-encrypt wrote it, so sd-encrypt unlocks unattended too.
 grub_restore_rd_luks_key() {
-  local uuid tmp
+  local uuid keydev tmp
   [[ -f $GRUB_DEFAULT ]] && ! grep -q 'rd.luks.key=' "$GRUB_DEFAULT" || return 0
   uuid=$(encrypt_state_get luks_uuid || true)
   [[ $uuid =~ ^[0-9a-fA-F-]+$ ]] || return 1
+  keydev=$(boot_keydev) || return 1
   tmp=$(mktemp "$GRUB_DEFAULT.XXXXXX") || return 1
-  if sed -E "s|^(GRUB_CMDLINE_LINUX=\"[^\"]*)\"|\\1 rd.luks.key=$uuid=/omarchy/luks-key:UUID=$BOOT_UUID\"|" "$GRUB_DEFAULT" >"$tmp" &&
+  if sed -E "s|^(GRUB_CMDLINE_LINUX=\"[^\"]*)\"|\\1 rd.luks.key=$uuid=/omarchy/luks-key:$keydev\"|" "$GRUB_DEFAULT" >"$tmp" &&
     grep -q 'rd.luks.key=' "$tmp" && chmod --reference="$GRUB_DEFAULT" "$tmp" && sync "$tmp" &&
     mv -f "$tmp" "$GRUB_DEFAULT"; then
     sync "$(dirname "$GRUB_DEFAULT")"

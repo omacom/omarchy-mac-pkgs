@@ -37,6 +37,7 @@ for operation in provision-prepare provision-commit provision-verify luks-slots;
 #!/bin/bash
 echo "$operation" >>"$calls"
 exec /usr/bin/env OMARCHY_MAC_BOOT_ROOT="$root" OMARCHY_PROC_ROOT="$tmp/apple/proc" \\
+  OMARCHY_SYSFS_BLOCK="$tmp/world/sys/class/block" OMARCHY_ESP_PARTUUID_FILE="$tmp/world/esp-partuuid" \\
   PATH="$stub_bin:$tmp/apple/bin:$ROOT/bin:/usr/bin:/bin" "$root/usr/lib/omarchy/mac-boot/$operation" "\$@"
 SH
 done
@@ -61,11 +62,33 @@ cat >"$stub_bin/omarchy-mac-kernel" <<'SH'
 #!/bin/bash
 echo linux-aurora
 SH
+esp_partuuid=821ede84-db0d-4bfc-b54b-8a5a4ca362d0
+boot_partuuid=8c35d14d-2f04-4079-88cf-8ddd0469a6e9
+for n in 1 2 3; do
+  part=$tmp/world/sys/devices/nvme0n1/nvme0n1p$n
+  mkdir -p "$part" "$tmp/world/sys/class/block"
+  echo "$n" >"$part/partition"
+  echo $((n * 1000000)) >"$part/start"
+  uuid=$esp_partuuid
+  (( n != 2 )) || uuid=$boot_partuuid
+  (( n != 3 )) || uuid=3a826483-1b18-45ab-b90c-adab7506c00c
+  printf 'DEVNAME=nvme0n1p%s\nDEVTYPE=partition\nPARTUUID=%s\n' "$n" "$uuid" >"$part/uevent"
+  ln -s "../../devices/nvme0n1/nvme0n1p$n" "$tmp/world/sys/class/block/nvme0n1p$n"
+done
+printf '%s\0' "$esp_partuuid" >"$tmp/world/esp-partuuid"
 cat >"$stub_bin/findmnt" <<'SH'
 #!/bin/bash
 # The Boot partition at /boot, as an image mounts it.
 if [[ " $* " == *" --mountpoint "* && " $* " == *" UUID "* && ${*: -1} == */boot ]]; then
   echo "${TEST_BOOT_UUID-4f4d5801-424f-4f54-8000-000000000001}"
+  exit 0
+fi
+if [[ " $* " == *" --mountpoint "* && " $* " == *" FSTYPE "* && ${*: -1} == */boot ]]; then
+  echo ext4
+  exit 0
+fi
+if [[ " $* " == *" --mountpoint "* && " $* " == *" PARTUUID "* && ${*: -1} == */boot ]]; then
+  echo 8c35d14d-2f04-4079-88cf-8ddd0469a6e9
   exit 0
 fi
 exec /usr/bin/findmnt "$@"
@@ -241,7 +264,7 @@ SH
 chmod +x "$stub_bin/gum"
 
 luks_uuid=1b2c3d4e-0000-4000-8000-000000000001
-key_line="rd.luks.key=$luks_uuid=/omarchy/luks-key:UUID=4f4d5801-424f-4f54-8000-000000000001"
+key_line="rd.luks.key=$luks_uuid=/omarchy/luks-key:PARTUUID=$boot_partuuid"
 
 # The state an encrypted image's first boot hands owner setup: the initramfs
 # converted the root with a throwaway key, staged on the boot partition and in

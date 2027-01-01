@@ -1,0 +1,14 @@
+[Unit]
+Description=Omarchy: look for the macOS step's VM on VMXFER
+ConditionPathExists=/etc/omarchy/macos-vm.enabled
+ConditionPathExists=/var/lib/omarchy/macos-vm/done
+After=local-fs.target
+
+[Service]
+Type=oneshot
+Environment=HOME=/root
+ExecStart=/usr/lib/omarchy-macos-vm/omarchy-macos-vm-vmxfer
+TimeoutStartSec=2min
+
+[Install]
+WantedBy=multi-user.target
