@@ -354,7 +354,8 @@ read_modules() {
   { cat -- "$@"; printf '\n_omarchy_status=$?\n'; } >"$out.conf"
   : >"$out"
   bash -O extglob -n "$out.conf" 2>/dev/null || return 1
-  KERNELVERSION=$kver bash --noprofile --norc -O extglob -c '
+  # -p keeps functions exported by the caller out of the files' own.
+  KERNELVERSION=$kver bash --noprofile --norc -p -O extglob -c '
     readonly _omarchy_out=$1
     unset MODULES
     _omarchy_status=

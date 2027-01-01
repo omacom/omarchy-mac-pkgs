@@ -438,6 +438,11 @@ printf 'MODULES=(thunderbolt_apple)\n' >"$mac_root/etc/mkinitcpio.conf.d/10-owne
 printf 'MODULES+=(dwc3-apple)\n' >"$mac_root/$hid_conf"
 verify
 expect_verified "a missing driver that only an earlier drop-in asks for"
+caller_function() { :; }
+export -f caller_function
+verify
+unset -f caller_function
+expect_verified "a missing driver that only an earlier drop-in asks for, with a function in the caller's environment"
 for owner_conf in \
   'MODULES+=(thunderbolt_apple)' \
   'MODULES=(thunderbolt_apple)' \
