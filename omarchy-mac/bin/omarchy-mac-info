@@ -17,10 +17,10 @@ PACKAGES = (
     "omarchy-mac", "omarchy-mac-boot", "linux-aurora", "m1n1-aurora", "aura",
     "uboot-asahi", "uboot-aurora", "limine", "mesa-aurora", "vulkan-aurora",
 )
-# An SSH command gets no OMARCHY_PATH, which omarchy-channel-current needs. Look for it
-# as the runtime does: a linked checkout is in omarchy.conf, otherwise it is the package.
+# An SSH command gets no OMARCHY_PATH, which omarchy-channel-current needs. The runtime's own
+# bootstrap finds it: a linked checkout this user can read, otherwise the package.
 CHANNEL = """
-if [ -z "${OMARCHY_PATH:-}" ] && [ -r "$1" ]; then . "$1"; fi
+if [ -z "${OMARCHY_PATH:-}" ] && [ -f "$1" ] && [ -r "$1" ]; then . "$1"; fi
 export OMARCHY_PATH="${OMARCHY_PATH:-/usr/share/omarchy}"
 exec omarchy-channel-current
 """
@@ -65,7 +65,7 @@ def report(platform):
     chosen = tree / "chosen"
     model = read(tree / "model")
     compatible = read(tree / "compatible").split("\0")
-    channel = query("/bin/sh", "-c", CHANNEL, "sh", str(root / "etc/omarchy.conf"))
+    channel = query("/bin/sh", "-c", CHANNEL, "sh", str(root / "usr/share/omarchy/default/bash/env-bootstrap"))
     packages = {}
     for line in query("pacman", "-Q", "--", *PACKAGES).splitlines():
         name, _, value = line.partition(" ")

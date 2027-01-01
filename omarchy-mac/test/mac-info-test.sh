@@ -125,11 +125,13 @@ channel() { info --json | grep -Fq "\"channel\": \"$1\""; }
 channel edge || fail 'the installed channel is reported without OMARCHY_PATH'
 OMARCHY_PATH='' channel edge || fail 'an empty OMARCHY_PATH counts as unset'
 OMARCHY_PATH=/home/me/omarchy channel dev || fail 'a session on a linked checkout is reported as dev'
-mkdir -p "$work/root/etc"
-echo 'export OMARCHY_PATH="/home/me/omarchy"' >"$work/root/etc/omarchy.conf"
-channel dev || fail 'a linked checkout is reported as dev without OMARCHY_PATH'
-echo 'export OMARCHY_PATH="/usr/share/omarchy"' >"$work/root/etc/omarchy.conf"
-channel edge || fail 'an unlinked omarchy.conf names the package'
+bootstrap=$work/root/usr/share/omarchy/default/bash/env-bootstrap
+mkdir -p "${bootstrap%/*}"
+echo 'export OMARCHY_PATH=/home/me/omarchy' >"$bootstrap"
+channel dev || fail "a checkout the runtime's bootstrap finds is reported as dev without OMARCHY_PATH"
+OMARCHY_PATH=/usr/share/omarchy channel edge || fail "the session's own OMARCHY_PATH comes first"
+echo 'export OMARCHY_PATH=/usr/share/omarchy' >"$bootstrap"
+channel edge || fail "the package the runtime's bootstrap falls back to is reported"
 pass 'the channel is found with and without a desktop session, for the package and a linked checkout'
 PLATFORM=apple-silicon CHANNEL=private info --json >"$work/json"
 python3 - "$work/json" "$work/unknown-build" <<'PY'
