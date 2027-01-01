@@ -19,6 +19,8 @@ set -uo pipefail
 
 owner_boot_chain=${OMARCHY_BOOT_CHECK_ROOT:-}/etc/omarchy-mac-boot/owner-boot-chain
 rollback_marker=${OMARCHY_BOOT_CHECK_ROOT:-}/boot/.omarchy-mac-rolled-back
+# The check holds both stage 2 images to this Mac, so a pass also settles a first-boot rebuild.
+stage2_pending=${OMARCHY_BOOT_CHECK_ROOT:-}/boot/.omarchy-mac-stage2-pending
 grub_failed_marker=${OMARCHY_BOOT_CHECK_ROOT:-}/var/lib/omarchy-mac-boot/grub-refresh-failed
 
 if [[ -f $owner_boot_chain ]]; then
@@ -97,5 +99,5 @@ MESSAGE
 elif [[ -n $ctxr_unchecked ]]; then
   echo "The system ESP is not mounted at /boot/efi or /boot, so the boot-ctxr.bin of an M4 or later was not checked; mount it and run omarchy update again" >&2
 else
-  sudo rm -f "$rollback_marker"
+  sudo rm -f "$rollback_marker" "$stage2_pending"
 fi
