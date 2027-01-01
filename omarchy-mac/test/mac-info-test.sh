@@ -47,9 +47,12 @@ echo '7.3.0-22-1-ARCH' >"$work/root/proc/sys/kernel/osrelease"
 printf '13.5\0' >"$tree/chosen/aurora,os-fw-version"
 printf '12.4\0' >"$tree/chosen/asahi,os-fw-version"
 printf '26.6.2\0' >"$tree/chosen/aurora,system-fw-version"
+printf '27.2\0' >"$tree/chosen/asahi,system-fw-version"
 printf 'mBoot-18000.161.10\0' >"$tree/chosen/aurora,iboot1-version"
+printf 'mBoot-20457.41.3\0' >"$tree/chosen/asahi,iboot1-version"
 printf 'v1.6.1-dirty\0' >"$tree/chosen/asahi,m1n1-stage1-version"
 printf '1.0.0b21-gb31fa7f6\0' >"$tree/chosen/aurora,aura-stage2-version"
+printf 'v1.6.2\0' >"$tree/chosen/asahi,m1n1-stage2-version"
 printf '2026.07-g84382f65f672-dirty\0' >"$tree/chosen/u-boot,version"
 
 # Only the stubs are on PATH. No installed commands, logging or upload tools.
@@ -109,20 +112,23 @@ printf 'invalid\nprivate\0' >"$tree/model"
 printf 'private\033[31m\0' >"$tree/chosen/aurora,os-fw-version"
 printf '13.5\0' >"$tree/chosen/asahi,os-fw-version"
 printf 'unknown\0' >"$tree/chosen/aurora,system-fw-version"
-printf '27.2\0' >"$tree/chosen/asahi,system-fw-version"
-printf 'v1.6.1-dirty\0' >"$tree/chosen/asahi,m1n1-stage2-version"
+printf 'unknown\0' >"$tree/chosen/aurora,iboot1-version"
+info --json >"$work/unknown-build"
+rm "$tree/chosen/aurora,iboot1-version"
 rm "$tree/chosen/aurora,aura-stage2-version" "$work/bin/pacman" "$work/bin/pacman-conf"
 mkdir -p "$work/root/sys/firmware/devicetree"
 mv "$tree" "$work/root/sys/firmware/devicetree/base"
 PLATFORM=apple-silicon CHANNEL=private info --json >"$work/json"
-python3 - "$work/json" <<'PY'
+python3 - "$work/json" "$work/unknown-build" <<'PY'
 import json, pathlib, sys
 data = json.loads(pathlib.Path(sys.argv[1]).read_text())
+unknown = json.loads(pathlib.Path(sys.argv[2]).read_text())
 assert "private" not in str(data)
 assert data["model"] is None and data["channel"] is None
 assert data["board"] == "apple,j313" and data["soc"] == "apple,t8103"
 assert data["os_fw_version"] == "13.5" and data["system_fw_version"] == "27.2"
-assert data["stage2_version"] == "v1.6.1-dirty"
+assert data["iboot1_version"] == unknown["iboot1_version"] == "mBoot-20457.41.3"
+assert data["stage1_version"] == "v1.6.1-dirty" and data["stage2_version"] == "v1.6.2"
 assert not data["packages"] and not data["repositories"]
 PY
 pass 'M1 Air report accepts legacy firmware and platform names without a package database'
@@ -132,7 +138,10 @@ OMARCHY_MAC_INFO_ROOT="$work/empty" info --json >"$work/json"
 python3 - "$work/json" <<'PY'
 import json, pathlib, sys
 data = json.loads(pathlib.Path(sys.argv[1]).read_text())
-assert all(data[key] is None for key in ("board", "soc", "kernel", "os_fw_version", "system_fw_version"))
+assert all(data[key] is None for key in (
+    "board", "soc", "kernel", "os_fw_version", "system_fw_version", "iboot1_version",
+    "stage1_version", "stage2_version", "uboot_version",
+))
 PY
 pass 'missing firmware and kernel values stay unknown'
 
