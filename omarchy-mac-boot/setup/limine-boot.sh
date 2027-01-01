@@ -147,16 +147,33 @@ CONF
   sudo "${OMARCHY_LIMINE_MENU_DEFAULTS:-/usr/lib/omarchy/mac-boot/limine-menu-defaults}" \
     "$esp/limine.conf" "$limine_conf_source" || limine_boot_fail "cannot give the menu Omarchy's timeout"
 
-  limine_boots_uki() {
-    sudo test -s "$esp/EFI/Linux/omarchy_$kernel.efi" && sudo grep -Fq "//$kernel" "$esp/limine.conf" &&
-      sudo grep -Fq "boot():/EFI/Linux/omarchy_$kernel.efi" "$esp/limine.conf"
+  # A fallback or snapshot elsewhere in the menu cannot complete this entry.
+  limine_menu_boots_uki() {
+    sudo awk -v entry="//$kernel" -v image="boot():/EFI/Linux/omarchy_$kernel.efi" '
+      { sub(/^[[:space:]]+/, "") }
+      inside && /^\// { exit }
+      /^\/\/[^\/]/ {
+        if ($0 != entry) exit
+        inside = 1
+      }
+      inside && $1 == "path:" && !path_seen {
+        path_seen = 1
+        path = $2
+        sub(/#.*/, "", path)
+      }
+      inside && $1 == "cmdline:" && !cmdline_seen {
+        cmdline_seen = 1
+        cmdline = NF > 1
+      }
+      END { exit !(path == image && cmdline) }' "$esp/limine.conf"
   }
 
   # Deferred hardware setup (a fresh image's first boot) rebuilds the boot
   # image after its last step. A menu that already boots the UKI keeps booting
   # it until then, so the build is left to that rebuild: one per first boot.
   rebuild_request=${OMARCHY_IMAGE_BOOT_REBUILD:-}
-  if [[ -n $rebuild_request ]] && (( menu_is_ours )) && limine_boots_uki; then
+  if [[ -n $rebuild_request ]] && (( menu_is_ours )) &&
+    sudo test -s "$esp/EFI/Linux/omarchy_$kernel.efi" && limine_menu_boots_uki; then
     echo "Leaving the Omarchy UKI build to the end of the hardware setup"
     sudo touch "$rebuild_request" && sudo sync "$rebuild_request" "$(dirname "$rebuild_request")" ||
       limine_boot_fail "cannot request the UKI build"
@@ -164,8 +181,7 @@ CONF
     echo "Building the Omarchy UKI and Limine entries"
     sudo limine-update || limine_boot_fail "limine-update failed"
     sudo test -s "$esp/EFI/Linux/omarchy_$kernel.efi" || limine_boot_fail "limine-update built no $kernel UKI"
-    sudo grep -Fq "//$kernel" "$esp/limine.conf" || limine_boot_fail "limine.conf has no $kernel entry"
-    sudo grep -Fq "boot():/EFI/Linux/omarchy_$kernel.efi" "$esp/limine.conf" || limine_boot_fail "limine.conf does not reference the $kernel UKI"
+    limine_menu_boots_uki || limine_boot_fail "the first kernel entry in limine.conf must boot $kernel with its own UKI path and command line"
   fi
 
   if sudo grep -Fq '/GRUB (recovery)' "$esp/limine.conf"; then

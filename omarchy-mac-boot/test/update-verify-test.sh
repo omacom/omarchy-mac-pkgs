@@ -95,6 +95,21 @@ verify
 expect_refused "a UKI carrying another kernel" "does not carry the installed $mac_kver kernel"
 
 limine_mac
+menu=$mac_esp/limine.conf
+cp "$menu" "$tmp/complete"
+for field in cmdline path; do
+  sed "/^[[:space:]]*$field:/d" "$tmp/complete" >"$menu"
+  sed '1d; s|//linux-aurora$|//Fallback|' "$tmp/complete" >>"$menu"
+  verify
+  if [[ $field == "cmdline" ]]; then
+    expect_refused "a command line only in the fallback entry" "has no cmdline for the linux-aurora entry"
+  else
+    expect_refused "a UKI path only in the fallback entry" "does not name a hash-verified omarchy_linux-aurora.efi"
+  fi
+done
+pass "the first Limine entry needs its own command line and UKI path"
+
+limine_mac
 printf 'LIMINE, previous release\n' >"$mac_esp/EFI/BOOT/BOOTAA64.EFI"
 verify
 expect_refused "a loader slot with another Limine" "/boot/efi/EFI/BOOT/BOOTAA64.EFI is not the installed Limine"

@@ -53,6 +53,9 @@ echo "limine-update" >>"$TEST_CALLS"
 [[ -z ${FAIL_LIMINE_UPDATE:-} ]] || exit 1
 mkdir -p "$TEST_ESP/EFI/Linux"
 printf 'UKI\n' >"$TEST_ESP/EFI/Linux/omarchy_linux-aurora.efi"
+if [[ -n ${TEST_REPAIRED_MENU:-} ]]; then
+  cp "$TEST_REPAIRED_MENU" "$TEST_ESP/limine.conf"
+fi
 if ! grep -q '^/+Omarchy' "$TEST_ESP/limine.conf"; then
   cmdline=$(sed -n 's/^KERNEL_CMDLINE\[default\]+\{0,1\}="\(.*\)"$/\1/p' "$TEST_LIMINE_DEFAULT")
   printf '/+Omarchy\n  //linux-aurora\n  protocol: efi\n  path: boot():/EFI/Linux/omarchy_linux-aurora.efi\n  cmdline: %s\n' "$cmdline" >>"$TEST_ESP/limine.conf"
@@ -301,6 +304,39 @@ OMARCHY_IMAGE_BOOT_REBUILD="$request" OMARCHY_GRUB_PROBE=omarchy-test-absent-gru
 ! grep -q 'machine-id=' "$esp/limine.conf" || fail "no identity is invented" "$(cat "$esp/limine.conf")"
 cp "$test_tmp/machine-id" "$etc/machine-id"
 pass "an unset machine identity leaves the image's entry unkeyed"
+
+# A fallback can name the right UKI while the first entry has no path.
+rm -f "$request"
+sed '/^[[:space:]]*path:/d' "$test_tmp/image-menu" >"$esp/limine.conf"
+sed -n '/^[[:space:]]*\/\/linux-aurora$/,$p' "$test_tmp/image-menu" |
+  sed 's|//linux-aurora$|//Fallback|' >>"$esp/limine.conf"
+cp "$esp/limine.conf" "$test_tmp/fallback-only"
+: >"$calls"
+OMARCHY_IMAGE_BOOT_REBUILD="$request" TEST_REPAIRED_MENU="$test_tmp/keyed-menu" \
+  OMARCHY_GRUB_PROBE=omarchy-test-absent-grub-probe run || fail "the leaf can repair a menu with a path only in the fallback"
+grep -qx 'limine-update' "$calls" && [[ ! -e $request ]] || fail "a fallback's path cannot defer the UKI build"
+cmp -s "$esp/limine.conf" "$test_tmp/keyed-menu" || fail "the repaired menu is in place"
+pass "deferred setup checks the first kernel entry before leaving the rebuild for later"
+
+# The entry tool can exit successfully even with an incomplete entry.
+cp "$esp/EFI/BOOT/BOOTAA64.EFI" "$test_tmp/installed-loader"
+printf 'previous loader\n' >"$esp/EFI/BOOT/BOOTAA64.EFI"
+for broken in path cmdline kernel; do
+  case $broken in
+    path) cp "$test_tmp/fallback-only" "$esp/limine.conf" ;;
+    cmdline) sed '/^[[:space:]]*cmdline:/d' "$test_tmp/image-menu" >"$esp/limine.conf" ;;
+    kernel) sed 's|//linux-aurora$|//linux-aurora-wip|' "$test_tmp/image-menu" >"$esp/limine.conf" ;;
+  esac
+  cp "$esp/limine.conf" "$test_tmp/broken-menu"
+  if OMARCHY_GRUB_PROBE=omarchy-test-absent-grub-probe run 2>"$test_tmp/err"; then
+    fail "a broken $broken in the first entry stops activation"
+  fi
+  grep -Fq "first kernel entry" "$test_tmp/err" || fail "the first entry is named"
+  [[ $(<"$esp/EFI/BOOT/BOOTAA64.EFI") == "previous loader" ]] || fail "a broken $broken preserves the previous loader"
+  cmp -s "$esp/limine.conf" "$test_tmp/broken-menu" || fail "a broken $broken restores the previous menu"
+done
+cp "$test_tmp/installed-loader" "$esp/EFI/BOOT/BOOTAA64.EFI"
+pass "the first kernel entry must name its own UKI and command line before the loader changes"
 
 # A menu that does not boot the UKI yet is built at once, request or not.
 rm -f "$request"
