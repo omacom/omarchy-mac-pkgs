@@ -8,7 +8,7 @@ locked=0
 running=0
 while (( $# > 0 )); do
   case $1 in
-    --print | --write | --sync | --is-managed)
+    --print | --write | --sync | --is-managed | --verify-load)
       mode=$1
       shift
       ;;
@@ -21,7 +21,7 @@ while (( $# > 0 )); do
       shift
       ;;
     --*)
-      echo "Usage: touchid-options [--print|--write|--sync|--is-managed] [--running] [--locked] [ROOT]" >&2
+      echo "Usage: touchid-options [--print|--write|--sync|--is-managed|--verify-load] [--running] [--locked] [ROOT]" >&2
       exit 2
       ;;
     *)
@@ -30,7 +30,7 @@ while (( $# > 0 )); do
   esac
 done
 if (( $# > 1 )); then
-  echo "Usage: touchid-options [--print|--write|--sync|--is-managed] [--running] [--locked] [ROOT]" >&2
+  echo "Usage: touchid-options [--print|--write|--sync|--is-managed|--verify-load] [--running] [--locked] [ROOT]" >&2
   exit 2
 fi
 root=${1:-}
@@ -52,6 +52,7 @@ if [[ -n $root ]]; then
   agreed="$root/etc/omarchy-mac/touchid-on"
   options="$root/etc/modprobe.d/omarchy-mac-touchid.conf"
   module="$root/sys/module/apple_sep"
+  driver="$root/sys/bus/platform/drivers/apple_sep"
   modules_dir="$root/usr/lib/modules"
   pacman_db="$root/var/lib/pacman/local"
   lock="$root/run/omarchy-mac/touchid.lock"
@@ -60,6 +61,7 @@ else
   agreed=${OMARCHY_MAC_TOUCHID_AGREED:-/etc/omarchy-mac/touchid-on}
   options=${OMARCHY_MAC_TOUCHID_OPTIONS:-/etc/modprobe.d/omarchy-mac-touchid.conf}
   module=${OMARCHY_MAC_TOUCHID_MODULE:-/sys/module/apple_sep}
+  driver=${OMARCHY_MAC_TOUCHID_DRIVER:-/sys/bus/platform/drivers/apple_sep}
   modules_dir=${OMARCHY_MAC_TOUCHID_MODULES_DIR:-/usr/lib/modules}
   pacman_db=${OMARCHY_MAC_TOUCHID_PACMAN_DB:-/var/lib/pacman/local}
   default_lock=/run/omarchy-mac/touchid.lock
@@ -78,11 +80,15 @@ is_managed() {
   for option_line in \
     "options apple_sep xart_writes=1 provision_keybag=1" \
     "options apple_sep xart_writes=1 provision_keybag=1 xart_guard=1" \
+    "options apple_sep xart_writes=1 provision_keybag=1 xart_guard=1 xart_guard_pins=1" \
     "options apple_sep xart_writes=1" \
     "options apple_sep xart_writes=1 xart_guard=1" \
+    "options apple_sep xart_writes=1 xart_guard=1 xart_guard_pins=1" \
     "options apple_sep provision_keybag=1" \
     "options apple_sep provision_keybag=1 xart_guard=1" \
-    "options apple_sep xart_guard=1"; do
+    "options apple_sep provision_keybag=1 xart_guard=1 xart_guard_pins=1" \
+    "options apple_sep xart_guard=1" \
+    "options apple_sep xart_guard=1 xart_guard_pins=1"; do
     if cmp -s "$options" <(printf '%s\n%s\n' "$managed_header" "$option_line"); then
       return 0
     fi
@@ -98,10 +104,17 @@ if [[ $mode == "--is-managed" ]]; then
   fi
 fi
 
+if [[ $mode == "--verify-load" ]]; then
+  running=1
+fi
+
 probed=0
 has_xart_writes=0
 has_provision_keybag=0
 has_xart_guard=0
+has_xart_guard_pins=0
+all_have_xart_guard=1
+all_have_xart_guard_pins=1
 
 scan_parms() {
   local parms=$1
@@ -114,6 +127,13 @@ scan_parms() {
   fi
   if grep -Eq '^xart_guard(:|$)' <<<"$parms"; then
     has_xart_guard=1
+  else
+    all_have_xart_guard=0
+  fi
+  if grep -Eq '^xart_guard_pins(:|$)' <<<"$parms"; then
+    has_xart_guard_pins=1
+  else
+    all_have_xart_guard_pins=0
   fi
 }
 
@@ -137,12 +157,22 @@ if (( ! running )); then
       mods=("${owned[@]}")
     fi
   fi
+else
+  release=$(uname -r 2>/dev/null || true)
+  if [[ -n $release ]]; then
+    shopt -s nullglob
+    mods=("$modules_dir/$release"/kernel/drivers/soc/apple/apple*sep.ko*)
+    shopt -u nullglob
+  fi
 fi
 
 if (( ${#mods[@]} > 0 )); then
   for mod in "${mods[@]}"; do
     if parms=$(modinfo -F parm "$mod" 2>/dev/null); then
       scan_parms "$parms"
+    else
+      all_have_xart_guard=0
+      all_have_xart_guard_pins=0
     fi
   done
 elif [[ -z $root ]]; then
@@ -155,19 +185,157 @@ if (( ! probed )) && (( running || ${#mods[@]} == 0 )) && [[ -d $module/paramete
   probed=1
   [[ -e $module/parameters/xart_writes ]] && has_xart_writes=1
   [[ -e $module/parameters/provision_keybag ]] && has_provision_keybag=1
-  [[ -e $module/parameters/xart_guard ]] && has_xart_guard=1
+  if [[ -e $module/parameters/xart_guard ]]; then
+    has_xart_guard=1
+  else
+    all_have_xart_guard=0
+  fi
+  if [[ -e $module/parameters/xart_guard_pins ]]; then
+    has_xart_guard_pins=1
+  else
+    all_have_xart_guard_pins=0
+  fi
+fi
+if (( ! probed )) && (( running )); then
+  for diag in "$driver"/*.sep/diag; do
+    if [[ -e $diag/xart_guard || -e $diag/xart_guard_pins ]]; then
+      probed=1
+      if [[ -e $diag/xart_guard ]]; then
+        has_xart_guard=1
+      else
+        all_have_xart_guard=0
+      fi
+      if [[ -e $diag/xart_guard_pins ]]; then
+        has_xart_guard_pins=1
+      else
+        all_have_xart_guard_pins=0
+      fi
+      break
+    fi
+  done
 fi
 
 is_j616c=0
 if [[ -r $tree/compatible ]] && tr '\0' '\n' <"$tree/compatible" 2>/dev/null | grep -Fxq apple,j616c; then
   is_j616c=1
 fi
+is_m1_max=0
+if [[ -r $tree/compatible ]] && tr '\0' '\n' <"$tree/compatible" 2>/dev/null | grep -Fxq apple,t6001 &&
+  tr '\0' '\n' <"$tree/compatible" 2>/dev/null | grep -Exq 'apple,j31[46]c'; then
+  is_m1_max=1
+fi
+
+# Split whitespace-separated module options honoring double quotes.
+# Prints raw<TAB>unquoted per token so callers can detect bare "--".
+tokenize_options() {
+  awk '
+    {
+      s = $0; n = length(s); i = 1
+      while (i <= n) {
+        while (i <= n && substr(s, i, 1) ~ /[[:space:]]/) i++
+        if (i > n) break
+        in_q = 0; raw = ""; tok = ""
+        while (i <= n) {
+          c = substr(s, i, 1)
+          if (!in_q && c ~ /[[:space:]]/) break
+          raw = raw c
+          if (c == "\"") { in_q = !in_q }
+          else { tok = tok c }
+          i++
+        }
+        print raw "\t" tok
+      }
+    }
+  '
+}
+
+if [[ $mode == "--verify-load" ]]; then
+  (( is_m1_max )) || exit 0
+  if (( ! probed || ! has_xart_guard || ! has_xart_guard_pins )); then
+    echo "touchid-options: refusing to load apple_sep on M1 Max: running kernel lacks xart_guard and xart_guard_pins" >&2
+    exit 1
+  fi
+  modprobe_args=()
+  runtime_dir=${OMARCHY_MAC_TOUCHID_RUNTIME_MODPROBE_DIR:-}
+  if [[ -n $runtime_dir ]]; then
+    modprobe_args=(-C "$runtime_dir" -C /etc/modprobe.d -C /run/modprobe.d -C /usr/local/lib/modprobe.d -C /usr/lib/modprobe.d)
+  elif [[ -n $root ]]; then
+    modprobe_args=(-C "$root/etc/modprobe.d" -C "$root/run/modprobe.d" -C "$root/usr/local/lib/modprobe.d" -C "$root/usr/lib/modprobe.d")
+  fi
+  if ! config_text=$(modprobe "${modprobe_args[@]}" -c 2>/dev/null); then
+    echo "touchid-options: refusing to load apple_sep on M1 Max: modprobe -c failed" >&2
+    exit 1
+  fi
+  while IFS= read -r line; do
+    if [[ $line =~ ^[[:space:]]*softdep[[:space:]]+(apple_sep|apple-sep)([[:space:]]|$) ]]; then
+      echo "touchid-options: refusing to load apple_sep on M1 Max: softdep directive present ($line)" >&2
+      exit 1
+    fi
+  done <<<"$config_text"
+  if ! depends_text=$(modprobe "${modprobe_args[@]}" --show-depends apple-sep 2>/dev/null); then
+    echo "touchid-options: refusing to load apple_sep on M1 Max: modprobe --show-depends apple-sep failed" >&2
+    exit 1
+  fi
+  sep_insmods=0
+  sep_line=""
+  sep_opts=""
+  while IFS= read -r line; do
+    [[ -n $line ]] || continue
+    if [[ $line =~ ^[[:space:]]*install[[:space:]] ]]; then
+      echo "touchid-options: refusing to load apple_sep on M1 Max: install directive present ($line)" >&2
+      exit 1
+    elif [[ $line =~ ^[[:space:]]*builtin[[:space:]]+(apple_sep|apple-sep)([[:space:]]|$) ]]; then
+      echo "touchid-options: refusing to load apple_sep on M1 Max: built-in apple_sep cannot take modprobe options ($line)" >&2
+      exit 1
+    elif [[ $line =~ ^[[:space:]]*insmod[[:space:]]+([^[:space:]]+)([[:space:]]+(.*))?$ ]]; then
+      mod_base=${BASH_REMATCH[1]##*/}
+      mod_base=${mod_base%%.ko*}
+      mod_base=${mod_base//-/_}
+      if [[ $mod_base == "apple_sep" ]]; then
+        sep_insmods=$((sep_insmods + 1))
+        sep_line=$line
+        sep_opts=${BASH_REMATCH[3]:-}
+      fi
+    fi
+  done <<<"$depends_text"
+  if (( sep_insmods != 1 )); then
+    echo "touchid-options: refusing to load apple_sep on M1 Max: expected one insmod apple_sep line, found $sep_insmods" >&2
+    exit 1
+  fi
+  eff_guard=""
+  eff_pins=""
+  while IFS=$'\t' read -r raw token; do
+    if [[ $raw == "--" ]]; then
+      echo "touchid-options: refusing to load apple_sep on M1 Max: bare -- in module options ($sep_line)" >&2
+      exit 1
+    fi
+    [[ $token == *=* ]] || continue
+    key=${token%%=*}
+    val=${token#*=}
+    key=${key//-/_}
+    case $key in
+      xart_guard) eff_guard=$val ;;
+      xart_guard_pins) eff_pins=$val ;;
+    esac
+  done < <(tokenize_options <<<"$sep_opts")
+  if [[ $eff_guard == "1" && $eff_pins == "1" ]]; then
+    exit 0
+  fi
+  echo "touchid-options: refusing to load apple_sep on M1 Max: effective options lack xart_guard=1 and xart_guard_pins=1 ($sep_line)" >&2
+  exit 1
+fi
 
 driver_options=()
 if (( probed )); then
   (( has_xart_writes )) && driver_options+=("xart_writes=1")
   (( has_provision_keybag )) && driver_options+=("provision_keybag=1")
-  (( is_j616c && has_xart_guard )) && driver_options+=("xart_guard=1")
+  if (( is_m1_max )); then
+    if (( has_xart_guard && all_have_xart_guard && has_xart_guard_pins && all_have_xart_guard_pins )); then
+      driver_options+=("xart_guard=1" "xart_guard_pins=1")
+    fi
+  elif (( is_j616c && has_xart_guard )); then
+    driver_options+=("xart_guard=1")
+  fi
 fi
 joined="${driver_options[*]}"
 

@@ -31,7 +31,9 @@ touch_id() {
   printf '%s\n' "$2" >"$diag/sensor_attach"
   printf '%s\n' "$3" >"$diag/restore"
   printf '%s\n' "$4" >"$diag/matching"
-  PATH="$tmp/stub:$PATH" OMARCHY_MAC_TOUCHID_NODE=$tmp/sep-bio OMARCHY_MAC_TOUCHID_DRIVER=$tmp/sys/apple_sep \
+  PATH="$tmp/stub:$PATH" OMARCHY_MAC_TOUCHID_NODE=$tmp/sep-bio \
+    OMARCHY_MAC_TOUCHID_TREE=$tmp/tree OMARCHY_MAC_TOUCHID_MODULE=$tmp/module \
+    OMARCHY_MAC_TOUCHID_DRIVER=$tmp/sys/apple_sep \
     OMARCHY_MAC_TOUCHID_STATUS=$tmp/run/omarchy-mac/touchid OMARCHY_MAC_TOUCHID_ATTEMPTS=1 \
     "$tmp/pkg/usr/lib/omarchy-mac/touchid-activate" 2>/dev/null || true
 }
@@ -44,6 +46,8 @@ touch_id ready attached restored usable
 detects || fail "a Mac whose Touch ID can enrol and match has a reader"
 touch_id ready attached empty unverified
 detects || fail "a Mac with nothing enrolled yet, behind a guard that has refused nothing, has a reader"
+touch_id ready attached restored unverified
+detects || fail "a Mac with restored fingerprints behind an active xART guard has a reader"
 pass "the runtime finds Touch ID where omarchy-mac names it, once it can enrol and match"
 
 touch_id ready not-ready unknown usable
@@ -52,6 +56,8 @@ touch_id ready attached unproven usable
 detects && fail "fingerprints whose restore is unproven are no reader"
 touch_id ready attached restored blocked
 detects && fail "a Mac whose matches cannot save their state is no reader"
+touch_id ready attached restored legacy
+detects && fail "a Mac whose matching reads legacy is no reader"
 pass "a Touch ID that reads ready but cannot enrol or match is no reader"
 
 # The packaged runtime and Mac commands share /usr/bin. Read the activation's
