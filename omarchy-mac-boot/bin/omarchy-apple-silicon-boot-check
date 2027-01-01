@@ -353,9 +353,11 @@ read_modules() {
   shift
   { cat -- "$@"; printf '\n_omarchy_status=$?\n'; } >"$out.conf"
   : >"$out"
+  : >"$out.functions"
   bash -O extglob -n "$out.conf" 2>/dev/null || return 1
+  # Root, as for mkinitcpio: a file these source can be readable only by root.
   # -p keeps functions exported by the caller out of the files' own.
-  KERNELVERSION=$kver bash --noprofile --norc -p -O extglob -c '
+  sudo env KERNELVERSION="$kver" bash --noprofile --norc -p -O extglob -c '
     readonly _omarchy_out=$1
     unset MODULES
     _omarchy_status=

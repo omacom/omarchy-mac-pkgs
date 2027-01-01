@@ -511,6 +511,22 @@ verify
   fail "an owner-managed Mac is told about the missing driver" "$(cat "$tmp/out" "$tmp/err")"
 rm "$mac_root/etc/omarchy-mac-boot/owner-boot-chain"
 
+# A file only root can read is there only while sudo runs.
+cp "$mac_stubs/sudo" "$tmp/sudo"
+printf '#!/bin/bash\nmv %q %q\n%q "$@"\nstatus=$?\nmv %q %q\nexit "$status"\n' \
+  "$tmp/root-hid.hidden" "$tmp/root-hid" "$tmp/sudo" "$tmp/root-hid" "$tmp/root-hid.hidden" >"$mac_stubs/sudo"
+echo 'MODULES+=(thunderbolt_apple)' >"$tmp/root-hid.hidden"
+printf 'MODULES=(btrfs)\nsource %q\n:\n' "$tmp/root-hid" >"$mac_root/etc/mkinitcpio.conf.d/99-local.conf"
+verify
+expect_refused "a driver a later drop-in adds back from a file only root can read" "does not contain thunderbolt_apple"
+rm "$mac_root/etc/mkinitcpio.conf.d/99-local.conf"
+printf 'MODULES+=(dwc3-apple)\nsource %q\n:\n' "$tmp/root-hid" >"$mac_root/$hid_conf"
+verify
+expect_refused "a driver the HID drop-in reads from a file only root can read" "does not contain thunderbolt_apple"
+cp "$tmp/sudo" "$mac_stubs/sudo"
+cp "$tmp/good-hid.conf" "$mac_root/$hid_conf"
+printf 'MODULES=(btrfs)\n' >"$mac_root/etc/mkinitcpio.conf.d/99-local.conf"
+
 # mkinitcpio concatenates files without inserting a newline.
 printf '# owner comment' >>"$mac_root/$hid_conf"
 verify
