@@ -362,6 +362,19 @@ output=$("$setup_user" "$stage" 2>&1)
 
 # System-wide /etc/chromium-flags.conf overrides in the staged root and custom XDG_CONFIG_HOME.
 mkdir -p "$stage/etc"
+system_flags="$stage/etc/chromium-flags.conf"
+printf '%s\n' '--disable-features=Foo' >"$system_flags"
+for browser in chromium chrome microsoft-edge-stable brave brave-origin; do
+  link="$work/xdg-gpu/$browser-flags.conf"
+  ln -s "$system_flags" "$link"
+  output=$(XDG_CONFIG_HOME="$work/xdg-gpu" "$setup_user" "$stage" 2>&1)
+  [[ -L $link && $link -ef $system_flags && $(<"$system_flags") == '--disable-features=Foo' ]] ||
+    fail "$browser leaves the link and system Chromium flags intact"
+  [[ $output == *"Preserving $link (shared with $system_flags)"* ]] || fail "$browser reports the shared file" "$output"
+  rm "$link"
+done
+rm "$system_flags"
+
 printf '%s\n' '--ozone-platform=wayland' >"$work/host-flags"
 ln -s "$work/host-flags" "$stage/etc/chromium-flags.conf"
 printf '%s\n' '--ozone-platform=wayland' >"$chromium_flags"

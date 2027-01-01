@@ -18,7 +18,7 @@ preserve_browser_flags() {
 configure_browser_flags() {
   local config_file=$1
   local browser=$2
-  local other_dir other_browser system_config filtered_input system_input flag
+  local other_dir other_browser filtered_input system_input flag
   local -a parsed_flags=() system_flags=() extra_flags=()
   local disable_features_count=0
   local last_disabled_features=""
@@ -79,21 +79,26 @@ configure_browser_flags() {
     esac
   done
 
+  local system_config="$root/etc/chromium-flags.conf"
+  if [[ $config_file -ef $system_config ]]; then
+    if [[ ! $last_disabled_features =~ $disabled_decode_pattern ]]; then
+      preserve_browser_flags "$config_file" "shared with $system_config"
+    fi
+    return 0
+  fi
+
   if (( allow_chromium_gpu == 1 )); then
     angle_flag='--use-angle=vulkan'
     graphite_flag='--enable-skia-graphite'
     backend_flag='--skia-graphite-dawn-backend=vulkan'
 
     local system_error=""
-    system_config="$root/etc/chromium-flags.conf"
     # A staged symlink can resolve against the host. Leave GPU choices to
     # live setup when we cannot safely read the staged overrides.
     if [[ -n $root && ( -L $root/etc || -L $system_config ) ]]; then
       system_error="staged symlink"
     elif [[ -e $system_config ]]; then
-      if [[ $config_file -ef $system_config ]]; then
-        system_error="shared with user flags"
-      elif [[ ! -f $system_config || ! -r $system_config ]]; then
+      if [[ ! -f $system_config || ! -r $system_config ]]; then
         system_error="expected a readable file"
       elif ! system_input=$(sed -E '/^[[:space:]]*(#|$)/d' "$system_config" | tr -d '\r'); then
         system_error="could not read flags"
