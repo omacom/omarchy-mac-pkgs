@@ -31,7 +31,8 @@ m1n1_board_rebuild() {
     echo "m1n1-board: $config sets TARGET; remove it to have this Mac's stage 2 rebuilt" >&2
     return 1
   fi
-  sudo rm -f "$new" && sudo update-m1n1 "$new" || return 1
+  # A copy left by an interrupted rename can take the last free space on the ESP.
+  sudo rm -f "$new" "$new.boot.bin" "$new.boot-ctxr.bin" && sudo update-m1n1 "$new" || return 1
   size=$(sudo stat -c %s "$new") || {
     echo "m1n1-board: update-m1n1 wrote no image" >&2
     return 1

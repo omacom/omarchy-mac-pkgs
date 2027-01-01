@@ -20,6 +20,11 @@ done
 if [[ \$1 == mv && \$(tail -n 1 "$work/ran") != "sync -f $work/esp" ]]; then echo "UNFLUSHED \$*" >>"$work/ran"; fi
 echo "\$*" >>"$work/ran"
 [[ -z \${FAILS:-} || "\$*" != \$FAILS ]] || exit 1
+# A tight ESP has room for one replacement copy at a time.
+if [[ \$1 == cp && \${!#} == "$images/.stage2-rebuild.boot.bin" && -e "$images/.stage2-rebuild.boot-ctxr.bin" ]]; then
+  echo "No space left on device" >&2
+  exit 1
+fi
 exec "\$@"
 SH
 cat >"$work/bin/omarchy-hw-apple-silicon" <<'SH'
@@ -45,11 +50,10 @@ case ${BUILD:-new} in
   none) exit 0 ;;
   empty) : >"$1.new" ;;
   large) truncate -s $((16 * 1024 * 1024 + 1)) "$1.new" ;;
-  *) echo "$BUILD" >"$1.new" ;;
+  *) echo "${BUILD:-new}" >"$1.new" ;;
 esac
 mv -f "$1.new" "$1"
 SH
-  sed -i 's/echo "$BUILD"/echo "${BUILD:-new}"/' "$work/bin/update-m1n1"
   chmod +x "$work/bin/update-m1n1"
 }
 stock_update_m1n1
