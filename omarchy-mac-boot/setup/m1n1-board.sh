@@ -18,7 +18,10 @@ m1n1_board_rebuild() {
     { IFS= read -r -d '' disabled && IFS= read -r -d '' target; } < <(env -i PATH=/usr/bin:/bin bash --noprofile --norc -ec '
       . "$0" >/dev/null
       printf "%s\0%s\0" "${M1N1_UPDATE_DISABLED-}" "${TARGET-}"
-    ' "$config" "$new") || return 1
+    ' "$config" "$new") || {
+      echo "m1n1-board: could not read $config" >&2
+      return 1
+    }
   fi
   if [[ -n $disabled ]]; then
     echo "m1n1-board: $config sets M1N1_UPDATE_DISABLED. $advice" >&2
@@ -85,5 +88,5 @@ if m1n1_board_esp=$(sudo omarchy-mac-esp) && m1n1_board_rebuild "$m1n1_board_esp
 elif sudo test -e "$m1n1_board_pending"; then
   echo "m1n1-board: could not rebuild m1n1 stage 2 for this Mac. The next start tries again" >&2
 else
-  echo "m1n1-board: could not rebuild m1n1 stage 2 for this Mac" >&2
+  echo "m1n1-board: could not rebuild m1n1 stage 2 for this Mac. Fix the error and make sure the system ESP is mounted, then run sudo update-m1n1 and sudo /usr/share/libalpm/scripts/omarchy-mac-boot-ctxr" >&2
 fi

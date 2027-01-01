@@ -91,6 +91,19 @@ compatible apple,j604 apple,t8132 apple,arm-platform
 old_images
 leaf
 rebuilt || fail 'a T8132 first boot rebuilds both images' "$(cat "$work/out")"
+awk -v images="$images" '
+  $1 == "cp" && $NF == images "/.stage2-rebuild.backup" { copy = NR }
+  $1 == "sync" { flushed[$2] = NR }
+  $1 == "mv" && $4 ~ /\.old$/ {
+    if (flushed[$3] <= copy) exit 1
+    renamed[$4] = NR
+  }
+  $1 == "mv" && $4 ~ /\.bin$/ {
+    if (!renamed[$4 ".old"] || flushed[images] <= renamed[$4 ".old"]) exit 1
+    checked++
+  }
+  END { if (checked != 2) exit 1 }
+' "$work/ran" || fail 'each backup and its directory entry are flushed before the live image changes' "$(cat "$work/ran")"
 [[ $(head -n 2 "$work/ran") == "touch $pending"$'\n'"sync $pending $work/boot" ]] || fail 'the marker is on disk before anything else' "$(cat "$work/ran")"
 [[ $(tail -n 3 "$work/ran" | head -n 1) == "sync $images" ]] || fail 'the last replacement is flushed before the marker goes' "$(cat "$work/ran")"
 [[ ! -e $pending ]] || fail 'a finished rebuild leaves nothing to retry'
@@ -171,6 +184,7 @@ done
 echo 'exit 0' >"$work/config"
 leaf
 [[ -e $pending ]] && ! grep -q '^update-m1n1' "$work/ran" || fail 'an incomplete configuration probe stops the rebuild'
+grep -Fq "could not read $work/config" "$work/out" || fail 'the log identifies the unreadable configuration' "$(cat "$work/out")"
 printf 'TARGET=""\nM1N1_UPDATE_DISABLED=\n# TARGET=/x\n' >"$work/config"
 leaf
 rebuilt && [[ ! -e $pending ]] || fail 'empty settings do not stop the rebuild' "$(cat "$work/out")"
@@ -182,6 +196,8 @@ leaf FAILS='touch *'
 rebuilt && grep -Fq 'may not be retried' "$work/out" || fail 'a rebuild goes on without its marker' "$(cat "$work/out")"
 leaf FAILS='touch *' BUILD=none
 if grep -Fq 'The next start tries again' "$work/out"; then fail 'a missing marker cannot promise a retry'; fi
+grep -Fq 'sudo update-m1n1' "$work/out" && grep -Fq 'sudo /usr/share/libalpm/scripts/omarchy-mac-boot-ctxr' "$work/out" ||
+  fail 'a failed rebuild without a marker gives both recovery commands' "$(cat "$work/out")"
 old_images
 rm -f "$images/boot-ctxr.bin"
 leaf
