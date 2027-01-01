@@ -79,13 +79,16 @@ m1n1_board_rebuild() {
 
 # On /boot, which no snapshot holds, and on disk before either image changes.
 m1n1_board_pending=${OMARCHY_MAC_STAGE2_PENDING:-/boot/.omarchy-mac-stage2-pending}
-if ! sudo touch "$m1n1_board_pending" || ! sudo sync "$m1n1_board_pending" "${m1n1_board_pending%/*}"; then
+if sudo touch "$m1n1_board_pending" && sudo sync "$m1n1_board_pending" "${m1n1_board_pending%/*}"; then
+  m1n1_board_saved=1
+else
+  m1n1_board_saved=0
   echo "m1n1-board: could not save $m1n1_board_pending; a failed rebuild may not be retried" >&2
 fi
 if m1n1_board_esp=$(sudo omarchy-mac-esp) && m1n1_board_rebuild "$m1n1_board_esp"; then
   echo "m1n1-board: rebuilt m1n1 stage 2 for this Mac"
   sudo rm -f "$m1n1_board_pending" || echo "m1n1-board: could not remove $m1n1_board_pending; the next start rebuilds again" >&2
-elif sudo test -e "$m1n1_board_pending"; then
+elif (( m1n1_board_saved )) && sudo test -e "$m1n1_board_pending"; then
   echo "m1n1-board: could not rebuild m1n1 stage 2 for this Mac. The next start tries again" >&2
 else
   echo "m1n1-board: could not rebuild m1n1 stage 2 for this Mac. Fix the error and make sure the system ESP is mounted, then run sudo update-m1n1 and sudo /usr/share/libalpm/scripts/omarchy-mac-boot-ctxr" >&2

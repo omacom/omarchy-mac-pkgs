@@ -194,10 +194,13 @@ pass 'an image that is missing, empty or over 16 MiB replaces nothing'
 rm -f "$pending"
 leaf FAILS='touch *'
 rebuilt && grep -Fq 'may not be retried' "$work/out" || fail 'a rebuild goes on without its marker' "$(cat "$work/out")"
-leaf FAILS='touch *' BUILD=none
-if grep -Fq 'The next start tries again' "$work/out"; then fail 'a missing marker cannot promise a retry'; fi
-grep -Fq 'sudo update-m1n1' "$work/out" && grep -Fq 'sudo /usr/share/libalpm/scripts/omarchy-mac-boot-ctxr' "$work/out" ||
-  fail 'a failed rebuild without a marker gives both recovery commands' "$(cat "$work/out")"
+for failure in 'touch *' "sync $pending $work/boot"; do
+  leaf FAILS="$failure" BUILD=none
+  if grep -Fq 'The next start tries again' "$work/out"; then fail "a failed $failure cannot promise a retry" "$(cat "$work/out")"; fi
+  grep -Fq 'sudo update-m1n1' "$work/out" && grep -Fq 'sudo /usr/share/libalpm/scripts/omarchy-mac-boot-ctxr' "$work/out" ||
+    fail 'a failed rebuild without a saved marker gives both recovery commands' "$(cat "$work/out")"
+done
+[[ -e $pending ]] || fail 'a failed flush leaves the marker available for retry'
 old_images
 rm -f "$images/boot-ctxr.bin"
 leaf
