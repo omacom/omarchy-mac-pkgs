@@ -11,15 +11,23 @@ images=$work/esp/m1n1
 pending=$work/boot/stage2-pending
 
 # Every step that touches the disk goes through sudo: log it, and fail the ones FAILS matches.
-# A live image must be whole at each step, and replaced only right after a flush.
+# A live image must be whole at each step, and replaced only after a flush.
 cat >"$work/bin/sudo" <<SH
 #!/bin/bash
 for image in "$images/boot.bin" "$images/boot-ctxr.bin"; do
   [[ ! -e \$image || \$(<"\$image") == @(old|new) ]] || echo "TORN before \$*" >>"$work/ran"
 done
-if [[ \$1 == mv && \$(tail -n 1 "$work/ran") != "sync -f $work/esp" ]]; then echo "UNFLUSHED \$*" >>"$work/ran"; fi
+if [[ \$1 == "mv" && \$4 == *.bin ]] && ! grep -Fxq "sync \$3" "$work/ran"; then echo "UNFLUSHED \$*" >>"$work/ran"; fi
 echo "\$*" >>"$work/ran"
 [[ -z \${FAILS:-} || "\$*" != \$FAILS ]] || exit 1
+if [[ \$1 == "cp" && \$2 == "--preserve=timestamps" && \${SPACE:-} == "partial" ]]; then
+  echo partial >"\${!#}"
+  exit 1
+fi
+if [[ \$1 == "cp" && \$2 == "-f" && \${SPACE:-} == "tight" && -e "$images/boot.bin.old" ]]; then
+  echo "No space left on device" >&2
+  exit 1
+fi
 # A tight ESP has room for one replacement copy at a time.
 if [[ \$1 == cp && \${!#} == "$images/.stage2-rebuild.boot.bin" && -e "$images/.stage2-rebuild.boot-ctxr.bin" ]]; then
   echo "No space left on device" >&2
@@ -84,7 +92,7 @@ old_images
 leaf
 rebuilt || fail 'a T8132 first boot rebuilds both images' "$(cat "$work/out")"
 [[ $(head -n 2 "$work/ran") == "touch $pending"$'\n'"sync $pending $work/boot" ]] || fail 'the marker is on disk before anything else' "$(cat "$work/ran")"
-[[ $(tail -n 3 "$work/ran" | head -n 1) == "sync -f $work/esp" ]] || fail 'the last replacement is flushed before the marker goes' "$(cat "$work/ran")"
+[[ $(tail -n 3 "$work/ran" | head -n 1) == "sync $images" ]] || fail 'the last replacement is flushed before the marker goes' "$(cat "$work/ran")"
 [[ ! -e $pending ]] || fail 'a finished rebuild leaves nothing to retry'
 [[ $(<"$images/boot-ctxr.bin.old") == old && $(find "$images" -name '.stage2*') == "" ]] || fail 'the previous image is kept and the staged one is not'
 grep -Fq 'rebuilt m1n1 stage 2' "$work/out" || fail 'the log says it was rebuilt' "$(cat "$work/out")"
@@ -106,7 +114,7 @@ pass 'later setups, image builds, chroots and every other chip are left alone'
 
 # Each failure is reported, leaves whole images and the marker; the retry that finishes removes it.
 compatible apple,j604 apple,t8132
-for failure in 'omarchy-mac-esp' 'update-m1n1 *' 'stat *' 'cp -f *boot.bin' 'cp -f *boot-ctxr.bin' "sync -f *" 'mv *boot.bin' 'mv *boot-ctxr.bin'; do
+for failure in 'omarchy-mac-esp' 'update-m1n1 *' 'stat *' 'cp -f *boot.bin' 'sync *.stage2-rebuild.boot.bin' 'sync *.stage2-rebuild' 'sync -f *' "sync $images" 'mv *boot.bin' 'mv *boot-ctxr.bin'; do
   old_images
   leaf FAILS="$failure"
   [[ -e $pending ]] || fail "a first boot that fails at '$failure' is retried"
@@ -118,6 +126,22 @@ for failure in 'omarchy-mac-esp' 'update-m1n1 *' 'stat *' 'cp -f *boot.bin' 'cp 
   [[ $(<"$images/boot.bin.old") == old && $(<"$images/boot-ctxr.bin.old") == old ]] || fail "the retry after '$failure' keeps the image that last booted"
 done
 pass 'a failed rebuild is retried until one finishes'
+
+retry
+if grep -q '^mv ' "$work/ran"; then fail 'matching images are not replaced again'; fi
+for name in boot.bin boot-ctxr.bin; do
+  grep -Fxq "sync $images/$name" "$work/ran" || fail "a retry flushes a matching $name"
+done
+old_images
+leaf SPACE=partial
+rebuilt && [[ ! -e $pending && -z $(find "$images" -name '.stage2*') ]] || fail 'partial backups are discarded'
+[[ $(<"$images/boot.bin.old") == "old" && $(<"$images/boot-ctxr.bin.old") == "old" ]] || fail 'partial backups never replace good ones'
+old_images
+rm -f "$images/boot.bin.old" "$images/boot-ctxr.bin.old"
+touch "$images/.stage2-rebuild.boot-ctxr.bin"
+leaf SPACE=tight
+rebuilt && [[ ! -e $pending && -s $images/boot.bin.old ]] || fail 'a completed backup cannot crowd out either replacement' "$(cat "$work/out")"
+pass 'backups cannot block the rebuild on a tight ESP'
 
 for build in none empty large; do
   old_images
@@ -131,6 +155,7 @@ for setting in 'TARGET=/boot/efi/m1n1/boot.bin' ": \${TARGET:=/boot/efi/m1n1/boo
   leaf
   if grep -q '^update-m1n1' "$work/ran"; then fail "nothing is built with $setting" "$(cat "$work/ran")"; fi
   [[ -e $pending ]] && grep -Eq 'sets (TARGET|M1N1_UPDATE_DISABLED)' "$work/out" || fail "$setting is reported and retried" "$(cat "$work/out")"
+  grep -Fq '/etc/omarchy-mac-boot/owner-boot-chain' "$work/out" || fail "$setting names the owner-managed option"
 done
 printf 'TARGET=""\nM1N1_UPDATE_DISABLED=\n# TARGET=/x\n' >"$work/config"
 leaf
@@ -141,6 +166,8 @@ pass 'an image that is missing, empty or over 16 MiB replaces nothing'
 rm -f "$pending"
 leaf FAILS='touch *'
 rebuilt && grep -Fq 'may not be retried' "$work/out" || fail 'a rebuild goes on without its marker' "$(cat "$work/out")"
+leaf FAILS='touch *' BUILD=none
+if grep -Fq 'The next start tries again' "$work/out"; then fail 'a missing marker cannot promise a retry'; fi
 old_images
 rm -f "$images/boot-ctxr.bin"
 leaf
