@@ -1302,6 +1302,11 @@ cp "$esp/m1n1/boot.bin" "$esp/m1n1/boot-ctxr.bin"
 write_boot_bin "${dtbs[1]}"
 run_check --boot-chain
 expect_fail "full confined image one byte over the slot limit" "run sudo /usr/share/libalpm/scripts/omarchy-mac-boot-ctxr"
+uboot_gzip=-nc size_m1n1_for_image "$ctxr_slot"
+cp "$esp/m1n1/boot.bin" "$esp/m1n1/boot-ctxr.bin"
+write_boot_bin "${dtbs[1]}"
+run_check --boot-chain
+expect_pass "full confined image fits with its own gzip header even when the full rebuild is larger"
 pass "the full-image fallback respects the confined slot size"
 
 # Aurora's update-m1n1 (asahi-scripts 20261023-9, test/fixtures/aurora) builds
