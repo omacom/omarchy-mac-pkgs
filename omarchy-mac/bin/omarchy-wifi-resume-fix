@@ -41,22 +41,20 @@ wifi_state() {
     awk -F: -v d="$1" '$1 == d { print $2; exit }'
 }
 
-# The wedged firmware rejects every association with status 16, or rejects
-# every scan with -52 (EBADE), repeating every few seconds. Neither happens
-# repeatedly on a healthy resume, so seeing either signature more than once
-# confirms the wedge and triggers a reload without touching a healthy driver
-# when no known network is in range.
-# quattro-mac uses iwd as NetworkManager's backend; keep the wpa_supplicant
-# ASSOC-REJECT and SCAN-FAILED forms too so a T2 leftover journal still matches.
-# Kernel and supplicant scan errors are counted separately so one failed scan
-# logged by both layers cannot count as two.
+# Repeated association status-16 rejects or -52 (EBADE) scan errors confirm a
+# wedge without touching a healthy driver when no known network is in range.
+# Newer brcmfmac kernels detect join wedges directly and log KERNEL_WEDGE_SIGNATURE
+# only when the bus could not reload firmware itself.
+# Keep wpa_supplicant ASSOC-REJECT and SCAN-FAILED forms for T2 journals.
+# Kernel and supplicant scan errors are counted separately so one scan cannot count twice.
 # The \b keeps status_code=160-169 and ret=-520..-529 from matching.
+KERNEL_WEDGE_SIGNATURE='the firmware was not reloaded; reload brcmfmac to recover'
 REJECT_SIGNATURE='ASSOC-REJECT.*status_code=16\b|Association failed: status 16\b'
 KERNEL_SCAN_SIGNATURE='brcmf_cfg80211_scan: scan error \(-52\)'
 SUPPLICANT_SCAN_SIGNATURE='CTRL-EVENT-SCAN-FAILED ret=-52\b'
 
 wedged() {
-  local log n_rejects n_kscans n_uscans
+  local log n_kwedge n_rejects n_kscans n_uscans
   if [[ -n $CURSOR ]]; then
     log=$(journalctl -q --after-cursor "$CURSOR" -t iwd -t NetworkManager -t wpa_supplicant -t kernel --no-pager 2>/dev/null)
   else
@@ -65,10 +63,11 @@ wedged() {
     # script stands down - history from before suspend must not count.
     log=$(journalctl -q --since "$START" -t iwd -t NetworkManager -t wpa_supplicant -t kernel --no-pager 2>/dev/null)
   fi
+  n_kwedge=$(grep -cF "$KERNEL_WEDGE_SIGNATURE" <<<"$log" || true)
   n_rejects=$(grep -cE "$REJECT_SIGNATURE" <<<"$log" || true)
   n_kscans=$(grep -cE "$KERNEL_SCAN_SIGNATURE" <<<"$log" || true)
   n_uscans=$(grep -cE "$SUPPLICANT_SCAN_SIGNATURE" <<<"$log" || true)
-  ((${n_rejects:-0} >= REJECTS || ${n_kscans:-0} >= SCAN_ERRORS || ${n_uscans:-0} >= SCAN_ERRORS))
+  ((${n_kwedge:-0} >= 1 || ${n_rejects:-0} >= REJECTS || ${n_kscans:-0} >= SCAN_ERRORS || ${n_uscans:-0} >= SCAN_ERRORS))
 }
 
 exit_if_wifi_disabled() {
