@@ -156,7 +156,7 @@ configure_browser_flags() {
   fi
 
   # Replace ordinary files atomically. For links and read-only directories,
-  # append the effective list so we never truncate the original or break a link.
+  # append the effective list without replacing the inode.
   local atomic=0 rewritten="" merged=0
   if [[ ! -L $config_file && -w ${config_file%/*} && $(stat -c %h -- "$config_file") == "1" ]]; then
     atomic=1
@@ -201,28 +201,41 @@ configure_browser_flags() {
     [[ -n $flag ]] && extra_flags+=("$flag")
   done
 
-  (
-    output=$config_file
-    if (( atomic )); then
-      output=$(mktemp "$config_file.XXXXXX")
-      trap 'rm -f -- "$output"' EXIT
+  if (( ! merged )) && [[ -n $(tail -c1 "$config_file") ]]; then
+    extra_flags=("" "${extra_flags[@]}")
+  fi
+  if (( atomic )); then
+    (
+      temporary=$(mktemp "$config_file.XXXXXX")
+      trap 'rm -f -- "$temporary"' EXIT
       if (( merged )); then
-        printf '%s' "$rewritten" >"$output"
+        printf '%s' "$rewritten" >"$temporary"
       else
-        cat -- "$config_file" >"$output"
+        cat -- "$config_file" >"$temporary"
       fi
-    fi
-    if (( ${#extra_flags[@]} > 0 )); then
-      if [[ -n $(tail -c1 "$output") ]]; then
-        echo >>"$output"
+      if (( ${#extra_flags[@]} > 0 )); then
+        printf '%s\n' "${extra_flags[@]}" >>"$temporary"
       fi
-      printf '%s\n' "${extra_flags[@]}" >>"$output"
-    fi
-    if (( atomic )); then
-      chmod --reference="$config_file" "$output"
-      mv -fT -- "$output" "$config_file"
-    fi
-  )
+      chmod --reference="$config_file" "$temporary"
+      mv -fT -- "$temporary" "$config_file"
+    )
+  else
+    # Append in one write. Undo a short write only while our bytes are still last.
+    python3 -I - "$config_file" "${extra_flags[@]}" <<'PYTHON'
+import os
+import sys
+
+data = b"".join(os.fsencode(flag) + b"\n" for flag in sys.argv[2:])
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_APPEND)
+written = os.write(fd, data)
+if written != len(data):
+    end = os.lseek(fd, 0, os.SEEK_CUR)
+    start = end - written
+    if os.pread(fd, written + 1, start) == data[:written]:
+        os.ftruncate(fd, start)
+    sys.exit("Could not append all browser flags to " + sys.argv[1])
+PYTHON
+  fi
 }
 
 # Browser installs write the flags in ~/.config; Chromium reads them from

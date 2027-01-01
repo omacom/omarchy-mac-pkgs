@@ -321,12 +321,21 @@ cmp "$work/original" "$chromium_flags" || fail 'a failed decoder edit keeps the 
 # Leave 12 bytes for the first GPU flag before the 1 KiB limit.
 printf '%s\n#%0967d\n' '--disable-features=AcceleratedVideoDecoder' 1 >"$chromium_flags"
 cp "$chromium_flags" "$work/original"
-if (trap '' XFSZ; ulimit -f 1; "$setup_user" "$stage") 2>/dev/null; then
-  fail 'setup reports a failed GPU write'
-fi
-cmp "$work/original" "$chromium_flags" || fail 'a failed GPU write leaves no partial override'
-"$setup_user" "$stage"
-grep -Fxq -- '--use-angle=vulkan' "$chromium_flags" || fail 'setup can retry the GPU write'
+for kind in ordinary symlink hardlink; do
+  cp "$work/original" "$work/target"
+  case $kind in
+    symlink) ln -sf "$work/target" "$chromium_flags" ;;
+    hardlink) ln -f "$work/target" "$chromium_flags" ;;
+  esac
+  if (trap '' XFSZ; ulimit -f 1; "$setup_user" "$stage") 2>/dev/null; then
+    fail "setup reports a failed GPU write ($kind)"
+  fi
+  cmp "$work/original" "$chromium_flags" || fail "a failed GPU write leaves no partial override ($kind)"
+  "$setup_user" "$stage"
+  grep -Fxq -- '--use-angle=vulkan' "$chromium_flags" || fail "setup can retry the GPU write ($kind)"
+  [[ $kind == "ordinary" || $chromium_flags -ef $work/target ]] || fail "setup keeps the $kind"
+  rm "$chromium_flags"
+done
 
 printf '%s\n' '--disable-features=Foo' >"$chromium_flags"
 ln "$chromium_flags" "$work/linked"
