@@ -427,7 +427,7 @@ omarchy_mac_encrypt_extent() {
                 size=${line##*:}
                 size=${size//$'\t'/}
                 size=${size// /}
-                [[ $size =~ ^[0-9]+$ ]] || return 1
+                [[ $size =~ ^[1-9][0-9]*$ ]] || return 1
                 printf '%s\n' "$size"
                 return 0
                 ;;
@@ -436,8 +436,6 @@ omarchy_mac_encrypt_extent() {
     return 1
 }
 
-# LUKS --reduce-device-size needs 32 MiB of filesystem space, not spare
-# partition space. Always measure the PRE-shrink extent and always shrink.
 omarchy_mac_encrypt_collect_root_mounts() {
     local target t resolved source
     resolved=$(readlink -f "$ROOT_DEV")
@@ -494,14 +492,12 @@ omarchy_mac_encrypt_shrink() {
         umount "$mnt" 2>/dev/null || true
         omarchy_mac_encrypt_fail "could not read btrfs filesystem usage -b device size"
     }
-    # phase=shrunk is journaled before the resize: a retry after an interruption
-    # measures the filesystem again instead of taking another 32 MiB.
-    omarchy_mac_encrypt_write_state shrunk
     omarchy_mac_encrypt_say "btrfs extent ${fs} bytes (btrfs filesystem usage -b); shrinking by $REDUCE"
     btrfs filesystem resize "-$REDUCE" "$mnt" || {
         umount "$mnt" 2>/dev/null || true
         omarchy_mac_encrypt_fail "btrfs filesystem resize -$REDUCE failed"
     }
+    omarchy_mac_encrypt_write_state shrunk
     # cryptsetup sums --device-size and --reduce-device-size; the measured
     # PRE-shrink extent is the filesystem, so the data-size argument is PRE-32MiB.
     DEVICE_SIZE=$((fs - REDUCE_BYTES))
@@ -512,6 +508,8 @@ omarchy_mac_encrypt_shrink() {
     fi
 }
 
+# A retry trusts the measured extent, not the journal: the shrink is done once
+# the partition has room for the header behind the filesystem, else it runs now.
 omarchy_mac_encrypt_measure_shrunk() {
     local mnt fs
     mnt=/run/omarchy-mac-encrypt/shrink
@@ -523,6 +521,14 @@ omarchy_mac_encrypt_measure_shrunk() {
     }
     umount "$mnt" || omarchy_mac_encrypt_fail \
         "could not unmount plaintext btrfs; refusing to encrypt a mounted filesystem"
+    local part
+    part=$(lsblk -bndo SIZE "$ROOT_DEV" 2>/dev/null | awk 'NF { print $1; exit }' || true)
+    [[ $part =~ ^[1-9][0-9]*$ ]] || omarchy_mac_encrypt_fail "could not read the size of $ROOT_DEV"
+    if (( fs + REDUCE_BYTES > part )); then
+        omarchy_mac_encrypt_say "btrfs extent ${fs} bytes leaves no room for the LUKS header on ${part} bytes"
+        omarchy_mac_encrypt_shrink
+        return
+    fi
     DEVICE_SIZE=$fs
     omarchy_mac_encrypt_say "btrfs extent ${fs} bytes after prior shrink; --device-size ${DEVICE_SIZE}"
 }
@@ -1146,6 +1152,8 @@ omarchy_mac_encrypt_open_continue() {
     omarchy_mac_encrypt_say "phase=$STATE_PHASE without a usable throwaway key; leaving unlock to sd-encrypt"
 }
 
+# The first attempt always shrinks by 32 MiB, even with spare partition space.
+# Only a retry can be resuming a shrink that already reached disk.
 omarchy_mac_encrypt_start() {
     STATE_PARTITION=$(omarchy_mac_encrypt_partuuid "$ROOT_DEV")
     LUKS_UUID=""
@@ -1276,20 +1284,9 @@ omarchy_mac_encrypt_main() {
         fi
         [[ -n $STATE_PARTITION && $STATE_PARTITION != unknown ]] || STATE_PARTITION=$current_part
         case $STATE_PHASE in
-            plaintext)
+            plaintext|shrunk)
                 [[ $fstype == btrfs ]] ||
-                    omarchy_mac_encrypt_inconsistent "phase=plaintext but type=$fstype"
-                omarchy_mac_encrypt_ensure_key
-                omarchy_mac_encrypt_unmount_plaintext
-                omarchy_mac_encrypt_shrink
-                omarchy_mac_encrypt_write_state reencrypting
-                omarchy_mac_encrypt_reencrypt encrypt
-                omarchy_mac_encrypt_finish
-                omarchy_mac_encrypt_point_sysroot
-                ;;
-            shrunk)
-                [[ $fstype == btrfs ]] ||
-                    omarchy_mac_encrypt_inconsistent "phase=shrunk but type=$fstype"
+                    omarchy_mac_encrypt_inconsistent "phase=$STATE_PHASE but type=$fstype"
                 omarchy_mac_encrypt_ensure_key
                 omarchy_mac_encrypt_unmount_plaintext
                 omarchy_mac_encrypt_measure_shrunk
@@ -1300,8 +1297,8 @@ omarchy_mac_encrypt_main() {
                 ;;
             reencrypting)
                 if [[ $fstype == btrfs ]]; then
-                    # Interrupted before cryptsetup wrote the header: the shrink
-                    # is done (phase=shrunk preceded reencrypting), nothing else.
+                    # Interrupted before cryptsetup wrote the header. An older
+                    # journal can claim a shrink that never happened: measure it.
                     omarchy_mac_encrypt_ensure_key
                     omarchy_mac_encrypt_unmount_plaintext
                     omarchy_mac_encrypt_measure_shrunk
