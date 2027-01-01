@@ -6,10 +6,13 @@ omarchy-hw-apple-silicon || return 0
 systemd-detect-virt --quiet --chroot 2>/dev/null && return 0
 grep -Fxzqs 'apple,t8132' "${OMARCHY_DEVICE_TREE_COMPATIBLE:-/proc/device-tree/compatible}" || return 0
 
-# The image that started this Mac still works, so a failure is reported and first boot goes on.
-# The sync puts the new images on disk before the slower UKI rebuild.
-if sudo update-m1n1 && sudo "${OMARCHY_MAC_BOOT_CTXR:-/usr/share/libalpm/scripts/omarchy-mac-boot-ctxr}" && sync; then
-  echo "m1n1-board: rebuilt m1n1 stage 2 for this Mac"
+# Either command can fail after an image has changed. Flush those writes before the UKI rebuild.
+m1n1_board_failed=0
+if ! sudo update-m1n1 || ! sudo "${OMARCHY_MAC_BOOT_CTXR:-/usr/share/libalpm/scripts/omarchy-mac-boot-ctxr}"; then
+  m1n1_board_failed=1
+fi
+if sync && (( ! m1n1_board_failed )); then
+  echo "m1n1-board: ran update-m1n1 and the boot-ctxr.bin rebuild"
 else
-  echo "m1n1-board: could not rebuild m1n1 stage 2 for this Mac; run sudo update-m1n1 and sudo /usr/share/libalpm/scripts/omarchy-mac-boot-ctxr" >&2
+  echo "m1n1-board: could not rebuild and sync m1n1 stage 2 for this Mac. Run sudo update-m1n1, sudo /usr/share/libalpm/scripts/omarchy-mac-boot-ctxr and sync" >&2
 fi

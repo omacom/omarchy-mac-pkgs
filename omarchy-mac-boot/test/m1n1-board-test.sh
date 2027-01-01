@@ -16,7 +16,7 @@ cat >"$work/bin/omarchy-hw-apple-silicon" <<'SH'
 SH
 cat >"$work/bin/systemd-detect-virt" <<'SH'
 #!/bin/bash
-[[ -n ${IN_CHROOT:-} ]]
+[[ $* == "--quiet --chroot" && -n ${IN_CHROOT:-} ]]
 SH
 for name in update-m1n1 boot-ctxr sync; do
   cat >"$work/bin/$name" <<SH
@@ -40,6 +40,7 @@ ran() { [[ ! -e $work/ran ]] || tr '\n' ' ' <"$work/ran"; }
 compatible apple,j604 apple,t8132 apple,arm-platform
 leaf
 [[ $(ran) == 'update-m1n1 boot-ctxr sync ' ]] || fail 'a T8132 first boot rebuilds boot.bin, then boot-ctxr.bin, and puts them on disk' "$(ran)"
+grep -Fq 'ran update-m1n1 and the boot-ctxr.bin rebuild' "$work/out" || fail 'the log identifies both commands' "$(cat "$work/out")"
 pass 'a T8132 rebuilds both stage 2 images on an image first boot'
 
 for skip in OMARCHY_IMAGE_BOOT_REBUILD= OMARCHY_MAC_IMAGE_BUILD=1 NOT_APPLE=1 IN_CHROOT=1 "OMARCHY_SYSTEMD_RUN=$work/none" "OMARCHY_DEVICE_TREE_COMPATIBLE=$work/none"; do
@@ -55,8 +56,11 @@ pass 'later setups, image builds, chroots and every other chip are left alone'
 
 compatible apple,j604 apple,t8132
 leaf FAILS=update-m1n1
-[[ $(ran) == 'update-m1n1 ' ]] || fail 'boot-ctxr.bin is left alone when boot.bin could not be rebuilt' "$(ran)"
-grep -Fq 'could not rebuild' "$work/out" || fail 'a failed rebuild is reported' "$(cat "$work/out")"
-leaf FAILS=boot-ctxr
-grep -Fq 'could not rebuild' "$work/out" || fail 'a failed boot-ctxr.bin rebuild is reported' "$(cat "$work/out")"
+[[ $(ran) == 'update-m1n1 sync ' ]] || fail 'a failed update-m1n1 skips the confined rebuild and still syncs' "$(ran)"
+grep -Fq 'could not rebuild and sync' "$work/out" || fail 'a failed rebuild is reported' "$(cat "$work/out")"
+for failure in boot-ctxr sync; do
+  leaf FAILS="$failure"
+  [[ $(ran) == 'update-m1n1 boot-ctxr sync ' ]] || fail "sync runs even on a $failure failure" "$(ran)"
+  grep -Fq 'could not rebuild and sync' "$work/out" || fail "a $failure failure is reported" "$(cat "$work/out")"
+done
 pass 'a failed rebuild is reported and first boot goes on'
