@@ -24,6 +24,7 @@ done
 chmod +x "$work/bin/"*
 export CALLS="$work/calls"
 for entry in "$ROOT"/bin/* "$ROOT"/lib/*; do
+  [[ -x $entry ]] || continue # Sourced libraries have no entrypoint.
   name=${entry##*/}
   sed -e "s|/usr/lib/omarchy-mac/|$ROOT/lib/|g" -e "s|\"/usr/bin\"|\"$work/bin\"|g" "$entry" >"$work/entry/$name"
   chmod +x "$work/entry/$name"

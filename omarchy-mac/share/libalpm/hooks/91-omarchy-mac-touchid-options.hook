@@ -5,10 +5,16 @@ Type = Path
 Operation = Install
 Operation = Upgrade
 Target = usr/lib/omarchy-mac/touchid-options
+
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Operation = Remove
 Target = usr/lib/modules/*/kernel/drivers/soc/apple/apple*sep.ko*
 
 [Action]
 Description = Syncing Touch ID modprobe options...
 When = PostTransaction
 # Skipped in a chroot or an unbooted root; never fails the transaction.
-Exec = /usr/bin/sh -c 'systemd-detect-virt --quiet --chroot || ! systemd-notify --booted || /usr/lib/omarchy-mac/touchid-options --sync || true'
+Exec = /usr/bin/sh -c 'systemd-detect-virt --quiet --chroot || ! systemd-notify --booted || [ ! -x /usr/lib/omarchy-mac/touchid-options ] || /usr/lib/omarchy-mac/touchid-options --sync || true'

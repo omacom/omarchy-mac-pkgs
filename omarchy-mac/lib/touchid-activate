@@ -36,6 +36,7 @@ attribute() {
 }
 
 record() {
+  # shellcheck disable=SC2174
   mkdir -p -m 0755 "${status_file%/*}"
   printf '%s\n' "$1" >"$status_file.new"
   chmod 0644 "$status_file.new"
@@ -59,6 +60,10 @@ finish() {
 # fail once and recover: a "ready" from earlier this boot stands unless it ends.
 previous=$(cat "$status_file" 2>/dev/null)
 
+# The driver can change between the unit's ExecCondition and this first open.
+helpers=${OMARCHY_MAC_TOUCHID_HELPERS:-/usr/lib/omarchy-mac}
+"$helpers/touchid-kernel-ready" activate || exit $?
+
 # The node takes one opener at a time, so a busy node is fprintd's, which has
 # activated Touch ID already. Activation lasts the rest of the boot.
 true 2>/dev/null <"$node"
@@ -78,7 +83,12 @@ for ((attempt = 1; attempt <= attempts && SECONDS < 45; attempt++)); do
     finish unproven "the enrolled fingerprints could not be proven (restore unproven)"
   elif [[ $matching == "blocked" ]]; then
     finish blocked "a match could not save its state (matching blocked)"
-  elif [[ $sensor_attach == "attached" && ($previous == "ready" || ($touchid == "ready" && ($restore == "restored" || $restore == "empty") && ($matching == "usable" || $matching == "unverified"))) ]]; then
+  # The driver recognized this historical bag and its existing pins. It
+  # can enroll its first print or try a real verify without a new pin window.
+  elif [[ $matching == "legacy" && $touchid == "ready" && $sensor_attach == "attached" &&
+    ($restore == "restored" || $restore == "empty") ]]; then
+    finish ready
+  elif [[ $matching != "legacy" && $sensor_attach == "attached" && ($previous == "ready" || ($touchid == "ready" && ($restore == "restored" || $restore == "empty") && ($matching == "usable" || $matching == "unverified"))) ]]; then
     finish ready
   elif [[ $sensor_attach == "not-ready" ]]; then
     finish not-ready "the sensor did not come online (sensor_attach not-ready)"
