@@ -360,7 +360,7 @@ expect_refused "a driver only in the standalone image or another kernel" "omarch
 
 printf './usr/lib/modules/%s/kernel/dwc3_apple.ko.zst\n' "$mac_kver" >>"$mac_state/uki-initramfs"
 verify
-expect_refused "a UKI without the early load list" "lacks etc/modules-load.d/MODULES.conf"
+expect_refused "a UKI without the early load list" "lacks etc/modules-load.d/MODULES.conf to load dwc3-apple"
 mkdir -p "$mac_state/initrd-tree/etc/modules-load.d"
 load_list=$mac_state/initrd-tree/etc/modules-load.d/MODULES.conf
 printf '# dwc3-apple\ndwc3-apple-extra\n' >"$load_list"
@@ -385,8 +385,13 @@ expect_verified "a HID drop-in with a failing command and a false last line"
   cat "$tmp/good-hid.conf"
   printf 'MODULES+=($OWNER_UNSET_HID)\n'
 } >"$mac_root/$hid_conf"
+unset OWNER_UNSET_HID
 verify
 expect_verified "a HID drop-in that references an unset variable"
+
+printf 'set -e\nfalse\nMODULES+=(dwc3-apple)\nset +e\n' >"$mac_root/$hid_conf"
+verify
+expect_verified "a HID drop-in that turns errexit on for a while"
 
 printf 'MODULES+=(dwc3-apple?)\n' >"$mac_root/$hid_conf"
 verify
@@ -433,7 +438,13 @@ printf 'MODULES=(thunderbolt_apple)\n' >"$mac_root/etc/mkinitcpio.conf.d/10-owne
 printf 'MODULES+=(dwc3-apple)\n' >"$mac_root/$hid_conf"
 verify
 expect_verified "a missing driver that only an earlier drop-in asks for"
-for owner_conf in 'MODULES+=(thunderbolt_apple)' 'MODULES=(thunderbolt_apple)' '(( ${#MODULES[@]} )) && MODULES+=(thunderbolt_apple dwc3-apple)'; do
+for owner_conf in \
+  'MODULES+=(thunderbolt_apple)' \
+  'MODULES=(thunderbolt_apple)' \
+  '(( ${#MODULES[@]} )) && MODULES+=(thunderbolt_apple dwc3-apple)' \
+  'if (( ${#MODULES[@]} )); then MODULES=(thunderbolt_apple dwc3-apple); fi' \
+  '[[ ${MODULES[*]} != *thunderbolt_apple* ]] || MODULES=(thunderbolt_apple dwc3-apple)' \
+  '[[ ${MODULES[*]} == *thunderbolt_apple* ]] || MODULES+=(thunderbolt_apple)'; do
   printf '%s\n' "$owner_conf" >"$mac_root/$hid_conf"
   verify
   expect_refused "a missing driver the HID drop-in asks for again ($owner_conf)" "does not contain thunderbolt_apple"
@@ -548,6 +559,24 @@ grep -Fq "/etc/mkinitcpio.conf.d/98-owner.conf" "$tmp/err" && ! grep -Fq "99-loc
   fail "the warning names the file that dropped the driver" "$(cat "$tmp/err")"
 rm -f "$mac_root/etc/mkinitcpio.conf.d/98-owner.conf" "$mac_root/etc/mkinitcpio.conf.d/99-local.conf"
 rm -f "$mac_root/etc/mkinitcpio.conf.d/10-local.conf" "$mac_state/thunderbolt"
+
+# A directory only root can list is listed with sudo. A listing that fails or
+# misses the HID drop-in never skips the check.
+: >"$mac_state/thunderbolt"
+printf 'MODULES=()\n' >"$mac_root/etc/mkinitcpio.conf"
+cp "$mac_stubs/sudo" "$tmp/sudo"
+printf '#!/bin/bash\n[[ $1 != "find" ]] || set -- %q "${@:2}"\nexec "$@"\n' "$(command -v find)" >"$mac_stubs/sudo"
+printf '#!/bin/bash\nexit 1\n' >"$mac_stubs/find"
+chmod +x "$mac_stubs/find"
+verify
+expect_refused "a stale UKI when only root can list the drop-ins" "does not contain thunderbolt_apple"
+cp "$tmp/sudo" "$mac_stubs/sudo"
+verify
+expect_refused "a failed drop-in listing" "cannot list /etc/mkinitcpio.conf.d"
+printf '#!/bin/bash\n' >"$mac_stubs/find"
+verify
+expect_refused "a listing without the HID drop-in" "cannot find /etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf"
+rm "$mac_stubs/find" "$mac_root/etc/mkinitcpio.conf" "$mac_state/thunderbolt"
 
 # Broken or unreadable HID drop-ins fail with a clear reason.
 printf 'if true; then\n' >"$mac_root/$hid_conf"

@@ -324,14 +324,18 @@ extract_initramfs() {
 # List the files mkinitcpio joins, in its order, and keep a copy of each.
 collect_hid_config() {
   local conf_d conf i
+  local -a list
   conf_d=$(path /etc/mkinitcpio.conf.d)
+  list=(find "$conf_d" -maxdepth 1 -xtype f -name '*.conf' -printf '%f\0')
   hid_names=()
   [[ ! -e $(path /etc/mkinitcpio.conf) ]] || hid_names+=(/etc/mkinitcpio.conf)
+  "${list[@]}" >"$workdir/hid-files" 2>/dev/null || sudo "${list[@]}" >"$workdir/hid-files" ||
+    fail "cannot list /etc/mkinitcpio.conf.d"
   while IFS= read -r -d '' conf; do
     hid_names+=("/etc/mkinitcpio.conf.d/$conf")
     [[ $conf != "92-omarchy-mac-hid.conf" ]] || hid_index=$((${#hid_names[@]} - 1))
-  done < <(LC_ALL=C.UTF-8 find "$conf_d" -maxdepth 1 -xtype f -name '*.conf' -print0 |
-    sed -z 's/.*\///' | LC_ALL=C.UTF-8 sort -zVu)
+  done < <(LC_ALL=C.UTF-8 sort -zVu "$workdir/hid-files")
+  (( hid_index >= 0 )) || fail "cannot find /etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf"
   hid_copies=()
   for i in "${!hid_names[@]}"; do
     conf=$(path "${hid_names[i]}")
@@ -354,7 +358,8 @@ read_modules() {
     readonly _omarchy_out=$1
     unset MODULES
     _omarchy_status=
-    source "$1.conf" >/dev/null 2>&1; set +eu; set -f
+    source "$1.conf" >/dev/null 2>&1 || :
+    set +eu; set -f
     [[ -n $_omarchy_status ]] || exit 2
     [[ ${MODULES@a} == *a* ]] || IFS=" " read -r -a MODULES <<<"$MODULES"
     printf "%s\n" "${MODULES[@]}" >"$_omarchy_out"
@@ -422,6 +427,11 @@ requested_hid_modules() {
   status=0
   read_modules "$workdir/hid-own" "${hid_copies[@]:0:hid_index}" "$workdir/hid-empty" "${hid_copies[hid_index]}" || status=$?
   (( status == 0 || status == 3 )) || earlier=()
+  # Unless this file only appends, it may have replaced the earlier list with
+  # the same names, so require everything in it.
+  if sed '/^[[:space:]]*#/d; s/MODULES+=//g' "${hid_copies[hid_index]}" | grep -Fw MODULES >/dev/null; then
+    earlier=()
+  fi
   while IFS= read -r entry; do
     entry=${entry%\?}
     [[ -z $entry ]] || own[${entry//-/_}]=1
@@ -446,10 +456,10 @@ requested_hid_modules() {
 # Ask only the Mac HID drop-in what is modular for the kernel about to boot.
 # A dependency can put a driver in the image without loading it at unlock.
 check_hid_modules() {
-  local drop_in module hid_index=0
+  local drop_in module hid_index=-1
   local -a requested=() present=() hid_names=() hid_copies=() hid_status=()
   drop_in=$(path /etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf)
-  [[ -f $drop_in ]] || return 0
+  [[ -f $drop_in ]] || sudo test -f "$drop_in" || return 0
   command -v modinfo >/dev/null 2>&1 ||
     fail "modinfo (kmod) is not installed; cannot check the HID drivers for $kver"
   collect_hid_config
@@ -495,7 +505,7 @@ check_hid_modules() {
   local load_list=$initrd_dir/etc/modules-load.d/MODULES.conf
   if [[ ! -f $load_list ]]; then
     for module in "${present[@]}"; do
-      hid_missing "$module" "$initramfs_label lacks etc/modules-load.d/MODULES.conf"
+      hid_missing "$module" "$initramfs_label lacks etc/modules-load.d/MODULES.conf to load $module"
     done
     return 0
   fi
