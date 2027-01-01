@@ -1493,3 +1493,33 @@ for m4air in j713 j715; do
   expect "Touch ID on shipped $m4air on 27.2/7.3.0-21 hits #6746 fault" unavailable kernel no 'linux#6746'
 done
 pass 'shipped J604 defaults and J713/J715 are opt-in on 27.2 from 7.3.0-24, refusing 7.3.0-23, with Touch ID #6746 guard'
+
+# Shipped table: J514c (14-inch 16-core M3 Max) is opt-in on 27.2 from 7.3.0-24
+# once the kernel offers deep, unavailable without deep or below 7.3.0-24, and off wins.
+mac j514c t6031 27.2 7.3.0-23-1-ARCH opt-in
+export OMARCHY_MAC_SEP_HELPER=$shipped
+echo 's2idle [deep]' >"$mode"
+expect 'shipped J514c on 27.2/7.3.0-23 is unavailable' unavailable model no 'needs linux-aurora 7.3.0-24 or newer'
+mac j514c t6031 27.2 7.3.0-24-1-ARCH opt-in
+export OMARCHY_MAC_SEP_HELPER=$shipped
+echo '[s2idle]' >"$mode"
+expect 'shipped J514c on 27.2/7.3.0-24 without deep in mem_sleep is unavailable' unavailable kernel no 'this kernel does not offer it here'
+if out=$("$tool" on 2>&1); then fail 'on must refuse J514c when kernel DTB lacks deep' "$out"; fi
+echo 's2idle [deep]' >"$mode"
+expect 'shipped J514c on 27.2/7.3.0-24 with deep offered is opt-in' off not-chosen no 'not turned on'
+"$tool" on >/dev/null || fail 'shipped J514c on 27.2/7.3.0-24 must allow on'
+[[ -f $settings/sep-deep-sleep ]] || fail 'shipped J514c on 27.2/7.3.0-24 must write sep-deep-sleep'
+"$tool" off >/dev/null
+: >"$work/sudo"
+echo '[s2idle] deep' >"$mode"
+expect 'off wins on shipped J514c on 27.2' off turned-off no 'you turned it off'
+mac j514c t6031 27.2 7.3.0-24-1-ARCH opt-in
+export OMARCHY_MAC_SEP_HELPER=$shipped
+touchid
+echo 's2idle [deep]' >"$mode"
+expect 'Touch ID on shipped J514c on 27.2/7.3.0-24 keeps deep sleep' on touch-id no "Touch ID's driver"
+"$tool" off >/dev/null
+: >"$work/sudo"
+echo '[s2idle] deep' >"$mode"
+expect 'off wins on shipped J514c with Touch ID on' off turned-off no 'you turned it off'
+pass 'shipped J514c is opt-in on 27.2 from 7.3.0-24 once deep is offered, refuses 7.3.0-23, and off wins'
