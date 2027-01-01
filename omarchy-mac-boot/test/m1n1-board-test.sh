@@ -143,13 +143,24 @@ leaf SPACE=tight
 rebuilt && [[ ! -e $pending && -s $images/boot.bin.old ]] || fail 'a completed backup cannot crowd out either replacement' "$(cat "$work/out")"
 pass 'backups cannot block the rebuild on a tight ESP'
 
+for name in boot.bin boot-ctxr.bin; do
+  old_images
+  rm -f "$images/$name.old"
+  leaf FAILS="mv *$name.old"
+  [[ -e $pending && $(<"$images/$name") == "old" ]] || fail "a failed backup rename leaves $name in place"
+  retry
+  rebuilt && [[ ! -e $pending && $(<"$images/$name.old") == "old" ]] || fail "the retry preserves $name.old"
+done
+pass 'the backup is in place before the live image is replaced'
+
 for build in none empty large; do
   old_images
   leaf BUILD="$build"
   [[ -e $pending && $(<"$images/boot.bin") == old && $(<"$images/boot-ctxr.bin") == old ]] || fail "a build that is $build replaces nothing" "$(cat "$work/out")"
 done
 echo 'TARGET=/boot/efi/m1n1/boot.bin' >"$work/fragment"
-for setting in 'TARGET=/boot/efi/m1n1/boot.bin' ": \${TARGET:=/boot/efi/m1n1/boot.bin}" ". $work/fragment" 'M1N1_UPDATE_DISABLED=1'; do
+for setting in 'TARGET=/boot/efi/m1n1/boot.bin' ": \${TARGET:=/boot/efi/m1n1/boot.bin}" ". $work/fragment" 'M1N1_UPDATE_DISABLED=1' \
+  'if [ "${OMARCHY_DTB_MACHINE:-1}" != 0 ]; then TARGET=/boot/efi/m1n1/boot-ctxr.bin; fi'; do
   echo "$setting" >"$work/config"
   old_images
   leaf
@@ -157,6 +168,9 @@ for setting in 'TARGET=/boot/efi/m1n1/boot.bin' ": \${TARGET:=/boot/efi/m1n1/boo
   [[ -e $pending ]] && grep -Eq 'sets (TARGET|M1N1_UPDATE_DISABLED)' "$work/out" || fail "$setting is reported and retried" "$(cat "$work/out")"
   grep -Fq '/etc/omarchy-mac-boot/owner-boot-chain' "$work/out" || fail "$setting names the owner-managed option"
 done
+echo 'exit 0' >"$work/config"
+leaf
+[[ -e $pending ]] && ! grep -q '^update-m1n1' "$work/ran" || fail 'an incomplete configuration probe stops the rebuild'
 printf 'TARGET=""\nM1N1_UPDATE_DISABLED=\n# TARGET=/x\n' >"$work/config"
 leaf
 rebuilt && [[ ! -e $pending ]] || fail 'empty settings do not stop the rebuild' "$(cat "$work/out")"
@@ -193,6 +207,7 @@ units=$stage/usr/lib/systemd
 service=$units/system/omarchy-mac-stage2-retry.service
 notice=$units/user/omarchy-mac-stage2-notice.service
 install -Dm755 /dev/null "$stage/bin/bash"
+printf '[Unit]\nDescription=Fixture system initialization\nDefaultDependencies=no\n' >"$units/system/sysinit.target"
 # systemd-analyze does not support --user with --root. Load both directories from the staged package.
 SYSTEMD_UNIT_PATH=/usr/lib/systemd/system:/usr/lib/systemd/user \
   systemd-analyze verify --root="$stage" --recursive-errors=yes "${service##*/}" "${notice##*/}"

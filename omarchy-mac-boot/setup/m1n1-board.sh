@@ -13,11 +13,13 @@ m1n1_board_rebuild() {
   local images=$1/m1n1 new=$1/m1n1/.stage2-rebuild name size staged live disabled="" target=""
   local config=${OMARCHY_MAC_UPDATE_M1N1_CONFIG:-/etc/default/update-m1n1}
   local advice="Remove the setting to rebuild stage 2 or create /etc/omarchy-mac-boot/owner-boot-chain to manage the boot chain yourself."
-  # Read as omarchy-mac-boot-ctxr does: what update-m1n1 takes from its configuration.
-  { IFS= read -r -d '' disabled; IFS= read -r -d '' target; } < <(env -i PATH=/usr/bin:/bin OMARCHY_DTB_OVERLAYS=0 OMARCHY_DTB_MACHINE=0 bash --noprofile --norc -c '
-    . "$1" >/dev/null 2>&1
-    printf "%s\0%s\0" "${M1N1_UPDATE_DISABLED-}" "${TARGET-}"
-  ' _ "$config") || true
+  # Disabling device-tree selection here can hide a TARGET the real updater would use.
+  if [[ -e $config ]]; then
+    { IFS= read -r -d '' disabled && IFS= read -r -d '' target; } < <(env -i PATH=/usr/bin:/bin bash --noprofile --norc -ec '
+      . "$0" >/dev/null
+      printf "%s\0%s\0" "${M1N1_UPDATE_DISABLED-}" "${TARGET-}"
+    ' "$config" "$new") || return 1
+  fi
   if [[ -n $disabled ]]; then
     echo "m1n1-board: $config sets M1N1_UPDATE_DISABLED. $advice" >&2
     return 1
@@ -57,14 +59,16 @@ m1n1_board_rebuild() {
     fi
     # Keep the filesystem writeback check. FAT requests a device flush on fsync.
     sudo sync -f "$1" && sudo sync "$staged" || return 1
-    if sudo test -f "$live" && ! sudo cp --preserve=timestamps -f "$live" "$new.backup"; then
-      echo "m1n1-board: could not keep $name.old" >&2
-      sudo rm -f "$new.backup" || return 1
+    if sudo test -f "$live"; then
+      if sudo cp --preserve=timestamps -f "$live" "$new.backup"; then
+        sudo sync "$new.backup" && sudo mv -f "$new.backup" "$live.old" || return 1
+        sudo sync -f "$1" && sudo sync "$images" || return 1
+      else
+        echo "m1n1-board: could not keep $name.old" >&2
+        sudo rm -f "$new.backup" || return 1
+      fi
     fi
     sudo mv -f "$staged" "$live" || return 1
-    if sudo test -f "$new.backup"; then
-      sudo mv -f "$new.backup" "$live.old" || return 1
-    fi
   done
   sudo sync -f "$1" && sudo sync "$images" || return 1
   sudo rm -f "$new" "$new.new" "$new.old" || true
