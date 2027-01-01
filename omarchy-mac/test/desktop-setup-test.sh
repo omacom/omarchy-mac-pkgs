@@ -318,6 +318,16 @@ cmp "$work/original" "$chromium_flags" || fail 'a failed decoder edit keeps the 
   grep -Fxq -- '--disable-features=Foo,AcceleratedVideoDecoder' "$chromium_flags" ||
   fail 'a successful decoder edit keeps private flags private'
 
+# Leave 12 bytes for the first GPU flag before the 1 KiB limit.
+printf '%s\n#%0967d\n' '--disable-features=AcceleratedVideoDecoder' 1 >"$chromium_flags"
+cp "$chromium_flags" "$work/original"
+if (trap '' XFSZ; ulimit -f 1; "$setup_user" "$stage") 2>/dev/null; then
+  fail 'setup reports a failed GPU write'
+fi
+cmp "$work/original" "$chromium_flags" || fail 'a failed GPU write leaves no partial override'
+"$setup_user" "$stage"
+grep -Fxq -- '--use-angle=vulkan' "$chromium_flags" || fail 'setup can retry the GPU write'
+
 printf '%s\n' '--disable-features=Foo' >"$chromium_flags"
 ln "$chromium_flags" "$work/linked"
 "$setup_user" "$stage"
@@ -352,6 +362,17 @@ output=$("$setup_user" "$stage" 2>&1)
 [[ $(<"$chromium_flags") == "$before" ]] ||
   fail 'a trailing escape before comments stops all flag edits across repeated runs' "$(cat "$chromium_flags")"
 
+printf '%s\n' '--disable-features=Foo,\' 'SkiaGraphite' >"$work/continued"
+before=$(<"$work/continued")
+cp "$work/continued" "$chromium_flags"
+ln -s "$work/continued" "$work/xdg-gpu/chromium-flags.conf"
+output=$(XDG_CONFIG_HOME="$work/xdg-gpu" "$setup_user" "$stage" 2>&1)
+for target in "$chromium_flags" "$work/xdg-gpu/chromium-flags.conf"; do
+  [[ $output == *"Preserving $target "* && $(<"$target") == "$before" ]] ||
+    fail 'setup reports and preserves a continued list in ordinary and linked files' "$output"
+done
+rm "$work/xdg-gpu/chromium-flags.conf"
+
 printf '%s\n' '--ozone-platform=wayland' '--' 'https://example.com' >"$chromium_flags"
 before=$(<"$chromium_flags")
 output=$("$setup_user" "$stage" 2>&1)
@@ -373,6 +394,15 @@ for browser in chromium chrome microsoft-edge-stable brave brave-origin; do
   [[ $output == *"Preserving $link (shared with $system_flags)"* ]] || fail "$browser reports the shared file" "$output"
   rm "$link"
 done
+ln -sf "$system_flags" "$chromium_flags"
+printf '%s\n' '--disable-features=AcceleratedVideoDecoder' >"$system_flags"
+output=$("$setup_user" "$stage" 2>&1)
+[[ $output == *"Preserving $chromium_flags (shared with $system_flags)"* && $(<"$system_flags") == '--disable-features=AcceleratedVideoDecoder' ]] ||
+  fail 'setup reports missing GPU flags on a shared system file' "$output"
+printf '%s\n' '--use-angle=gles-egl' '--disable-skia-graphite' >>"$system_flags"
+output=$("$setup_user" "$stage" 2>&1)
+[[ $output != *"$chromium_flags"* ]] || fail 'a fully configured system link stays quiet' "$output"
+rm "$chromium_flags"
 rm "$system_flags"
 
 printf '%s\n' '--ozone-platform=wayland' >"$work/host-flags"

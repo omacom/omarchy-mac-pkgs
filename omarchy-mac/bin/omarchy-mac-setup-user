@@ -68,6 +68,10 @@ configure_browser_flags() {
       flag=-$flag
     fi
     case $flag in
+      *$'\n'*)
+        preserve_browser_flags "$config_file" "continued flag"
+        return 0
+        ;;
       --)
         preserve_browser_flags "$config_file" "flags end at --"
         return 0
@@ -80,13 +84,6 @@ configure_browser_flags() {
   done
 
   local system_config="$root/etc/chromium-flags.conf"
-  if [[ $config_file -ef $system_config ]]; then
-    if [[ ! $last_disabled_features =~ $disabled_decode_pattern ]]; then
-      preserve_browser_flags "$config_file" "shared with $system_config"
-    fi
-    return 0
-  fi
-
   if (( allow_chromium_gpu == 1 )); then
     angle_flag='--use-angle=vulkan'
     graphite_flag='--enable-skia-graphite'
@@ -149,6 +146,10 @@ configure_browser_flags() {
     needs_decoder_edit=0
     [[ -n $angle_flag || -n $graphite_flag || -n $backend_flag ]] || return 0
   fi
+  if [[ $config_file -ef $system_config ]]; then
+    preserve_browser_flags "$config_file" "shared with $system_config"
+    return 0
+  fi
   if [[ ! -w $config_file ]]; then
     preserve_browser_flags "$config_file" "file is not writable"
     return 0
@@ -156,9 +157,13 @@ configure_browser_flags() {
 
   # Replace ordinary files atomically. For links and read-only directories,
   # append the effective list so we never truncate the original or break a link.
+  local atomic=0 rewritten="" merged=0
+  if [[ ! -L $config_file && -w ${config_file%/*} && $(stat -c %h -- "$config_file") == "1" ]]; then
+    atomic=1
+  fi
   if (( needs_decoder_edit )); then
-    local line trimmed value quote rewritten="" replaced=0
-    if (( disable_features_count == 1 )) && [[ ! -L $config_file && -w ${config_file%/*} && $(stat -c %h -- "$config_file") == "1" ]]; then
+    local line trimmed value quote
+    if (( atomic && disable_features_count == 1 )); then
       while IFS= read -r line || [[ -n $line ]]; do
         trimmed=${line%$'\r'}
         if [[ $trimmed =~ ^(--?disable-features=)([^[:space:]\"\']*|\"[^\"]*\"|\'[^\']*\')$ ]]; then
@@ -169,21 +174,13 @@ configure_browser_flags() {
             value=${value:1:${#value}-2}
           fi
           line="${BASH_REMATCH[1]}$quote${value:+$value,}AcceleratedVideoDecoder$quote"
-          replaced=1
+          merged=1
         fi
         rewritten+="$line"$'\n'
       done <"$config_file"
     fi
 
-    if (( replaced )); then
-      (
-        temporary=$(mktemp "$config_file.XXXXXX")
-        trap 'rm -f -- "$temporary"' EXIT
-        printf '%s' "$rewritten" >"$temporary"
-        chmod --reference="$config_file" "$temporary"
-        mv -fT -- "$temporary" "$config_file"
-      )
-    else
+    if (( ! merged )); then
       # For a switch sharing a line or repeated switches, extend the last list the launcher sees.
       value="${last_disabled_features:+$last_disabled_features,}AcceleratedVideoDecoder"
       if [[ $value == *[[:space:]\"\'\\]* ]]; then
@@ -204,14 +201,28 @@ configure_browser_flags() {
     [[ -n $flag ]] && extra_flags+=("$flag")
   done
 
-  if (( ${#extra_flags[@]} > 0 )); then
-    {
-      if [[ -n $(tail -c1 "$config_file") ]]; then
-        echo
+  (
+    output=$config_file
+    if (( atomic )); then
+      output=$(mktemp "$config_file.XXXXXX")
+      trap 'rm -f -- "$output"' EXIT
+      if (( merged )); then
+        printf '%s' "$rewritten" >"$output"
+      else
+        cat -- "$config_file" >"$output"
       fi
-      printf '%s\n' "${extra_flags[@]}"
-    } >>"$config_file"
-  fi
+    fi
+    if (( ${#extra_flags[@]} > 0 )); then
+      if [[ -n $(tail -c1 "$output") ]]; then
+        echo >>"$output"
+      fi
+      printf '%s\n' "${extra_flags[@]}" >>"$output"
+    fi
+    if (( atomic )); then
+      chmod --reference="$config_file" "$output"
+      mv -fT -- "$output" "$config_file"
+    fi
+  )
 }
 
 # Browser installs write the flags in ~/.config; Chromium reads them from
