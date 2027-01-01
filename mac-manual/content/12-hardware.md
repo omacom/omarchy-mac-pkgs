@@ -240,7 +240,7 @@ On a J716s already running Omarchy, `omarchy-mac` offers experimental Touch ID s
 
 ## Reporting a problem
 
-Open an issue on [omacom/omarchy-mac-pkgs](https://github.com/omacom/omarchy-mac-pkgs/issues), or on [omacom/omarchy-mac-installer](https://github.com/omacom/omarchy-mac-installer/issues) for the macOS installer app. For a desktop stuck on software rendering (`llvmpipe` or `softpipe`), include the output of `omarchy-mac-gpu-check` (or `sudo omarchy-mac-gpu-check` if kernel logs require root).
+Open an issue on [omacom/omarchy-mac-pkgs](https://github.com/omacom/omarchy-mac-pkgs/issues), or on [omacom/omarchy-mac-installer](https://github.com/omacom/omarchy-mac-installer/issues) for the macOS installer app. For a desktop stuck on software rendering (`llvmpipe` or `softpipe`), include the output of `omarchy-mac-gpu-check` (or `sudo omarchy-mac-gpu-check` if kernel logs require root). If it reports that the Apple GPU is waiting for a device dependency, save the report and the current kernel log (`journalctl -b -k`, or `sudo journalctl -b -k` if access is restricted) before rebooting.
 
 On an installed Mac, run `omarchy-mac-info` and review the output before you paste it into the issue. It shows the model, board, chip, platform, channel, firmware, running kernel and installed package versions. Keep the full board code, including any trailing letters. They distinguish models such as `apple,j316s` (M1 Pro) and `apple,j316c` (M1 Max).
 
