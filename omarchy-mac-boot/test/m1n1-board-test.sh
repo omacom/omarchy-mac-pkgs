@@ -18,10 +18,15 @@ cat >"$work/bin/systemd-detect-virt" <<'SH'
 #!/bin/bash
 [[ $* == "--quiet --chroot" && -n ${IN_CHROOT:-} ]]
 SH
+cat >"$work/bin/omarchy-mac-esp" <<SH
+#!/bin/bash
+[[ \${FAILS:-} != "esp" ]] || exit 1
+echo "$work/esp"
+SH
 for name in update-m1n1 boot-ctxr sync; do
   cat >"$work/bin/$name" <<SH
 #!/bin/bash
-echo $name >>"$work/ran"
+printf '%s\n' "$name" "\$@" >>"$work/ran"
 [[ \${FAILS:-} != $name ]]
 SH
 done
@@ -39,7 +44,7 @@ ran() { [[ ! -e $work/ran ]] || tr '\n' ' ' <"$work/ran"; }
 
 compatible apple,j604 apple,t8132 apple,arm-platform
 leaf
-[[ $(ran) == 'update-m1n1 boot-ctxr sync ' ]] || fail 'a T8132 first boot rebuilds boot.bin, then boot-ctxr.bin, and puts them on disk' "$(ran)"
+[[ $(ran) == "update-m1n1 boot-ctxr sync -f $work/esp " ]] || fail 'a T8132 first boot rebuilds both images and flushes the system ESP' "$(ran)"
 grep -Fq 'ran update-m1n1 and the boot-ctxr.bin rebuild' "$work/out" || fail 'the log identifies both commands' "$(cat "$work/out")"
 pass 'a T8132 rebuilds both stage 2 images on an image first boot'
 
@@ -55,12 +60,15 @@ done
 pass 'later setups, image builds, chroots and every other chip are left alone'
 
 compatible apple,j604 apple,t8132
+leaf FAILS=esp
+[[ -z $(ran) ]] || fail 'no images are written without a mounted ESP' "$(ran)"
+grep -Fq 'mount the system ESP' "$work/out" || fail 'a missing ESP is reported' "$(cat "$work/out")"
 leaf FAILS=update-m1n1
-[[ $(ran) == 'update-m1n1 sync ' ]] || fail 'a failed update-m1n1 skips the confined rebuild and still syncs' "$(ran)"
+[[ $(ran) == "update-m1n1 sync -f $work/esp " ]] || fail 'a failed update-m1n1 skips the confined rebuild and still syncs' "$(ran)"
 grep -Fq 'could not rebuild and sync' "$work/out" || fail 'a failed rebuild is reported' "$(cat "$work/out")"
 for failure in boot-ctxr sync; do
   leaf FAILS="$failure"
-  [[ $(ran) == 'update-m1n1 boot-ctxr sync ' ]] || fail "sync runs even on a $failure failure" "$(ran)"
+  [[ $(ran) == "update-m1n1 boot-ctxr sync -f $work/esp " ]] || fail "sync runs even on a $failure failure" "$(ran)"
   grep -Fq 'could not rebuild and sync' "$work/out" || fail "a $failure failure is reported" "$(cat "$work/out")"
 done
 pass 'a failed rebuild is reported and first boot goes on'

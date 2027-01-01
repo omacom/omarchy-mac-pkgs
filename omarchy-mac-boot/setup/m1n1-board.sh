@@ -6,13 +6,18 @@ omarchy-hw-apple-silicon || return 0
 systemd-detect-virt --quiet --chroot 2>/dev/null && return 0
 grep -Fxzqs 'apple,t8132' "${OMARCHY_DEVICE_TREE_COMPATIBLE:-/proc/device-tree/compatible}" || return 0
 
-# Either command can fail after an image has changed. Flush those writes before the UKI rebuild.
+m1n1_board_esp=$(sudo omarchy-mac-esp) || {
+  echo "m1n1-board: mount the system ESP and run sudo update-m1n1 and sudo /usr/share/libalpm/scripts/omarchy-mac-boot-ctxr" >&2
+  return 0
+}
+
+# Either command can fail after replacing an image. Bare sync cannot report write-back errors.
 m1n1_board_failed=0
 if ! sudo update-m1n1 || ! sudo "${OMARCHY_MAC_BOOT_CTXR:-/usr/share/libalpm/scripts/omarchy-mac-boot-ctxr}"; then
   m1n1_board_failed=1
 fi
-if sync && (( ! m1n1_board_failed )); then
+if sudo sync -f "$m1n1_board_esp" && (( ! m1n1_board_failed )); then
   echo "m1n1-board: ran update-m1n1 and the boot-ctxr.bin rebuild"
 else
-  echo "m1n1-board: could not rebuild and sync m1n1 stage 2 for this Mac. Run sudo update-m1n1, sudo /usr/share/libalpm/scripts/omarchy-mac-boot-ctxr and sync" >&2
+  echo "m1n1-board: could not rebuild and sync m1n1 stage 2 for this Mac. Run sudo update-m1n1, sudo /usr/share/libalpm/scripts/omarchy-mac-boot-ctxr and sudo sync -f $m1n1_board_esp" >&2
 fi
