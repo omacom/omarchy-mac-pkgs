@@ -544,6 +544,15 @@ rm -f "$mac_root/etc/mkinitcpio.conf.d/99-local.conf"
 verify
 expect_refused "an untouched config missing thunderbolt_apple" "omarchy_linux-aurora.efi does not contain thunderbolt_apple"
 
+# A list that could not be written is not an empty one.
+for split in '0,/^$/d' '/^$/,$d'; do
+  printf '#!/bin/bash\n[[ $1 != %q ]] || exit 4\nexec %q "$@"\n' "$split" "$(command -v sed)" >"$mac_stubs/sed"
+  chmod +x "$mac_stubs/sed"
+  verify
+  rm "$mac_stubs/sed"
+  expect_refused "a stale UKI when the driver list cannot be written ($split)" "cannot write the HID driver list"
+done
+
 printf 'MODULES=(btrfs)\n' >"$mac_root/etc/mkinitcpio.conf.d/10-local.conf"
 printf '# MODULES=(btrfs)\nMODULES+=(unrelated)\n' >"$mac_root/etc/mkinitcpio.conf.d/99-local.conf"
 verify

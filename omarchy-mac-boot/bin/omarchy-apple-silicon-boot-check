@@ -363,13 +363,13 @@ read_modules() {
     set +eu; set -f
     [[ -n $_omarchy_status ]] || exit 2
     [[ ${MODULES@a} == *a* ]] || IFS=" " read -r -a MODULES <<<"$MODULES"
-    { declare -F; printf "%s\n" "" "${MODULES[@]}"; } >&3
+    { declare -F && printf "%s\n" "" "${MODULES[@]}"; } >&3 || exit 2
     (( _omarchy_status == 0 )) || exit 3
   ' >"$out.all" || status=$?
   # An exit in a file leaves the list unwritten, whatever its status.
   [[ -s $out.all ]] || return 2
-  sed '/^$/,$d' "$out.all" >"$out.functions"
-  sed '0,/^$/d' "$out.all" >"$out"
+  sed '/^$/,$d' "$out.all" >"$out.functions" || fail "cannot write the HID driver list"
+  sed '0,/^$/d' "$out.all" >"$out" || fail "cannot write the HID driver list"
   return "$status"
 }
 
