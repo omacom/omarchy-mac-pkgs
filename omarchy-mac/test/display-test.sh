@@ -117,6 +117,15 @@ printf 'okay\0' >"$root_node/status"
 wait_for_root_card 'T6031 J516C'
 pass 'J516C waits for the root-level display card only when enabled'
 
+for board in j514m j516m; do
+  printf 'apple,%s\0apple,t6034\0apple,arm-platform\0' "$board" >"$compat"
+  printf 'disabled\0' >"$root_node/status"
+  timeout 2 "$wait" || fail "a T6034 display that was not handed over starts the greeter at once ($board)"
+  printf 'okay\0' >"$root_node/status"
+  wait_for_root_card "T6034 $board"
+done
+pass 'the 14-core M3 Max waits for its display card only when the display was handed over'
+
 stage="$work/root"
 user_setup="$stage/usr/bin/omarchy-mac-setup-user"
 export HOME="$work/home" XDG_RUNTIME_DIR="$work/no-session"

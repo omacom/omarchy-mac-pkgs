@@ -1064,6 +1064,7 @@ touchid_mac() {
 declare -A oldest=(
   [t8103-j313/13.5]=7.3.0-22 [t8103-j293/13.5]=7.3.0-22 [t6000-j314s/13.5]=7.3.0-22
   [t8122-j613/27.2]=7.3.0-22 [t8122-j615/27.2]=7.3.0-22 [t6030-j514s/27.2]=7.3.0-24 [t6030-j516s/27.2]=7.3.0-22 [t6031-j516c/27.2]=7.3.0-22 [t6031-j514c/27.2]=7.3.0-24
+  [t6034-j514m/27.2]=7.3.0-26 [t6034-j516m/27.2]=7.3.0-26
   [t8132-j604/26.6.2]=7.3.0-22 [t8132-j604/27.2]=7.3.0-24
   [t8132-j713/26.6.2]=7.3.0-22 [t8132-j713/27.2]=7.3.0-24
   [t8132-j715/26.6.2]=7.3.0-22 [t8132-j715/27.2]=7.3.0-24
@@ -1100,7 +1101,7 @@ for key in "${!oldest[@]}"; do
   release=${oldest[$key]}
   mac "${key%/*}" "${key#*/}" "$release-1-ARCH"
   loads "$key" || fail "$key must sleep deeply from linux-aurora $release" "$(cat "$work/log")"
-  if [[ $key == @(t60[02]*|t8103-j313/*|t8103-j293/*|t6030-j514s/*|t6031-j514c/*|t8142-j81[35]/*) ]]; then advice=1; else advice=0; fi
+  if [[ $key == @(t60[02]*|t8103-j313/*|t8103-j293/*|t6030-j514s/*|t6031-j514c/*|t6034-j51[46]m/*|t8142-j81[35]/*) ]]; then advice=1; else advice=0; fi
   [[ $(grep -c '^Unplug external displays before this Mac sleeps' "$work/log") == "$advice" ]] || fail "$key must be told about displays only where deep sleep was tested without one" "$(cat "$work/log")"
   [[ $release != *-11 ]] || continue
   mac "${key%/*}" "${key#*/}" "7.3.0-$((${release##*-} - 1))-9-ARCH"
@@ -1113,7 +1114,7 @@ pass 'each Mac, startup firmware and kernel gets deep sleep only where the model
 for unsafe in 't6000-j314s 13.5 10 restarted' 't6000-j314s 27.2 10 restarted' 't6000-j316s 13.5 10 restarted' \
   't6020-j414s 27.2 12 untested' 't6020-j416s 27.2 12 untested' 't6021-j416c 27.2 12 untested' 't6021-j414c 27.2 12 untested' \
   't8112-j413 27.2 8 read-only' 't8112-j415 27.2 8 read-only' 't8112-j493 13.5 8 untested' 't8112-j493 27.2 8 untested' \
-  't6001-j316c 27.2 10 untested' 't8122-j504 27.2 8 unfinished' 't6030-j514s 26.6.2 11 untested' 't6001-j314c 27.2 10 untested' \
+  't6001-j316c 27.2 10 untested' 't8122-j504 27.2 8 unfinished' 't6030-j514s 26.6.2 11 untested' 't6034-j514m 14.8.3 14 untested' 't6034-j516m 14.8.3 14 untested' 't6001-j314c 27.2 10 untested' \
   't8122-j613 14.8.3 8 untested' 't8132-j773g 26.6.2 10 desktop'; do
   read -r name firmware cpus reason <<<"$unsafe"
   mac "$name" "$firmware" 7.9.0-99-1-ARCH "$cpus"
@@ -1827,6 +1828,27 @@ grep -q 'needs linux-aurora 7.3.0-24 or newer' "$work/log" ||
 mac t6030-j514s 26.6.2 7.3.0-24-1-ARCH
 if loads 't6030-j514s on 26.6.2/7.3.0-24 as shipped'; then fail 'J514s on 26.6.2 must refuse'; fi
 pass 'J514s allows opt-in deep sleep on 27.2 from 7.3.0-24 when offered, refuses 7.3.0-23 and other firmware, and off wins'
+
+# The 14-core M3 Maxes as shipped on 27.2: opt-in from 7.3.0-26. Their kernel
+# offers deep only to an owner who asks for it, so without that they stay light.
+for name in t6034-j514m t6034-j516m; do
+  default_mac "$name" 27.2 7.3.0-26-1-ARCH
+  if "$helper" --needed; then fail "$name without opt-in must stay opt-in"; fi
+  mac "$name" 27.2 7.3.0-26-1-ARCH
+  one_load "$name opted in on 27.2/7.3.0-26 as shipped"
+  [[ $(<"$mode") == "deep" && ! -e $root/run/omarchy-mac/sep-deep-by-default ]] ||
+    fail "$name opted in must sleep deeply as opt-in" "$(cat "$work/log")"
+  mac "$name" 27.2 7.3.0-26-1-ARCH
+  echo '[s2idle]' >"$mode"
+  "$helper" >"$work/log" 2>&1 || fail "$name without deep in mem_sleep must exit cleanly" "$(cat "$work/log")"
+  [[ ! -s $root/calls && $(<"$mode") == '[s2idle]' ]] && grep -q 'this kernel does not offer deep sleep here' "$work/log" ||
+    fail "$name without deep in mem_sleep must start nothing and say why" "$(cat "$work/log")"
+  mac "$name" 27.2 7.3.0-26-1-ARCH
+  touch "$settings/no-deep-sleep"
+  "$helper" >"$work/log" 2>&1 || fail "$name off switch must exit cleanly" "$(cat "$work/log")"
+  [[ ! -s $root/calls && $(<"$mode") == "s2idle" ]] || fail "off switch must win on $name"
+done
+pass 'the 14-core M3 Maxes allow opt-in deep sleep on 27.2 from 7.3.0-26 when offered, and off wins'
 
 # J813 as shipped: rests on J815, allowed as opt-in on 7.3.0-22/7.3.0-23 and
 # default from 7.3.0-24 only with MagSafe apple,charger-lost-in-deep-sleep,
