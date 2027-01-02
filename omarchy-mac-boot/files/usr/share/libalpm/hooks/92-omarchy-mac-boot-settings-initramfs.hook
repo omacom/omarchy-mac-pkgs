@@ -1,0 +1,18 @@
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Target = etc/mkinitcpio.conf.d/*.conf
+Target = etc/initcpio/install/*
+Target = etc/initcpio/hooks/*
+Target = usr/lib/udev/rules.d/90-omarchy-mac-kbd-backlight.rules
+Target = etc/plymouth/plymouthd.conf
+Target = usr/share/plymouth/themes/omarchy/*
+Target = usr/share/omarchy/default/splash/*
+
+[Action]
+Description = Updating linux initcpios for Omarchy settings...
+When = PostTransaction
+Exec = /usr/share/libalpm/scripts/omarchy-mac-boot-initramfs
+NeedsTargets

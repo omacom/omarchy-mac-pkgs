@@ -8,7 +8,7 @@ source "$(dirname "$0")/base-test.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 dropin=$ROOT/files/etc/mkinitcpio.conf.d/92-omarchy-mac-display-gate.conf
-hook=$ROOT/files/usr/share/libalpm/hooks/91-omarchy-mac-boot-initramfs.hook
+hook=$ROOT/files/usr/share/libalpm/hooks/92-omarchy-mac-boot-settings-initramfs.hook
 [[ -f $dropin ]] || fail "the display gate drop-in is missing"
 mkdir -p "$work/bin"
 # MODINFO_MODULES lists the modules, MODINFO_BUILTIN the built-ins, of the target kernel.
@@ -36,6 +36,6 @@ pass "an M4 kernel's display gate modules join the initramfs"
 [[ $(modules "" "$all") == "0|btrfs|unset|unset" ]] || fail "built-in drivers are left out" "$(modules "" "$all")"
 [[ $(modules "") == "0|btrfs|unset|unset" ]] || fail "a kernel with none of them is left out" "$(modules "")"
 pass "only modules the target kernel ships are added, and built-ins are left out"
-grep -Fxq "Target = etc/mkinitcpio.conf.d/92-omarchy-mac-display-gate.conf" "$hook" ||
+grep -Fxq "Target = etc/mkinitcpio.conf.d/*.conf" "$hook" ||
   fail "the initramfs hook does not rebuild when the drop-in changes"
 pass "the initramfs is rebuilt when the display gate drop-in changes"

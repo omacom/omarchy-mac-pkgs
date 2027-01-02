@@ -1,0 +1,26 @@
+#!/bin/bash
+# Record preset initramfs/UKI outputs for 92-omarchy-mac-boot-settings-initramfs.hook.
+# Installed as /etc/initcpio/post/zz-omarchy-mac-boot-initramfs so it runs last
+# in /etc/initcpio/post/ (/usr/lib/initcpio/post/* hooks still run afterward).
+set -euo pipefail
+
+[[ -n ${MKINITCPIO_PROCESS_PRESET:-} ]] || exit 0
+if [[ -n ${OMARCHY_MAC_BOOT_STAGE_TOKEN:-} ]]; then
+  [[ $OMARCHY_MAC_BOOT_STAGE_TOKEN =~ ^[0-9]+$ ]] || exit 0
+  [[ ${_builderrors:-0} == 0 ]] || exit 0
+else
+  [[ ${_builderrors:-} == 0 ]] || exit 0
+fi
+(( $# >= 2 )) || exit 0
+shift
+
+if (( EUID == 0 )); then
+  helper=/usr/share/libalpm/scripts/omarchy-mac-boot-initramfs
+else
+  helper=${OMARCHY_MAC_BOOT_INITRAMFS_HELPER:-/usr/share/libalpm/scripts/omarchy-mac-boot-initramfs}
+fi
+
+if [[ -x $helper ]]; then
+  "$helper" --record-output "$@" || true
+fi
+exit 0
