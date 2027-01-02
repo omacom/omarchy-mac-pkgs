@@ -179,8 +179,18 @@ set_policy() {
   printf '%s' "$1" >"$mock_etc/omarchy-mac/wake-for-network"
 }
 
+helper_run=$helper
+if (( EUID == 0 )); then
+  helper_run=$work/wake-for-network-apply-root
+  sed -e "s|^sys_root=/sys$|sys_root=$mock_sys|" \
+    -e "s|^etc_root=/etc$|etc_root=$mock_etc|" \
+    -e "s|^run_root=/run$|run_root=$mock_run|" \
+    "$helper" >"$helper_run"
+  chmod +x "$helper_run"
+fi
+
 run_apply() {
-  PATH="$mock_bin:$PATH" OMARCHY_SYS_ROOT=$mock_sys OMARCHY_ETC_ROOT=$mock_etc OMARCHY_RUN_ROOT=$mock_run CALL_LOG=$call_log "$helper" "$@"
+  PATH="$mock_bin:$PATH" OMARCHY_SYS_ROOT=$mock_sys OMARCHY_ETC_ROOT=$mock_etc OMARCHY_RUN_ROOT=$mock_run CALL_LOG=$call_log "$helper_run" "$@"
 }
 
 # 1. Opt-in default: without /etc/omarchy-mac/wake-for-network (or with empty/comment-only file), touches nothing.
@@ -292,7 +302,7 @@ no_ethtool_bin=$work/no-ethtool-bin
 link_base_tools "$no_ethtool_bin"
 cp "$mock_bin/iw" "$mock_bin/udevadm" "$mock_bin/omarchy-hw-platform" "$mock_bin/omarchy-hw-apple-silicon" "$no_ethtool_bin/"
 : >"$call_log"
-stderr_out=$(PATH="$no_ethtool_bin" OMARCHY_SYS_ROOT=$mock_sys OMARCHY_ETC_ROOT=$mock_etc OMARCHY_RUN_ROOT=$mock_run CALL_LOG=$call_log "$helper" 2>&1 >/dev/null)
+stderr_out=$(PATH="$no_ethtool_bin" OMARCHY_SYS_ROOT=$mock_sys OMARCHY_ETC_ROOT=$mock_etc OMARCHY_RUN_ROOT=$mock_run CALL_LOG=$call_log "$helper_run" 2>&1 >/dev/null)
 [[ -z $stderr_out ]] || fail 'vanishing power_supply leaked stderr' "$stderr_out"
 ! grep -Fq 'ethtool' "$call_log" || fail 'called ethtool when absent from PATH' "$(<"$call_log")"
 grep -Fxq 'iw phy phy0 wowlan enable magic-packet' "$call_log" || fail 'missing ethtool broke Wi-Fi WoWLAN path' "$(<"$call_log")"
@@ -303,7 +313,7 @@ no_iw_bin=$work/no-iw-bin
 link_base_tools "$no_iw_bin"
 cp "$mock_bin/ethtool" "$mock_bin/udevadm" "$mock_bin/omarchy-hw-platform" "$mock_bin/omarchy-hw-apple-silicon" "$no_iw_bin/"
 : >"$call_log"
-PATH="$no_iw_bin" OMARCHY_SYS_ROOT=$mock_sys OMARCHY_ETC_ROOT=$mock_etc OMARCHY_RUN_ROOT=$mock_run CALL_LOG=$call_log "$helper"
+PATH="$no_iw_bin" OMARCHY_SYS_ROOT=$mock_sys OMARCHY_ETC_ROOT=$mock_etc OMARCHY_RUN_ROOT=$mock_run CALL_LOG=$call_log "$helper_run"
 ! grep -Fq 'iw ' "$call_log" || fail 'called iw when absent from PATH' "$(<"$call_log")"
 grep -Fxq 'ethtool -s enp1s0 wol g' "$call_log" || fail 'missing iw broke wired WoL path' "$(<"$call_log")"
 pass 'vanishing sysfs entries fail safely and missing ethtool or iw leaves the other path working'
