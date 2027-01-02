@@ -1,0 +1,11 @@
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Target = usr/lib/udev/rules.d/63-omarchy-mac-wake-for-network.rules
+Target = usr/lib/omarchy-mac/wake-for-network-apply
+
+[Action]
+Description = Applying Wake for network access policy to existing interfaces...
+When = PostTransaction
+Exec = /usr/bin/sh -c 'systemd-detect-virt --quiet --chroot && exit 0; ! systemd-notify --booted && exit 0; /usr/lib/omarchy-mac/wake-for-network-apply --all || true'

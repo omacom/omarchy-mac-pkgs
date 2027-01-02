@@ -1,0 +1,134 @@
+#!/bin/bash
+# Arm magic-packet Wake-on-LAN and WoWLAN on AC power (and desktop Macs) and
+# disarm them on battery; /etc/omarchy-mac/wake-for-network overrides policy.
+set -euo pipefail
+
+omarchy-hw-apple-silicon 2>/dev/null || exit 0
+
+sys_root=${OMARCHY_SYS_ROOT:-/sys}
+etc_root=${OMARCHY_ETC_ROOT:-/etc}
+run_root=${OMARCHY_RUN_ROOT:-/run}
+
+read_policy() {
+  local file=$etc_root/omarchy-mac/wake-for-network raw=""
+  if [[ -f $file && -r $file ]]; then
+    { raw=$(<"$file"); } 2>/dev/null || raw=""
+    raw=${raw%%$'\n'*}
+    raw=${raw#"${raw%%[![:space:]]*}"}
+    raw=${raw%%[[:space:]]*}
+  fi
+  if [[ -n $raw ]]; then
+    printf '%s\n' "$raw"
+  else
+    printf 'power-adapter\n'
+  fi
+}
+
+on_adapter() {
+  local ps type online have_mains=0
+  if [[ -d $sys_root/class/power_supply ]]; then
+    for ps in "$sys_root/class/power_supply"/*; do
+      [[ -e $ps ]] || continue
+      { type=$(<"$ps/type"); } 2>/dev/null || continue
+      [[ $type == "Mains" ]] || continue
+      have_mains=1
+      { online=$(<"$ps/online"); } 2>/dev/null || continue
+      if [[ $online == "1" ]]; then
+        return 0
+      fi
+    done
+  fi
+  (( have_mains == 0 ))
+}
+
+set_wakeup_enabled() {
+  local wakeup=$1 cur
+  if [[ -f $wakeup && -w $wakeup ]]; then
+    { cur=$(<"$wakeup"); } 2>/dev/null || return 0
+    if [[ $cur != "enabled" ]]; then
+      { printf 'enabled\n' >"$wakeup"; } 2>/dev/null || true
+    fi
+  fi
+}
+
+enable_wakeup() {
+  local dev=$1
+  set_wakeup_enabled "$dev/power/wakeup"
+  if [[ -e $dev/../idVendor ]]; then
+    set_wakeup_enabled "$dev/../power/wakeup"
+  fi
+}
+
+apply_policy() {
+  local policy arm=0 n ifc ethtool_out p phy phy_info wowl wowl_state
+  policy=$(read_policy)
+  case $policy in
+    always) arm=1 ;;
+    never) arm=0 ;;
+    *)
+      if on_adapter; then
+        arm=1
+      else
+        arm=0
+      fi
+      ;;
+  esac
+
+  if command -v ethtool >/dev/null 2>&1 && [[ -d $sys_root/class/net ]]; then
+    for n in "$sys_root/class/net"/*; do
+      [[ -e $n/device && ! -d $n/wireless ]] || continue
+      ifc=${n##*/}
+      ethtool_out=$(ethtool "$ifc" 2>/dev/null) || continue
+      grep -q '^[[:space:]]*Supports Wake-on:.*g' <<<"$ethtool_out" || continue
+      if (( arm == 1 )); then
+        ethtool -s "$ifc" wol g 2>/dev/null || true
+        enable_wakeup "$n/device"
+      else
+        ethtool -s "$ifc" wol d 2>/dev/null || true
+      fi
+    done
+  fi
+
+  if command -v iw >/dev/null 2>&1 && [[ -d $sys_root/class/ieee80211 ]]; then
+    for p in "$sys_root/class/ieee80211"/*; do
+      [[ -e $p ]] || continue
+      phy=${p##*/}
+      phy_info=$(iw phy "$phy" info 2>/dev/null) || continue
+      wowl=$(awk '
+        /^[[:space:]]*WoWLAN support:/ { in_wowl = 1; next }
+        in_wowl && /^[[:space:]]*\*/ { print; next }
+        in_wowl { in_wowl = 0 }
+      ' <<<"$phy_info")
+      if grep -qi 'magic packet' <<<"$wowl"; then
+        if (( arm == 1 )); then
+          iw phy "$phy" wowlan enable magic-packet 2>/dev/null || true
+          enable_wakeup "$p/device"
+        else
+          iw phy "$phy" wowlan disable 2>/dev/null || true
+        fi
+      else
+        wowl_state=$(iw phy "$phy" wowlan show 2>/dev/null) || wowl_state=""
+        if grep -qi 'special any trigger' <<<"$wowl_state"; then
+          iw phy "$phy" wowlan disable 2>/dev/null || true
+        fi
+      fi
+    done
+  fi
+}
+
+apply_all() {
+  local rule=63-omarchy-mac-wake-for-network.rules
+  local etc_override=$etc_root/udev/rules.d/$rule
+  local run_override=$run_root/udev/rules.d/$rule
+  udevadm control --reload 2>/dev/null || true
+  if [[ -e $etc_override || -L $etc_override || -e $run_override || -L $run_override ]]; then
+    return 0
+  fi
+  apply_policy
+}
+
+if [[ ${1:-} == "--all" ]]; then
+  apply_all
+else
+  apply_policy
+fi
