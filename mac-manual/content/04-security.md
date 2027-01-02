@@ -28,22 +28,22 @@ As on x86, no other key opens the disk: without the password its data cannot be 
 
 A Mac set up before Omarchy dropped the recovery passphrase keeps it as a second password for the disk. It still unlocks the disk at the prompt, and a password change leaves it as it is, but it no longer offers to set a new password.
 
-## Turning on Touch ID
+## Touch ID
 
-Touch ID on Linux is experimental and can be unstable. It shares the Secure Enclave with macOS, so back up any data on your macOS partition before you turn it on. Fingerprint setup under _Setup > Security > Fingerprint_ asks first, and saying no leaves Touch ID off. The choice applies to every user on the Mac and needs an administrator.
+Touch ID is enabled by default on eligible Macs so fingerprint setup under _Setup > Security > Fingerprint_ can enroll right away without a reboot. It shares the Secure Enclave with macOS, so back up any data on your macOS partition. Turning Touch ID off (under fingerprint removal, or by creating `/etc/omarchy-mac/touchid-off`) applies to every user on the Mac and stops the Touch ID driver from loading at the next boot.
 
-Turning it on loads the Secure Enclave driver and creates a key store for Linux, or uses the one an earlier setup created. In normal use the enclave advances its anti-replay state, which only moves forward. Linux and macOS share that state: it is one file in the Mac's iBoot System Container, and both systems update it.
+At first boot on an eligible Mac (unless `/etc/omarchy-mac/touchid-off` exists), Omarchy loads the Secure Enclave driver and creates a key store for Linux, or uses the one an earlier setup created. In normal use the enclave advances its anti-replay state, which only moves forward. Linux and macOS share that state: it is one file in the Mac's iBoot System Container, and both systems update it.
 
 If a bug ever writes that shared state wrongly, the enclave stops accepting it and macOS can lose data:
 
 - With FileVault on, macOS can't unlock its disk and won't start, and the startup picker may not open. Getting the Mac back takes a DFU restore, which erases it.
 - With FileVault off, macOS resets its keychain and Touch ID fingerprints and shows a warning.
 
-On a MacBook Neo, a 14- or 16-inch MacBook Pro with M4 Pro, a 16-inch MacBook Pro with M4 Max, a 13-inch MacBook Air with M4, or an M5 MacBook Air or MacBook Pro, setup also reads the sensor's key and calibration. The Neo can use the calibration installed with its firmware. Setup rebuilds missing keys and M4 or M5 calibration from the installer's factory records into files only root can read. On newer installs without these records, `linux-aurora` 7.3.0-12 or later reads them directly from this Mac's iBoot System Container in memory, including a missing Neo calibration. If setup asks you to update, run `omarchy update`, restart, then reopen _Setup > Security > Fingerprint_. The first-run invitation only appears once. Turning Touch ID off deletes any files setup rebuilt, and turning it on again rebuilds them where needed.
+On a MacBook Neo, a 14- or 16-inch MacBook Pro with M4 Pro, a 16-inch MacBook Pro with M4 Max, a 13-inch MacBook Air with M4, or an M5 MacBook Air or MacBook Pro, Touch ID also reads the sensor's key and calibration. The Neo can use the calibration installed with its firmware. Setup rebuilds missing keys and M4 or M5 calibration from the installer's factory records into files only root can read. On newer installs without these records, `linux-aurora` 7.3.0-12 or later reads them directly from this Mac's iBoot System Container in memory, including a missing Neo calibration. If setup asks you to update, run `omarchy update`, restart, then reopen _Setup > Security > Fingerprint_. The first-run invitation only appears once. Turning Touch ID off writes `/etc/omarchy-mac/touchid-off` and deletes any files setup rebuilt, and turning it on again removes the opt-out and rebuilds them where needed.
 
 After five fingerprints that don't match, Touch ID locks, and it stays locked after a restart, as on macOS. Your password at the login screen, a console login, a `sudo` prompt or an administrator dialog unlocks it again. The lock screen's password doesn't yet, so use one of those once if Touch ID keeps refusing your finger.
 
-Turning Touch ID off later removes your fingerprints and stops the Touch ID driver loading at boot. The key store stays.
+Turning Touch ID off later removes your fingerprints, writes `/etc/omarchy-mac/touchid-off`, and stops the Touch ID driver loading at boot. The key store stays.
 
 ### Checking Touch ID
 

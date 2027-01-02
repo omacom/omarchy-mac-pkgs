@@ -1,16 +1,16 @@
 #!/bin/bash
-# At boot, while Touch ID is off: records whether it can be set up, so Omarchy
-# can ask the owner. It never loads the driver; only the owner's agreement
-# (the record enable-fingerprint writes) turns Touch ID on.
+# At boot, while Touch ID is off (ineligible or opted out via touchid-off):
+# records whether it can be set up, so Omarchy can offer it or explain why not.
 
 status_file=${OMARCHY_MAC_TOUCHID_STATUS:-/run/omarchy-mac/touchid}
 agreed=${OMARCHY_MAC_TOUCHID_AGREED:-/etc/omarchy-mac/touchid-on}
+opt_out=${OMARCHY_MAC_TOUCHID_OPT_OUT:-${agreed%/*}/touchid-off}
 helpers=${OMARCHY_MAC_TOUCHID_HELPERS:-/usr/lib/omarchy-mac}
 omarchy-hw-apple-silicon || exit 0
 
-# Turned on: omarchy-mac-touchid-load.service loads the driver, and the
-# activation records the status.
-if [[ -e $agreed ]]; then
+# Turned on (and not opted out): omarchy-mac-touchid-load.service loads the
+# driver, and the activation records the status.
+if [[ -e $agreed && ! -e $opt_out ]]; then
   exit 0
 fi
 # A driver touchid-enable loaded this boot that never came up stays so until a

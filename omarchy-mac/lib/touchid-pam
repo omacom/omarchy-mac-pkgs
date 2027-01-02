@@ -8,6 +8,7 @@
 set -uo pipefail
 
 agreed=${OMARCHY_MAC_TOUCHID_AGREED:-/etc/omarchy-mac/touchid-on}
+opt_out=${OMARCHY_MAC_TOUCHID_OPT_OUT:-${agreed%/*}/touchid-off}
 pamd=${OMARCHY_MAC_PAMD:-/etc/pam.d}
 module_file=${OMARCHY_MAC_TOUCHID_PAM_MODULE:-/usr/lib/security/pam_aurora_touchid.so}
 lock=${OMARCHY_MAC_TOUCHID_PAM_LOCK:-/run/omarchy-mac/touchid-pam.lock}
@@ -21,8 +22,8 @@ if ! { mkdir -p -m 0755 "${lock%/*}" && exec {lock_fd}>>"$lock" && flock -w 30 "
   echo "Touch ID's PAM lines were not updated: $lock could not be locked." >&2
   exit 1
 fi
-# Read under the lock, so a sync queued behind a disable sees the record gone.
-if [[ ${1:-} != "--remove" && -e $agreed && -e $module_file ]]; then
+# Read under the lock, so a sync queued behind a disable sees the record gone or opted out.
+if [[ ${1:-} != "--remove" && -e $agreed && ! -e $opt_out && -e $module_file ]]; then
   wanted=1
 else
   wanted=0

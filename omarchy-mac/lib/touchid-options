@@ -50,6 +50,7 @@ fi
 if [[ -n $root ]]; then
   tree="$root/proc/device-tree"
   agreed="$root/etc/omarchy-mac/touchid-on"
+  opt_out="$root/etc/omarchy-mac/touchid-off"
   options="$root/etc/modprobe.d/omarchy-mac-touchid.conf"
   module="$root/sys/module/apple_sep"
   modules_dir="$root/usr/lib/modules"
@@ -58,6 +59,7 @@ if [[ -n $root ]]; then
 else
   tree=${OMARCHY_MAC_TOUCHID_TREE:-/proc/device-tree}
   agreed=${OMARCHY_MAC_TOUCHID_AGREED:-/etc/omarchy-mac/touchid-on}
+  opt_out=${OMARCHY_MAC_TOUCHID_OPT_OUT:-${agreed%/*}/touchid-off}
   options=${OMARCHY_MAC_TOUCHID_OPTIONS:-/etc/modprobe.d/omarchy-mac-touchid.conf}
   module=${OMARCHY_MAC_TOUCHID_MODULE:-/sys/module/apple_sep}
   modules_dir=${OMARCHY_MAC_TOUCHID_MODULES_DIR:-/usr/lib/modules}
@@ -193,7 +195,7 @@ if (( ! locked )); then
   fi
 fi
 
-if [[ ! -e $agreed ]]; then
+if [[ ! -e $agreed || -e $opt_out ]]; then
   if is_managed; then
     rm -f -- "$options" || {
       echo "Touch ID's driver options could not be removed from $options" >&2

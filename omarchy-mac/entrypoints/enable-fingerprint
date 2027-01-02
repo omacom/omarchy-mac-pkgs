@@ -1,7 +1,8 @@
 #!/bin/bash
 # omarchy-lifecycle-dispatch enable-fingerprint: Omarchy's fingerprint setup runs
-# this as root before enrolling. It asks the owner before Touch ID is turned on,
-# since that leaves state in the Secure Enclave that can't be removed.
+# this as root before enrolling. Touch ID is enabled by default at boot on
+# eligible Macs unless opted out via /etc/omarchy-mac/touchid-off; this turns
+# it on (clearing any opt-out) if it isn't active yet, or syncs options and PAM.
 omarchy-hw-apple-silicon || exit 0
 
 status=$(cat /run/omarchy-mac/touchid 2>/dev/null)
@@ -11,7 +12,7 @@ recorded_status=${status:-no status}
 if [[ -z $status ]]; then
   status=$(/usr/lib/omarchy-mac/touchid-eligibility 2>/dev/null)
 fi
-if [[ -e /etc/omarchy-mac/touchid-on ]]; then
+if [[ -e /etc/omarchy-mac/touchid-on && ! -e /etc/omarchy-mac/touchid-off ]]; then
   # Sync package-managed driver options with the kernel's apple_sep parameters,
   # adding missing options on older kernels and dropping removed ones on newer
   # kernels without touching owner-edited files or symlinks.
@@ -26,17 +27,17 @@ if [[ -e /etc/omarchy-mac/touchid-on ]]; then
       echo "Touch ID's driver options could not be written: another Touch ID setup or removal is still running." >&2
       exit 1
     fi
-    if [[ ! -e /etc/omarchy-mac/touchid-on ]]; then
+    if [[ ! -e /etc/omarchy-mac/touchid-on || -e /etc/omarchy-mac/touchid-off ]]; then
       echo "Touch ID was turned off while this ran, so setup goes on without it."
       exit 0
     fi
     /usr/lib/omarchy-mac/touchid-options --sync --locked || exit 1
     exec {lock_fd}>&-
   fi
-  # A Mac agreed before the re-arm existed gets its PAM lines here too.
+  # A Mac enabled before the re-arm existed gets its PAM lines here too.
   /usr/lib/omarchy-mac/touchid-pam || echo "Touch ID is on, but a password won't end a lockout until its PAM lines are fixed (see above)." >&2
-  # The owner agreed already, so they are never asked again: a Touch ID that
-  # isn't ready yet needs a restart, and setup goes on with any other reader.
+  # Already enabled: a Touch ID that isn't ready yet needs a restart, and setup
+  # goes on with any other reader.
   if [[ $status != "ready" ]]; then
     if ! /usr/lib/omarchy-mac/touchid-eligibility kernel-ready >/dev/null 2>&1; then
       echo "Touch ID is turned on, but the running kernel or device tree does not"
@@ -68,14 +69,4 @@ case $status in
     ;;
 esac
 
-echo "Touch ID on Linux is experimental and can be unstable. It shares this Mac's"
-echo "Secure Enclave with macOS, so back up any data on your macOS partition first."
-echo "The Mac manual's Encryption and passwords page has the details."
-echo
-read -r -p "Turn on Touch ID? [y/N] " answer || answer=""
-if [[ $answer == [yY] || $answer == [yY][eE][sS] ]]; then
-  exec /usr/lib/omarchy-mac/touchid-enable
-else
-  echo "Touch ID stays off."
-  exit 1
-fi
+exec /usr/lib/omarchy-mac/touchid-enable

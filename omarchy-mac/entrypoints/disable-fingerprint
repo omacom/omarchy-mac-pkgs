@@ -1,9 +1,9 @@
 #!/bin/bash
 # omarchy-lifecycle-dispatch disable-fingerprint: Omarchy's fingerprint removal
-# runs this as root once the fingerprints are deleted. Removing the owner's
-# agreement stops the driver loading, and writing, at boot; the key store stays.
-# The sensor key a Neo or a sealed board rebuilt goes too, with the sealed
-# boards' calibration: turning Touch ID on again rebuilds them.
+# runs this as root once the fingerprints are deleted. Writing touchid-off and
+# removing touchid-on stops the driver loading, and writing, at boot; the key
+# store stays. The sensor key a Neo or a sealed board rebuilt goes too, with
+# the sealed boards' calibration: turning Touch ID on again rebuilds them.
 omarchy-hw-apple-silicon || exit 0
 
 # Waits for a Touch ID setup still running, which could otherwise install its
@@ -35,6 +35,7 @@ rebuilt=(/usr/lib/firmware/updates/apple/msrk-j700.bin /usr/lib/firmware/updates
   /usr/lib/firmware/updates/apple/mesacal-k114c.bin /usr/lib/firmware/updates/apple/msrk-k116c.bin
   /usr/lib/firmware/updates/apple/mesacal-k116c.bin)
 options=/etc/modprobe.d/omarchy-mac-touchid.conf
+opt_out=/etc/omarchy-mac/touchid-off
 records=(/etc/omarchy-mac/touchid-on)
 kept_owner_options=0
 if /usr/lib/omarchy-mac/touchid-options --is-managed; then
@@ -42,12 +43,22 @@ if /usr/lib/omarchy-mac/touchid-options --is-managed; then
 elif [[ -e $options ]] && [[ ! $options -ef /dev/null ]]; then
   kept_owner_options=1
 fi
+wrote_opt_out=0
+if [[ ! -e $opt_out ]] && { [[ -e /etc/omarchy-mac/touchid-on ]] || [[ $(/usr/lib/omarchy-mac/touchid-eligibility 2>/dev/null) == "available" ]]; }; then
+  if ! { mkdir -p -m 0755 "${opt_out%/*}" &&
+    printf '%s\n' "# The owner turned off Touch ID; omarchy-mac's enable-fingerprint removes this." >"$opt_out" &&
+    chmod 0644 "$opt_out"; }; then
+    echo "Touch ID could not be turned off: could not write $opt_out" >&2
+    exit 1
+  fi
+  wrote_opt_out=1
+fi
 present=()
 for file in "${records[@]}" "${rebuilt[@]}" "${rebuilt[@]/%/.new}"; do
   [[ -e $file ]] && present+=("$file")
 done
 if (( ${#present[@]} )); then
-  # A record left behind, on a read-only root say, loads the driver again.
+  # A record left behind, on a read-only root say, could confuse later checks.
   if ! rm -f "${present[@]}"; then
     left=()
     for file in "${present[@]}"; do
@@ -56,11 +67,13 @@ if (( ${#present[@]} )); then
     echo "Touch ID could not be turned off: remove ${left[*]}" >&2
     exit 1
   fi
+fi
+if (( wrote_opt_out || ${#present[@]} )); then
   echo "Touch ID stops loading at the next boot. The key store for Linux stays on this Mac."
 fi
 if (( kept_owner_options )); then
   echo "Kept your edited $options; its apple_sep options remain in place."
 fi
-# Without the record this takes the re-arm out of sudo's and polkit's stacks.
+# Without the record (or with touchid-off) this takes the re-arm out of the PAM stacks.
 /usr/lib/omarchy-mac/touchid-pam || exit 1
 exit 0

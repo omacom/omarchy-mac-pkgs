@@ -118,6 +118,10 @@ sleep_opted_in() {
   [[ -f $settings/sep-deep-sleep && ! -e $off ]]
 }
 
+touchid_active() {
+  [[ -e $settings/touchid-on && ! -e $settings/touchid-off ]]
+}
+
 # Whether a comma-separated flag list on a sleep_models row contains $2.
 row_has_flag() {
   [[ ,$1, == *",$2,"* ]]
@@ -504,7 +508,7 @@ touchid_sleep_unchosen() {
 # A restart helps only if the device tree itself doesn't select light sleep.
 touchid_cleared_fault_hold() {
   local node
-  [[ -e $settings/touchid-on && $model_state == "default" ]] || return 1
+  touchid_active && [[ $model_state == "default" ]] || return 1
   compatible "$tree" t6040 && one_of_boards j614s,j616s || return 1
   [[ -d $tree ]] || return 1
   find -H "$tree" -name 'apple,sleep-default-s2idle' -printf '%h\0' 2>/dev/null |
@@ -612,7 +616,7 @@ enclave_running() {
 
 # Whether another tool's loader runs the enclave, not Touch ID or this helper.
 other_loader_running() {
-  [[ ! -e $settings/touchid-on && ! -e $stamp && ! -e $probing ]] && enclave_running
+  ! touchid_active && [[ ! -e $stamp && ! -e $probing ]] && enclave_running
 }
 
 # For omarchy-mac-deep-sleep: state, code, whether a restart changes it, and why,
@@ -637,8 +641,8 @@ report_status() {
   # selected until the first sleep, where the hook holds it back. So it isn't on,
   # and "on" has to pass the checks below.
   if [[ $modes == *"[deep]"* && ! -e $off && ( -z $configured || $configured == "deep" ) ]] && enclave_running &&
-    [[ ! -e $settings/no-deep-sleep && ( -e $settings/touchid-on || ! -e $probing ) ]] && ! did_not_wake; then
-    if [[ -e $settings/touchid-on ]]; then
+    [[ ! -e $settings/no-deep-sleep ]] && { touchid_active || [[ ! -e $probing ]]; } && ! did_not_wake; then
+    if touchid_active; then
       if touchid_sleep_has_fault; then
         report unavailable "$touchid_fault_code" no "$sleep_refusal"
       elif touchid_sleep_unchosen; then
@@ -665,10 +669,10 @@ report_status() {
   fi
   if [[ " ${modes//[\[\]]/} " != *" deep "* ]]; then
     report unavailable kernel no "this kernel does not offer it here"
-  elif [[ -e $settings/touchid-on ]] && touchid_sleep_has_fault; then
+  elif touchid_active && touchid_sleep_has_fault; then
     report unavailable "$touchid_fault_code" no "$sleep_refusal"
   else
-    if [[ ! -e $settings/touchid-on ]] || touchid_sleep_follows_row || compatible "$tree" t6000 ||
+    if ! touchid_active || touchid_sleep_follows_row || compatible "$tree" t6000 ||
       [[ $modes != *"[deep]"* && ! -e $held && ! -e $gave_up && ! -s $not_started ]]; then
       must_match_row=1
     fi
@@ -676,7 +680,7 @@ report_status() {
       evaluate_model 1
       if [[ $sleep_decision != "allow" ]]; then
         report unavailable model no "$sleep_refusal"
-      elif [[ -e $settings/touchid-on ]] && compatible "$tree" t6000; then
+      elif touchid_active && compatible "$tree" t6000; then
         # Beside Touch ID's driver, lib/m1-pro-sleep needs the owner's own choice.
         if [[ ! -e $settings/m1-pro-deep-sleep && $chosen != "deep" ]]; then
           report unavailable model no "an M1 Pro stays in light sleep while Touch ID is on"
@@ -705,7 +709,7 @@ report_status() {
   elif { [[ $model_state != "default" ]] || { row_has_flag "$sleep_note" may-select && [[ ! -e $held ]]; } || has_opt_in; } && other_loader_running; then
     # Even on a default Mac, an old opt-in or a may-select row in s2idle leaves light sleep beside another loader.
     report unavailable other-loader no "something else already started the Secure Enclave. If that was Touch ID, restart first"
-  elif [[ ! -e $settings/touchid-on ]] &&
+  elif ! touchid_active &&
     ! { [[ $model_state == "default" ]] && { ! row_has_flag "$sleep_note" may-select || [[ -e $held ]]; } && ! has_opt_in && other_loader_running; } &&
     find_policy_conflict "$policy_mode"; then
     report unavailable other-loader no "$policy_conflict"
@@ -732,7 +736,7 @@ report_status() {
 }
 
 leave_to_touch_id() {
-  [[ -e $settings/touchid-on ]] || return 0
+  touchid_active || return 0
   choose_touchid_sleep "${1:-}"
   exit 0
 }
@@ -794,7 +798,7 @@ conflict() {
         exit 0
       fi
     fi
-    if [[ ! -e $settings/touchid-on && ! -e $probing && ! -e $stamp && ! -L $stamp && ! -e $gave_up && -e $held ]]; then
+    if ! touchid_active && [[ ! -e $probing && ! -e $stamp && ! -L $stamp && ! -e $gave_up && -e $held ]]; then
       if select_deep; then
         rm -f "$held"
         if [[ -e $off ]]; then note_held; fi
@@ -1176,7 +1180,7 @@ if (( ! sleep_config_loaded )); then
     report unavailable helper no "cannot read ${sleep_config#"$root"}"
   fi
   if [[ -e $off ]]; then
-    if [[ ${1:-} == "--touchid-sleep" || -e $settings/touchid-on ]] ||
+    if [[ ${1:-} == "--touchid-sleep" ]] || touchid_active ||
       { [[ ! -e $stamp && ! -L $stamp ]] && ! microphone_requested; }; then
       exit 0
     fi
@@ -1197,7 +1201,7 @@ fi
 
 if [[ ${1:-} == "--needed" ]]; then
   omarchy-hw-apple-silicon || exit 1
-  if [[ -e $settings/touchid-on ]]; then
+  if touchid_active; then
     touchid_sleep_needs_start || exit 1
     exit 0
   fi
