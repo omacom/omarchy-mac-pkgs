@@ -1,0 +1,10 @@
+# Apply USB BDI writeback limits to a Btrfs filesystem outside udev so slow mounts never block udevd.
+[Unit]
+Description=Apply USB BDI writeback limit for Btrfs backing device %i
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/bin/omarchy-hw-apple-silicon
+ExecStart=/usr/lib/omarchy-mac/usb-bdi-apply btrfs %i
+TimeoutStartSec=30s

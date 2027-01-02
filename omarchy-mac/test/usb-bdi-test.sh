@@ -7,11 +7,13 @@ trap 'rm -rf "$work"' EXIT
 "$ROOT/install" "$work/stage"
 
 rule=$work/stage/usr/lib/udev/rules.d/65-omarchy-mac-usb-bdi.rules
-hook=$work/stage/usr/share/libalpm/hooks/90-omarchy-mac-usb-bdi.hook
+unit=$work/stage/usr/lib/systemd/system/omarchy-mac-usb-bdi-btrfs@.service
 helper=$work/stage/usr/lib/omarchy-mac/usb-bdi-apply
 
 [[ -f $rule && ! -L $rule ]] || fail 'missing 65-omarchy-mac-usb-bdi.rules'
-[[ -f $hook && ! -L $hook ]] || fail 'missing 90-omarchy-mac-usb-bdi.hook'
+[[ -f $unit && ! -L $unit ]] || fail 'missing omarchy-mac-usb-bdi-btrfs@.service'
+[[ ! -e $work/stage/usr/share/libalpm/hooks/90-omarchy-mac-usb-bdi.hook ]] ||
+  fail '90-omarchy-mac-usb-bdi.hook should not be shipped (35-systemd-udev-reload.hook sends change)'
 [[ -x $helper && $(stat -c %a "$helper" 2>/dev/null || stat -f %Lp "$helper") == "755" ]] ||
   fail 'usb-bdi-apply is not executable 755'
 [[ $(stat -c %a "$rule" 2>/dev/null || stat -f %Lp "$rule") == "644" ]] ||
@@ -19,61 +21,33 @@ helper=$work/stage/usr/lib/omarchy-mac/usb-bdi-apply
 [[ ! -e $work/stage/usr/lib/omarchy-mac/usb-bdi-retrigger ]] ||
   fail 'obsolete usb-bdi-retrigger helper must not be shipped'
 
-grep -Fq 'ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", SUBSYSTEMS=="usb", ATTR{bdi/max_ratio}="40", ATTR{bdi/strict_limit}="1"' "$rule" ||
-  fail 'rule missing USB physical disk BDI cap'
-grep -Fq 'ACTION=="add|change", SUBSYSTEM=="block", KERNEL=="dm-[0-9]*", RUN+="/usr/lib/omarchy-mac/usb-bdi-apply dm %k"' "$rule" ||
-  fail 'rule missing device-mapper helper dispatch'
-grep -Fq 'ACTION=="add|change", SUBSYSTEM=="bdi", KERNEL=="btrfs-*", RUN+="/usr/lib/omarchy-mac/usb-bdi-apply btrfs %k"' "$rule" ||
-  fail 'rule missing Btrfs BDI helper dispatch'
+grep -Fxq 'ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", SUBSYSTEMS=="usb", ATTR{bdi/max_ratio}="40", ATTR{bdi/strict_limit}="1"' "$rule" ||
+  fail 'rule missing active USB physical disk BDI cap'
+grep -Fxq 'ACTION=="add|change", SUBSYSTEM=="block", KERNEL=="dm-[0-9]*", RUN+="/usr/lib/omarchy-mac/usb-bdi-apply dm %k"' "$rule" ||
+  fail 'rule missing active device-mapper helper dispatch'
+grep -Fxq 'ACTION=="add|change", SUBSYSTEM=="bdi", KERNEL=="btrfs-*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="omarchy-mac-usb-bdi-btrfs@%k.service"' "$rule" ||
+  fail 'rule missing active asynchronous Btrfs systemd dispatch'
 if command -v udevadm >/dev/null && udevadm verify --help >/dev/null 2>&1; then
   udevadm verify --resolve-names=never --no-style "$rule" >/dev/null ||
     fail 'udevadm verify rejected 65-omarchy-mac-usb-bdi.rules'
 fi
-pass '65-omarchy-mac-usb-bdi.rules covers USB disks, dm-crypt/LVM, and Btrfs BDIs and passes udevadm verify'
+pass '65-omarchy-mac-usb-bdi.rules covers USB disks, dm-crypt/LVM, and async Btrfs dispatch and passes udevadm verify'
 
-grep -Fxq 'Target = usr/lib/udev/rules.d/65-omarchy-mac-usb-bdi.rules' "$hook" ||
-  fail 'hook does not target 65-omarchy-mac-usb-bdi.rules'
-grep -Fxq 'Target = usr/lib/omarchy-mac/usb-bdi-apply' "$hook" ||
-  fail 'hook does not target usb-bdi-apply'
-grep -Fxq 'When = PostTransaction' "$hook" || fail 'hook does not run PostTransaction'
-grep -Fq 'systemd-detect-virt --quiet --chroot' "$hook" || fail 'hook missing chroot guard'
-grep -Fq '! systemd-notify --booted' "$hook" || fail 'hook missing unbooted-root guard'
-grep -Fq '/usr/lib/omarchy-mac/usb-bdi-apply --all' "$hook" || fail 'hook does not call usb-bdi-apply --all'
-
-exec_line=$(sed -n 's/^Exec = //p' "$hook")
-hook_cmd=${exec_line#/usr/bin/sh -c \'}
-hook_cmd=${hook_cmd%\'}
-hook_cmd=${hook_cmd//\/usr\/lib\/omarchy-mac\/usb-bdi-apply/usb-bdi-apply}
-hook_bin=$work/hook-bin
-mkdir -p "$hook_bin"
-cat >"$hook_bin/systemd-detect-virt" <<'STUB'
-#!/bin/bash
-exit "${SYSTEMD_DETECT_VIRT:-1}"
-STUB
-cat >"$hook_bin/systemd-notify" <<'STUB'
-#!/bin/bash
-exit "${SYSTEMD_NOTIFY:-1}"
-STUB
-cat >"$hook_bin/usb-bdi-apply" <<'STUB'
-#!/bin/bash
-echo "usb-bdi-apply $*" >>"$HOOK_CALLS"
-exit "${APPLY_STATUS:-0}"
-STUB
-chmod +x "$hook_bin/"*
-hook_run() {
-  : >"$work/hook-calls"
-  env PATH="$hook_bin:/usr/bin:/bin" HOOK_CALLS="$work/hook-calls" "$@" sh -c "$hook_cmd" ||
-    fail 'hook must never fail the pacman transaction' "$*"
-}
-hook_run SYSTEMD_DETECT_VIRT=0
-[[ ! -s $work/hook-calls ]] || fail 'hook ran inside a chroot' "$(<"$work/hook-calls")"
-hook_run SYSTEMD_DETECT_VIRT=1 SYSTEMD_NOTIFY=1
-[[ ! -s $work/hook-calls ]] || fail 'hook ran on an unbooted root' "$(<"$work/hook-calls")"
-hook_run SYSTEMD_DETECT_VIRT=1 SYSTEMD_NOTIFY=0
-[[ $(<"$work/hook-calls") == "usb-bdi-apply --all" ]] ||
-  fail 'hook did not run usb-bdi-apply --all on booted system' "$(<"$work/hook-calls")"
-hook_run SYSTEMD_DETECT_VIRT=1 SYSTEMD_NOTIFY=0 APPLY_STATUS=1
-pass '90-omarchy-mac-usb-bdi.hook skips chroot/unbooted roots, runs on booted systems, and never fails pacman'
+for line in \
+  'After=local-fs.target' \
+  'Type=oneshot' \
+  'ExecCondition=/usr/bin/omarchy-hw-apple-silicon' \
+  'ExecStart=/usr/lib/omarchy-mac/usb-bdi-apply btrfs %i' \
+  'TimeoutStartSec=30s'; do
+  grep -Fxq "$line" "$unit" || fail "missing service directive: $line"
+done
+if command -v systemd-analyze >/dev/null; then
+  stub_systemd_boot_targets "$work/stage"
+  printf '#!/bin/sh\nexit 0\n' >"$work/stage/usr/bin/omarchy-hw-apple-silicon"
+  chmod +x "$work/stage/usr/bin/omarchy-hw-apple-silicon"
+  systemd-analyze --root="$work/stage" verify --man=no "/usr/lib/systemd/system/omarchy-mac-usb-bdi-btrfs@btrfs-1.service"
+fi
+pass 'omarchy-mac-usb-bdi-btrfs@.service stages cleanly and passes systemd-analyze verify'
 
 # Build mock sysfs covering internal NVMe, internal LUKS+Btrfs, plain USB disk,
 # LUKS-on-USB (dm-2), stacked LUKS+LVM-on-USB (dm-3 -> dm-2), plain Btrfs on USB
@@ -213,7 +187,15 @@ PATH="$mock_bin:$PATH" OMARCHY_SYS_ROOT=$mock_sys UDEV_LOG=$udev_log \
   OMARCHY_USB_BDI_TRIES=30 OMARCHY_USB_BDI_DELAY=0.01 "$helper" btrfs btrfs-2
 wait "$wait_pid"
 assert_bdi btrfs-2 40 1 'delayed /sys/fs/btrfs population missed btrfs-2'
-pass 'btrfs handler waits briefly when /sys/fs/btrfs/<uuid> appears after bdi add event'
+
+# If /sys/fs/btrfs never appears while the BDI stays mounted, log a timeout warning.
+seed_mock_sysfs
+rm -rf "$mock_sys/fs/btrfs/uuid-usb-plain"
+timeout_err=$(PATH="$mock_bin:$PATH" OMARCHY_SYS_ROOT=$mock_sys UDEV_LOG=$udev_log \
+  OMARCHY_USB_BDI_TRIES=3 OMARCHY_USB_BDI_DELAY=0.01 "$helper" btrfs btrfs-2 2>&1)
+grep -Fq 'timed out waiting for /sys/fs/btrfs entry for btrfs-2' <<<"$timeout_err" ||
+  fail 'missing timeout warning when /sys/fs/btrfs entry never appears' "$timeout_err"
+pass 'btrfs handler waits when /sys/fs/btrfs/<uuid> appears late and warns on timeout'
 
 # 4. --all mode reloads udev, bounds all existing USB disks/dm/Btrfs, ignores NVMe/zram, never fails on udevadm error.
 seed_mock_sysfs

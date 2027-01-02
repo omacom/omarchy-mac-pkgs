@@ -1,5 +1,6 @@
-# Bound USB block disks, USB-backed device-mapper volumes, and USB Btrfs BDIs
-# so external writes cannot exhaust the 64 MiB dirty cap and stall internal NVMe.
+# Bound each USB block disk, USB-backed device-mapper volume, and USB Btrfs BDI
+# to 40% (~25.6 MiB) of the 64 MiB dirty writeback cap so a single slow USB copy
+# does not stall internal NVMe writes.
 ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", SUBSYSTEMS=="usb", ATTR{bdi/max_ratio}="40", ATTR{bdi/strict_limit}="1"
 ACTION=="add|change", SUBSYSTEM=="block", KERNEL=="dm-[0-9]*", RUN+="/usr/lib/omarchy-mac/usb-bdi-apply dm %k"
-ACTION=="add|change", SUBSYSTEM=="bdi", KERNEL=="btrfs-*", RUN+="/usr/lib/omarchy-mac/usb-bdi-apply btrfs %k"
+ACTION=="add|change", SUBSYSTEM=="bdi", KERNEL=="btrfs-*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="omarchy-mac-usb-bdi-btrfs@%k.service"

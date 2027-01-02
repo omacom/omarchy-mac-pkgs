@@ -5,10 +5,16 @@ set -euo pipefail
 
 omarchy-hw-apple-silicon 2>/dev/null || exit 0
 
-sys_root=${OMARCHY_SYS_ROOT:-/sys}
-etc_root=${OMARCHY_ETC_ROOT:-/etc}
-max_tries=${OMARCHY_USB_BDI_TRIES:-20}
-retry_delay=${OMARCHY_USB_BDI_DELAY:-0.05}
+sys_root=/sys
+etc_root=/etc
+max_tries=200
+retry_delay=0.05
+if (( EUID != 0 )); then
+  sys_root=${OMARCHY_SYS_ROOT:-/sys}
+  etc_root=${OMARCHY_ETC_ROOT:-/etc}
+  max_tries=${OMARCHY_USB_BDI_TRIES:-200}
+  retry_delay=${OMARCHY_USB_BDI_DELAY:-0.05}
+fi
 
 apply_bdi() {
   local bdi_dir=$1
@@ -93,7 +99,7 @@ apply_btrfs_bdi() {
   target_real=$(readlink -f "$target_bdi" 2>/dev/null || true)
   [[ -n $target_real ]] || return 0
 
-  # Wait briefly because btrfs creates its BDI before populating /sys/fs/btrfs.
+  # Wait outside udev because btrfs creates its BDI before populating /sys/fs/btrfs.
   for (( i = 0; i < max_tries; i++ )); do
     [[ -d $target_bdi ]] || return 0
     if [[ -d $sys_root/fs/btrfs ]]; then
@@ -112,6 +118,10 @@ apply_btrfs_bdi() {
     (( i + 1 < max_tries )) || break
     [[ $retry_delay == "0" ]] || sleep "$retry_delay"
   done
+
+  if [[ -d $target_bdi ]]; then
+    printf 'usb-bdi-apply: timed out waiting for /sys/fs/btrfs entry for %s\n' "$name" >&2
+  fi
 }
 
 apply_all() {
