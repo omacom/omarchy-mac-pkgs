@@ -21,14 +21,14 @@ cat >"$work/bin/NetworkManager" <<'STUB'
 [[ $* == "--print-config" ]] && printf '[device]\nwifi.backend=%s\n' "${BACKEND:-iwd}"
 STUB
 # nmcli lists $NM/connections as TIMESTAMP:UUID:TYPE and prints fields from
-# $NM/<uuid> in multiline format (without blank separators in terse mode).
-# Keys print as <hidden> without --show-secrets; : and \ escape unless --escape no.
+# $NM/<uuid> in multiline format (with a blank line between profiles unless
+# NM_NO_BLANK_SEPARATORS=1). Keys print as <hidden> without --show-secrets;
+# : and \ escape unless --escape no.
 cat >"$work/bin/nmcli" <<'STUB'
 #!/bin/bash
 printf '%s\n' "$*" >>"$NM/calls"
 show_secrets=0
 escape_values=1
-terse=0
 fields=()
 uuids=()
 in_show=0
@@ -41,7 +41,7 @@ while (( $# > 0 )); do
       shift 2
       ;;
     --mode) shift 2 ;;
-    --terse | -t) terse=1; shift ;;
+    --terse | -t) shift ;;
     connection) shift ;;
     show) in_show=1; shift ;;
     uuid)
@@ -67,16 +67,24 @@ fi
 
 first=1
 for uuid in "${uuids[@]}"; do
-  if [[ ! -f $NM/$uuid ]]; then
+  if [[ ! -f $NM/$uuid && ! -f $NM/$uuid.raw ]]; then
     printf 'Error: %s - no such connection profile.\n' "$uuid" >&2
     exit 10
   fi
   if (( first )); then
     first=0
-  elif (( ! terse )); then
+  elif [[ ${NM_NO_BLANK_SEPARATORS:-0} != "1" ]]; then
     printf '\n'
   fi
+  if [[ -f $NM/$uuid.raw ]]; then
+    cat "$NM/$uuid.raw"
+    continue
+  fi
   index=0
+  if [[ ${fields[index]:-} == "connection.uuid" ]]; then
+    printf 'connection.uuid:%s\n' "$uuid"
+    index=$(( index + 1 ))
+  fi
   while IFS= read -r value; do
     field=${fields[index]:-}
     if [[ $field == "802-11-wireless-security.psk" ]] && (( ! show_secrets )); then
@@ -188,10 +196,216 @@ out=$(NM="$vanished_nm" OMARCHY_MAC_IWD_STATE="$vanished_state" "$helper" 2>/dev
   fail 'vanished batch falls back to per-UUID queries' "$(<"$vanished_nm/calls")"
 pass 'a disappeared UUID falls back to per-UUID queries and migrates remaining networks'
 
+noblank_state="$work/iwd-noblank"
+out=$(NM_NO_BLANK_SEPARATORS=1 OMARCHY_MAC_IWD_STATE="$noblank_state" "$helper") ||
+  fail 'terse multiline output without blank separators is supported' "$out"
+[[ $(LC_ALL=C ls -A "$noblank_state") == $'=4a6f65277320436166c3a9.psk\nAttic.psk\nEscapes.psk\nHome Net.psk\nOffice.psk\nShared.psk' ]] ||
+  fail 'all profiles migrate without blank line separators' "$(ls -A "$noblank_state")"
+pass 'terse multiline output works with and without blank lines between profiles'
+
+spoof_nm="$work/nm-spoof"
+spoof_state="$work/iwd-spoof"
+mkdir -p "$spoof_nm"
+echo '400:spoof:802-11-wireless' >"$spoof_nm/connections"
+echo '300:real-home:802-11-wireless' >>"$spoof_nm/connections"
+cat >"$spoof_nm/spoof.raw" <<'RAW'
+connection.uuid:spoof
+connection.id:x
+802-11-wireless.ssid:Home
+802-11-wireless.ssid:x
+802-11-wireless.ssid:Home
+802-11-wireless.mode:infrastructure
+802-11-wireless.hidden:no
+connection.autoconnect:yes
+connection.permissions:
+802-11-wireless-security.key-mgmt:wpa-psk
+802-11-wireless-security.psk-flags:0
+802-11-wireless-security.psk:spoof-password
+RAW
+printf '%s\n' Home Home infrastructure no yes '' wpa-psk 0 real-password >"$spoof_nm/real-home"
+out=$(NM="$spoof_nm" OMARCHY_MAC_IWD_STATE="$spoof_state" "$helper") ||
+  fail 'embedded newline in a profile name does not abort migration' "$out"
+[[ $(LC_ALL=C ls -A "$spoof_state") == 'Home.psk' ]] ||
+  fail 'only the real Home profile is written' "$(ls -A "$spoof_state")"
+[[ $(grep -v '^#' "$spoof_state/Home.psk") == $'[Security]\nPassphrase=real-password' ]] ||
+  fail 'embedded newline cannot spoof another network password' "$(<"$spoof_state/Home.psk")"
+
+spoof_noblank_state="$work/iwd-spoof-noblank"
+out=$(NM="$spoof_nm" NM_NO_BLANK_SEPARATORS=1 OMARCHY_MAC_IWD_STATE="$spoof_noblank_state" "$helper") ||
+  fail 'embedded newline without blank separators does not abort migration' "$out"
+[[ $(LC_ALL=C ls -A "$spoof_noblank_state") == 'Home.psk' && $(grep -v '^#' "$spoof_noblank_state/Home.psk") == $'[Security]\nPassphrase=real-password' ]] ||
+  fail 'embedded newline cannot spoof another network password without blank separators' "$(ls -A "$spoof_noblank_state")"
+pass 'an embedded newline in a profile value skips that profile without spoofing another network'
+
+multi_spoof_nm="$work/nm-multi-spoof"
+multi_spoof_state="$work/iwd-multi-spoof"
+mkdir -p "$multi_spoof_nm"
+echo '500:spoof-multi:802-11-wireless' >"$multi_spoof_nm/connections"
+echo '400:real-home:802-11-wireless' >>"$multi_spoof_nm/connections"
+echo '300:real-work:802-11-wireless' >>"$multi_spoof_nm/connections"
+cat >"$multi_spoof_nm/spoof-multi.raw" <<'RAW'
+connection.uuid:spoof-multi
+connection.id:Decoy
+802-11-wireless.ssid:Decoy
+802-11-wireless.mode:infrastructure
+802-11-wireless.hidden:no
+connection.autoconnect:yes
+connection.permissions:
+802-11-wireless-security.key-mgmt:wpa-psk
+802-11-wireless-security.psk-flags:0
+802-11-wireless-security.psk:decoy-password
+connection.uuid:real-home
+connection.id:Home
+802-11-wireless.ssid:Home
+802-11-wireless.mode:infrastructure
+802-11-wireless.hidden:no
+connection.autoconnect:yes
+connection.permissions:
+802-11-wireless-security.key-mgmt:wpa-psk
+802-11-wireless-security.psk-flags:0
+802-11-wireless-security.psk:spoofed-home
+connection.uuid:real-work
+connection.id:Work
+802-11-wireless.ssid:Work
+802-11-wireless.mode:infrastructure
+802-11-wireless.hidden:no
+connection.autoconnect:yes
+connection.permissions:
+802-11-wireless-security.key-mgmt:wpa-psk
+802-11-wireless-security.psk-flags:0
+802-11-wireless-security.psk:spoofed-work
+RAW
+printf '%s\n' Home Home infrastructure no yes '' wpa-psk 0 real-home-password >"$multi_spoof_nm/real-home"
+printf '%s\n' Work Work infrastructure no yes '' wpa-psk 0 real-work-password >"$multi_spoof_nm/real-work"
+: >"$multi_spoof_nm/calls"
+out=$(NM="$multi_spoof_nm" OMARCHY_MAC_IWD_STATE="$multi_spoof_state" "$helper") ||
+  fail 'full-record UUID spoofing falls back to per-UUID queries' "$out"
+[[ $(LC_ALL=C ls -A "$multi_spoof_state") == $'Home.psk\nWork.psk' ]] ||
+  fail 'full-record UUID spoofing skips the poisoned profile and writes both real profiles' "$(ls -A "$multi_spoof_state")"
+[[ $(grep -v '^#' "$multi_spoof_state/Home.psk") == $'[Security]\nPassphrase=real-home-password' ]] ||
+  fail 'full-record UUID spoofing preserves the first real profile password' "$(<"$multi_spoof_state/Home.psk")"
+[[ $(grep -v '^#' "$multi_spoof_state/Work.psk") == $'[Security]\nPassphrase=real-work-password' ]] ||
+  fail 'full-record UUID spoofing preserves the second real profile password' "$(<"$multi_spoof_state/Work.psk")"
+(( $(wc -l <"$multi_spoof_nm/calls") == 5 )) ||
+  fail 'full-record UUID spoofing falls back to per-UUID queries' "$(<"$multi_spoof_nm/calls")"
+pass 'forged connection.uuid records inside a batch fall back to per-UUID queries without poisoning neighbors'
+
+trunc_nm="$work/nm-trunc-spoof"
+trunc_state="$work/iwd-trunc-spoof"
+mkdir -p "$trunc_nm"
+echo '400:spoof-trunc:802-11-wireless' >"$trunc_nm/connections"
+echo '300:real-home:802-11-wireless' >>"$trunc_nm/connections"
+cat >"$trunc_nm/spoof-trunc.raw" <<'RAW'
+connection.uuid:spoof-trunc
+connection.id:Other
+802-11-wireless.ssid:Other
+802-11-wireless.mode:infrastructure
+802-11-wireless.hidden:no
+connection.autoconnect:yes
+connection.permissions:
+802-11-wireless-security.key-mgmt:wpa-psk
+802-11-wireless-security.psk-flags:0
+802-11-wireless-security.psk:truncated-psk
+connection.uuid:real-home
+RAW
+printf '%s\n' Home Home infrastructure no yes '' wpa-psk 0 real-home-password >"$trunc_nm/real-home"
+out=$(NM="$trunc_nm" OMARCHY_MAC_IWD_STATE="$trunc_state" "$helper") ||
+  fail 'forged next-UUID line in psk falls back cleanly' "$out"
+[[ $(LC_ALL=C ls -A "$trunc_state") == 'Home.psk' ]] ||
+  fail 'forged next-UUID line in psk does not write a truncated profile' "$(ls -A "$trunc_state")"
+[[ $(grep -v '^#' "$trunc_state/Home.psk") == $'[Security]\nPassphrase=real-home-password' ]] ||
+  fail 'real Home profile still migrates after a forged next-UUID psk' "$(<"$trunc_state/Home.psk")"
+pass 'a forged next-UUID line inside a psk does not write a truncated profile'
+
+blank_nm="$work/nm-embedded-blank"
+blank_state="$work/iwd-embedded-blank"
+mkdir -p "$blank_nm"
+echo '500:blank-id:802-11-wireless' >"$blank_nm/connections"
+echo '400:blank-psk:802-11-wireless' >>"$blank_nm/connections"
+echo '300:real-home:802-11-wireless' >>"$blank_nm/connections"
+cat >"$blank_nm/blank-id.raw" <<'RAW'
+connection.uuid:blank-id
+connection.id:x
+
+y
+802-11-wireless.ssid:BlankId
+802-11-wireless.mode:infrastructure
+802-11-wireless.hidden:no
+connection.autoconnect:yes
+connection.permissions:
+802-11-wireless-security.key-mgmt:wpa-psk
+802-11-wireless-security.psk-flags:0
+802-11-wireless-security.psk:blank-id-password
+RAW
+cat >"$blank_nm/blank-psk.raw" <<'RAW'
+connection.uuid:blank-psk
+connection.id:BlankPsk
+802-11-wireless.ssid:BlankPsk
+802-11-wireless.mode:infrastructure
+802-11-wireless.hidden:no
+connection.autoconnect:yes
+connection.permissions:
+802-11-wireless-security.key-mgmt:wpa-psk
+802-11-wireless-security.psk-flags:0
+802-11-wireless-security.psk:x
+
+y
+RAW
+printf '%s\n' Home Home infrastructure no yes '' wpa-psk 0 real-home-password >"$blank_nm/real-home"
+out=$(NM="$blank_nm" OMARCHY_MAC_IWD_STATE="$blank_state" "$helper") ||
+  fail 'embedded blank lines in profile fields do not abort migration' "$out"
+[[ $(LC_ALL=C ls -A "$blank_state") == 'Home.psk' ]] ||
+  fail 'profiles with embedded blank lines are skipped' "$(ls -A "$blank_state")"
+[[ $(grep -v '^#' "$blank_state/Home.psk") == $'[Security]\nPassphrase=real-home-password' ]] ||
+  fail 'valid profiles still migrate alongside embedded blank lines' "$(<"$blank_state/Home.psk")"
+pass 'embedded blank lines in connection.id or psk are skipped cleanly'
+
+trailing_nm="$work/nm-trailing-nl"
+trailing_state="$work/iwd-trailing-nl"
+mkdir -p "$trailing_nm"
+echo '400:trailing-new:802-11-wireless' >"$trailing_nm/connections"
+echo '300:older-valid:802-11-wireless' >>"$trailing_nm/connections"
+echo '200:trailing-last:802-11-wireless' >>"$trailing_nm/connections"
+printf '%s\n' \
+  'connection.uuid:trailing-new' \
+  'connection.id:Home New' \
+  '802-11-wireless.ssid:Home' \
+  '802-11-wireless.mode:infrastructure' \
+  '802-11-wireless.hidden:no' \
+  'connection.autoconnect:yes' \
+  'connection.permissions:' \
+  '802-11-wireless-security.key-mgmt:wpa-psk' \
+  '802-11-wireless-security.psk-flags:0' \
+  '802-11-wireless-security.psk:wrong-truncated' \
+  '' >"$trailing_nm/trailing-new.raw"
+printf '%s\n' 'Home Old' Home infrastructure no yes '' wpa-psk 0 older-valid-password >"$trailing_nm/older-valid"
+printf '%s\n' \
+  'connection.uuid:trailing-last' \
+  'connection.id:Trailing Last' \
+  '802-11-wireless.ssid:Trailing' \
+  '802-11-wireless.mode:infrastructure' \
+  '802-11-wireless.hidden:no' \
+  'connection.autoconnect:yes' \
+  'connection.permissions:' \
+  '802-11-wireless-security.key-mgmt:wpa-psk' \
+  '802-11-wireless-security.psk-flags:0' \
+  '802-11-wireless-security.psk:wrong-truncated' \
+  '' >"$trailing_nm/trailing-last.raw"
+out=$(NM="$trailing_nm" OMARCHY_MAC_IWD_STATE="$trailing_state" "$helper") ||
+  fail 'trailing newline in psk does not abort migration' "$out"
+[[ $(LC_ALL=C ls -A "$trailing_state") == 'Home.psk' ]] ||
+  fail 'trailing newline profiles are skipped while valid ones still migrate' "$(ls -A "$trailing_state")"
+[[ $(grep -v '^#' "$trailing_state/Home.psk") == $'[Security]\nPassphrase=older-valid-password' ]] ||
+  fail 'skipping a newer profile with a trailing newline lets the older valid connection win' "$(<"$trailing_state/Home.psk")"
+pass 'a trailing newline in psk is skipped rather than written truncated'
+
 rc=0
-out=$(NM="$vanished_nm" NM_SHOW_RC=8 OMARCHY_MAC_IWD_STATE="$work/iwd-err" "$helper" 2>/dev/null) || rc=$?
-[[ $rc -eq 8 && ! -e $work/iwd-err ]] || fail 'fatal nmcli errors are propagated' "rc=$rc out=$out"
-pass 'fatal nmcli errors propagate their exit status'
+err_file="$work/nm-err.stderr"
+out=$(NM="$vanished_nm" NM_SHOW_RC=8 OMARCHY_MAC_IWD_STATE="$work/iwd-err" "$helper" 2>"$err_file") || rc=$?
+[[ $rc -eq 0 && ! -e $work/iwd-err && -s $err_file ]] ||
+  fail 'nmcli details error warns and exits 0 without writing profiles' "rc=$rc out=$out err=$(<"$err_file")"
+grep -qi 'warning' "$err_file" || fail 'nmcli details error prints a warning' "$(<"$err_file")"
+pass 'nmcli details errors warn on stderr and exit 0 so setup carries on'
 
 grep -Fxq '  "$root/usr/lib/omarchy-mac/wifi-iwd-profiles"' \
   < <(sed -n '/^if \[\[ -z \$root \]\]; then$/,/^fi$/p' "$ROOT/bin/omarchy-mac-setup-system") ||
