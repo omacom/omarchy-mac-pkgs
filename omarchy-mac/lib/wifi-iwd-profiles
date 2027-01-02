@@ -103,6 +103,10 @@ parse_profiles() {
     [[ $line == *:* ]] || continue
     field=${line%%:*}
     value=${line#*:}
+    if [[ $field == "connection.id" ]] && (( have_record )); then
+      write_profile
+      reset_record
+    fi
     case $field in
       connection.id) id=$value; have_record=1 ;;
       802-11-wireless.ssid) ssid=$value; have_record=1 ;;

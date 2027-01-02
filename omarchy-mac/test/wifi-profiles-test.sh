@@ -20,15 +20,15 @@ cat >"$work/bin/NetworkManager" <<'STUB'
 #!/bin/bash
 [[ $* == "--print-config" ]] && printf '[device]\nwifi.backend=%s\n' "${BACKEND:-iwd}"
 STUB
-# nmcli lists $NM/connections as TIMESTAMP:UUID:TYPE and prints one or more
-# connections' fields from $NM/<uuid> in multiline terse format separated by
-# blank lines. Like nmcli, it prints a key as <hidden> unless asked to show
-# secrets, and escapes : and \ in tabular mode unless told not to.
+# nmcli lists $NM/connections as TIMESTAMP:UUID:TYPE and prints fields from
+# $NM/<uuid> in multiline format (without blank separators in terse mode).
+# Keys print as <hidden> without --show-secrets; : and \ escape unless --escape no.
 cat >"$work/bin/nmcli" <<'STUB'
 #!/bin/bash
 printf '%s\n' "$*" >>"$NM/calls"
 show_secrets=0
 escape_values=1
+terse=0
 fields=()
 uuids=()
 in_show=0
@@ -41,7 +41,7 @@ while (( $# > 0 )); do
       shift 2
       ;;
     --mode) shift 2 ;;
-    --terse) shift ;;
+    --terse | -t) terse=1; shift ;;
     connection) shift ;;
     show) in_show=1; shift ;;
     uuid)
@@ -73,7 +73,7 @@ for uuid in "${uuids[@]}"; do
   fi
   if (( first )); then
     first=0
-  else
+  elif (( ! terse )); then
     printf '\n'
   fi
   index=0
@@ -115,7 +115,7 @@ connection shared-new 1000 Shared Shared infrastructure no yes '' wpa-psk 0 new-
 connection agent 250 Agent Agent infrastructure no yes '' wpa-psk 1 agent-password
 connection unsaved 240 Unsaved Unsaved infrastructure no yes '' wpa-psk 2 unsaved-password
 connection nokey 235 Nokey Nokey infrastructure no yes '' sae 0 ''
-connection alice 230 Alice Alice infrastructure no yes user:alice wpa-psk 0 alice-password
+connection alice 1100 Alice Alice infrastructure no yes user:alice: wpa-psk 0 alice-password
 connection campus 220 Campus Campus infrastructure no yes '' wpa-eap 0 campus-password
 connection open 210 Open Open infrastructure no yes ''
 connection hotspot 200 Hotspot Hotspot ap no yes '' wpa-psk 0 hotspot-password
@@ -136,7 +136,10 @@ out=$("$helper") || fail 'the saved networks are carried over' "$out"
 pass 'all Wi-Fi profiles are fetched in a single batched nmcli invocation'
 
 [[ $(profile 'Home Net') == $'[Security]\nPassphrase=correct horse' ]] || fail 'a passphrase is carried over' "$(profile 'Home Net')"
-[[ $(mode_of "$state") == 700 && $(mode_of "$state/Home Net.psk") == 600 ]] || fail 'the profiles are private to root'
+[[ $(mode_of "$state") == 700 ]] || fail 'the iwd state directory is private to root'
+for file in "$state"/*.psk; do
+  [[ $(mode_of "$file") == 600 ]] || fail 'every carried-over profile is private to root' "$file"
+done
 [[ $(profile '=4a6f65277320436166c3a9') == $'[Security]\nPassphrase=sesame' ]] ||
   fail 'an SSID beyond letters, digits, space, - and _ is named by its bytes, and SAE takes any passphrase'
 [[ $(profile Office) == $'[Security]\nPreSharedKey='"$hex" ]] || fail 'a 64-digit hex key is a pre-shared key'
