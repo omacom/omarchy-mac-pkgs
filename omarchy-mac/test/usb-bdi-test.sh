@@ -141,9 +141,20 @@ assert_bdi() {
     fail "$label (expected $exp_ratio/$exp_strict, got $got_ratio/$got_strict)"
 }
 
+helper_run=$helper
+if (( EUID == 0 )); then
+  helper_run=$work/usb-bdi-apply-root
+  sed -e "s|^sys_root=/sys$|sys_root=$mock_sys|" \
+    -e "s|^etc_root=/etc$|etc_root=$work/mock-etc|" \
+    -e "s|^max_tries=200$|max_tries=\${OMARCHY_USB_BDI_TRIES:-200}|" \
+    -e "s|^retry_delay=0.05$|retry_delay=\${OMARCHY_USB_BDI_DELAY:-0.05}|" \
+    "$helper" >"$helper_run"
+  chmod +x "$helper_run"
+fi
+
 run_apply() {
   PATH="$mock_bin:$PATH" OMARCHY_SYS_ROOT=$mock_sys OMARCHY_ETC_ROOT=$work/mock-etc UDEV_LOG=$udev_log \
-    OMARCHY_USB_BDI_TRIES=5 OMARCHY_USB_BDI_DELAY=0.01 "$helper" "$@"
+    OMARCHY_USB_BDI_TRIES=5 OMARCHY_USB_BDI_DELAY=0.01 "$helper_run" "$@"
 }
 
 # 1. Off Apple Silicon, helper exits 0 without touching udevadm or any BDI.
@@ -184,7 +195,7 @@ rm -rf "$mock_sys/fs/btrfs/uuid-usb-plain"
 ) &
 wait_pid=$!
 PATH="$mock_bin:$PATH" OMARCHY_SYS_ROOT=$mock_sys UDEV_LOG=$udev_log \
-  OMARCHY_USB_BDI_TRIES=30 OMARCHY_USB_BDI_DELAY=0.01 "$helper" btrfs btrfs-2
+  OMARCHY_USB_BDI_TRIES=30 OMARCHY_USB_BDI_DELAY=0.01 "$helper_run" btrfs btrfs-2
 wait "$wait_pid"
 assert_bdi btrfs-2 40 1 'delayed /sys/fs/btrfs population missed btrfs-2'
 
@@ -192,7 +203,7 @@ assert_bdi btrfs-2 40 1 'delayed /sys/fs/btrfs population missed btrfs-2'
 seed_mock_sysfs
 rm -rf "$mock_sys/fs/btrfs/uuid-usb-plain"
 timeout_err=$(PATH="$mock_bin:$PATH" OMARCHY_SYS_ROOT=$mock_sys UDEV_LOG=$udev_log \
-  OMARCHY_USB_BDI_TRIES=3 OMARCHY_USB_BDI_DELAY=0.01 "$helper" btrfs btrfs-2 2>&1)
+  OMARCHY_USB_BDI_TRIES=3 OMARCHY_USB_BDI_DELAY=0.01 "$helper_run" btrfs btrfs-2 2>&1)
 grep -Fq 'timed out waiting for /sys/fs/btrfs entry for btrfs-2' <<<"$timeout_err" ||
   fail 'missing timeout warning when /sys/fs/btrfs entry never appears' "$timeout_err"
 pass 'btrfs handler waits when /sys/fs/btrfs/<uuid> appears late and warns on timeout'
