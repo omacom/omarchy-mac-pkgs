@@ -1,0 +1,163 @@
+#!/bin/bash
+# Apply or clear BDI writeback limits (max_ratio=40, strict_limit=1) on
+# USB-backed block disks, device-mapper volumes (LUKS/LVM), and Btrfs BDIs.
+set -euo pipefail
+
+omarchy-hw-apple-silicon 2>/dev/null || exit 0
+
+sys_root=/sys
+etc_root=/etc
+max_tries=200
+retry_delay=0.05
+if (( EUID != 0 )); then
+  sys_root=${OMARCHY_SYS_ROOT:-/sys}
+  etc_root=${OMARCHY_ETC_ROOT:-/etc}
+  max_tries=${OMARCHY_USB_BDI_TRIES:-200}
+  retry_delay=${OMARCHY_USB_BDI_DELAY:-0.05}
+fi
+
+apply_bdi() {
+  local bdi_dir=$1
+  [[ -d $bdi_dir ]] || return 0
+  if [[ -w $bdi_dir/max_ratio ]]; then
+    printf '40\n' >"$bdi_dir/max_ratio" 2>/dev/null || true
+  fi
+  if [[ -w $bdi_dir/strict_limit ]]; then
+    printf '1\n' >"$bdi_dir/strict_limit" 2>/dev/null || true
+  fi
+}
+
+reset_bdi() {
+  local bdi_dir=$1
+  [[ -r $bdi_dir/max_ratio && -r $bdi_dir/strict_limit ]] || return 0
+  if [[ $(<"$bdi_dir/max_ratio") == "40" && $(<"$bdi_dir/strict_limit") == "1" ]]; then
+    if [[ -w $bdi_dir/strict_limit ]]; then
+      printf '0\n' >"$bdi_dir/strict_limit" 2>/dev/null || true
+    fi
+    if [[ -w $bdi_dir/max_ratio ]]; then
+      printf '100\n' >"$bdi_dir/max_ratio" 2>/dev/null || true
+    fi
+  fi
+}
+
+block_is_usb() {
+  local node=$1 visited=${2:-} real dev_link parent_dev slave
+  real=$(readlink -f "$node" 2>/dev/null || true)
+  [[ -n $real ]] || return 1
+  [[ " $visited " != *" $real "* ]] || return 1
+
+  if [[ $real == */usb[0-9]*/* ]]; then
+    return 0
+  fi
+
+  if [[ -e $real/device ]]; then
+    dev_link=$(readlink -f "$real/device" 2>/dev/null || true)
+    [[ $dev_link == */usb[0-9]*/* ]] && return 0
+  elif [[ -e $real/../device ]]; then
+    parent_dev=$(readlink -f "$real/../device" 2>/dev/null || true)
+    [[ $parent_dev == */usb[0-9]*/* ]] && return 0
+  fi
+
+  if [[ -d $real/slaves ]]; then
+    for slave in "$real/slaves"/*; do
+      [[ -e $slave ]] || continue
+      if block_is_usb "$slave" "$visited $real"; then
+        return 0
+      fi
+    done
+  fi
+  return 1
+}
+
+apply_dm() {
+  local name=$1 fn=${2:-apply_bdi}
+  [[ $name =~ ^dm-[0-9]+$ ]] || return 0
+  local dm_dir=$sys_root/block/$name
+  [[ -d $dm_dir ]] || return 0
+  if block_is_usb "$dm_dir"; then
+    "$fn" "$dm_dir/bdi"
+  fi
+}
+
+apply_btrfs_fs() {
+  local fs_dir=$1 fn=${2:-apply_bdi} dev
+  [[ -d $fs_dir/devices && -e $fs_dir/bdi ]] || return 0
+  for dev in "$fs_dir/devices"/*; do
+    [[ -e $dev ]] || continue
+    if block_is_usb "$dev"; then
+      "$fn" "$fs_dir/bdi"
+      return 0
+    fi
+  done
+}
+
+apply_btrfs_bdi() {
+  local name=$1
+  [[ $name =~ ^btrfs-[0-9]+$ ]] || return 0
+  local target_bdi=$sys_root/devices/virtual/bdi/$name
+  local target_real fs_dir bdi_real i dev
+  target_real=$(readlink -f "$target_bdi" 2>/dev/null || true)
+  [[ -n $target_real ]] || return 0
+
+  # Wait outside udev because btrfs creates its BDI before populating /sys/fs/btrfs.
+  for (( i = 0; i < max_tries; i++ )); do
+    [[ -d $target_bdi ]] || return 0
+    if [[ -d $sys_root/fs/btrfs ]]; then
+      for fs_dir in "$sys_root/fs/btrfs"/*; do
+        [[ -e $fs_dir/bdi && -d $fs_dir/devices ]] || continue
+        bdi_real=$(readlink -f "$fs_dir/bdi" 2>/dev/null || true)
+        if [[ $bdi_real == "$target_real" ]]; then
+          for dev in "$fs_dir/devices"/*; do
+            [[ -e $dev ]] || continue
+            apply_btrfs_fs "$fs_dir"
+            return 0
+          done
+        fi
+      done
+    fi
+    (( i + 1 < max_tries )) || break
+    [[ $retry_delay == "0" ]] || sleep "$retry_delay"
+  done
+
+  if [[ -d $target_bdi ]]; then
+    printf 'usb-bdi-apply: timed out waiting for /sys/fs/btrfs entry for %s\n' "$name" >&2
+  fi
+}
+
+apply_all() {
+  local disk name fs_dir fn=apply_bdi
+  local override=$etc_root/udev/rules.d/65-omarchy-mac-usb-bdi.rules
+  udevadm control --reload 2>/dev/null || true
+
+  if [[ -L $override && $(readlink -f "$override" 2>/dev/null || true) == "/dev/null" ]]; then
+    fn=reset_bdi
+  elif [[ -e $override || -L $override ]]; then
+    return 0
+  fi
+
+  if [[ -d $sys_root/block ]]; then
+    for disk in "$sys_root/block"/*; do
+      [[ -e $disk ]] || continue
+      name=${disk##*/}
+      if [[ $name =~ ^dm-[0-9]+$ ]]; then
+        apply_dm "$name" "$fn"
+      elif block_is_usb "$disk"; then
+        "$fn" "$disk/bdi"
+      fi
+    done
+  fi
+
+  if [[ -d $sys_root/fs/btrfs ]]; then
+    for fs_dir in "$sys_root/fs/btrfs"/*; do
+      [[ -d $fs_dir/devices ]] || continue
+      apply_btrfs_fs "$fs_dir" "$fn"
+    done
+  fi
+}
+
+case ${1:-} in
+  dm) apply_dm "${2:-}" ;;
+  btrfs) apply_btrfs_bdi "${2:-}" ;;
+  --all) apply_all ;;
+  *) exit 0 ;;
+esac
