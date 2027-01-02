@@ -1,10 +1,13 @@
-# Reload udev rules and apply USB keyboard/mouse remote wakeup on desktop Apple
-# Silicon Macs when the rule is first installed (skipped on later upgrades so
-# per-device disabled settings stay intact).
+# Reload udev rules and replay USB keyboard/mouse add events on desktop Apple
+# Silicon Macs on install or upgrade. Because wake-usb-hid-apply --all triggers
+# udev rather than writing sysfs directly, /etc/udev/rules.d/ masks and
+# higher-numbered per-device opt-out rules stay honored across upgrades.
 [Trigger]
 Type = Path
 Operation = Install
+Operation = Upgrade
 Target = usr/lib/udev/rules.d/63-omarchy-mac-wake-usb-hid.rules
+Target = usr/lib/omarchy-mac/wake-usb-hid-apply
 
 [Action]
 Description = Enabling USB keyboard and mouse remote wakeup on desktop Macs...

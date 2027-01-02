@@ -131,10 +131,11 @@ PY
 pass 'rule matches desktop boot keyboards and mice (including fixed-hub keyboards), skips other HID, and supports per-device opt-outs'
 
 grep -Fxq 'Operation = Install' "$hook" || fail 'hook missing Operation = Install'
-! grep -Fxq 'Operation = Upgrade' "$hook" ||
-  fail 'hook must not re-run on package Upgrade and overwrite per-device disabled settings'
+grep -Fxq 'Operation = Upgrade' "$hook" || fail 'hook missing Operation = Upgrade'
 grep -Fxq 'Target = usr/lib/udev/rules.d/63-omarchy-mac-wake-usb-hid.rules' "$hook" ||
   fail 'hook does not target 63-omarchy-mac-wake-usb-hid.rules'
+grep -Fxq 'Target = usr/lib/omarchy-mac/wake-usb-hid-apply' "$hook" ||
+  fail 'hook does not target wake-usb-hid-apply'
 grep -Fxq 'When = PostTransaction' "$hook" || fail 'hook does not run PostTransaction'
 grep -Fq 'systemd-detect-virt --quiet --chroot' "$hook" || fail 'hook missing chroot guard'
 grep -Fq '! systemd-notify --booted' "$hook" || fail 'hook missing unbooted-root guard'
@@ -173,7 +174,7 @@ hook_run SYSTEMD_DETECT_VIRT=1 SYSTEMD_NOTIFY=0
 [[ $(<"$work/hook-calls") == "wake-usb-hid-apply --all" ]] ||
   fail 'hook did not run wake-usb-hid-apply --all on booted system' "$(<"$work/hook-calls")"
 hook_run SYSTEMD_DETECT_VIRT=1 SYSTEMD_NOTIFY=0 APPLY_STATUS=1
-pass '90-omarchy-mac-wake-usb-hid.hook runs on initial Install only, skips chroot/unbooted roots, and never fails pacman'
+pass '90-omarchy-mac-wake-usb-hid.hook runs on Install/Upgrade, skips chroot/unbooted roots, and never fails pacman'
 
 mock_sys=$work/mock-sys
 mock_bin=$work/mock-bin
@@ -240,13 +241,16 @@ for chassis in laptop ""; do
 done
 pass 'wake-usb-hid-apply skips MacBooks (laptop) and missing chassis-type'
 
-# 3. Desktop Mac (NUL-terminated device-tree chassis-type): --eligible prints desktop with no stderr warnings.
+# 3. Desktop Macs (Mac mini/Studio "desktop" and iMac "all-in-one", NUL-terminated): --eligible prints desktop with no stderr warnings.
+for chassis in desktop all-in-one; do
+  set_chassis "$chassis"
+  stderr_file=$work/stderr
+  out=$(run_apply --eligible 2>"$stderr_file")
+  [[ $out == "desktop" ]] || fail "chassis=$chassis did not report desktop eligibility" "$out"
+  [[ ! -s $stderr_file ]] || fail "NUL-terminated chassis=$chassis leaked stderr warnings" "$(<"$stderr_file")"
+done
 set_chassis desktop
-stderr_file=$work/stderr
-out=$(run_apply --eligible 2>"$stderr_file")
-[[ $out == "desktop" ]] || fail 'desktop Mac did not report desktop eligibility' "$out"
-[[ ! -s $stderr_file ]] || fail 'NUL-terminated chassis-type leaked stderr warnings' "$(<"$stderr_file")"
-pass 'desktop Mac reports desktop eligibility cleanly with NUL-terminated device-tree chassis-type'
+pass 'desktop and all-in-one (iMac) Macs report eligibility cleanly with NUL-terminated device-tree chassis-type'
 
 # 4. --all on desktop Mac without a live udev socket skips udevadm.
 : >"$udev_log"

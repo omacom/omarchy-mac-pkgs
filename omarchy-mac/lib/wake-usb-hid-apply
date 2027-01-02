@@ -18,7 +18,8 @@ is_desktop_mac() {
   # Device-tree strings are NUL-terminated; reading up to NUL avoids Bash 5.3 warnings.
   IFS= read -r -d '' chassis 2>/dev/null <"$chassis_file" || true
   chassis=${chassis%$'\n'}
-  [[ $chassis == "desktop" ]]
+  # Mac mini / Mac Studio report "desktop"; iMacs report "all-in-one".
+  [[ $chassis == "desktop" || $chassis == "all-in-one" ]]
 }
 
 apply_all() {
