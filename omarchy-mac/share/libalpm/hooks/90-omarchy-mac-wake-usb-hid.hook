@@ -1,13 +1,12 @@
-# Reload udev rules and enable remote wakeup on already-attached external USB
-# HID devices after installing or upgrading omarchy-mac.
+# Reload udev rules and apply USB keyboard/mouse remote wakeup on desktop Apple
+# Silicon Macs when the rule is first installed (skipped on later upgrades so
+# per-device disabled settings stay intact).
 [Trigger]
 Type = Path
 Operation = Install
-Operation = Upgrade
 Target = usr/lib/udev/rules.d/63-omarchy-mac-wake-usb-hid.rules
-Target = usr/lib/omarchy-mac/wake-usb-hid-apply
 
 [Action]
-Description = Enabling USB HID remote wakeup...
+Description = Enabling USB keyboard and mouse remote wakeup on desktop Macs...
 When = PostTransaction
 Exec = /usr/bin/sh -c 'systemd-detect-virt --quiet --chroot || ! systemd-notify --booted || /usr/lib/omarchy-mac/wake-usb-hid-apply --all || true'

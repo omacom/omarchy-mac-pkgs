@@ -17,18 +17,124 @@ helper=$work/stage/usr/lib/omarchy-mac/wake-usb-hid-apply
 [[ $(stat -c %a "$rule" 2>/dev/null || stat -f %Lp "$rule") == "644" ]] ||
   fail '63-omarchy-mac-wake-usb-hid.rules does not have mode 644'
 
-grep -Fq 'ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_interface", ATTR{bInterfaceClass}=="03", RUN+="/usr/lib/omarchy-mac/wake-usb-hid-apply %k"' "$rule" ||
-  fail 'rule missing USB HID match or wake-usb-hid-apply dispatch'
+expected_rule='ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_interface", ENV{OMARCHY_MAC_WAKE_USB_HID}!="0", ATTR{bInterfaceClass}=="03", ATTR{bInterfaceSubClass}=="01", ATTR{bInterfaceProtocol}=="01|02", TEST=="../power/wakeup", PROGRAM="/usr/lib/omarchy-mac/wake-usb-hid-apply --eligible", RESULT=="desktop", ATTR{../power/wakeup}="enabled"'
+grep -Fxq "$expected_rule" "$rule" ||
+  fail 'rule missing exact desktop USB keyboard/mouse wakeup match or inline ATTR assignment'
+! grep -Fq 'RUN+=' "$rule" ||
+  fail 'rule must set ATTR{../power/wakeup} inline rather than via RUN+= so later rules can opt out'
 if command -v udevadm >/dev/null && udevadm verify --help >/dev/null 2>&1; then
   udevadm verify --resolve-names=never --no-style "$rule" >/dev/null ||
     fail 'udevadm verify rejected 63-omarchy-mac-wake-usb-hid.rules'
 fi
-pass '63-omarchy-mac-wake-usb-hid.rules stages with mode 644 and passes udevadm verify'
+pass '63-omarchy-mac-wake-usb-hid.rules stages with mode 644, matches boot keyboards/mice inline, and passes udevadm verify'
 
+python3 - "$rule" <<'PY'
+import fnmatch
+import re
+import sys
+from pathlib import Path
+
+TOKEN = re.compile(r'([A-Z_]+(?:\{[^}]*\})?)\s*(==|!=|\+=|-=|:=|=)\s*"([^"]*)"')
+
+def eval_rules(files, dev, program_result="desktop"):
+    env = dict(dev.get("env", {}))
+    attrs = dict(dev.get("attrs", {}))
+    tests = set(dev.get("tests", ()))
+    for name in sorted(files):
+        for raw in files[name].splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            tokens = TOKEN.findall(line)
+            matched = True
+            result = ""
+            for key, op, val in tokens:
+                if op in ("==", "!="):
+                    if key == "ACTION":
+                        cur = dev.get("action", "")
+                    elif key == "SUBSYSTEM":
+                        cur = dev.get("subsystem", "")
+                    elif key == "RESULT":
+                        cur = result
+                    elif key == "TEST":
+                        ok = val in tests
+                        matched = matched and (ok if op == "==" else not ok)
+                        continue
+                    elif key.startswith("ENV{") and key.endswith("}"):
+                        cur = env.get(key[4:-1], "")
+                    elif key.startswith("ATTR{") and key.endswith("}"):
+                        cur = attrs.get(key[5:-1], "")
+                    elif key.startswith("ATTRS{") and key.endswith("}"):
+                        cur = dev.get("attrs_parent", {}).get(key[6:-1], "")
+                    else:
+                        cur = ""
+                    hit = any(fnmatch.fnmatchcase(cur, alt) for alt in val.split("|"))
+                    matched = matched and (hit if op == "==" else not hit)
+                elif key == "PROGRAM" and op == "=":
+                    if matched:
+                        result = program_result
+            if not matched:
+                continue
+            for key, op, val in tokens:
+                if op in ("=", ":="):
+                    if key.startswith("ENV{") and key.endswith("}"):
+                        env[key[4:-1]] = val
+                    elif key.startswith("ATTR{") and key.endswith("}"):
+                        attrs[key[5:-1]] = val
+    return attrs.get("../power/wakeup")
+
+rule_text = Path(sys.argv[1]).read_text(encoding="utf-8")
+base = {"63-omarchy-mac-wake-usb-hid.rules": rule_text}
+
+def usb_iface(cls, sub, proto, vid="046d", pid="c52b", has_wakeup=True, removable="removable"):
+    return {
+        "action": "add",
+        "subsystem": "usb",
+        "env": {"DEVTYPE": "usb_interface"},
+        "attrs": {
+            "bInterfaceClass": cls,
+            "bInterfaceSubClass": sub,
+            "bInterfaceProtocol": proto,
+            "../power/wakeup": "disabled",
+        },
+        "attrs_parent": {"idVendor": vid, "idProduct": pid, "removable": removable},
+        "tests": {"../power/wakeup"} if has_wakeup else set(),
+    }
+
+# Desktop enables boot keyboards (03/01/01) and boot mice (03/01/02), including hub-attached removable=fixed.
+assert eval_rules(base, usb_iface("03", "01", "01", removable="fixed"), "desktop") == "enabled"
+assert eval_rules(base, usb_iface("03", "01", "02"), "desktop") == "enabled"
+
+# Non-keyboard/mouse HID (security keys, headsets, display controls: 03/00/00) and mass storage (08) stay disabled.
+assert eval_rules(base, usb_iface("03", "00", "00"), "desktop") == "disabled"
+assert eval_rules(base, usb_iface("08", "06", "50"), "desktop") == "disabled"
+assert eval_rules(base, usb_iface("03", "01", "02", has_wakeup=False), "desktop") == "disabled"
+
+# MacBook / non-desktop returns empty PROGRAM result -> stays disabled.
+assert eval_rules(base, usb_iface("03", "01", "02"), "") == "disabled"
+
+# Higher-numbered per-device rule overrides 63- cleanly.
+with_70 = {
+    **base,
+    "70-no-wake-mouse.rules": 'ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_interface", ATTRS{idVendor}=="046d", ATTRS{idProduct}=="c52b", ATTR{../power/wakeup}="disabled"\n',
+}
+assert eval_rules(with_70, usb_iface("03", "01", "02", vid="046d", pid="c52b"), "desktop") == "disabled"
+assert eval_rules(with_70, usb_iface("03", "01", "02", vid="05ac", pid="024f"), "desktop") == "enabled"
+
+# Earlier per-device rule setting OMARCHY_MAC_WAKE_USB_HID="0" suppresses 63- cleanly.
+with_60 = {
+    "60-no-wake-mouse.rules": 'ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_interface", ATTRS{idVendor}=="046d", ATTRS{idProduct}=="c52b", ENV{OMARCHY_MAC_WAKE_USB_HID}="0"\n',
+    **base,
+}
+assert eval_rules(with_60, usb_iface("03", "01", "02", vid="046d", pid="c52b"), "desktop") == "disabled"
+PY
+pass 'rule matches desktop boot keyboards and mice (including fixed-hub keyboards), skips other HID, and supports per-device opt-outs'
+
+grep -Fxq 'Operation = Install' "$hook" || fail 'hook missing Operation = Install'
+! grep -Fxq 'Operation = Upgrade' "$hook" ||
+  fail 'hook must not re-run on package Upgrade and overwrite per-device disabled settings'
 grep -Fxq 'Target = usr/lib/udev/rules.d/63-omarchy-mac-wake-usb-hid.rules' "$hook" ||
   fail 'hook does not target 63-omarchy-mac-wake-usb-hid.rules'
-grep -Fxq 'Target = usr/lib/omarchy-mac/wake-usb-hid-apply' "$hook" ||
-  fail 'hook does not target wake-usb-hid-apply'
 grep -Fxq 'When = PostTransaction' "$hook" || fail 'hook does not run PostTransaction'
 grep -Fq 'systemd-detect-virt --quiet --chroot' "$hook" || fail 'hook missing chroot guard'
 grep -Fq '! systemd-notify --booted' "$hook" || fail 'hook missing unbooted-root guard'
@@ -67,32 +173,12 @@ hook_run SYSTEMD_DETECT_VIRT=1 SYSTEMD_NOTIFY=0
 [[ $(<"$work/hook-calls") == "wake-usb-hid-apply --all" ]] ||
   fail 'hook did not run wake-usb-hid-apply --all on booted system' "$(<"$work/hook-calls")"
 hook_run SYSTEMD_DETECT_VIRT=1 SYSTEMD_NOTIFY=0 APPLY_STATUS=1
-pass '90-omarchy-mac-wake-usb-hid.hook skips chroot/unbooted roots, runs on booted systems, and never fails pacman'
+pass '90-omarchy-mac-wake-usb-hid.hook runs on initial Install only, skips chroot/unbooted roots, and never fails pacman'
 
 mock_sys=$work/mock-sys
 mock_bin=$work/mock-bin
 udev_log=$work/udev.log
 mkdir -p "$mock_bin"
-
-add_usb_dev() {
-  local dev=$1 iface=$2 class=$3 rem=$4 has_wakeup=$5
-  local usb=$mock_sys/bus/usb/devices
-  mkdir -p "$usb/$dev/power" "$usb/$iface"
-  printf '%s\n' "$class" >"$usb/$iface/bInterfaceClass"
-  printf '%s\n' "$rem" >"$usb/$dev/removable"
-  if [[ $has_wakeup == "yes" ]]; then
-    printf 'disabled\n' >"$usb/$dev/power/wakeup"
-  fi
-}
-
-seed_usb_sysfs() {
-  rm -rf "$mock_sys"
-  add_usb_dev 1-1 1-1:1.0 03 removable yes
-  add_usb_dev 1-2.3 1-2.3:1.1 03 unknown yes
-  add_usb_dev 1-4 1-4:1.0 03 fixed yes
-  add_usb_dev 1-5 1-5:1.0 08 removable yes
-  add_usb_dev 1-6 1-6:1.0 03 removable no
-}
 
 cat >"$mock_bin/udevadm" <<'STUB'
 #!/bin/bash
@@ -106,92 +192,68 @@ STUB
 stub_apple_predicate "$mock_bin"
 chmod +x "$mock_bin/udevadm" "$mock_bin/omarchy-hw-platform"
 
+sock=$work/udev.sock
+python3 - "$sock" <<'PY'
+import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.bind(sys.argv[1])
+PY
+
+set_chassis() {
+  rm -rf "$mock_sys"
+  if [[ -n ${1:-} ]]; then
+    mkdir -p "$mock_sys/firmware/devicetree/base"
+    printf '%s\0' "$1" >"$mock_sys/firmware/devicetree/base/chassis-type"
+  fi
+}
+
 run_apply() {
-  PATH="$mock_bin:$PATH" OMARCHY_SYS_ROOT=$mock_sys OMARCHY_ETC_ROOT=$work/mock-etc OMARCHY_RUN_ROOT=$work/mock-run UDEV_LOG=$udev_log "$helper" "$@"
+  PATH="$mock_bin:$PATH" OMARCHY_SYS_ROOT=$mock_sys OMARCHY_UDEV_CONTROL=$sock UDEV_LOG=$udev_log "$helper" "$@"
 }
 
-assert_wakeup() {
-  local dev=$1 expected=$2 label=$3
-  local got
-  got=$(<"$mock_sys/bus/usb/devices/$dev/power/wakeup")
-  [[ $got == "$expected" ]] || fail "$label (expected $expected, got $got)"
-}
-
-# 1. Off Apple Silicon, helper exits 0 without touching udevadm or wakeup files.
-seed_usb_sysfs
+# 1. Off Apple Silicon: --eligible outputs nothing, --all does not call udevadm.
+set_chassis desktop
 : >"$udev_log"
+out=$(PLATFORM=x86 run_apply --eligible 2>&1)
+[[ -z $out ]] || fail 'non-Apple platform must not report desktop eligibility' "$out"
 PLATFORM=x86 run_apply --all
 [[ ! -s $udev_log ]] || fail 'ran udevadm off Apple Silicon' "$(<"$udev_log")"
-assert_wakeup 1-1 disabled 'modified removable HID off Apple Silicon'
 pass 'wake-usb-hid-apply is a no-op off Apple Silicon'
 
-# 2. Per-interface udev dispatch enables only external wakeup-capable HID devices.
-seed_usb_sysfs
-run_apply 1-1:1.0
-run_apply 1-2.3:1.1
-run_apply 1-4:1.0
-run_apply 1-5:1.0
-run_apply 1-6:1.0
-run_apply ../bad
-run_apply usb1
-assert_wakeup 1-1 enabled 'removable USB HID was not enabled'
-assert_wakeup 1-2.3 enabled 'hub-attached unknown-removability USB HID was not enabled'
-assert_wakeup 1-4 disabled 'fixed internal USB HID must remain disabled'
-assert_wakeup 1-5 disabled 'non-HID USB mass storage must remain disabled'
-[[ ! -e $mock_sys/bus/usb/devices/1-6/power/wakeup ]] ||
-  fail 'must not create power/wakeup on non-wakeup-capable HID device'
-pass 'per-interface dispatch enables external USB HID and skips fixed, non-HID, and non-wakeup devices'
+# 2. Laptop (MacBook) and missing chassis-type: --eligible outputs nothing, --all does not call udevadm.
+for chassis in laptop ""; do
+  set_chassis "$chassis"
+  : >"$udev_log"
+  out=$(run_apply --eligible 2>&1)
+  [[ -z $out ]] || fail "chassis=$chassis must not be eligible" "$out"
+  run_apply --all
+  [[ ! -s $udev_log ]] || fail "chassis=$chassis must not run udevadm" "$(<"$udev_log")"
+done
+pass 'wake-usb-hid-apply skips MacBooks (laptop) and missing chassis-type'
 
-# 3. --all mode reloads udev, enables attached external HID, and never fails on udevadm error.
-seed_usb_sysfs
+# 3. Desktop Mac (NUL-terminated device-tree chassis-type): --eligible prints desktop with no stderr warnings.
+set_chassis desktop
+stderr_file=$work/stderr
+out=$(run_apply --eligible 2>"$stderr_file")
+[[ $out == "desktop" ]] || fail 'desktop Mac did not report desktop eligibility' "$out"
+[[ ! -s $stderr_file ]] || fail 'NUL-terminated chassis-type leaked stderr warnings' "$(<"$stderr_file")"
+pass 'desktop Mac reports desktop eligibility cleanly with NUL-terminated device-tree chassis-type'
+
+# 4. --all on desktop Mac without a live udev socket skips udevadm.
+: >"$udev_log"
+PATH="$mock_bin:$PATH" OMARCHY_SYS_ROOT=$mock_sys OMARCHY_UDEV_CONTROL="$work/missing.sock" UDEV_LOG=$udev_log "$helper" --all
+[[ ! -s $udev_log ]] || fail '--all ran udevadm without a live udev socket' "$(<"$udev_log")"
+
+# 5. --all on desktop Mac with a live udev socket reloads and triggers boot keyboards (01) and mice (02) cleanly.
 : >"$udev_log"
 UDEV_RC=1 run_apply --all
-[[ $(<"$udev_log") == "control --reload" ]] || fail '--all did not reload udev rules' "$(<"$udev_log")"
-assert_wakeup 1-1 enabled 'removable USB HID missed by --all'
-assert_wakeup 1-2.3 enabled 'hub-attached USB HID missed by --all'
-assert_wakeup 1-4 disabled 'fixed internal USB HID modified by --all'
-assert_wakeup 1-5 disabled 'non-HID device modified by --all'
-[[ ! -e $mock_sys/bus/usb/devices/1-6/power/wakeup ]] ||
-  fail '--all created power/wakeup on non-wakeup-capable device'
-pass 'wake-usb-hid-apply --all enables attached external USB HID devices and skips fixed/non-HID'
-
-# 4. Missing/vanishing sysfs attributes mid-scan (hot-unplug TOCTOU) do not abort --all.
-seed_usb_sysfs
-mkdir -p "$mock_sys/bus/usb/devices/1-0/power" "$mock_sys/bus/usb/devices/1-0:1.0"
-mkdir -p "$mock_sys/bus/usb/devices/1-0.1/power" "$mock_sys/bus/usb/devices/1-0.1:1.0"
-printf '03\n' >"$mock_sys/bus/usb/devices/1-0.1:1.0/bInterfaceClass"
-ln -s /nonexistent "$mock_sys/bus/usb/devices/1-0.1/removable"
-printf 'disabled\n' >"$mock_sys/bus/usb/devices/1-0.1/power/wakeup"
-mkdir -p "$mock_sys/bus/usb/devices/1-0.2/power/wakeup" "$mock_sys/bus/usb/devices/1-0.2:1.0"
-printf '03\n' >"$mock_sys/bus/usb/devices/1-0.2:1.0/bInterfaceClass"
-printf 'removable\n' >"$mock_sys/bus/usb/devices/1-0.2/removable"
-stderr_out=$(run_apply --all 2>&1 >/dev/null)
-[[ -z $stderr_out ]] || fail 'failed sysfs read leaked stderr' "$stderr_out"
-assert_wakeup 1-0.1 disabled 'unreadable removable did not fail closed'
-assert_wakeup 1-1 enabled 'failed sysfs read aborted --all before 1-1'
-assert_wakeup 1-2.3 enabled 'failed sysfs read aborted --all before 1-2.3'
-pass 'failed sysfs reads mid-scan fail closed and do not abort wake-usb-hid-apply --all'
-
-# 5. Administrator mask (/etc/udev/rules.d/63-omarchy-mac-wake-usb-hid.rules -> /dev/null) suppresses --all.
-seed_usb_sysfs
-mkdir -p "$work/mock-etc/udev/rules.d"
-ln -s /dev/null "$work/mock-etc/udev/rules.d/63-omarchy-mac-wake-usb-hid.rules"
-: >"$udev_log"
-run_apply --all
-[[ $(<"$udev_log") == "control --reload" ]] || fail 'masked --all did not reload udev rules' "$(<"$udev_log")"
-assert_wakeup 1-1 disabled 'masked --all enabled removable USB HID'
-assert_wakeup 1-2.3 disabled 'masked --all enabled hub-attached USB HID'
-rm -rf "$work/mock-etc"
-pass 'administrator mask in /etc/udev/rules.d prevents --all from enabling USB HID wakeup'
-
-# 6. Runtime mask (/run/udev/rules.d/63-omarchy-mac-wake-usb-hid.rules -> /dev/null) also suppresses --all.
-seed_usb_sysfs
-mkdir -p "$work/mock-run/udev/rules.d"
-ln -s /dev/null "$work/mock-run/udev/rules.d/63-omarchy-mac-wake-usb-hid.rules"
-: >"$udev_log"
-run_apply --all
-[[ $(<"$udev_log") == "control --reload" ]] || fail 'runtime-masked --all did not reload udev rules' "$(<"$udev_log")"
-assert_wakeup 1-1 disabled 'runtime-masked --all enabled removable USB HID'
-assert_wakeup 1-2.3 disabled 'runtime-masked --all enabled hub-attached USB HID'
-rm -rf "$work/mock-run"
-pass 'runtime mask in /run/udev/rules.d prevents --all from enabling USB HID wakeup'
+expected_udev=$(cat <<'EOF'
+control --reload
+trigger --action=add --subsystem-match=usb --property-match=DEVTYPE=usb_interface --attr-match=bInterfaceClass=03 --attr-match=bInterfaceSubClass=01 --attr-match=bInterfaceProtocol=01
+trigger --action=add --subsystem-match=usb --property-match=DEVTYPE=usb_interface --attr-match=bInterfaceClass=03 --attr-match=bInterfaceSubClass=01 --attr-match=bInterfaceProtocol=02
+settle --timeout=5
+EOF
+)
+[[ $(<"$udev_log") == "$expected_udev" ]] ||
+  fail '--all ran unexpected udevadm sequence' "$(<"$udev_log")"
+pass 'wake-usb-hid-apply --all reloads udev and replays boot keyboard and mouse add events on desktop Macs'

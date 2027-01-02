@@ -1,60 +1,51 @@
 #!/bin/bash
-# Enable USB remote wakeup on external USB HID devices (skipping fixed internal
-# USB devices) so external input wakes sleeping Apple Silicon Macs.
+# Check Apple Silicon desktop eligibility for 63-omarchy-mac-wake-usb-hid.rules
+# and replay USB keyboard/mouse add events on initial package install.
 set -euo pipefail
 
 omarchy-hw-apple-silicon 2>/dev/null || exit 0
 
-sys_root=${OMARCHY_SYS_ROOT:-/sys}
-etc_root=${OMARCHY_ETC_ROOT:-/etc}
-run_root=${OMARCHY_RUN_ROOT:-/run}
+sys_root=/sys
+udev_control=/run/udev/control
+if (( EUID != 0 )); then
+  sys_root=${OMARCHY_SYS_ROOT:-/sys}
+  udev_control=${OMARCHY_UDEV_CONTROL:-/run/udev/control}
+fi
 
-apply_interface() {
-  local iface_name=$1 iface_dir parent_dir class rem cur wakeup
-  [[ $iface_name =~ ^[0-9]+-[0-9]+(\.[0-9]+)*:[0-9]+\.[0-9]+$ ]] || return 0
-
-  iface_dir=$sys_root/bus/usb/devices/$iface_name
-  parent_dir=$sys_root/bus/usb/devices/${iface_name%%:*}
-  [[ -d $parent_dir ]] || return 0
-
-  { class=$(<"$iface_dir/bInterfaceClass"); } 2>/dev/null || return 0
-  [[ $class == "03" ]] || return 0
-
-  if [[ -e $parent_dir/removable || -L $parent_dir/removable ]]; then
-    { rem=$(<"$parent_dir/removable"); } 2>/dev/null || return 0
-    if [[ $rem == "fixed" ]]; then
-      return 0
-    fi
-  fi
-
-  wakeup=$parent_dir/power/wakeup
-  if [[ -f $wakeup && -w $wakeup ]]; then
-    { cur=$(<"$wakeup"); } 2>/dev/null || return 0
-    if [[ $cur != "enabled" ]]; then
-      { printf 'enabled\n' >"$wakeup"; } 2>/dev/null || true
-    fi
-  fi
+is_desktop_mac() {
+  local chassis_file=$sys_root/firmware/devicetree/base/chassis-type chassis=""
+  [[ -r $chassis_file ]] || return 1
+  # Device-tree strings are NUL-terminated; reading up to NUL avoids Bash 5.3 warnings.
+  IFS= read -r -d '' chassis 2>/dev/null <"$chassis_file" || true
+  chassis=${chassis%$'\n'}
+  [[ $chassis == "desktop" ]]
 }
 
 apply_all() {
-  local iface rule=63-omarchy-mac-wake-usb-hid.rules
-  local etc_override=$etc_root/udev/rules.d/$rule
-  local run_override=$run_root/udev/rules.d/$rule
-  udevadm control --reload 2>/dev/null || true
-  if [[ -e $etc_override || -L $etc_override || -e $run_override || -L $run_override ]]; then
-    return 0
-  fi
+  is_desktop_mac || return 0
+  [[ -S $udev_control ]] || return 0
 
-  if [[ -d $sys_root/bus/usb/devices ]]; then
-    for iface in "$sys_root/bus/usb/devices"/*:*; do
-      [[ -e $iface ]] || continue
-      apply_interface "${iface##*/}"
-    done
-  fi
+  udevadm control --reload 2>/dev/null || true
+  udevadm trigger --action=add --subsystem-match=usb \
+    --property-match=DEVTYPE=usb_interface \
+    --attr-match=bInterfaceClass=03 \
+    --attr-match=bInterfaceSubClass=01 \
+    --attr-match=bInterfaceProtocol=01 2>/dev/null || true
+  udevadm trigger --action=add --subsystem-match=usb \
+    --property-match=DEVTYPE=usb_interface \
+    --attr-match=bInterfaceClass=03 \
+    --attr-match=bInterfaceSubClass=01 \
+    --attr-match=bInterfaceProtocol=02 2>/dev/null || true
+  udevadm settle --timeout=5 2>/dev/null || true
 }
 
-if [[ ${1:-} == "--all" ]]; then
-  apply_all
-elif [[ -n ${1:-} ]]; then
-  apply_interface "$1"
-fi
+case ${1:-} in
+  --eligible)
+    if is_desktop_mac; then
+      printf 'desktop\n'
+    fi
+    ;;
+  --all)
+    apply_all
+    ;;
+esac
