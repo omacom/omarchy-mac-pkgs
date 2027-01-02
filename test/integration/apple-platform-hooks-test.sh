@@ -95,3 +95,20 @@ if grep -qF /usr/share/omarchy-platform "$runtime/bin/omarchy-brightness-display
   probes_ddc "$tmpdir/none" || fail "the runtime alone probes every external monitor; displays.conf limits it"
 fi
 pass "a Mac probes an external monitor over DDC only where its connector has a ddc node"
+
+# Resolve the installed hook through the runtime, but run it with a stub package remover.
+require_platform_fixtures "the Steam pre-remove hook through lifecycle dispatch"
+fake_platform "$tmpdir/mac" aarch64-apple
+printf '#!/bin/bash\necho "$1" >"$HOME/dropped"\n' >"$tmpdir/mac/bin/omarchy-pkg-drop"
+chmod +x "$tmpdir/mac/bin/omarchy-pkg-drop"
+(
+  export HOME="$tmpdir/home" PATH="$tmpdir/mac/bin:$runtime/bin:$PATH" OMARCHY_PROC_ROOT="$tmpdir/mac/proc"
+  hook=$(OMARCHY_LIFECYCLE_ROOT="$tmpdir/pkg" omarchy-lifecycle-dispatch --resolve pre-remove steam)
+  desktop=$HOME/.local/share/applications/steam.desktop
+  mkdir -p "${desktop%/*}"
+  printf '[Desktop Entry]\nExec=my-steam %%U\n#Exec=omarchy-launch-steam %%U\nActions=Legacy;\n\n[Desktop Action Legacy]\nExec=omarchy-launch-steam %%U\n' >"$desktop"
+  "$hook" steam
+  [[ $(<"$HOME/dropped") == "omarchy-steam-fex" ]] || fail "the Mac hook drops the FEX package"
+  [[ -f $desktop ]] || fail "a secondary action does not make a custom Steam launcher the Mac package's own"
+)
+pass "Steam removal keeps a custom launcher with a separate FEX action"
