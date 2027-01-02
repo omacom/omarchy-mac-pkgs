@@ -166,7 +166,7 @@ Omarchy builds every package Macs took from `[asahi-alarm]`, and this package is
 
 ## USB storage writeback limits
 
-`65-omarchy-mac-usb-bdi.rules` and `/usr/lib/omarchy-mac/usb-bdi-apply` set `bdi/max_ratio=40` and `bdi/strict_limit=1` on USB-attached block disks, USB-backed device-mapper volumes (`dm-*`, such as LUKS and LVM), and Btrfs filesystems backed by USB devices, leaving internal NVMe storage untouched. Because `99-zz-omarchy-mac-nvme-writeback.conf` caps global dirty writeback at 64 MiB, bounding USB backing devices keeps large external copies from stalling internal NVMe `fsync()` calls. `90-omarchy-mac-usb-bdi.hook` reloads udev rules and applies the limit to already-attached USB disks, unlocked USB `dm-*` volumes, and mounted USB Btrfs filesystems on booted installs and upgrades.
+`65-omarchy-mac-usb-bdi.rules` and `/usr/lib/omarchy-mac/usb-bdi-apply` set `bdi/max_ratio=40` and `bdi/strict_limit=1` on USB-attached block disks, USB-backed device-mapper volumes (`dm-*`, such as LUKS and LVM), and Btrfs filesystems backed by USB devices, leaving internal NVMe storage untouched. Because `99-zz-omarchy-mac-nvme-writeback.conf` caps global dirty writeback at 64 MiB, bounding USB backing devices keeps large external copies from stalling internal NVMe `fsync()` calls. `90-omarchy-mac-usb-bdi.hook` reloads udev rules and applies the limit to already-attached USB disks, unlocked USB `dm-*` volumes, and mounted USB Btrfs filesystems on booted installs and upgrades; when `/etc/udev/rules.d/65-omarchy-mac-usb-bdi.rules` is linked to `/dev/null`, `usb-bdi-apply --all` reloads udev and restores package-applied `40`/`1` limits back to `100`/`0` without touching custom overrides.
 
 ## Mac hardware and software versions
 

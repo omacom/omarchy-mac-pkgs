@@ -231,15 +231,30 @@ assert_bdi btrfs-1 100 0 'internal NVMe btrfs-1 modified by --all'
 assert_bdi 251:0 100 0 'zram0 modified by --all'
 pass 'usb-bdi-apply --all bounds attached USB disks, LUKS, and Btrfs while leaving internal storage untouched'
 
-# 5. Administrator mask (/etc/udev/rules.d/65-omarchy-mac-usb-bdi.rules -> /dev/null) stops --all from applying defaults.
+# 5. Administrator mask (/dev/null) clears package-applied 40/1 limits back to 100/0 while preserving custom values and /etc overrides.
 seed_mock_sysfs
+run_apply --all
+assert_bdi 8:0 40 1 'pre-mask USB disk sda was not capped'
+assert_bdi 252:2 40 1 'pre-mask USB LUKS dm-2 was not capped'
+assert_bdi btrfs-2 40 1 'pre-mask USB btrfs-2 was not capped'
+# Give btrfs-3 a custom admin-tuned value to verify reset only clears package-applied 40/1.
+printf '60\n' >"$mock_sys/devices/virtual/bdi/btrfs-3/max_ratio"
 mkdir -p "$work/mock-etc/udev/rules.d"
 ln -s /dev/null "$work/mock-etc/udev/rules.d/65-omarchy-mac-usb-bdi.rules"
 : >"$udev_log"
 run_apply --all
 [[ $(<"$udev_log") == "control --reload" ]] || fail 'masked --all did not reload udev rules' "$(<"$udev_log")"
-assert_bdi 8:0 100 0 'masked --all modified USB disk sda'
-assert_bdi 252:2 100 0 'masked --all modified USB LUKS dm-2'
-assert_bdi btrfs-2 100 0 'masked --all modified USB btrfs-2'
+assert_bdi 8:0 100 0 'masked --all did not reset USB disk sda'
+assert_bdi 252:2 100 0 'masked --all did not reset USB LUKS dm-2'
+assert_bdi 252:3 100 0 'masked --all did not reset stacked USB dm-3'
+assert_bdi btrfs-2 100 0 'masked --all did not reset USB btrfs-2'
+assert_bdi btrfs-3 60 1 'masked --all clobbered custom admin btrfs-3 setting'
+assert_bdi 259:0 100 0 'masked --all modified internal NVMe'
+
+# A non-/dev/null override rule in /etc leaves live values completely alone.
+rm -f "$work/mock-etc/udev/rules.d/65-omarchy-mac-usb-bdi.rules"
+printf '# custom rule\n' >"$work/mock-etc/udev/rules.d/65-omarchy-mac-usb-bdi.rules"
+run_apply --all
+assert_bdi 8:0 100 0 'custom /etc override still applied default cap to sda'
 rm -rf "$work/mock-etc"
-pass 'administrator mask in /etc/udev/rules.d prevents --all from applying default BDI limits'
+pass 'administrator /dev/null mask clears live 40/1 limits immediately and custom /etc overrides stay untouched'
