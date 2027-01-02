@@ -4,11 +4,15 @@ This harness tests the published fresh Omarchy 4 lifecycle in a disposable gener
 
 The guest installs the real Asahi package set while continuing to boot an unowned generic `linux-aarch64` test fixture through GRUB. This validates package resolution, the exact six-package transaction, pinned source builds, failure recovery, user provisioning, hard-interruption recovery, collision safety, reboot, safe completed reruns, migrations, and protected boot files. It cannot validate Apple GPU, Wi-Fi, audio, suspend, or other physical hardware behavior.
 
-Run it on an aarch64 Linux host with Docker, `/dev/kvm` and `flock`, naming the omarchy-mx-mac tree under test:
+Run it as the regular acceptance user on an aarch64 Linux host with `/dev/kvm`, host loop devices and `flock`, naming the omarchy-mx-mac tree under test:
 
 ```bash
 tools/acceptance/asahi-fresh/run --source ~/omarchy-mx-mac
 ```
+
+The privileged container needs the host's loop devices to build its disk. Use a trusted acceptance host where the runner already has authorized access to a local rootful Docker daemon at `unix:///run/docker.sock` without user namespace remapping. That access is equivalent to root. The harness does not grant access, start a daemon or fall back to another engine. Do not run the harness with `sudo`: the lock, state, SSH key and evidence belong to the acceptance user.
+
+The harness ignores `DOCKER_HOST`, the selected Docker context and remote builder overrides without changing your defaults. To inspect or remove a retained VM, target the same daemon explicitly: `docker --host unix:///run/docker.sock ps` or `docker --host unix:///run/docker.sock rm -f <container-id>`.
 
 `--source DIR` (or `OMARCHY_VM_SOURCE_DIR`) is required. The guest runs that tree's `bin/omarchy-install-asahi-fresh` and `bin/omarchy-update-asahi-bundle`, expects its `version` as the product version, and with `--optional-packages` installs from its `install/optional-packages.tsv` and `install/optional-packages-aarch64-required`. A missing file stops the run before anything starts. `run.txt` records the tree's commit as `source_commit` and this harness's as `harness_commit`.
 
