@@ -445,7 +445,7 @@ elif (( has_crypttab_root )); then
     case $root_arg in
       root=/dev/mapper/root) ;;
       root=UUID=*)
-        mapper_uuid=$(sudo blkid -o value -s UUID /dev/mapper/root 2>/dev/null || true)
+        mapper_uuid=$(sudo blkid -o value -s UUID "$(path /dev/mapper/root)" 2>/dev/null || true)
         [[ -n $mapper_uuid && ${root_arg#root=UUID=} == "$mapper_uuid" ]] ||
           fail "/boot/grub/grub.cfg root=UUID= does not name the filesystem on /dev/mapper/root"
         ;;
@@ -623,7 +623,7 @@ if (( limine_mac )); then
   if (( has_crypttab_root )); then
     grep -Eq "rd\\.luks\\.name=${crypttab_uuid}=" <<<"$limine_cmdline" ||
       fail "the Limine $kernel entry does not set rd.luks.name= for the encrypted root"
-    mapper_uuid=$(sudo blkid -o value -s UUID /dev/mapper/root 2>/dev/null || true)
+    mapper_uuid=$(sudo blkid -o value -s UUID "$(path /dev/mapper/root)" 2>/dev/null || true)
     [[ -z $mapper_uuid || ${limine_root#root=UUID=} == "$mapper_uuid" ]] ||
       fail "the Limine $kernel entry root=UUID= does not name the filesystem on /dev/mapper/root"
     if (( ! boot_chain )) && [[ ! -f $(path /var/lib/omarchy/provisioning/luks-key) && ! -f $(path /var/lib/omarchy/mac-first-boot/pending) ]]; then
@@ -647,6 +647,92 @@ layout_lib=$(dirname -- "$(realpath -- "$0")")/../lib/omarchy-mac/boot/boot-imag
 [[ -r $layout_lib ]] || layout_lib=$(dirname -- "$(realpath -- "$0")")/../lib/boot-image-layout.sh
 # shellcheck source=../lib/boot-image-layout.sh
 source "$layout_lib"
+# Extract only etc/vconsole.conf from an initramfs without unpacking the whole
+# archive to disk. Skips any leading uncompressed newc cpio archives before
+# asking bsdtar to stream the member from the main archive.
+extract_initramfs_vconsole() {
+  local image=$1 member=$2 out=$3
+  command -v bsdtar >/dev/null 2>&1 || return 1
+  if command -v python3 >/dev/null 2>&1; then
+    # shellcheck disable=SC2024 # the copy is the check's own
+    sudo python3 -I - "$image" "$member" >"$out" 2>/dev/null <<'PY'
+import os
+import subprocess
+import sys
+
+image, member = sys.argv[1], sys.argv[2]
+with open(image, "rb") as f:
+    size = os.fstat(f.fileno()).st_size
+    pos = 0
+    early = None
+    while pos + 110 <= size:
+        f.seek(pos)
+        if f.read(6) not in (b"070701", b"070702"):
+            break
+        while pos + 110 <= size:
+            f.seek(pos)
+            hdr = f.read(110)
+            if len(hdr) < 110 or hdr[:6] not in (b"070701", b"070702"):
+                sys.exit(1)
+            try:
+                mode = int(hdr[14:22], 16)
+                filesize = int(hdr[54:62], 16)
+                namesize = int(hdr[94:102], 16)
+            except ValueError:
+                sys.exit(1)
+            if namesize <= 0:
+                sys.exit(1)
+            name = f.read(namesize).rstrip(b"\x00")
+            data_pos = ((pos + 110 + namesize + 3) // 4) * 4
+            if data_pos + filesize > size:
+                sys.exit(1)
+            norm = name
+            while norm.startswith((b"./", b"/")):
+                norm = norm[2:] if norm.startswith(b"./") else norm[1:]
+            if norm == b"etc/vconsole.conf":
+                if (mode & 0o170000) != 0o100000:
+                    sys.exit(1)
+                f.seek(data_pos)
+                early = f.read(filesize)
+            pos = ((data_pos + filesize + 3) // 4) * 4
+            if name == b"TRAILER!!!":
+                break
+        f.seek(pos)
+        while pos < size:
+            chunk = f.read(4096)
+            if not chunk:
+                break
+            stripped = chunk.lstrip(b"\x00")
+            if stripped:
+                pos += len(chunk) - len(stripped)
+                break
+            pos += len(chunk)
+
+    out = None
+    if pos < size:
+        os.lseek(f.fileno(), pos, os.SEEK_SET)
+        proc = subprocess.run(
+            ["bsdtar", "-xOf", "-", member],
+            stdin=f.fileno(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        if proc.returncode == 0:
+            if not proc.stdout:
+                sys.exit(1)
+            out = proc.stdout
+    if out is None and early is not None:
+        out = early
+    if not out:
+        sys.exit(1)
+    sys.stdout.buffer.write(out)
+PY
+  else
+    # shellcheck disable=SC2024 # the copy is the check's own
+    sudo bsdtar -xOf "$image" "$member" >"$out" 2>/dev/null && [[ -s $out ]]
+  fi
+}
+
 host_vconsole=$(path /etc/vconsole.conf)
 if (( has_crypttab_root || busybox_luks )) && [[ -f $host_vconsole ]]; then
   vconsole_keymap=$(vconsole_value KEYMAP "$host_vconsole")
@@ -658,15 +744,21 @@ if (( has_crypttab_root || busybox_luks )) && [[ -f $host_vconsole ]]; then
       else
         rebuild="sudo /usr/bin/mkinitcpio -P && sudo omarchy-mac-boot-update"
       fi
-      extract_initramfs
-      boot_image_carries_vconsole "$initrd_dir" "$host_vconsole" ||
-        fail "$initramfs_label does not carry the keyboard layout of /etc/vconsole.conf (KEYMAP=${vconsole_keymap:-unset} XKBLAYOUT=${vconsole_layout:-unset}), so the disk passphrase prompt may type with another layout; rebuild the boot image with '$rebuild'"
-      mapfile -t layout_missing < <(boot_image_layout_missing "$initrd_dir" "$host_vconsole" "$busybox_luks")
+      vconsole_member=$(awk '{ p = $0; sub(/^(\.\/|\/)+/, "", p) } p == "etc/vconsole.conf" { m = $0 } END { print m }' "$workdir/initramfs")
+      if [[ ! -d $initrd_dir ]] && [[ -n $vconsole_member ]] && extract_initramfs_vconsole "$initramfs_image" "$vconsole_member" "$workdir/initrd-vconsole.conf"; then
+        [[ $(vconsole_keyboard "$workdir/initrd-vconsole.conf") == "$(vconsole_keyboard "$host_vconsole")" ]] ||
+          fail "$initramfs_label does not carry the keyboard layout of /etc/vconsole.conf (KEYMAP=${vconsole_keymap:-unset} XKBLAYOUT=${vconsole_layout:-unset}), so the disk passphrase prompt may type with another layout; rebuild the boot image with '$rebuild'"
+        mapfile -t layout_missing < <(boot_image_layout_missing_from_list "$workdir/initramfs" "$host_vconsole" "$busybox_luks")
+      else
+        extract_initramfs
+        boot_image_carries_vconsole "$initrd_dir" "$host_vconsole" ||
+          fail "$initramfs_label does not carry the keyboard layout of /etc/vconsole.conf (KEYMAP=${vconsole_keymap:-unset} XKBLAYOUT=${vconsole_layout:-unset}), so the disk passphrase prompt may type with another layout; rebuild the boot image with '$rebuild'"
+        mapfile -t layout_missing < <(boot_image_layout_missing "$initrd_dir" "$host_vconsole" "$busybox_luks")
+      fi
       if (( ${#layout_missing[@]} )); then
         missing_text=$(printf '%s, ' "${layout_missing[@]}")
         fail "$initramfs_label carries /etc/vconsole.conf but not what loads it at the disk passphrase prompt (missing ${missing_text%, }); rebuild the boot image with '$rebuild'"
       fi
-      sudo rm -rf "$initrd_dir"
     fi
     if (( ! busybox_luks )) && [[ -z $root || ${OMARCHY_BOOT_CHECK_LIVE_JOURNAL:-0} == 1 ]]; then
       vconsole_failure=$(sudo journalctl -b --no-pager -o cat -u systemd-vconsole-setup.service 2>/dev/null |
@@ -731,10 +823,15 @@ mount_system_esp() {
 # U-Boot starts the loader on the system ESP, so the Limine, menu and UKI
 # checked above must be the ones there.
 limine_on_system_esp() {
-  local file
+  local file src dst
   if (( limine_mac )); then
     for file in EFI/BOOT/BOOTAA64.EFI limine.conf "EFI/Linux/omarchy_$kernel.efi"; do
-      sudo cmp -s "$(path "$limine_esp/$file")" "$mountpoint/$file" ||
+      src=$(path "$limine_esp/$file")
+      dst=$mountpoint/$file
+      if sudo test -f "$src" && sudo test "$src" -ef "$dst"; then
+        continue
+      fi
+      sudo cmp -s "$src" "$dst" ||
         fail "$limine_esp/$file is not the one on the system ESP ($esp), which U-Boot boots; point ESP_PATH in /etc/default/limine at that ESP's mountpoint, then run sudo omarchy-mac-boot-update and omarchy update"
     done
   fi
