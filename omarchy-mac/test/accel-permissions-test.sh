@@ -171,8 +171,16 @@ s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 s.bind(sys.argv[1])
 PY
 
+helper_run=$helper
+if (( EUID == 0 )); then
+  helper_run=$work/accel-permissions-apply-root
+  sed "s|^udev_control=/run/udev/control$|udev_control=\${OMARCHY_UDEV_CONTROL:-$sock}|" \
+    "$helper" >"$helper_run"
+  chmod +x "$helper_run"
+fi
+
 run_apply() {
-  PATH="$mock_bin:$PATH" OMARCHY_UDEV_CONTROL=$sock UDEV_LOG=$udev_log "$helper"
+  PATH="$mock_bin:$PATH" OMARCHY_UDEV_CONTROL=$sock UDEV_LOG=$udev_log "$helper_run"
 }
 
 # 1. Off Apple Silicon, helper exits 0 without touching udevadm.
@@ -183,10 +191,10 @@ pass 'accel-permissions-apply is a no-op off Apple Silicon'
 
 # 2. Without a live udev control socket, helper exits 0 without calling udevadm.
 : >"$udev_log"
-PATH="$mock_bin:$PATH" OMARCHY_UDEV_CONTROL="$work/missing.sock" UDEV_LOG=$udev_log "$helper"
+PATH="$mock_bin:$PATH" OMARCHY_UDEV_CONTROL="$work/missing.sock" UDEV_LOG=$udev_log "$helper_run"
 [[ ! -s $udev_log ]] || fail 'ran udevadm without a udev control socket' "$(<"$udev_log")"
 : >"$work/not-a-socket"
-PATH="$mock_bin:$PATH" OMARCHY_UDEV_CONTROL="$work/not-a-socket" UDEV_LOG=$udev_log "$helper"
+PATH="$mock_bin:$PATH" OMARCHY_UDEV_CONTROL="$work/not-a-socket" UDEV_LOG=$udev_log "$helper_run"
 [[ ! -s $udev_log ]] || fail 'ran udevadm on a non-socket control path' "$(<"$udev_log")"
 pass 'accel-permissions-apply skips cleanly when udevd is not running'
 
