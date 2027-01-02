@@ -1,0 +1,18 @@
+# Finishes the m1n1 stage 2 rebuild that a base M4's first boot could not (setup/m1n1-board.sh).
+# It runs before anyone can log in, so no update writes the same files. A booted snapshot, a
+# restore that waits for its own rebuild, and an owner who manages the boot chain skip it.
+[Unit]
+Description=Retry the m1n1 stage 2 rebuild left by first boot
+ConditionPathExists=/boot/.omarchy-mac-stage2-pending
+ConditionPathExists=!/boot/.omarchy-mac-rolled-back
+ConditionPathExists=!/etc/omarchy-mac-boot/owner-boot-chain
+RequiresMountsFor=/boot
+After=boot-efi.mount
+Before=systemd-user-sessions.service omarchy-provision-hardware.service
+
+[Service]
+Type=oneshot
+Environment=OMARCHY_MAC_STAGE2_RETRY=1
+ExecCondition=/bin/bash -c 'grep -Fxzqs apple,t8132 /proc/device-tree/compatible && ! grep -Fqs /.snapshots/ /proc/cmdline'
+ExecStart=/bin/bash -euo pipefail -c 'source /usr/lib/omarchy-mac/boot/setup/m1n1-board.sh; [[ ! -e /boot/.omarchy-mac-stage2-pending ]]'
+TimeoutStartSec=180

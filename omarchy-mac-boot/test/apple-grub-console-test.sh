@@ -335,3 +335,120 @@ printf 'GRUB_VIDEO_BACKEND="efi_gop"\nGRUB_CMDLINE_LINUX="rd.luks.name=%s=root"\
 MKINITCPIO_CONF=$busybox_conf TEST_KERNEL=linux-asahi run
 ! grep -Fq 'rd.luks.options=' "$test_tmp/grub" || fail "busybox initramfs gets no sd-encrypt tries=0" "$(cat "$test_tmp/grub")"
 pass "encrypted systemd roots get tries=0 in GRUB defaults while preserving owner choices and busybox installs"
+
+# M5 (apple,t8142): arm64.nomte stays on until MTE is qualified there.
+for board in apple,j813 apple,j815 apple,j704; do
+  printf '%s\0apple,t8142\0apple,arm-platform\0' "$board" >"$test_tmp/compatible"
+  rm -f "$TEST_CALLS"
+  printf 'GRUB_VIDEO_BACKEND="efi_gop"\nGRUB_CMDLINE_LINUX="rd.luks.uuid=luks-id rootflags=subvol=@,x-systemd.device-timeout=0"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n' >"$test_tmp/grub"
+  if TEST_UPDATE_FAILURE=7 TEST_NOT_LIMINE=0 TEST_KERNEL=linux-asahi run; then fail "a failed M5 ($board) rebuild is reported"; fi
+  [[ -e $OMARCHY_GRUB_CONSOLE_PENDING ]] || fail "a failed M5 ($board) rebuild stays pending"
+  grep -Fxq 'GRUB_CMDLINE_LINUX="rd.luks.uuid=luks-id rootflags=subvol=@,x-systemd.device-timeout=0 arm64.nomte"' "$test_tmp/grub" ||
+    fail "an M5 ($board) gets arm64.nomte after its own options" "$(cat "$test_tmp/grub")"
+  TEST_NOT_LIMINE=0 TEST_KERNEL=linux-asahi run
+  [[ ! -e $OMARCHY_GRUB_CONSOLE_PENDING ]] || fail "a successful M5 ($board) retry clears the pending state"
+  [[ $(tail -n 1 "$TEST_CALLS") == omarchy-mac-boot-update ]] || fail "an M5 ($board) on Limine rebuilds its UKI"
+  cp "$test_tmp/grub" "$test_tmp/m5-configured"
+  calls=$(wc -l <"$TEST_CALLS")
+  TEST_KERNEL=linux-asahi run
+  cmp -s "$test_tmp/grub" "$test_tmp/m5-configured" || fail "M5 ($board) defaults are idempotent" "$(cat "$test_tmp/grub")"
+  [[ $(wc -l <"$TEST_CALLS") == "$calls" ]] || fail "a configured M5 ($board) is not rebuilt again"
+  [[ $(grep -o 'arm64\.nomte' "$test_tmp/grub" | wc -l) == 1 ]] || fail "arm64.nomte appears once for $board"
+done
+pass "M5 (apple,t8142: J813, J815, J704) gets arm64.nomte with retry and idempotence"
+
+# Limine inherits arm64.nomte from GRUB defaults without duplicating it.
+printf 'apple,j813\0apple,t8142\0apple,arm-platform\0' >"$test_tmp/compatible"
+printf 'UUID=test-root / btrfs subvol=@ 0 0\n' >"$test_tmp/fstab"
+printf 'KERNEL_CMDLINE[default]=""\n' >"$test_tmp/limine"
+mkdir -p "$test_tmp/limine-entry-tool.d"
+OMARCHY_LIMINE_DEFAULT="$test_tmp/limine" OMARCHY_FSTAB="$test_tmp/fstab" OMARCHY_LIMINE_DROPINS="$test_tmp/limine-entry-tool.d" \
+  bash "$ROOT/bin/omarchy-mac-limine-cmdline"
+grep -Eq '^KERNEL_CMDLINE\[default\]\+?=".* arm64\.nomte quiet splash"$' "$test_tmp/limine" ||
+  fail "Limine receives arm64.nomte from GRUB defaults" "$(cat "$test_tmp/limine")"
+[[ $(grep -o 'arm64\.nomte' "$test_tmp/limine" | wc -l) == 1 ]] || fail "Limine carries arm64.nomte once"
+pass "the shared GRUB defaults carry arm64.nomte into Limine once"
+
+# Recovery uses only GRUB_CMDLINE_LINUX. Normal boots also use _DEFAULT.
+for variable in GRUB_CMDLINE_LINUX GRUB_CMDLINE_LINUX_DEFAULT; do
+  if [[ $variable == "GRUB_CMDLINE_LINUX" ]]; then
+    printf 'GRUB_VIDEO_BACKEND="efi_gop"\nGRUB_CMDLINE_LINUX="rootflags=subvol=@,x-systemd.device-timeout=0 arm64.nomte"\n' >"$test_tmp/grub"
+  else
+    printf 'GRUB_VIDEO_BACKEND="efi_gop"\nGRUB_CMDLINE_LINUX="rootflags=subvol=@,x-systemd.device-timeout=0"\n' >"$test_tmp/grub"
+    printf '%s="quiet arm64.nomte"\n' "$variable" >>"$test_tmp/grub"
+  fi
+  TEST_KERNEL=linux-asahi run
+  grep -Fxq 'GRUB_CMDLINE_LINUX="rootflags=subvol=@,x-systemd.device-timeout=0 arm64.nomte"' "$test_tmp/grub" ||
+    fail "recovery gets arm64.nomte from $variable" "$(cat "$test_tmp/grub")"
+  [[ $(grep -o 'arm64\.nomte' "$test_tmp/grub" | wc -l) == 1 ]] || fail "normal boots get arm64.nomte once"
+  if [[ $variable == "GRUB_CMDLINE_LINUX_DEFAULT" ]]; then
+    grep -Fxq 'GRUB_CMDLINE_LINUX_DEFAULT="quiet"' "$test_tmp/grub" || fail "quiet stays normal-only"
+  fi
+  cp "$test_tmp/grub" "$test_tmp/nomte-present"
+  TEST_KERNEL=linux-asahi run
+  cmp -s "$test_tmp/grub" "$test_tmp/nomte-present" || fail "repeating setup preserves the guard from $variable"
+done
+cat >"$test_tmp/grub" <<'CONF'
+GRUB_CMDLINE_LINUX="rootflags=subvol=@,x-systemd.device-timeout=0"
+GRUB_CMDLINE_LINUX_DEFAULT='note="keep arm64.nomte here" arm64.nomte quiet -- arm64.nomte'
+CONF
+TEST_KERNEL=linux-asahi run
+grep -Fqx "GRUB_CMDLINE_LINUX_DEFAULT='note=\"keep arm64.nomte here\" quiet -- arm64.nomte'" "$test_tmp/grub" ||
+  fail "only the standalone kernel flag moves out of _DEFAULT" "$(cat "$test_tmp/grub")"
+cat >"$test_tmp/grub" <<'CONF'
+GRUB_CMDLINE_LINUX="rootflags=subvol=@,x-systemd.device-timeout=0"
+GRUB_CMDLINE_LINUX_DEFAULT="note='keep arm64.nomte here' quiet"
+CONF
+TEST_KERNEL=linux-asahi run
+grep -Fqx "GRUB_CMDLINE_LINUX_DEFAULT=\"note='keep arm64.nomte here' quiet\"" "$test_tmp/grub" ||
+  fail "a single-quoted value stays intact" "$(cat "$test_tmp/grub")"
+printf 'GRUB_CMDLINE_LINUX_DEFAULT="quiet arm64.nomte"\n' >>"$test_tmp/grub"
+TEST_KERNEL=linux-asahi run
+grep -Fxq 'GRUB_CMDLINE_LINUX_DEFAULT="quiet"' "$test_tmp/grub" || fail "retry removes the normal-only copy"
+pass "existing arm64.nomte in either GRUB variable reaches recovery and normal boots once"
+
+printf 'GRUB_CMDLINE_LINUX="rootflags=subvol=@,x-systemd.device-timeout=0 -- rescue"\n' >"$test_tmp/grub"
+TEST_KERNEL=linux-asahi run
+grep -Eq '^GRUB_CMDLINE_LINUX="([^ ]+ )*arm64\.nomte ([^ ]+ )*-- rescue"$' "$test_tmp/grub" ||
+  fail "GRUB passes arm64.nomte to the kernel before the init arguments" "$(cat "$test_tmp/grub")"
+
+# Aurora M5 gets user4k=on and arm64.nomte together; busybox M5 gets arm64.nomte alone.
+printf 'GRUB_VIDEO_BACKEND="efi_gop"\nGRUB_CMDLINE_LINUX="rd.luks.uuid=luks-id rootflags=subvol=@"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n' >"$test_tmp/grub"
+TEST_KERNEL=linux-aurora run
+grep -Fxq 'GRUB_CMDLINE_LINUX="rd.luks.uuid=luks-id rootflags=subvol=@,x-systemd.device-timeout=0 user4k=on arm64.nomte"' "$test_tmp/grub" ||
+  fail "an Aurora M5 gets user4k=on and arm64.nomte" "$(cat "$test_tmp/grub")"
+printf 'GRUB_VIDEO_BACKEND="efi_gop"\nGRUB_CMDLINE_LINUX=""\n' >"$test_tmp/grub"
+MKINITCPIO_CONF=$busybox_conf TEST_KERNEL=linux-asahi run
+grep -Fxq 'GRUB_CMDLINE_LINUX="arm64.nomte"' "$test_tmp/grub" || fail "a busybox M5 gets arm64.nomte alone" "$(cat "$test_tmp/grub")"
+pass "M5 combines arm64.nomte with Aurora user4k and works on busybox initramfs"
+
+# Non-T8142 SoCs (M1, M5 Pro/Max T6050, substring T8142x) and non-booted contexts get nothing.
+no_nomte() {
+  printf 'GRUB_VIDEO_BACKEND="efi_gop"\nGRUB_CMDLINE_LINUX="rootflags=subvol=@,x-systemd.device-timeout=0"\n' >"$test_tmp/grub"
+  cp "$test_tmp/grub" "$test_tmp/before"
+  TEST_KERNEL=linux-asahi run
+  cmp -s "$test_tmp/grub" "$test_tmp/before" || fail "$1" "$(cat "$test_tmp/grub")"
+}
+printf 'apple,j274\0apple,t8103\0apple,arm-platform\0' >"$test_tmp/compatible"
+no_nomte "an M1 Mac mini (apple,j274 / apple,t8103) gets no arm64.nomte"
+printf 'apple,j716s\0apple,t6050\0apple,arm-platform\0' >"$test_tmp/compatible"
+no_nomte "an M5 Pro/Max (apple,t6050) gets no arm64.nomte"
+printf 'apple,j813\0apple,t8142x\0apple,arm-platform\0' >"$test_tmp/compatible"
+no_nomte "only the exact compatible apple,t8142 counts"
+rm -f "$test_tmp/compatible"
+no_nomte "a Mac without a readable device tree gets no arm64.nomte"
+printf 'apple,j813\0apple,t8142\0apple,arm-platform\0' >"$test_tmp/compatible"
+TEST_CHROOT=0 no_nomte "a chroot gets no arm64.nomte"
+OMARCHY_SYSTEMD_RUN="$test_tmp/no-systemd" no_nomte "a root without a booted systemd gets no arm64.nomte"
+OMARCHY_MAC_IMAGE_BUILD=1 no_nomte "an image build gets no arm64.nomte"
+pass "non-T8142 SoCs (M1/T8103, M5 Pro/Max T6050) and non-booted contexts get no arm64.nomte"
+
+cat >"$test_tmp/grub" <<'CONF'
+GRUB_CMDLINE_LINUX='rootflags=subvol=@,x-systemd.device-timeout=0' # arm64.nomte for recovery
+GRUB_CMDLINE_LINUX_DEFAULT="quiet splash" # arm64.nomte here
+CONF
+TEST_KERNEL=linux-asahi run
+grep -Fxq "GRUB_CMDLINE_LINUX='rootflags=subvol=@,x-systemd.device-timeout=0 arm64.nomte' # arm64.nomte for recovery" "$test_tmp/grub" &&
+  grep -Fxq 'GRUB_CMDLINE_LINUX_DEFAULT="quiet splash" # arm64.nomte here' "$test_tmp/grub" ||
+  fail "GRUB keeps trailing comments outside both assignments" "$(cat "$test_tmp/grub")"
+pass "a commented arm64.nomte neither supplies the guard nor breaks GRUB defaults"

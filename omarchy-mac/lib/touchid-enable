@@ -1,6 +1,6 @@
 #!/bin/bash
 # Turns Touch ID on once the owner has agreed: installs this Mac's calibration
-# and, on the Neo and the sealed boards, its sensor root key if missing, records the
+# and, where its sensor names one, its sensor root key if missing, records the
 # agreement so the driver loads at every boot, and loads it now.
 
 tree=${OMARCHY_MAC_TOUCHID_TREE:-/proc/device-tree}
@@ -127,9 +127,8 @@ for name in "$calibration" "$root_key"; do
   [[ $name =~ ^apple/[A-Za-z0-9._-]+\.bin$ ]] || fail "the sensor names an unexpected firmware file ($name)"
 done
 # The Macs whose sensor loads a sealed root key after a nonce session, by the
-# SoC their seal record names: the Neo, the 14- and 16-inch M4 Pro, the
-# 16-inch M4 Max and the 13-inch M4 Air, whose calibration is sealed and
-# rebuilt the same way.
+# SoC their seal record names: the Neo, and the sealed boards whose calibration
+# is sealed and rebuilt the same way.
 chip=""
 if tr '\0' '\n' <"$tree/compatible" | grep -Fxq apple,t8140; then
   chip=00008140
@@ -139,6 +138,10 @@ elif tr '\0' '\n' <"$tree/compatible" | grep -Fxq apple,j616c; then
   chip=00006041
 elif tr '\0' '\n' <"$tree/compatible" | grep -Fxq apple,j713; then
   chip=00008132
+elif tr '\0' '\n' <"$tree/compatible" | grep -Exq 'apple,(j81[35]|j704)'; then
+  chip=00008142
+elif tr '\0' '\n' <"$tree/compatible" | grep -Exq 'apple,(j71[46][sc]|k11[46][sc])'; then
+  chip=00006050
 fi
 archive=$esp/asahi/all_firmware.tar.gz
 use_kernel=0

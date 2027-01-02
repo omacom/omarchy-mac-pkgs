@@ -137,7 +137,12 @@ evidence_root=$(realpath -m -- "$evidence_root")
 [[ $evidence_root != "$state_real" && $evidence_root != "$state_real"/* ]] ||
   fail "the evidence directory $evidence_root is inside the state directory $state_real"
 work=$state_real/runs/$run_id
-mkdir -p "$work" "$evidence_root/mac-image-$run_id"
+mkdir -p "$state_real/runs" "$evidence_root"
+mkdir "$work" || fail "cannot create $work for a new run"
+if ! mkdir "$evidence_root/mac-image-$run_id"; then
+  rmdir "$work"
+  fail "cannot create evidence for run $run_id under $evidence_root"
+fi
 evidence_dir=$evidence_root/mac-image-$run_id
 : >"$evidence_dir/run.txt"
 serial_sock=$work/serial.sock
@@ -632,6 +637,22 @@ serial_type() {
   serial_send "$1"$'\r'
 }
 
+# Types a wrong disk password and waits for the prompt to return. Refusals have
+# taken 14 to over 120 s on CI's nested VM, and about 2 s on a Mac, so the time
+# is recorded.
+wrong_password_slow_after=120
+wrong_password_timeout=300
+refuse_wrong_password() {
+  local what=$1 attempt=$2 started took
+  serial_type "not-the-password-$attempt"
+  started=$SECONDS
+  serial_expect 'passphrase for disk' "$what: the prompt again after wrong password #$attempt" "$wrong_password_timeout"
+  took=$((SECONDS - started))
+  ok "$what: wrong password #$attempt refused, prompt back after ${took}s"
+  ((took <= wrong_password_slow_after)) ||
+    record "warning - $what: the prompt took ${took}s to come back after wrong password #$attempt, over ${wrong_password_slow_after}s"
+}
+
 # Units fsync what they record, but ext4, vfat and btrfs keep the rest in the
 # page cache until writeback: give it time before the guest is stopped. On
 # btrfs a line appended to a log reaches the disk only after the dirty page
@@ -1067,8 +1088,7 @@ scenario_second_boot() {
     fail "second-boot: Limine's command line does not set effective tries=0 for root: $DISK_CMDLINE"
   local wrong_tries=4 attempt
   for ((attempt = 1; attempt <= wrong_tries; attempt++)); do
-    serial_type "not-the-password-$attempt"
-    serial_expect 'passphrase for disk' "second-boot: the prompt again after wrong password #$attempt" 120
+    refuse_wrong_password second-boot "$attempt"
   done
   serial_type "$owner_password"
   serial_expect 'login: ' "second-boot: login prompt"

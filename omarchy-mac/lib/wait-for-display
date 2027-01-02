@@ -77,17 +77,26 @@ if grep -zqx 'apple,j514c' "$proc/device-tree/compatible" 2>/dev/null &&
   grep -zqx 'apple,t6031' "$proc/device-tree/compatible" 2>/dev/null; then
   # Without a handover the native display never replaces simpledrm: nothing to wait for.
   handed_over || exit 0
-  started=$SECONDS
-  deadline=$((SECONDS + 30))
-  while (( SECONDS < deadline )); do
+  # The wall clock, and so SECONDS, can jump while the Mac gets the time at boot.
+  # BASH_MONOSECONDS needs Bash 5.3. Without an uptime, only the attempts count.
+  uptime=0
+  read_uptime() {
+    IFS=. read -r uptime _ 2>/dev/null <"$proc/uptime"
+  }
+  read_uptime
+  started=$uptime
+  deadline=$((uptime + 30))
+  for ((attempt = 1; attempt <= 600 && uptime < deadline; attempt++)); do
     if native_ready; then
       udevadm settle --timeout=10 || true
       native_ready && break
     fi
     sleep 0.05
+    read_uptime
   done
+  read_uptime
   printf 'J514C graphics readiness: native_display=%s native_gpu=%s wait_seconds=%s\n' \
-    "$native_display" "$native_gpu" "$((SECONDS - started))"
+    "$native_display" "$native_gpu" "$((uptime - started))"
 else
   # Connectors are no test: simpledrm has one, and so does the GPU's own card.
   if [[ -e $proc/device-tree/soc/display-subsystem ]]; then

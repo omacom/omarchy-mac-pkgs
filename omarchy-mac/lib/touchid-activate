@@ -8,6 +8,7 @@ driver=${OMARCHY_MAC_TOUCHID_DRIVER:-/sys/bus/platform/drivers/apple_sep}
 status_file=${OMARCHY_MAC_TOUCHID_STATUS:-/run/omarchy-mac/touchid}
 attempts=${OMARCHY_MAC_TOUCHID_ATTEMPTS:-90}
 done_file=${OMARCHY_MAC_TOUCHID_DONE:-${status_file%/*}/touchid-activated}
+uptime_file=${OMARCHY_MAC_TOUCHID_UPTIME:-/proc/uptime}
 omarchy-hw-apple-silicon || exit 0
 
 # The node as this boot's driver made it: a driver loaded again makes a new one.
@@ -55,6 +56,15 @@ finish() {
   fi
 }
 
+# The wall clock, and so SECONDS, can jump while the Mac gets the time at boot.
+# BASH_MONOSECONDS needs Bash 5.3. Without an uptime, only the attempts count.
+uptime=0
+read_uptime() {
+  IFS=. read -r uptime _ 2>/dev/null <"$uptime_file"
+}
+read_uptime
+deadline=$((uptime + 45))
+
 # An update re-runs this, and touchid follows every later bring-up, which can
 # fail once and recover: a "ready" from earlier this boot stands unless it ends.
 previous=$(cat "$status_file" 2>/dev/null)
@@ -65,7 +75,7 @@ true 2>/dev/null <"$node"
 
 # The attach retries once about 10 s after a short fall, so wait until 45 s
 # after the start, which leaves the unit's 60 s timeout room to record why.
-for ((attempt = 1; attempt <= attempts && SECONDS < 45; attempt++)); do
+for ((attempt = 1; attempt <= attempts && uptime < deadline; attempt++)); do
   touchid=$(attribute touchid)
   sensor_attach=$(attribute sensor_attach)
   restore=$(attribute restore)
@@ -84,5 +94,6 @@ for ((attempt = 1; attempt <= attempts && SECONDS < 45; attempt++)); do
     finish not-ready "the sensor did not come online (sensor_attach not-ready)"
   fi
   sleep 0.5
+  read_uptime
 done
 finish not-ready "timed out (touchid $touchid, sensor_attach $sensor_attach, restore $restore, matching $matching)"

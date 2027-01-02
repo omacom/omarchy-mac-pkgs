@@ -1,0 +1,20 @@
+# Apply the CPU frequency floor vendor preset once and start it on a booted
+# Apple Silicon system when omarchy-mac or omarchy-powerprofiles-floor is
+# installed or upgraded. Administrator presets, masks and disables stay.
+[Trigger]
+Type = Package
+Operation = Install
+Operation = Upgrade
+Target = omarchy-mac
+
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Target = usr/bin/omarchy-powerprofiles-floor
+
+[Action]
+Description = Configuring Apple CPU frequency floor service...
+When = PostTransaction
+# Skipped in a chroot or an unbooted root; never fails the transaction.
+Exec = /usr/bin/sh -c 'systemd-detect-virt --quiet --chroot || ! systemd-notify --booted || /usr/lib/omarchy-mac/powerprofiles-floor-enable || true'

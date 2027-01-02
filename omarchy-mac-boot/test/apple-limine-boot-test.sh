@@ -18,6 +18,10 @@ etc="$test_tmp/etc"
 mkdir -p "$stub_bin" "$esp/EFI/BOOT" "$etc" "$test_tmp/share/limine" "$test_tmp/boot/grub"
 
 printf '#!/bin/bash\nexec "$@"\n' >"$stub_bin/sudo"
+printf '#!/bin/bash\nexit "${TEST_CHROOT:-1}"\n' >"$stub_bin/systemd-detect-virt"
+mkdir "$test_tmp/run-systemd"
+export OMARCHY_SYSTEMD_RUN="$test_tmp/run-systemd"
+unset TEST_CHROOT
 printf '#!/bin/bash\nexit 0\n' >"$stub_bin/omarchy-hw-apple-silicon"
 printf '#!/bin/bash\necho linux-aurora\n' >"$stub_bin/omarchy-mac-kernel"
 printf '#!/bin/bash\necho "systemctl $*" >>"$TEST_CALLS"\n' >"$stub_bin/systemctl"
@@ -79,6 +83,7 @@ run() {
   OMARCHY_PACMAN_HOOKS_DIR="$etc/pacman.d/hooks" OMARCHY_SYSTEMD_DIR="$etc/systemd/system" \
   OMARCHY_LIMINE_GATE="$test_tmp/limine.enabled" OMARCHY_FSTAB="$etc/fstab" OMARCHY_LIMINE_DROPINS="$etc/limine-entry-tool.d" \
   OMARCHY_MACHINE_ID="$etc/machine-id" \
+  OMARCHY_DEVICE_TREE_COMPATIBLE="$test_tmp/compatible" \
   OMARCHY_LIMINE_MENU_DEFAULTS="$ROOT/files/usr/lib/omarchy/mac-boot/limine-menu-defaults" \
   PATH="$stub_bin:$PATH" TEST_LEAF="$leaf" bash -c '
     trap "echo caller-trap >&2" ERR
@@ -142,6 +147,7 @@ TEST_CALLS="$calls" TEST_ESP="$esp" TEST_UPDATE_GRUB_DEFAULT="$etc/update-grub" 
   OMARCHY_GRUB_TARGET="$test_tmp/boot/grub/grub-aa64.efi" OMARCHY_LIMINE_BOOT_HOOKS_DIR="$etc/boot/hooks/pre.d" \
   OMARCHY_PACMAN_HOOKS_DIR="$etc/pacman.d/hooks" OMARCHY_SYSTEMD_DIR="$etc/systemd/system" \
   OMARCHY_LIMINE_GATE="$test_tmp/limine.enabled" OMARCHY_FSTAB="$etc/fstab" OMARCHY_LIMINE_DROPINS="$etc/limine-entry-tool.d" \
+  OMARCHY_DEVICE_TREE_COMPATIBLE="$test_tmp/compatible" \
   PATH="$stub_bin:$PATH" bash -eE -c "source '$leaf'" 2>"$test_tmp/err" || status=$?
 rm -f "$stub_bin/install"
 (( status != 0 )) || fail "a menu write failure fails the leaf" "$(cat "$test_tmp/err")"
@@ -183,6 +189,18 @@ grep -Fq 'Exec = /usr/bin/omarchy-mac-limine-deploy' "$etc/pacman.d/hooks/81-oma
   fail "a pacman hook redeploys Limine when the package changes"
 grep -q 'systemctl enable --now limine-snapper-sync.service' "$calls" || fail "limine-snapper-sync.service (the watcher that writes snapshot entries) is enabled and started"
 pass "Limine is activated the way x86 boots"
+
+printf 'apple,j815\0apple,t8142\0' >"$test_tmp/compatible"
+run || fail "live T8142 activation succeeds"
+grep -Fq ' arm64.nomte"' "$etc/limine" || fail "live activation records the MTE guard"
+printf 'apple,j716s\0apple,t6050\0' >"$test_tmp/compatible"
+TEST_CHROOT=0 run || fail "chroot reactivation succeeds"
+grep -Fq ' arm64.nomte"' "$etc/limine" && ! grep -Fq arm64.nomte "$etc/grub" ||
+  fail "chroot reactivation keeps the Limine-only guard regardless of the host" "$(cat "$etc/limine")"
+run || fail "live T6050 activation succeeds"
+! grep -Fq arm64.nomte "$etc/limine" || fail "live T6050 drops the old guard"
+rm "$test_tmp/compatible"
+pass "only a chroot keeps the T8142 guard on a T6050 host"
 
 # Idempotent, and the experiment's GRUB recovery entry and resync unit are removed.
 { cat "$esp/limine.conf"; printf '\n/GRUB (recovery)\n    protocol: efi_chainload\n    path: boot():/EFI/BOOT/grub-aa64.efi\n'; } >"$test_tmp/conf"

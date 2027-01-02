@@ -61,6 +61,22 @@ for path in /usr/lib/omarchy/mac-boot/update-verify /etc/boot/hooks/pre.d/04-oma
 done
 pass "each entrypoint case probes the path its skip reason names"
 
+# Exercise directory creation without the KVM host checks or guest setup.
+sed -n '/^state_real=/,/^serial_sock=/p' "$harness" >"$test_tmp/directories.sh"
+prepare_run() (
+  state="$test_tmp/state" evidence_root="$test_tmp/evidence" run_id=$1
+  source "$test_tmp/directories.sh"
+)
+prepare_run fresh
+[[ -f $test_tmp/evidence/mac-image-fresh/run.txt && -d $test_tmp/state/runs/fresh ]] || fail "a fresh run gets both directories"
+mkdir "$test_tmp/state/runs/kept" "$test_tmp/evidence/mac-image-done"
+echo previous >"$test_tmp/evidence/mac-image-done/run.txt"
+! prepare_run done 2>/dev/null || fail "a completed run's evidence directory cannot be reused"
+[[ ! -e $test_tmp/state/runs/done ]] || fail "an evidence collision leaves no run directory"
+[[ $(<"$test_tmp/evidence/mac-image-done/run.txt") == "previous" ]] || fail "the earlier report stays intact"
+! prepare_run kept 2>/dev/null || fail "a retained run directory cannot be reused"
+pass "a run ID cannot reuse earlier evidence or a retained disk"
+
 # The run directory leaves room for every socket a run opens, gpg-agent's in
 # the keyring homes too: a deeper one failed the image's keyring import.
 awk '/^sockets_fit\(\) \{/,/^}/' "$harness" >"$test_tmp/sockets.sh"
@@ -138,6 +154,36 @@ console_log 'Full name> ' 'Hostname> ' 'Timezone' 'Does this look right?' 'omarc
 ! run_owner_setup "$test_tmp/broken.log" || fail "owner setup with a full name but no email fails"
 grep -Fq 'Email address> ' "$test_tmp/out" || fail "owner setup names the missing Email address> prompt" "$(cat "$test_tmp/out")"
 pass "owner setup that asks for a full name but no email fails on the missing prompt"
+
+# A wrong disk password, on a clock that serial_find moves: the time is
+# recorded, a slow refusal warns, and the harness gives up after its limit.
+{
+  grep -E '^wrong_password_(slow_after|timeout)=' "$harness"
+  awk '/^(serial_expect|refuse_wrong_password)\(\) \{/,/^}/' "$harness"
+} >"$test_tmp/wrong-password.sh"
+refuse_after() {
+  (
+    record() { printf '%s\n' "$*"; }
+    ok() { record "ok - $*"; }
+    fail() { record "not ok - $*"; exit 1; }
+    serial_type() { printf 'typed %s\n' "$1"; }
+    serial_find() { (($2 >= answer)) || return 1; SECONDS=$((SECONDS + answer)); }
+    # shellcheck disable=SC2034 # read by the sourced harness functions
+    answer=$1 boot_timeout=900 serial_log=serial.log
+    # shellcheck source=/dev/null
+    source "$test_tmp/wrong-password.sh"
+    refuse_wrong_password second-boot 2
+  ) >"$test_tmp/out" 2>&1
+}
+refuse_after 90 || fail "a wrong password refused after 90 s passes" "$(cat "$test_tmp/out")"
+grep -Fxq 'typed not-the-password-2' "$test_tmp/out" || fail "the wrong password is typed" "$(cat "$test_tmp/out")"
+grep -Eq '^ok - second-boot: wrong password #2 refused, prompt back after 9[01]s$' "$test_tmp/out" || fail "the refusal's time is recorded" "$(cat "$test_tmp/out")"
+! grep -q '^warning' "$test_tmp/out" || fail "a refusal within 120 s has no warning" "$(cat "$test_tmp/out")"
+refuse_after 200 || fail "a wrong password refused after 200 s passes" "$(cat "$test_tmp/out")"
+grep -Eq '^warning - second-boot: the prompt took 20[01]s ' "$test_tmp/out" || fail "a refusal over 120 s warns" "$(cat "$test_tmp/out")"
+! refuse_after 302 || fail "a wrong password not refused within 300 s fails" "$(cat "$test_tmp/out")"
+grep -Fq 'not ok - second-boot: the prompt again after wrong password #2: not seen within 300s' "$test_tmp/out" || fail "the failure names the attempt and the limit" "$(cat "$test_tmp/out")"
+pass "a wrong password's refusal is timed, warns over 120 s and fails over 300 s"
 
 # Headless serial drop-in: matches kmscon.sh's omarchy_keymap_xkb for "us" so
 # omarchy-provision-owner runs directly on /dev/ttyAMA0 without launching or
