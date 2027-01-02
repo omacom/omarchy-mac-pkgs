@@ -32,6 +32,7 @@ pass 'the status and load units and the enable and disable entrypoints are stage
 
 fixture=$work/fixture
 tree=$fixture/tree
+export OMARCHY_MAC_SYSTEMD_RUN=$fixture/no-systemd
 mkdir -p "$fixture/bin" "$fixture/extractors"
 printf '#!/bin/sh\nexit 0\n' >"$fixture/bin/omarchy-hw-apple-silicon"
 # The stub keeps the driver options it was loaded with, as modprobe reads them
