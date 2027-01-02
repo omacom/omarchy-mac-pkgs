@@ -198,6 +198,17 @@ fi
 # before recording permission to load the driver then or now.
 "$helpers/sep-readonly" --touchid-sleep || fail "the sleep mode could not be checked for this Mac"
 
+# Invalidate any staged 27.2 readiness file before recording agreement or
+# loading writable apple-sep; keep sibling files and T6034 boot.bin intact.
+ready_file=$esp/omarchy/upgrade-272-ready.json
+if [[ -e $ready_file || -L $ready_file ]]; then
+  rm -f "$ready_file" "$esp/omarchy/upgrade-272-ready.json.tmp" "$esp/omarchy"/.upgrade-272-ready.json.tmp.*
+  sync "$esp" 2>/dev/null || sync
+  if [[ -e $ready_file || -L $ready_file ]]; then
+    fail "the older 27.2 readiness file ($ready_file) could not be removed"
+  fi
+fi
+
 # The record is the agreement: omarchy-mac-touchid-load.service loads the
 # driver at every boot while it exists, and disable-fingerprint removes it.
 [[ -e $agreed ]] || recorded=1
