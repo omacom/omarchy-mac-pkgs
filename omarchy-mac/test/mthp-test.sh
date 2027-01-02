@@ -91,8 +91,13 @@ STUB
 chmod +x "$mock_bin/"*
 
 run_helper() {
-  local sys_root=$1 platform=${2:-aarch64-apple}
-  PATH="$mock_bin:$PATH" PLATFORM=$platform OMARCHY_SYS_ROOT=$sys_root "$helper"
+  local sys_root=$1 platform=${2:-aarch64-apple} helper_run=$helper
+  if (( EUID == 0 )); then
+    helper_run=$work/mthp-apply-root
+    sed "s|^sys_root=/sys$|sys_root=$sys_root|" "$helper" >"$helper_run"
+    chmod +x "$helper_run"
+  fi
+  PATH="$mock_bin:$PATH" PLATFORM=$platform OMARCHY_SYS_ROOT=$sys_root "$helper_run"
 }
 
 # 16 KiB Apple Silicon kernel: 2 MiB -> inherit, max_ptes_none -> 0; 32 MiB, 64 KiB, and global THP stay untouched.
