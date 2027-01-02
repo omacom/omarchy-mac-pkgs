@@ -512,11 +512,13 @@ data = json.loads(res.stdout)
 check(data["status"] == "skipped" and data["page_size"] == 4096, data)
 
 #    (c) getconf fails -> os.sysconf("SC_PAGE_SIZE") fallback
+#        Use good_single_4k_exec (single PT_LOAD at 0x0 -> 0x400000) so this
+#        passes cleanly on 4 KiB, 16 KiB, 32 KiB, and 64 KiB hosts alike.
 getconf_fail_bin = work / "bin-getconf-fail"
 make_stub(getconf_fail_bin, "omarchy-hw-apple-silicon", "exit 0")
 make_stub(getconf_fail_bin, "getconf", "exit 1")
 host_ps = os.sysconf("SC_PAGE_SIZE")
-res = run_tool(["--json", str(good_16k)], pagesize=None, stub_bin=getconf_fail_bin)
+res = run_tool(["--json", str(good_single_4k_exec)], pagesize=None, stub_bin=getconf_fail_bin)
 check(res.returncode == 0, f"expected 0 via sysconf fallback, got {res.returncode}: {res.stderr}")
 data = json.loads(res.stdout)
 expected_status = "skipped" if host_ps < 16384 else "ok"
