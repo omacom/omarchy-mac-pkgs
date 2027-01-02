@@ -93,6 +93,10 @@ live_j293_guard_active() {
 # fail once and recover: a "ready" from earlier this boot stands unless it ends.
 previous=$(cat "$status_file" 2>/dev/null)
 
+if [[ ! -r $tree/compatible ]] || [[ -z $(tr -d '\0' <"$tree/compatible" 2>/dev/null) ]]; then
+  finish blocked "cannot identify this Mac's board ($tree/compatible unreadable)"
+fi
+
 if j293_board && ! live_j293_guard_active; then
   finish blocked "apple_sep is not running with xart_guard=1 and xart_guard_pins=1"
 fi

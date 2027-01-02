@@ -9,8 +9,6 @@ extractors=${OMARCHY_MAC_TOUCHID_EXTRACTORS:-/usr/lib/linux-aurora}
 python=${OMARCHY_MAC_TOUCHID_PYTHON:-python3}
 esp=${OMARCHY_MAC_TOUCHID_ESP:-/boot/efi}
 modules_dir=${OMARCHY_MAC_TOUCHID_MODULES_DIR:-/usr/lib/modules}
-module=${OMARCHY_MAC_TOUCHID_MODULE:-/sys/module/apple_sep}
-driver=${OMARCHY_MAC_TOUCHID_DRIVER:-/sys/bus/platform/drivers/apple_sep}
 
 compatible() {
   [[ -r $tree/compatible ]] && tr '\0' '\n' <"$tree/compatible" | grep -Fxq "$1"
@@ -137,9 +135,14 @@ r3_t8132_board() {
     running_dtb_has t8132-j604.dtb apple,mesa-r3-fingerprint
 }
 
-# 13-inch M1 MacBook Pro (J293): guarded Touch ID requires xart_guard_pins_j293=1.
+# 13-inch M1 MacBook Pro (J293): guarded Touch ID requires OS firmware 27.2
+# and xart_guard_pins_j293=1.
 j293_board() {
   compatible apple,t8103 && compatible apple,j293
+}
+
+j293_firmware_ready() {
+  grep -Fzxq "27.2" "$tree/chosen/asahi,os-fw-version" 2>/dev/null
 }
 
 # M4 Pro/Max/Air (J614s, J616s, J616c, J713) and M5 laptops (J813, J815, J704,
@@ -166,6 +169,10 @@ fi
 if [[ ${1:-} == "kernel-ready" ]]; then
   if j293_board; then
     [[ -n $sensor ]] || exit 1
+    if ! j293_firmware_ready; then
+      echo "touchid-eligibility: Touch ID on this Mac is verified on OS firmware 27.2 only" >&2
+      exit 1
+    fi
     if ! j293_kernel_ready; then
       echo "touchid-eligibility: Touch ID needs a linux-aurora kernel with xart_guard_pins_j293 support on this Mac" >&2
       exit 1
@@ -198,8 +205,12 @@ elif [[ -z $sensor ]]; then
 fi
 
 # The boards the aurora driver has a profile for. Other M1-family Macs wait for
-# their xART guard path; J293 needs a kernel carrying xart_guard_pins_j293=1.
+# their xART guard path; J293 needs OS firmware 27.2 and xart_guard_pins_j293=1.
 if j293_board; then
+  if ! j293_firmware_ready; then
+    echo unsupported:firmware
+    exit 0
+  fi
   if ! j293_kernel_ready; then
     echo unsupported:kernel
     exit 0

@@ -17,7 +17,5 @@ ExecCondition=/usr/bin/omarchy-hw-apple-silicon
 ExecCondition=/usr/lib/omarchy-mac/touchid-eligibility kernel-ready
 ExecCondition=/usr/lib/omarchy-mac/touchid-options --verify-load
 ExecStartPre=/usr/bin/udevadm wait --timeout=20 /dev/disk/by-partlabel/iBootSystemContainer
-ExecStartPre=/usr/bin/test -e /etc/omarchy-mac/touchid-on
-ExecStartPre=/usr/lib/omarchy-mac/touchid-options --verify-load
-ExecStart=/usr/bin/modprobe apple-sep
+ExecStart=/usr/lib/omarchy-mac/touchid-options --load
 TimeoutStartSec=30s

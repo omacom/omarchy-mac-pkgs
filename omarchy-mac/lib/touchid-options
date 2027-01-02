@@ -8,7 +8,7 @@ locked=0
 running=0
 while (( $# > 0 )); do
   case $1 in
-    --print | --write | --sync | --is-managed | --verify-load)
+    --print | --write | --sync | --is-managed | --verify-load | --load)
       mode=$1
       shift
       ;;
@@ -21,7 +21,7 @@ while (( $# > 0 )); do
       shift
       ;;
     --*)
-      echo "Usage: touchid-options [--print|--write|--sync|--is-managed|--verify-load] [--running] [--locked] [ROOT]" >&2
+      echo "Usage: touchid-options [--print|--write|--sync|--is-managed|--verify-load|--load] [--running] [--locked] [ROOT]" >&2
       exit 2
       ;;
     *)
@@ -30,13 +30,17 @@ while (( $# > 0 )); do
   esac
 done
 if (( $# > 1 )); then
-  echo "Usage: touchid-options [--print|--write|--sync|--is-managed|--verify-load] [--running] [--locked] [ROOT]" >&2
+  echo "Usage: touchid-options [--print|--write|--sync|--is-managed|--verify-load|--load] [--running] [--locked] [ROOT]" >&2
   exit 2
 fi
 root=${1:-}
 if [[ -n $root ]]; then
   [[ $root == /* ]] || { echo "Use an absolute root directory" >&2; exit 2; }
   root=${root%/}
+fi
+if [[ -n $root && ($mode == "--verify-load" || $mode == "--load") ]]; then
+  echo "touchid-options: $mode does not accept a ROOT directory" >&2
+  exit 2
 fi
 
 if ! omarchy-hw-apple-silicon; then
@@ -52,7 +56,6 @@ if [[ -n $root ]]; then
   agreed="$root/etc/omarchy-mac/touchid-on"
   options="$root/etc/modprobe.d/omarchy-mac-touchid.conf"
   module="$root/sys/module/apple_sep"
-  driver="$root/sys/bus/platform/drivers/apple_sep"
   modules_dir="$root/usr/lib/modules"
   pacman_db="$root/var/lib/pacman/local"
   lock="$root/run/omarchy-mac/touchid.lock"
@@ -61,7 +64,6 @@ else
   agreed=${OMARCHY_MAC_TOUCHID_AGREED:-/etc/omarchy-mac/touchid-on}
   options=${OMARCHY_MAC_TOUCHID_OPTIONS:-/etc/modprobe.d/omarchy-mac-touchid.conf}
   module=${OMARCHY_MAC_TOUCHID_MODULE:-/sys/module/apple_sep}
-  driver=${OMARCHY_MAC_TOUCHID_DRIVER:-/sys/bus/platform/drivers/apple_sep}
   modules_dir=${OMARCHY_MAC_TOUCHID_MODULES_DIR:-/usr/lib/modules}
   pacman_db=${OMARCHY_MAC_TOUCHID_PACMAN_DB:-/var/lib/pacman/local}
   default_lock=/run/omarchy-mac/touchid.lock
@@ -71,6 +73,7 @@ else
   lock=${OMARCHY_MAC_TOUCHID_LOCK:-$default_lock}
 fi
 lock_wait=${OMARCHY_MAC_TOUCHID_LOCK_WAIT:-300}
+load_lock_wait=${OMARCHY_MAC_TOUCHID_LOAD_LOCK_WAIT:-10}
 
 managed_header="# The owner turned on Touch ID; omarchy-mac's disable-fingerprint removes this."
 
@@ -80,13 +83,10 @@ is_managed() {
   for option_line in \
     "options apple_sep xart_writes=1 provision_keybag=1" \
     "options apple_sep xart_writes=1 provision_keybag=1 xart_guard=1" \
-    "options apple_sep xart_writes=1 provision_keybag=1 xart_guard=1 xart_guard_pins=1" \
     "options apple_sep xart_writes=1" \
     "options apple_sep xart_writes=1 xart_guard=1" \
-    "options apple_sep xart_writes=1 xart_guard=1 xart_guard_pins=1" \
     "options apple_sep provision_keybag=1" \
     "options apple_sep provision_keybag=1 xart_guard=1" \
-    "options apple_sep provision_keybag=1 xart_guard=1 xart_guard_pins=1" \
     "options apple_sep xart_guard=1" \
     "options apple_sep xart_guard=1 xart_guard_pins=1"; do
     if cmp -s "$options" <(printf '%s\n%s\n' "$managed_header" "$option_line"); then
@@ -104,7 +104,7 @@ if [[ $mode == "--is-managed" ]]; then
   fi
 fi
 
-if [[ $mode == "--verify-load" ]]; then
+if [[ $mode == "--verify-load" || $mode == "--load" ]]; then
   running=1
 fi
 
@@ -113,10 +113,6 @@ has_xart_writes=0
 has_provision_keybag=0
 has_xart_guard=0
 has_xart_guard_pins=0
-has_j293_pins=0
-all_have_xart_guard=1
-all_have_xart_guard_pins=1
-all_have_j293_pins=1
 
 scan_parms() {
   local parms=$1
@@ -129,62 +125,84 @@ scan_parms() {
   fi
   if grep -Eq '^xart_guard(:|$)' <<<"$parms"; then
     has_xart_guard=1
-  else
-    all_have_xart_guard=0
   fi
   if grep -Eq '^xart_guard_pins(:|$)' <<<"$parms"; then
     has_xart_guard_pins=1
-  else
-    all_have_xart_guard_pins=0
   fi
 }
 
-scan_j293_tags() {
-  local abi=$1 tag=$2
-  if [[ $abi == "1" && $tag == "1" ]]; then
-    has_j293_pins=1
-  else
-    all_have_j293_pins=0
+resolve_release_module() {
+  local rel=$1 resolved=""
+  local -a candidates=()
+  if [[ -z $root ]]; then
+    resolved=$(modinfo -k "$rel" -F filename apple_sep 2>/dev/null || true)
   fi
+  if [[ -n $resolved && -f $resolved ]]; then
+    printf '%s\n' "$resolved"
+    return 0
+  fi
+  shopt -s nullglob
+  candidates=("$modules_dir/$rel"/updates/apple*sep.ko*)
+  if (( ${#candidates[@]} == 0 )); then
+    candidates=("$modules_dir/$rel"/kernel/drivers/soc/apple/apple*sep.ko*)
+  fi
+  shopt -u nullglob
+  if (( ${#candidates[@]} > 0 )); then
+    printf '%s\n' "${candidates[0]}"
+    return 0
+  fi
+  return 1
+}
+
+release_is_pacman_owned() {
+  local rel_dir=$1 candidate
+  local -a check_files=()
+  [[ -e $rel_dir/pkgbase ]] && check_files+=("$rel_dir/pkgbase")
+  shopt -s nullglob
+  check_files+=("$rel_dir"/kernel/drivers/soc/apple/apple*sep.ko*)
+  shopt -u nullglob
+  for candidate in "${check_files[@]}"; do
+    if [[ -n $root ]]; then
+      pacman --root "$root" -Qqo "$candidate" >/dev/null 2>&1 && return 0
+    else
+      pacman -Qqo "$candidate" >/dev/null 2>&1 && return 0
+    fi
+  done
+  return 1
 }
 
 mods=()
+mod_rel_dirs=()
 if (( ! running )); then
   shopt -s nullglob
-  mods=("$modules_dir"/*/kernel/drivers/soc/apple/apple*sep.ko*)
+  rel_dirs=("$modules_dir"/*/)
   shopt -u nullglob
 
-  # Exclude unowned kernel-modules-hook saved trees when package-owned modules exist.
+  for rel_dir in "${rel_dirs[@]}"; do
+    rel_dir=${rel_dir%/}
+    rel=${rel_dir##*/}
+    if resolved=$(resolve_release_module "$rel"); then
+      mods+=("$resolved")
+      mod_rel_dirs+=("$rel_dir")
+    fi
+  done
+
+  # Exclude unowned kernel-modules-hook saved trees when package-owned releases have modules.
   if (( ${#mods[@]} > 0 )) && [[ -d $pacman_db ]] && command -v pacman >/dev/null 2>&1; then
-    owned=()
-    for mod in "${mods[@]}"; do
-      if [[ -n $root ]]; then
-        pacman --root "$root" -Qqo "$mod" >/dev/null 2>&1 && owned+=("$mod")
-      else
-        pacman -Qqo "$mod" >/dev/null 2>&1 && owned+=("$mod")
+    owned_mods=()
+    for ((i = 0; i < ${#mods[@]}; i++)); do
+      if release_is_pacman_owned "${mod_rel_dirs[i]}"; then
+        owned_mods+=("${mods[i]}")
       fi
     done
-    if (( ${#owned[@]} > 0 )); then
-      mods=("${owned[@]}")
+    if (( ${#owned_mods[@]} > 0 )); then
+      mods=("${owned_mods[@]}")
     fi
   fi
 else
   release=$(uname -r 2>/dev/null || true)
-  if [[ -n $release ]]; then
-    resolved=""
-    if [[ -z $root ]]; then
-      resolved=$(modinfo -k "$release" -F filename apple_sep 2>/dev/null || true)
-    fi
-    if [[ -n $resolved && -f $resolved ]]; then
-      mods=("$resolved")
-    elif [[ -n $root || $modules_dir != "/usr/lib/modules" ]]; then
-      shopt -s nullglob
-      mods=("$modules_dir/$release"/updates/apple*sep.ko*)
-      if (( ${#mods[@]} == 0 )); then
-        mods=("$modules_dir/$release"/kernel/drivers/soc/apple/apple*sep.ko*)
-      fi
-      shopt -u nullglob
-    fi
+  if [[ -n $release ]] && resolved=$(resolve_release_module "$release"); then
+    mods=("$resolved")
   fi
 fi
 
@@ -192,21 +210,11 @@ if (( ${#mods[@]} > 0 )); then
   for mod in "${mods[@]}"; do
     if parms=$(modinfo -F parm "$mod" 2>/dev/null); then
       scan_parms "$parms"
-      abi=$(modinfo -F xart_guard_pins_abi "$mod" 2>/dev/null || true)
-      tag=$(modinfo -F xart_guard_pins_j293 "$mod" 2>/dev/null || true)
-      scan_j293_tags "$abi" "$tag"
-    else
-      all_have_xart_guard=0
-      all_have_xart_guard_pins=0
-      all_have_j293_pins=0
     fi
   done
 elif [[ -z $root ]]; then
   if parms=$(modinfo -F parm apple_sep 2>/dev/null); then
     scan_parms "$parms"
-    abi=$(modinfo -F xart_guard_pins_abi apple_sep 2>/dev/null || true)
-    tag=$(modinfo -F xart_guard_pins_j293 apple_sep 2>/dev/null || true)
-    scan_j293_tags "$abi" "$tag"
   fi
 fi
 
@@ -214,27 +222,22 @@ if (( ! probed )) && (( running || ${#mods[@]} == 0 )) && [[ -d $module/paramete
   probed=1
   [[ -e $module/parameters/xart_writes ]] && has_xart_writes=1
   [[ -e $module/parameters/provision_keybag ]] && has_provision_keybag=1
-  if [[ -e $module/parameters/xart_guard ]]; then
-    has_xart_guard=1
-  else
-    all_have_xart_guard=0
-  fi
-  if [[ -e $module/parameters/xart_guard_pins ]]; then
-    has_xart_guard_pins=1
-  else
-    all_have_xart_guard_pins=0
-  fi
-  all_have_j293_pins=0
+  [[ -e $module/parameters/xart_guard ]] && has_xart_guard=1
+  [[ -e $module/parameters/xart_guard_pins ]] && has_xart_guard_pins=1
 fi
 
+board_readable=0
 is_j616c=0
-if [[ -r $tree/compatible ]] && tr '\0' '\n' <"$tree/compatible" 2>/dev/null | grep -Fxq apple,j616c; then
-  is_j616c=1
-fi
 is_j293=0
-if [[ -r $tree/compatible ]] && tr '\0' '\n' <"$tree/compatible" 2>/dev/null | grep -Fxq apple,t8103 &&
-  tr '\0' '\n' <"$tree/compatible" 2>/dev/null | grep -Fxq apple,j293; then
-  is_j293=1
+if [[ -r $tree/compatible ]] && [[ -n $(tr -d '\0' <"$tree/compatible" 2>/dev/null) ]]; then
+  board_readable=1
+  if tr '\0' '\n' <"$tree/compatible" 2>/dev/null | grep -Fxq apple,j616c; then
+    is_j616c=1
+  fi
+  if tr '\0' '\n' <"$tree/compatible" 2>/dev/null | grep -Fxq apple,t8103 &&
+    tr '\0' '\n' <"$tree/compatible" 2>/dev/null | grep -Fxq apple,j293; then
+    is_j293=1
+  fi
 fi
 
 # Split whitespace-separated module options honoring double quotes.
@@ -261,32 +264,32 @@ tokenize_options() {
   '
 }
 
-if [[ $mode == "--verify-load" ]]; then
-  (( is_j293 )) || exit 0
-  if (( ! probed || ! has_xart_guard || ! all_have_xart_guard || ! has_xart_guard_pins || ! all_have_xart_guard_pins || ! has_j293_pins || ! all_have_j293_pins )); then
-    echo "touchid-options: refusing to load apple_sep on J293: running kernel lacks xart_guard, xart_guard_pins, or xart_guard_pins_j293=1" >&2
-    exit 1
+verify_load() {
+  local config_text depends_text line mod_base sep_insmods sep_path sep_line sep_opts
+  local target_parms eff_guard eff_pins raw token key val runtime_dir
+  local -a modprobe_args=()
+  if (( ! board_readable )); then
+    echo "touchid-options: refusing to load apple_sep: cannot read board identity ($tree/compatible)" >&2
+    return 1
   fi
-  modprobe_args=()
+  (( is_j293 )) || return 0
   runtime_dir=${OMARCHY_MAC_TOUCHID_RUNTIME_MODPROBE_DIR:-}
   if [[ -n $runtime_dir ]]; then
     modprobe_args=(-C "$runtime_dir" -C /etc/modprobe.d -C /run/modprobe.d -C /usr/local/lib/modprobe.d -C /usr/lib/modprobe.d)
-  elif [[ -n $root ]]; then
-    modprobe_args=(-C "$root/etc/modprobe.d" -C "$root/run/modprobe.d" -C "$root/usr/local/lib/modprobe.d" -C "$root/usr/lib/modprobe.d")
   fi
   if ! config_text=$(modprobe "${modprobe_args[@]}" -c 2>/dev/null); then
     echo "touchid-options: refusing to load apple_sep on J293: modprobe -c failed" >&2
-    exit 1
+    return 1
   fi
   while IFS= read -r line; do
     if [[ $line =~ ^[[:space:]]*softdep[[:space:]]+(apple_sep|apple-sep)([[:space:]]|$) ]]; then
       echo "touchid-options: refusing to load apple_sep on J293: softdep directive present ($line)" >&2
-      exit 1
+      return 1
     fi
   done <<<"$config_text"
   if ! depends_text=$(modprobe "${modprobe_args[@]}" --show-depends apple-sep 2>/dev/null); then
     echo "touchid-options: refusing to load apple_sep on J293: modprobe --show-depends apple-sep failed" >&2
-    exit 1
+    return 1
   fi
   sep_insmods=0
   sep_path=""
@@ -296,10 +299,10 @@ if [[ $mode == "--verify-load" ]]; then
     [[ -n $line ]] || continue
     if [[ $line =~ ^[[:space:]]*install[[:space:]] ]]; then
       echo "touchid-options: refusing to load apple_sep on J293: install directive present ($line)" >&2
-      exit 1
+      return 1
     elif [[ $line =~ ^[[:space:]]*builtin[[:space:]]+(apple_sep|apple-sep)([[:space:]]|$) ]]; then
       echo "touchid-options: refusing to load apple_sep on J293: built-in apple_sep cannot take modprobe options ($line)" >&2
-      exit 1
+      return 1
     elif [[ $line =~ ^[[:space:]]*insmod[[:space:]]+([^[:space:]]+)([[:space:]]+(.*))?$ ]]; then
       mod_base=${BASH_REMATCH[1]##*/}
       mod_base=${mod_base%%.ko*}
@@ -314,7 +317,7 @@ if [[ $mode == "--verify-load" ]]; then
   done <<<"$depends_text"
   if (( sep_insmods != 1 )); then
     echo "touchid-options: refusing to load apple_sep on J293: expected one insmod apple_sep line, found $sep_insmods" >&2
-    exit 1
+    return 1
   fi
   # Verify the exact module file kmod will insmod declares the J293 guard tags.
   if ! target_parms=$(modinfo -F parm "$sep_path" 2>/dev/null) ||
@@ -323,14 +326,14 @@ if [[ $mode == "--verify-load" ]]; then
     [[ $(modinfo -F xart_guard_pins_abi "$sep_path" 2>/dev/null || true) != "1" ]] ||
     [[ $(modinfo -F xart_guard_pins_j293 "$sep_path" 2>/dev/null || true) != "1" ]]; then
     echo "touchid-options: refusing to load apple_sep on J293: resolved module lacks xart_guard_pins_j293=1 ($sep_path)" >&2
-    exit 1
+    return 1
   fi
   eff_guard=""
   eff_pins=""
   while IFS=$'\t' read -r raw token; do
     if [[ $raw == "--" ]]; then
       echo "touchid-options: refusing to load apple_sep on J293: bare -- in module options ($sep_line)" >&2
-      exit 1
+      return 1
     fi
     [[ $token == *=* ]] || continue
     key=${token%%=*}
@@ -342,16 +345,39 @@ if [[ $mode == "--verify-load" ]]; then
     esac
   done < <(tokenize_options <<<"$sep_opts")
   if [[ $eff_guard == "1" && $eff_pins == "1" ]]; then
-    exit 0
+    return 0
   fi
   echo "touchid-options: refusing to load apple_sep on J293: effective options lack xart_guard=1 and xart_guard_pins=1 ($sep_line)" >&2
-  exit 1
+  return 1
+}
+
+if [[ $mode == "--verify-load" ]]; then
+  verify_load
+  exit $?
+fi
+
+if [[ $mode == "--load" ]]; then
+  if (( ! locked )); then
+    if ! { mkdir -p -m 0755 "${lock%/*}" && exec {lock_fd}>>"$lock"; } 2>/dev/null; then
+      echo "touchid-options: refusing to load apple_sep: its lock, $lock, could not be opened." >&2
+      exit 1
+    elif ! flock -w "$load_lock_wait" "$lock_fd"; then
+      echo "touchid-options: refusing to load apple_sep: timed out waiting for $lock." >&2
+      exit 1
+    fi
+  fi
+  if [[ ! -e $agreed ]]; then
+    exit 0
+  fi
+  verify_load || exit 1
+  modprobe apple-sep
+  exit $?
 fi
 
 driver_options=()
 if (( probed )); then
   if (( is_j293 )); then
-    if (( has_xart_guard && has_xart_guard_pins && has_j293_pins )); then
+    if (( has_xart_guard && has_xart_guard_pins )); then
       driver_options+=("xart_guard=1" "xart_guard_pins=1")
     fi
   else
@@ -395,6 +421,14 @@ if [[ ! -e $agreed ]]; then
 fi
 
 if (( ! probed )); then
+  exit 0
+fi
+
+if (( ! board_readable )); then
+  if [[ $mode == "--write" ]]; then
+    echo "Touch ID's driver options could not be written: cannot read board identity ($tree/compatible)." >&2
+    exit 1
+  fi
   exit 0
 fi
 

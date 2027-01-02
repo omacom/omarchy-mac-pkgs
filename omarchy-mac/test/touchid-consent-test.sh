@@ -18,7 +18,8 @@ grep -Fxq 'ExecStart=/usr/lib/omarchy-mac/touchid-status' "$units/omarchy-mac-to
   grep -Fxq 'Before=display-manager.service fprintd.service' "$units/omarchy-mac-touchid-status.service" ||
   fail 'the status is recorded before the greeter or fprintd look for a reader'
 load=$units/omarchy-mac-touchid-load.service
-grep -Fxq 'ConditionPathExists=/etc/omarchy-mac/touchid-on' "$load" && grep -Fxq 'ExecStart=/usr/bin/modprobe apple-sep' "$load" &&
+grep -Fxq 'ConditionPathExists=/etc/omarchy-mac/touchid-on' "$load" &&
+  grep -Fxq 'ExecStart=/usr/lib/omarchy-mac/touchid-options --load' "$load" &&
   grep -Fxq 'ExecStartPre=/usr/bin/udevadm wait --timeout=20 /dev/disk/by-partlabel/iBootSystemContainer' "$load" ||
   fail "the driver loads at boot only on the owner's record, after the iBoot System Container's link it opens"
 ! grep -Eq '^(Wants|Requires|BindsTo|After)=.*\.device' "$load" ||
@@ -2206,8 +2207,8 @@ rm -f "$fixture/bin/uname"
 rm -rf "$fixture/modules/7.3.0-11-1-ARCH" "$fixture/modules/7.3.0-12-1-ARCH" "$fixture/modules/7.3.0-22-1-ARCH"
 pass 'native Swift installs without Touch ID records in all_firmware.tar.gz use in-kernel factory reading on linux-aurora 7.3.0-12+'
 
-# 13-inch M1 MacBook Pro (J293): requires xart_guard_pins_j293=1, writes
-# xart_guard=1 xart_guard_pins=1, and verifies effective modprobe options.
+# 13-inch M1 MacBook Pro (J293): requires OS firmware 27.2 and xart_guard_pins_j293=1,
+# writes xart_guard=1 xart_guard_pins=1, verifies load under touchid.lock, and covers touchid-enable.
 j293_work=$work/j293
 mkdir -p "$j293_work/bin" "$j293_work/tree/soc/spi@235108000/fingerprint@0" "$j293_work/tree/chosen" \
   "$j293_work/modules/7.3.0-24-1-ARCH/kernel/drivers/soc/apple" \
@@ -2218,6 +2219,7 @@ printf 'apple,mesa-fingerprint\0' >"$j293_work/tree/soc/spi@235108000/fingerprin
 printf 'okay\0' >"$j293_work/tree/soc/spi@235108000/fingerprint@0/status"
 printf 'apple/mesacal-j293.bin\0' >"$j293_work/tree/soc/spi@235108000/fingerprint@0/firmware-name"
 printf '00000000-0000-0000-0000-000000000001\0' >"$j293_work/tree/chosen/apfs-preboot-uuid"
+printf '13.5\0' >"$j293_work/tree/chosen/asahi,os-fw-version"
 : >"$j293_work/modules/7.3.0-24-1-ARCH/kernel/drivers/soc/apple/apple-sep.ko"
 : >"$j293_work/modules/7.3.0-24-1.1-ARCH/kernel/drivers/soc/apple/apple-sep.ko"
 : >"$j293_work/fw/updates/apple/mesacal-j293.bin"
@@ -2225,19 +2227,32 @@ printf '#!/bin/bash\nexit 0\n' >"$j293_work/bin/omarchy-hw-apple-silicon"
 printf '#!/bin/bash\necho "${J293_KREL}"\n' >"$j293_work/bin/uname"
 cat >"$j293_work/bin/modinfo" <<'STUB'
 #!/bin/bash
+rel=""
 if [[ $1 == "-k" ]]; then
+  rel=$2
   shift 2
 fi
 field=$2 target=$3
 case "$field:$target" in
   filename:*)
+    if [[ -n ${J293_MODINFO_FILENAME:-} && $rel == "${J293_MODINFO_EXPECT_REL:-$rel}" ]]; then
+      echo "$J293_MODINFO_FILENAME"
+      exit 0
+    fi
     exit 1 ;;
+  parm:*resolved-custom/apple-sep.ko*)
+    printf 'xart_guard:i8\nxart_guard_pins:u8\nkeystore_only:byte\n' ;;
   parm:*updates/apple-sep.ko*)
     printf 'xart_guard:i8\nxart_guard_pins:u8\nkeystore_only:byte\n' ;;
   xart_guard_pins_abi:*updates/apple-sep.ko*)
     echo 1 ;;
   xart_guard_pins_j293:*updates/apple-sep.ko*)
+    if [[ -n ${J293_UPDATES_TAGGED:-} ]]; then
+      echo 1
+    fi
     exit 0 ;;
+  parm:*7.3.0-20-1-ARCH*)
+    printf 'xart_writes:bool\nprovision_keybag:bool\nkeystore_only:byte\n' ;;
   parm:*7.3.0-24-1-ARCH*)
     printf 'xart_writes:bool\nprovision_keybag:bool\nxart_guard:i8\nxart_guard_pins:u8\nkeystore_only:byte\n' ;;
   parm:*7.3.0-24-1.1-ARCH*)
@@ -2273,6 +2288,15 @@ case "$*" in
     fi
     exit 0 ;;
 esac
+if [[ -n ${J293_MODPROBE_LOG:-} ]]; then
+  printf '%s\n' "$*" >>"$J293_MODPROBE_LOG"
+fi
+if [[ -n ${J293_CREATE_NODE:-} ]]; then
+  touch "$J293_CREATE_NODE"
+fi
+if [[ -n ${J293_CREATE_KEYBAG:-} ]]; then
+  touch "$J293_CREATE_KEYBAG"
+fi
 exit 0
 STUB
 chmod +x "$j293_work/bin/"*
@@ -2287,18 +2311,49 @@ j293_env() {
     OMARCHY_MAC_TOUCHID_PACMAN_DB="$j293_work/no-pacman" \
     "$@"
 }
+# Untested 13.5 firmware stays gated even on a tagged kernel.
+[[ $(J293_KREL=7.3.0-24-1.1-ARCH j293_env "$work/root/usr/lib/omarchy-mac/touchid-eligibility") == "unsupported:firmware" ]] ||
+  fail 'J293 reports unsupported:firmware on untested 13.5 OS firmware'
+! J293_KREL=7.3.0-24-1.1-ARCH j293_env "$work/root/usr/lib/omarchy-mac/touchid-eligibility" kernel-ready >/dev/null 2>&1 ||
+  fail 'J293 kernel-ready fails on untested 13.5 OS firmware'
+# Verified 27.2 firmware gates on xart_guard_pins_j293=1.
+printf '27.2\0' >"$j293_work/tree/chosen/asahi,os-fw-version"
 [[ $(J293_KREL=7.3.0-24-1-ARCH j293_env "$work/root/usr/lib/omarchy-mac/touchid-eligibility") == "unsupported:kernel" ]] ||
   fail 'J293 reports unsupported:kernel on stock 7.3.0-24 without xart_guard_pins_j293'
 ! J293_KREL=7.3.0-24-1-ARCH j293_env "$work/root/usr/lib/omarchy-mac/touchid-eligibility" kernel-ready >/dev/null 2>&1 ||
   fail 'J293 kernel-ready fails without xart_guard_pins_j293'
 [[ $(J293_KREL=7.3.0-24-1.1-ARCH j293_env "$work/root/usr/lib/omarchy-mac/touchid-eligibility") == "available" ]] ||
-  fail 'J293 reports available when xart_guard_pins_j293=1 is declared'
+  fail 'J293 reports available on 27.2 when xart_guard_pins_j293=1 is declared'
 J293_KREL=7.3.0-24-1.1-ARCH j293_env "$work/root/usr/lib/omarchy-mac/touchid-eligibility" kernel-ready ||
-  fail 'J293 kernel-ready passes with xart_guard_pins_j293=1'
-[[ $(J293_KREL=7.3.0-24-1.1-ARCH j293_env "$work/root/usr/lib/omarchy-mac/touchid-options" --running --print) == "xart_guard=1 xart_guard_pins=1" ]] ||
-  fail 'J293 emits xart_guard=1 xart_guard_pins=1 for running kernel with j293 tag'
-# Mixed installed kernels (tagged + older untagged with xart_writes/provision_keybag):
-# J293 still emits only xart_guard=1 xart_guard_pins=1 and never unguarded write switches.
+  fail 'J293 kernel-ready passes on 27.2 with xart_guard_pins_j293=1'
+# Exercise the production modinfo -k <release> -F filename apple_sep path
+# pointing to a file outside the fallback globs (both --running and installed).
+mkdir -p "$j293_work/resolved-custom" "$j293_work/filename-only-mods/7.3.0-99-1-ARCH"
+: >"$j293_work/resolved-custom/apple-sep.ko"
+[[ $(J293_KREL=7.3.0-99-1-ARCH J293_MODINFO_EXPECT_REL=7.3.0-99-1-ARCH \
+  J293_MODINFO_FILENAME="$j293_work/resolved-custom/apple-sep.ko" \
+  j293_env OMARCHY_MAC_TOUCHID_MODULES_DIR="$j293_work/filename-only-mods" \
+  "$work/root/usr/lib/omarchy-mac/touchid-options" --running --print) == "xart_guard=1 xart_guard_pins=1" ]] ||
+  fail 'J293 --running --print uses modinfo -k -F filename when fallback globs are empty'
+[[ $(J293_KREL=7.3.0-99-1-ARCH J293_MODINFO_EXPECT_REL=7.3.0-99-1-ARCH \
+  J293_MODINFO_FILENAME="$j293_work/resolved-custom/apple-sep.ko" \
+  j293_env OMARCHY_MAC_TOUCHID_MODULES_DIR="$j293_work/filename-only-mods" \
+  "$work/root/usr/lib/omarchy-mac/touchid-options" --print) == "xart_guard=1 xart_guard_pins=1" ]] ||
+  fail 'J293 installed --print uses modinfo -k -F filename when fallback globs are empty'
+# Tagged updates/ replacement over an untagged packaged module: eligibility and --print agree.
+mkdir -p "$j293_work/updates-tagged-mods/7.3.0-24-1-ARCH/kernel/drivers/soc/apple" \
+  "$j293_work/updates-tagged-mods/7.3.0-24-1-ARCH/updates"
+: >"$j293_work/updates-tagged-mods/7.3.0-24-1-ARCH/kernel/drivers/soc/apple/apple-sep.ko"
+: >"$j293_work/updates-tagged-mods/7.3.0-24-1-ARCH/updates/apple-sep.ko"
+[[ $(J293_KREL=7.3.0-24-1-ARCH J293_UPDATES_TAGGED=1 j293_env \
+  OMARCHY_MAC_TOUCHID_MODULES_DIR="$j293_work/updates-tagged-mods" \
+  "$work/root/usr/lib/omarchy-mac/touchid-eligibility") == "available" ]] ||
+  fail 'J293 eligibility sees tagged updates/ replacement over untagged packaged module'
+[[ $(J293_KREL=7.3.0-24-1-ARCH J293_UPDATES_TAGGED=1 j293_env \
+  OMARCHY_MAC_TOUCHID_MODULES_DIR="$j293_work/updates-tagged-mods" \
+  "$work/root/usr/lib/omarchy-mac/touchid-options" --print) == "xart_guard=1 xart_guard_pins=1" ]] ||
+  fail 'J293 installed --print agrees with eligibility for tagged updates/ replacement'
+# Mixed installed kernels and downgraded 7.3.0-24 kernel keep xart_guard=1 xart_guard_pins=1 without xart_writes.
 [[ $(J293_KREL=7.3.0-24-1.1-ARCH j293_env "$work/root/usr/lib/omarchy-mac/touchid-options" --print) == "xart_guard=1 xart_guard_pins=1" ]] ||
   fail 'J293 mixed installed kernels emit xart_guard=1 xart_guard_pins=1 without xart_writes'
 touch "$j293_work/etc/omarchy-mac/touchid-on"
@@ -2306,23 +2361,59 @@ J293_KREL=7.3.0-24-1.1-ARCH j293_env "$work/root/usr/lib/omarchy-mac/touchid-opt
   fail 'J293 --sync succeeds with mixed installed kernels'
 grep -Fxq 'options apple_sep xart_guard=1 xart_guard_pins=1' "$j293_work/etc/modprobe.d/omarchy-mac-touchid.conf" ||
   fail 'J293 --sync writes only xart_guard=1 xart_guard_pins=1'
-# Untagged-only installed kernels and sysfs fallback never emit xart_writes on J293.
-mkdir -p "$j293_work/untagged-mods/7.3.0-24-1-ARCH/kernel/drivers/soc/apple"
-: >"$j293_work/untagged-mods/7.3.0-24-1-ARCH/kernel/drivers/soc/apple/apple-sep.ko"
-[[ -z $(J293_KREL=7.3.0-24-1-ARCH OMARCHY_MAC_TOUCHID_MODULES_DIR="$j293_work/untagged-mods" j293_env \
-  OMARCHY_MAC_TOUCHID_MODULES_DIR="$j293_work/untagged-mods" "$work/root/usr/lib/omarchy-mac/touchid-options" --print) ]] ||
-  fail 'J293 untagged-only kernels emit no options'
-J293_KREL=7.3.0-24-1-ARCH j293_env OMARCHY_MAC_TOUCHID_MODULES_DIR="$j293_work/untagged-mods" \
+# Downgrading to stock 7.3.0-24 (which declares both guard parameters) preserves the guard pair on --sync.
+mkdir -p "$j293_work/downgrade-mods/7.3.0-24-1-ARCH/kernel/drivers/soc/apple"
+: >"$j293_work/downgrade-mods/7.3.0-24-1-ARCH/kernel/drivers/soc/apple/apple-sep.ko"
+J293_KREL=7.3.0-24-1-ARCH j293_env OMARCHY_MAC_TOUCHID_MODULES_DIR="$j293_work/downgrade-mods" \
   "$work/root/usr/lib/omarchy-mac/touchid-options" --sync --locked ||
-  fail 'J293 --sync succeeds when removing managed options for untagged-only kernels'
+  fail 'J293 --sync preserves guard pair on downgraded kernel with both guard parameters'
+grep -Fxq 'options apple_sep xart_guard=1 xart_guard_pins=1' "$j293_work/etc/modprobe.d/omarchy-mac-touchid.conf" ||
+  fail 'J293 downgraded kernel keeps xart_guard=1 xart_guard_pins=1 without xart_writes'
+# An unreadable board identity leaves an existing managed options file untouched on --sync,
+# and never creates a new unguarded file when no options file exists yet.
+J293_KREL=7.3.0-24-1-ARCH j293_env OMARCHY_MAC_TOUCHID_TREE="$j293_work/no-tree" \
+  "$work/root/usr/lib/omarchy-mac/touchid-options" --sync --locked ||
+  fail 'unreadable board identity exits 0 on --sync'
+grep -Fxq 'options apple_sep xart_guard=1 xart_guard_pins=1' "$j293_work/etc/modprobe.d/omarchy-mac-touchid.conf" ||
+  fail 'unreadable board identity leaves existing managed options file alone'
+rm -f "$j293_work/etc/modprobe.d/omarchy-mac-touchid.conf"
+J293_KREL=7.3.0-24-1-ARCH j293_env OMARCHY_MAC_TOUCHID_TREE="$j293_work/no-tree" \
+  "$work/root/usr/lib/omarchy-mac/touchid-options" --sync --locked ||
+  fail 'unreadable board identity exits 0 on --sync when options file is absent'
 [[ ! -e $j293_work/etc/modprobe.d/omarchy-mac-touchid.conf ]] ||
-  fail 'J293 --sync removes managed options when no installed kernel has the j293 tag'
+  fail 'unreadable board identity must never create an unguarded options file'
+! J293_KREL=7.3.0-24-1-ARCH j293_env OMARCHY_MAC_TOUCHID_TREE="$j293_work/no-tree" \
+  "$work/root/usr/lib/omarchy-mac/touchid-options" --write --locked >/dev/null 2>&1 ||
+  fail 'unreadable board identity fails closed on --write'
+# Restore managed file for the pre-guard removal check below.
+J293_KREL=7.3.0-24-1.1-ARCH j293_env "$work/root/usr/lib/omarchy-mac/touchid-options" --sync --locked ||
+  fail 'J293 --sync restores managed options file'
+# Pre-#2591 kernel lacking guard parameters emits nothing and removes managed options on --sync.
+mkdir -p "$j293_work/preguard-mods/7.3.0-20-1-ARCH/kernel/drivers/soc/apple"
+: >"$j293_work/preguard-mods/7.3.0-20-1-ARCH/kernel/drivers/soc/apple/apple-sep.ko"
+[[ -z $(J293_KREL=7.3.0-20-1-ARCH j293_env OMARCHY_MAC_TOUCHID_MODULES_DIR="$j293_work/preguard-mods" \
+  "$work/root/usr/lib/omarchy-mac/touchid-options" --print) ]] ||
+  fail 'J293 pre-guard kernels emit no options'
+J293_KREL=7.3.0-20-1-ARCH j293_env OMARCHY_MAC_TOUCHID_MODULES_DIR="$j293_work/preguard-mods" \
+  "$work/root/usr/lib/omarchy-mac/touchid-options" --sync --locked ||
+  fail 'J293 --sync succeeds when removing managed options for pre-guard kernels'
+[[ ! -e $j293_work/etc/modprobe.d/omarchy-mac-touchid.conf ]] ||
+  fail 'J293 --sync removes managed options when no installed kernel has guard parameters'
+# Sysfs fallback never emits unguarded xart_writes on J293.
 mkdir -p "$j293_work/empty-mods" "$j293_work/sysmod/parameters"
 : >"$j293_work/sysmod/parameters/xart_writes"
 : >"$j293_work/sysmod/parameters/provision_keybag"
 [[ -z $(J293_KREL=7.3.0-24-1-ARCH j293_env OMARCHY_MAC_TOUCHID_MODULES_DIR="$j293_work/empty-mods" \
   OMARCHY_MAC_TOUCHID_MODULE="$j293_work/sysmod" "$work/root/usr/lib/omarchy-mac/touchid-options" --print) ]] ||
   fail 'J293 sysfs fallback never emits unguarded xart_writes'
+# --verify-load and --load reject ROOT and unreadable board identity.
+! J293_KREL=7.3.0-24-1.1-ARCH j293_env "$work/root/usr/lib/omarchy-mac/touchid-options" --verify-load "$j293_work" >/dev/null 2>&1 ||
+  fail '--verify-load rejects a ROOT argument'
+! J293_KREL=7.3.0-24-1.1-ARCH j293_env "$work/root/usr/lib/omarchy-mac/touchid-options" --load "$j293_work" >/dev/null 2>&1 ||
+  fail '--load rejects a ROOT argument'
+! J293_KREL=7.3.0-24-1.1-ARCH j293_env OMARCHY_MAC_TOUCHID_TREE="$j293_work/no-tree" \
+  "$work/root/usr/lib/omarchy-mac/touchid-options" --verify-load >/dev/null 2>&1 ||
+  fail '--verify-load refuses unreadable board identity'
 J293_KREL=7.3.0-24-1.1-ARCH j293_env "$work/root/usr/lib/omarchy-mac/touchid-options" --verify-load ||
   fail 'J293 --verify-load passes when modprobe enforces xart_guard=1 xart_guard_pins=1'
 ! J293_KREL=7.3.0-24-1.1-ARCH J293_UNTAGGED_TARGET=1 j293_env "$work/root/usr/lib/omarchy-mac/touchid-options" --verify-load >/dev/null 2>&1 ||
@@ -2337,16 +2428,25 @@ J293_KREL=7.3.0-24-1.1-ARCH j293_env "$work/root/usr/lib/omarchy-mac/touchid-opt
   fail 'J293 --verify-load fails closed when effective options override xart_guard=0'
 ! J293_KREL=7.3.0-24-1.1-ARCH J293_PINS_ZERO=1 j293_env "$work/root/usr/lib/omarchy-mac/touchid-options" --verify-load >/dev/null 2>&1 ||
   fail 'J293 --verify-load fails closed when effective options override xart-guard-pins=0'
-# Boot load unit rechecks consent and --verify-load after udevadm wait, before modprobe.
+# Locked --load mode: skips cleanly if consent is withdrawn, loads under touchid.lock when present.
+: >"$j293_work/modprobe.log"
+rm -f "$j293_work/etc/omarchy-mac/touchid-on"
+J293_KREL=7.3.0-24-1.1-ARCH J293_MODPROBE_LOG="$j293_work/modprobe.log" \
+  j293_env "$work/root/usr/lib/omarchy-mac/touchid-options" --load ||
+  fail '--load exits 0 without loading when consent was withdrawn'
+[[ ! -s $j293_work/modprobe.log ]] || fail '--load must not invoke modprobe without touchid-on'
+touch "$j293_work/etc/omarchy-mac/touchid-on"
+J293_KREL=7.3.0-24-1.1-ARCH J293_MODPROBE_LOG="$j293_work/modprobe.log" \
+  j293_env "$work/root/usr/lib/omarchy-mac/touchid-options" --load ||
+  fail '--load verifies and loads apple-sep under touchid.lock'
+grep -Fxq 'apple-sep' "$j293_work/modprobe.log" || fail '--load invoked modprobe apple-sep'
+# Boot load unit runs --load after udevadm wait.
 load_unit="$work/root/usr/lib/systemd/system/omarchy-mac-touchid-load.service"
 wait_line=$(grep -n '^ExecStartPre=/usr/bin/udevadm wait ' "$load_unit" | head -n 1 | cut -d: -f1)
-recheck_consent_line=$(grep -n '^ExecStartPre=/usr/bin/test -e /etc/omarchy-mac/touchid-on$' "$load_unit" | head -n 1 | cut -d: -f1)
-recheck_verify_line=$(grep -n '^ExecStartPre=/usr/lib/omarchy-mac/touchid-options --verify-load$' "$load_unit" | head -n 1 | cut -d: -f1)
-modprobe_line=$(grep -n '^ExecStart=/usr/bin/modprobe apple-sep$' "$load_unit" | head -n 1 | cut -d: -f1)
-[[ -n $wait_line && -n $recheck_consent_line && -n $recheck_verify_line && -n $modprobe_line ]] &&
-  (( wait_line < recheck_consent_line && recheck_consent_line < recheck_verify_line && recheck_verify_line < modprobe_line )) ||
-  fail 'omarchy-mac-touchid-load.service rechecks touchid-on and --verify-load after udevadm wait and before modprobe'
-# Non-J293 replacement module in updates/ takes precedence for --running --print.
+load_line=$(grep -n '^ExecStart=/usr/lib/omarchy-mac/touchid-options --load$' "$load_unit" | head -n 1 | cut -d: -f1)
+[[ -n $wait_line && -n $load_line ]] && (( wait_line < load_line )) ||
+  fail 'omarchy-mac-touchid-load.service runs touchid-options --load after udevadm wait'
+# Non-J293 replacement module in updates/ takes precedence for --running --print and installed --print.
 j616c_work=$work/j616c-updates
 mkdir -p "$j616c_work/tree" "$j616c_work/modules/7.3.0-24-1-ARCH/kernel/drivers/soc/apple" \
   "$j616c_work/modules/7.3.0-24-1-ARCH/updates"
@@ -2356,7 +2456,70 @@ printf 'apple,j616c\0apple,t6041\0apple,arm-platform\0' >"$j616c_work/tree/compa
 [[ $(J293_KREL=7.3.0-24-1-ARCH j293_env OMARCHY_MAC_TOUCHID_TREE="$j616c_work/tree" \
   OMARCHY_MAC_TOUCHID_MODULES_DIR="$j616c_work/modules" "$work/root/usr/lib/omarchy-mac/touchid-options" --running --print) == "xart_guard=1" ]] ||
   fail 'J616c --running --print inspects updates/ replacement module over packaged kernel/ module'
-pass 'J293 guarded Touch ID gates on xart_guard_pins_j293=1, emits guard+pins options, and verifies load fail-closed'
+# J293 touchid-enable end-to-end branches: keystore-only restart, unguarded loaded driver,
+# owner-edited options, failed --verify-load cleanup, and successful guarded setup.
+j293_en=$j293_work/enable
+mkdir -p "$j293_en/helpers" "$j293_en/bin" "$j293_en/etc/omarchy-mac" "$j293_en/etc/modprobe.d" \
+  "$j293_en/run" "$j293_en/sysmod/parameters" "$j293_en/drv"
+cp "$work/root/usr/lib/omarchy-mac/touchid-eligibility" \
+  "$work/root/usr/lib/omarchy-mac/touchid-options" \
+  "$work/root/usr/lib/omarchy-mac/touchid-enable" "$j293_en/helpers/"
+printf '#!/bin/bash\nexit 0\n' >"$j293_en/helpers/sep-readonly"
+printf '#!/bin/bash\nexit 0\n' >"$j293_en/helpers/touchid-pam"
+printf '#!/bin/bash\nif [[ $1 == "start" ]]; then echo ready >"%s/run/touchid"; fi\nexit 0\n' "$j293_en" >"$j293_en/bin/systemctl"
+chmod +x "$j293_en/helpers/"* "$j293_en/bin/"*
+j293_enable_env() {
+  env PATH="$j293_en/bin:$j293_work/bin:$PATH" \
+    OMARCHY_MAC_TOUCHID_HELPERS="$j293_en/helpers" \
+    OMARCHY_MAC_TOUCHID_TREE="$j293_work/tree" \
+    OMARCHY_MAC_TOUCHID_FIRMWARE="$j293_work/fw" \
+    OMARCHY_MAC_TOUCHID_MODULES_DIR="$j293_work/modules" \
+    OMARCHY_MAC_TOUCHID_AGREED="$j293_en/etc/omarchy-mac/touchid-on" \
+    OMARCHY_MAC_TOUCHID_OPTIONS="$j293_en/etc/modprobe.d/omarchy-mac-touchid.conf" \
+    OMARCHY_MAC_TOUCHID_STATUS="$j293_en/run/touchid" \
+    OMARCHY_MAC_TOUCHID_NODE="$j293_en/run/sep-bio" \
+    OMARCHY_MAC_TOUCHID_KEYBAG="$j293_en/run/keybag" \
+    OMARCHY_MAC_TOUCHID_LOADED="$j293_en/run/loaded" \
+    OMARCHY_MAC_TOUCHID_MODULE="$j293_en/sysmod" \
+    OMARCHY_MAC_TOUCHID_DRIVER="$j293_en/drv" \
+    OMARCHY_MAC_TOUCHID_PACMAN_DB="$j293_work/no-pacman" \
+    "$@"
+}
+# 1) Keystore-only already running: writes options, verifies load, keeps consent, asks for restart.
+echo 1 >"$j293_en/sysmod/parameters/keystore_only"
+out=$(J293_KREL=7.3.0-24-1.1-ARCH j293_enable_env "$j293_en/helpers/touchid-enable" 2>&1) && rc=0 || rc=$?
+(( rc == 1 )) && [[ $out == *"keystore-only"* && -e $j293_en/etc/omarchy-mac/touchid-on ]] &&
+  grep -Fxq 'options apple_sep xart_guard=1 xart_guard_pins=1' "$j293_en/etc/modprobe.d/omarchy-mac-touchid.conf" ||
+  fail 'J293 touchid-enable saves options and requests restart when keystore-only is loaded' "$out"
+rm -f "$j293_en/sysmod/parameters/keystore_only" "$j293_en/etc/omarchy-mac/touchid-on" "$j293_en/etc/modprobe.d/omarchy-mac-touchid.conf"
+# 2) Driver already loaded without guard: saves options, verifies load, requests restart.
+echo 0 >"$j293_en/sysmod/parameters/xart_guard"
+echo 0 >"$j293_en/sysmod/parameters/xart_guard_pins"
+out=$(J293_KREL=7.3.0-24-1.1-ARCH j293_enable_env "$j293_en/helpers/touchid-enable" 2>&1) && rc=0 || rc=$?
+(( rc == 1 )) && [[ $out == *"xart_guard=1 and xart_guard_pins=1"* && -e $j293_en/etc/omarchy-mac/touchid-on ]] ||
+  fail 'J293 touchid-enable requests restart when driver is already loaded without guards' "$out"
+rm -rf "$j293_en/sysmod" "$j293_en/etc/omarchy-mac/touchid-on" "$j293_en/etc/modprobe.d/omarchy-mac-touchid.conf"
+# 3) Failed --verify-load cleans up newly recorded consent and options.
+out=$(J293_KREL=7.3.0-24-1.1-ARCH J293_BAD_OPTS=1 j293_enable_env "$j293_en/helpers/touchid-enable" 2>&1) && rc=0 || rc=$?
+(( rc != 0 )) && [[ ! -e $j293_en/etc/omarchy-mac/touchid-on && ! -e $j293_en/etc/modprobe.d/omarchy-mac-touchid.conf ]] ||
+  fail 'J293 touchid-enable cleans up consent when --verify-load fails' "$out"
+# 4) Owner-edited options file is preserved while --verify-load still gates the load.
+printf 'options apple_sep xart_guard=1 xart_guard_pins=1 # custom\n' >"$j293_en/etc/modprobe.d/omarchy-mac-touchid.conf"
+out=$(J293_KREL=7.3.0-24-1.1-ARCH J293_CREATE_NODE="$j293_en/run/sep-bio" J293_CREATE_KEYBAG="$j293_en/run/keybag" \
+  j293_enable_env "$j293_en/helpers/touchid-enable" 2>&1) ||
+  fail 'J293 touchid-enable succeeds with owner-edited options when --verify-load passes' "$out"
+grep -Fxq 'options apple_sep xart_guard=1 xart_guard_pins=1 # custom' "$j293_en/etc/modprobe.d/omarchy-mac-touchid.conf" ||
+  fail 'J293 touchid-enable preserves owner-edited options file'
+# 5) Clean fresh J293 setup with mixed installed kernels succeeds and writes only the guard pair.
+rm -f "$j293_en/etc/omarchy-mac/touchid-on" "$j293_en/etc/modprobe.d/omarchy-mac-touchid.conf" \
+  "$j293_en/run/sep-bio" "$j293_en/run/keybag" "$j293_en/run/touchid" "$j293_en/run/loaded"
+out=$(J293_KREL=7.3.0-24-1.1-ARCH J293_CREATE_NODE="$j293_en/run/sep-bio" J293_CREATE_KEYBAG="$j293_en/run/keybag" \
+  j293_enable_env "$j293_en/helpers/touchid-enable" 2>&1) ||
+  fail 'J293 touchid-enable succeeds cleanly on 27.2 with mixed installed kernels' "$out"
+[[ -e $j293_en/etc/omarchy-mac/touchid-on ]] &&
+  grep -Fxq 'options apple_sep xart_guard=1 xart_guard_pins=1' "$j293_en/etc/modprobe.d/omarchy-mac-touchid.conf" ||
+  fail 'J293 touchid-enable keeps consent and writes only guard+pins options'
+pass 'J293 guarded Touch ID gates on 27.2 firmware and xart_guard_pins_j293=1, loads under touchid.lock, and passes touchid-enable branches'
 
 if command -v systemd-analyze >/dev/null; then
   stub_systemd_boot_targets "$work/root"

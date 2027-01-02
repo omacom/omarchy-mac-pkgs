@@ -251,7 +251,7 @@ if [[ ! -e $node_path && -r $module/parameters/keystore_only && $(<"$module/para
     installed_options=$("$helpers/touchid-options" --print) ||
       fail "the installed kernel's Secure Enclave driver options could not be verified"
     has_j293_guard_options "$installed_options" ||
-      fail "the installed kernel's Secure Enclave driver lacks xart_guard, xart_guard_pins, or xart_guard_pins_j293"
+      fail "the installed kernel's Secure Enclave driver lacks xart_guard or xart_guard_pins"
   fi
   "$helpers/touchid-options" --write --locked >/dev/null 2>&1 ||
     fail "the driver's options could not be written to $options"
@@ -275,10 +275,10 @@ if [[ -n $running_options && -d $module && ! -e $options && ! -e $loaded ]]; the
 fi
 if (( is_j293 && ! admin_options )); then
   if (( running_rc != 0 )) || ! has_j293_guard_options "$running_options"; then
-    fail "the running kernel's Secure Enclave driver lacks xart_guard, xart_guard_pins, or xart_guard_pins_j293"
+    fail "the running kernel's Secure Enclave driver lacks xart_guard or xart_guard_pins"
   fi
   if (( installed_rc != 0 )) || ! has_j293_guard_options "$installed_options"; then
-    fail "the installed kernel's Secure Enclave driver lacks xart_guard, xart_guard_pins, or xart_guard_pins_j293"
+    fail "the installed kernel's Secure Enclave driver lacks xart_guard or xart_guard_pins"
   fi
 fi
 if (( is_j293 )) && [[ -d $module ]] && ! live_j293_guard_active; then

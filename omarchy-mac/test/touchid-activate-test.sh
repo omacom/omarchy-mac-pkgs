@@ -301,10 +301,9 @@ touch "$fixture/wait_sep/396400000.sep/of_node/apple,no-biometric-sensor"
 rm -rf "$fixture/wait_sep/396400000.sep/of_node"
 pass 'fprintd waits for Touch ID only where the Secure Enclave driver has a device and the device tree does not rule out a sensor'
 
-# Verified inside the staged root, whose stub commands stand in for the
-# runtime's platform check, so the result never depends on the host.
 # J293 guarded activation checks: refuse before opening /dev/sep-bio unless
-# live apple_sep runs with xart_guard=1 and xart_guard_pins=1, and refuse legacy matching.
+# live apple_sep runs with xart_guard=1 and xart_guard_pins=1, refuse unreadable
+# board identity, and refuse fresh-boot legacy matching.
 j293_tree=$fixture/j293-tree
 j293_mod=$fixture/j293-mod
 mkdir -p "$j293_tree" "$j293_mod/parameters"
@@ -331,14 +330,20 @@ attributes ready attached empty unverified
 OMARCHY_MAC_TOUCHID_TREE=$j293_tree OMARCHY_MAC_TOUCHID_MODULE=$j293_mod activate &&
   [[ $(<"$status") == "ready" ]] ||
   fail 'J293 activates cleanly with xart_guard=1 and xart_guard_pins=1'
+# Unreadable board identity fails closed instead of skipping the J293 guard check.
+! OMARCHY_MAC_TOUCHID_TREE=$fixture/missing-tree OMARCHY_MAC_TOUCHID_MODULE=$j293_mod activate &&
+  [[ $(<"$status") == "blocked" ]] ||
+  fail 'unreadable board identity refuses activation as blocked'
 # A ready record from earlier this boot stands if an update re-runs activation
 # and encounters matching=legacy.
 echo ready >"$status"
 attributes ready attached empty legacy
 run_script && [[ $(<"$status") == "ready" ]] ||
   fail 'previous ready status stands when matching reports legacy'
-pass 'J293 activation enforces live xart_guard=1 and xart_guard_pins=1 and rejects fresh-boot legacy matching'
+pass 'J293 activation enforces live xart_guard=1 and xart_guard_pins=1, blocks unreadable boards, and rejects fresh-boot legacy matching'
 
+# Verified inside the staged root, whose stub commands stand in for the
+# runtime's platform check, so the result never depends on the host.
 if command -v systemd-analyze >/dev/null; then
   stub_systemd_boot_targets "$work/root"
   mkdir -p "$work/root/usr/bin"
