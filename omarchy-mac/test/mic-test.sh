@@ -2757,6 +2757,38 @@ print('ok - WirePlumber mic loopback config and Lua script stage cleanly')
 unit = (root / 'vendor/systemd/user/omarchy-asahi-mic.service').read_text()
 assert '--watch' in unit and 'PartOf=graphical-session.target' in unit
 assert 'PartOf=pipewire.service' not in unit and 'After=graphical-session.target' not in unit
+
+# Desktop Macs without an internal microphone array exit 0 cleanly (including --watch),
+# while iMacs, MacBooks, and missing device-tree paths stay active.
+with tempfile.TemporaryDirectory() as temporary:
+    dt = Path(temporary)
+    model_path = dt / 'model'
+    compat_path = dt / 'compatible'
+    with mock.patch.object(m, 'MODEL', model_path):
+        assert not m.no_internal_microphone(), 'missing device-tree files must not skip'
+        for compat, model, expected in (
+            (b'apple,j274\0apple,t8103\0apple,arm-platform\0', b'Apple Mac mini (M1, 2020)\0', True),
+            (b'apple,j375c\0apple,t6001\0apple,arm-platform\0', b'Apple Mac Studio (M1 Max, 2022)\0', True),
+            (b'apple,j180d\0apple,t6022\0apple,arm-platform\0', b'Apple Mac Pro (M2 Ultra, 2023)\0', True),
+            (b'apple,j999\0apple,t8150\0apple,arm-platform\0', b'Apple Mac mini (M5, 2026)\0', True),
+            (b'apple,j456\0apple,t8103\0apple,arm-platform\0', b'Apple iMac (24-inch, M1, 2021)\0', False),
+            (b'apple,j416s\0apple,t6020\0apple,arm-platform\0', b'Apple MacBook Pro (16-inch, M2 Pro, 2023)\0', False),
+        ):
+            compat_path.write_bytes(compat)
+            model_path.write_bytes(model)
+            assert m.no_internal_microphone() is expected, (compat, model)
+        compat_path.write_bytes(b'apple,j274\0apple,t8103\0apple,arm-platform\0')
+        model_path.write_bytes(b'Apple Mac mini (M1, 2020)\0')
+        for argv in (['omarchy-audio-asahi-mic-map'], ['omarchy-audio-asahi-mic-map', '--watch']):
+            with mock.patch.object(sys, 'argv', argv), \
+                 mock.patch.object(m.subprocess, 'run', return_value=subprocess.CompletedProcess(['omarchy-hw-apple-silicon'], 0)), \
+                 mock.patch.object(m, 'supervise', side_effect=AssertionError('must not supervise on mic-less Mac')), \
+                 mock.patch.object(m, 'run_once', side_effect=AssertionError('must not run_once on mic-less Mac')):
+                assert m.main() == 0, argv
+        with mock.patch.object(sys, 'argv', ['omarchy-audio-asahi-mic-map', '--status']), \
+             mock.patch.object(m.subprocess, 'run', return_value=subprocess.CompletedProcess(['omarchy-hw-apple-silicon'], 0)):
+            assert m.main() == 1, '--status on Mac mini must still report J456-only error'
+print('ok - mic-less desktop Macs exit 0 cleanly without keeping the watcher daemon alive')
 print('ok - transactional Asahi mapping preserves choices/gain, rolls back failures and recovers lifecycle loss')
 print('ok - the mapping is a typed stereo remap source that replaces the 0.1.2 virtual source on upgrade')
 print('ok - the watcher subscribes before each pass, so a late DSP is mapped, and runs its program once an upgrade replaced it')
