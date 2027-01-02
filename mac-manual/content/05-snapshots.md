@@ -4,7 +4,7 @@ description: Snapshots in the Limine menu, restoring one, and what a snapshot do
 section: Using it
 ---
 
-Snapshots work as they do on x86 Omarchy, described in [System snapshots](https://omarchy.org/manual/system-snapshots/): `omarchy update` takes one before every package sync, `omarchy-snapshot create` takes one by hand, and the Limine boot menu lists them.
+As on x86 Omarchy, `omarchy update` tries to take a snapshot before syncing packages. Run `omarchy-snapshot create` to take one by hand. The Limine boot menu lists the available snapshots. See [System snapshots](https://omarchy.org/manual/system-snapshots/) in the Omarchy manual.
 
 ## Booting and restoring a snapshot
 

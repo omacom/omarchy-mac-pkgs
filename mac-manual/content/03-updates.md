@@ -4,7 +4,7 @@ description: Which channel a Mac follows, what omarchy update does on a Mac, and
 section: Using it
 ---
 
-A Mac updates like any other Omarchy machine: `omarchy update`, the same channels, a snapshot before each update. The Mac packages come from the same repository, and the updater adds one guarantee Apple hardware needs: the boot files stay coherent, or the update refuses to finish.
+A Mac uses the same `omarchy update` command, channels and package repository as any other Omarchy machine. By default, the update stops if the Mac's boot files do not match the installed packages.
 
 ## Channels
 
@@ -33,7 +33,7 @@ It stands in for `linux-asahi`, and `linux-aurora-headers` for `linux-asahi-head
 
 `omarchy update` does what it does everywhere:
 
-1. It takes a snapper snapshot before the package sync. `snapper list` shows it.
+1. It asks Snapper to take a snapshot before the package sync. The update can continue without one. Run `sudo snapper -c root list` to check for the new snapshot.
 2. It updates packages from `[omarchy]` on your channel and from the live Arch Linux ARM and Asahi mirrors, as upstream.
 3. It runs pending migrations.
 
