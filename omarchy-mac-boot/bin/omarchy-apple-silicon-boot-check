@@ -762,7 +762,12 @@ if aurora_update_m1n1 "$script"; then
   report_running_release
   exit 0
 fi
-for step in 'cat "$M1N1" $DTBS >"${TARGET}.new"' 'gzip -c "$U_BOOT" >>"${TARGET}.new"' 'chosen.*=*|display=*|mitigations=*)'; do
+# asahi-scripts 20261212 leaves U-Boot's name and timestamp out of the gzip header.
+uboot_gzip=-c
+if grep -Fq -- 'gzip -nc "$U_BOOT" >>"${TARGET}.new"' "$script"; then
+  uboot_gzip=-nc
+fi
+for step in 'cat "$M1N1" $DTBS >"${TARGET}.new"' "gzip $uboot_gzip \"\$U_BOOT\" >>\"\${TARGET}.new\"" 'chosen.*=*|display=*|mitigations=*)'; do
   grep -Fq -- "$step" "$script" || fail "/usr/bin/update-m1n1 does not build m1n1/boot.bin the way this check rebuilds it"
 done
 # Newer asahi-scripts expand a DTBS that is one directory; anything else that
@@ -980,7 +985,7 @@ build_image_from() {
   done
   {
     cat "$root$M1N1" "${paths[@]}"
-    gzip -c "$root$U_BOOT"
+    gzip "$uboot_gzip" "$root$U_BOOT"
     m1n1_options
   } >"$image"
 }
@@ -1062,12 +1067,12 @@ dtb_order_from() {
 }
 
 # An image update-m1n1 wrote before the C locale was pinned holds the same
-# device trees in its caller's collation: rebuild it in the order it holds
-# them and compare again.
+# device trees in its caller's collation, and one from before an asahi-scripts
+# update the other gzip header: rebuild it in its order, with either header.
 # Called as a plain statement setting image_matches so set -e still aborts if
 # build_image_from fails during a reordered rebuild.
 esp_image_matches_ref() {
-  local esp_copy=$1 ref=$2 map_name=$3 order_out=$4 esp_order
+  local esp_copy=$1 ref=$2 map_name=$3 order_out=$4 esp_order uboot_gzip
   shift 4
   local -a esp_dtbs=()
   if cmp -s "$ref" "$esp_copy"; then
@@ -1076,15 +1081,18 @@ esp_image_matches_ref() {
   fi
   if esp_order=$(dtb_order_from "$esp_copy" "$(stat -L -c %s "$root$M1N1")" "$map_name" "$@") && [[ -n $esp_order ]]; then
     mapfile -t esp_dtbs <<<"$esp_order"
-    build_image_from "$order_out" "$map_name" "${esp_dtbs[@]}"
-    if cmp -s "$order_out" "$esp_copy"; then
-      image_matches=1
-    fi
+    for uboot_gzip in -c -nc; do
+      build_image_from "$order_out" "$map_name" "${esp_dtbs[@]}"
+      if cmp -s "$order_out" "$esp_copy"; then
+        image_matches=1
+        break
+      fi
+    done
   fi
 }
 
 esp_image_matches() {
-  local relative=$1 name=${1##*/}
+  local relative=$1 name=${1##*/} esp_size
   image_matches=0
   if sudo cmp -s "$workdir/boot.bin" "$mountpoint/$relative"; then
     image_matches=1
@@ -1093,9 +1101,13 @@ esp_image_matches() {
   # shellcheck disable=SC2024 # the copy is the check's own
   sudo cat "$mountpoint/$relative" >"$workdir/esp-$name" ||
     fail "cannot read $relative on the system ESP ($esp)"
+  # Either gzip header can be on the ESP, so measure the file that would boot.
+  if [[ $name == "boot-ctxr.bin" ]]; then
+    esp_size=$(stat -c %s "$workdir/esp-$name")
+    (( esp_size <= ctxr_slot )) || return 0
+  fi
   esp_image_matches_ref "$workdir/esp-$name" "$workdir/boot.bin" dtb_file "$workdir/esp-order-$name" "${dtbs[@]}"
-  if (( ! image_matches && has_full_fallback )) &&
-      { [[ $relative != m1n1/boot-ctxr.bin ]] || (( $(stat -c %s "$workdir/boot-full.bin") <= (16 << 20) )); }; then
+  if (( ! image_matches && has_full_fallback )); then
     esp_image_matches_ref "$workdir/esp-$name" "$workdir/boot-full.bin" fallback_dtb_file "$workdir/esp-order-full-$name" "${fallback_dtbs[@]}"
   fi
 }
@@ -1128,8 +1140,9 @@ fi
 # omarchy-mac-boot-ctxr refuses images over aura's 16 MiB slot; fail on size
 # first so neither mismatch path advises running it in a loop.
 if (( has_ctxr )); then
+  ctxr_slot=$((16 << 20))
   image_size=$(stat -c %s "$workdir/boot.bin")
-  if (( image_size > (16 << 20) )); then
+  if (( image_size > ctxr_slot )); then
     fail "the rebuilt m1n1 image is $image_size bytes, larger than aura's 16 MiB slot for m1n1/boot-ctxr.bin"
   fi
 fi

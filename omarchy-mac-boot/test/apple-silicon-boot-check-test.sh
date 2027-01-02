@@ -289,7 +289,13 @@ write_dtb() {
   } >"$root$1"
 }
 
+# asahi-scripts 20261212 leaves U-Boot's name and timestamp out of the gzip header.
+gzip_without_name() {
+  sed -i 's|^gzip -c "$U_BOOT"|gzip -nc "$U_BOOT"|' "$root/usr/bin/update-m1n1"
+}
+
 # boot.bin as update-m1n1 would have written it from the given device trees.
+uboot_gzip=-c
 write_boot_bin() {
   local dtb paths=()
   for dtb; do
@@ -298,7 +304,7 @@ write_boot_bin() {
   mkdir -p "$esp/m1n1"
   {
     cat "$root/usr/lib/asahi-boot/m1n1.bin" "${paths[@]}"
-    gzip -c "$root/usr/lib/asahi-boot/u-boot-nodtb.bin"
+    gzip "$uboot_gzip" "$root/usr/lib/asahi-boot/u-boot-nodtb.bin"
     printf 'chosen.asahi,efi-system-partition=1234\ndisplay=2560x1600\nmitigations=off\n'
   } >"$esp/m1n1/boot.bin"
 }
@@ -844,6 +850,50 @@ run_check
 expect_fail "an update-m1n1 that builds its image differently" "does not build m1n1/boot.bin the way this check rebuilds it"
 pass "an update-m1n1 whose defaults or assembly are not recognised fails closed"
 
+# An asahi-scripts update runs no update-m1n1, so the image on the ESP keeps the
+# gzip header of the update-m1n1 that wrote it until the next one.
+healthy_update_m1n1
+gzip_without_name
+grep -Fq 'gzip -nc "$U_BOOT"' "$root/usr/bin/update-m1n1" || fail "the fixture gzips without a name"
+run_check
+expect_pass "an image an older update-m1n1 wrote, under one that gzips without a name"
+uboot_gzip=-nc
+write_boot_bin "${dtbs[@]}"
+run_check
+expect_pass "an image gzipped without a name"
+run_check --boot-chain
+expect_pass "an image gzipped without a name, in the boot chain check"
+write_boot_bin "${dtbs[2]}" "${dtbs[0]}" "${dtbs[1]}"
+run_check
+expect_pass "an image gzipped without a name, in another device tree order"
+write_boot_bin "${dtbs[@]}"
+printf 'another u-boot\n' >"$root/usr/lib/asahi-boot/u-boot-nodtb.bin"
+run_check
+expect_fail "an image with another U-Boot, gzipped without a name" "is not m1n1"
+uboot_gzip=-c
+pass "an update-m1n1 that gzips U-Boot without a name is rebuilt its way, and an image from before it still matches"
+
+# The full device trees from before the machine selection, with either header.
+machine_system j616c t6041
+gzip_without_name
+for uboot_gzip in -c -nc; do
+  write_boot_bin "${dtbs[@]}"
+  run_check --boot-chain
+  expect_pass "a full image gzipped with $uboot_gzip, under an update-m1n1 that gzips without a name"
+  write_boot_bin "${dtbs[1]}" "${dtbs[0]}"
+  run_check --boot-chain
+  expect_pass "a full image gzipped with $uboot_gzip, in another device tree order"
+  write_boot_bin "${dtbs[1]}"
+  run_check --boot-chain
+  expect_pass "a single-tree image gzipped with $uboot_gzip"
+done
+uboot_gzip=-c
+write_boot_bin "${dtbs[@]}"
+printf 'another u-boot\n' >"$root/usr/lib/asahi-boot/u-boot-nodtb.bin"
+run_check --boot-chain
+expect_fail "a full image with another U-Boot and the older gzip header" "is not m1n1"
+pass "the full-image fallback accepts either gzip header"
+
 # Running-kernel identity is bound to installed packages, independently of
 # Marcelo's channel descriptors and mutable switch journals.
 system linux-aurora
@@ -1231,6 +1281,14 @@ printf 'stale ctxr\n' >"$esp/m1n1/boot-ctxr.bin"
 run_check --boot-chain
 expect_fail "rebuilt image of exactly 16 MiB with stale boot-ctxr.bin" \
   "m1n1/boot-ctxr.bin on the system ESP (/boot/efi) $ctxr_mismatch; run sudo /usr/share/libalpm/scripts/omarchy-mac-boot-ctxr, then omarchy update"
+gzip_without_name
+cp "$esp/m1n1/boot.bin" "$esp/m1n1/boot-ctxr.bin"
+run_check --boot-chain
+expect_pass "the older gzip header still fits at exactly 16 MiB"
+size_m1n1_for_image "$ctxr_over"
+cp "$esp/m1n1/boot.bin" "$esp/m1n1/boot-ctxr.bin"
+run_check --boot-chain
+expect_fail "only the older gzip header puts boot-ctxr.bin over the slot" "m1n1/boot-ctxr.bin on the system ESP"
 pass "stock update-m1n1 enforces aura's 16 MiB slot for m1n1/boot-ctxr.bin before stale advice, without affecting pre-M4 Macs or stand-downs"
 
 machine_system j616c t6041
@@ -1244,6 +1302,11 @@ cp "$esp/m1n1/boot.bin" "$esp/m1n1/boot-ctxr.bin"
 write_boot_bin "${dtbs[1]}"
 run_check --boot-chain
 expect_fail "full confined image one byte over the slot limit" "run sudo /usr/share/libalpm/scripts/omarchy-mac-boot-ctxr"
+uboot_gzip=-nc size_m1n1_for_image "$ctxr_slot"
+cp "$esp/m1n1/boot.bin" "$esp/m1n1/boot-ctxr.bin"
+write_boot_bin "${dtbs[1]}"
+run_check --boot-chain
+expect_pass "full confined image fits with its own gzip header even when the full rebuild is larger"
 pass "the full-image fallback respects the confined slot size"
 
 # Aurora's update-m1n1 (asahi-scripts 20261023-9, test/fixtures/aurora) builds
