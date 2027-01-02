@@ -169,6 +169,34 @@ for bound in yes no; do
 done
 pass 'an s2idle already chosen, a kernel without s2idle and a missing mem_sleep are left alone'
 
+# A sleep cut short before its post hook leaves a restore pending. An upgrade
+# must apply the M1 Pro policy even though the SD card already chose s2idle.
+sleep_hook=$work/stage/usr/lib/systemd/system-sleep/omarchy-mac-sep-sleep
+for scenario in default unbound opted-in m1-max; do
+  case $scenario in
+    default) fixture j316s t6000 10 ;;
+    unbound | opted-in) fixture j314s t6000 8; touch "$opt_in" ;;
+    m1-max) fixture j314c t6001 10 ;;
+  esac
+  [[ $scenario == "unbound" ]] || mkdir "$driver/396400000.sep"
+  card=$root/sys/block/mmcblk0
+  mkdir -p "$card/holders"
+  echo 179:0 >"$card/dev"
+  touch "$card/holders/dm-1"
+  OMARCHY_MAC_SEP_ROOT=$root "$sleep_hook" pre suspend 2>"$work/log"
+  [[ $(<"$mode") == "s2idle" && -e $root/run/omarchy-mac/sep-sleep-spares-sd-card ]] || fail 'the first sleep must spare the SD card'
+  echo '[s2idle] deep' >"$mode"
+  rm "$card/holders/dm-1"
+  run "update after a cut-short SD card sleep ($scenario)"
+  OMARCHY_MAC_SEP_ROOT=$root "$sleep_hook" pre suspend 2>"$work/log"
+  if [[ $scenario == @(default|unbound) ]]; then
+    [[ $(<"$mode") == '[s2idle] deep' && -e $root/run/omarchy-mac/sep-held-deep ]] || fail "the update must prevent a stale restore ($scenario)" "$(<"$mode")"
+  else
+    [[ $(<"$mode") == "deep" ]] || fail "the update must allow a normal restore ($scenario)" "$(<"$mode")"
+  fi
+done
+pass 'an interrupted SD card sleep cannot undo the M1 Pro default after an update'
+
 # Opt-in with a bound Secure Enclave: the kernel's mode stays, with warnings
 # where deep sleep has reset 10-core Macs.
 check_opt_in() {
@@ -220,6 +248,17 @@ opt_in_bound j314s t6000 8 13.5
 mkdir -p "$tree"/cpus/cpu@{0,1,100,101,102,103,200,201}
 check_opt_in '8-core on 13.5' ''
 
+opt_in_bound j314s t6000 8 13.5
+mkdir "$driver/396400000.sep/diag"
+echo attached >"$driver/396400000.sep/diag/attach"
+check_opt_in 'successful attach' ''
+echo failed >"$driver/396400000.sep/diag/attach"
+run 'failed attach after binding'
+[[ $(<"$mode") == "s2idle" && -e $root/run/omarchy-mac/sep-held-deep && ! -s $root/calls ]] ||
+  fail 'a failed attach must hold back deep sleep without touching the driver' "$(<"$mode")"
+grep -q 'Secure Enclave failed to attach' "$work/err" || fail 'the warning must distinguish a failed attach' "$(cat "$work/err")"
+pass 'a driver that bound but failed to attach does not keep an M1 Pro in deep sleep'
+
 fixture j316s t6000 10 13.5
 mkdir "$driver/396400000.sep"
 echo 'root=UUID=1 rw mem_sleep_default=deep quiet' >"$root/proc/cmdline"
@@ -258,13 +297,14 @@ check_opt_in 'quoted kernel opt-in before init arguments' 'stub'
 pass 'only kernel arguments can opt an M1 Pro in to deep sleep'
 
 # An unbound opt-in still gets s2idle on kernels with their own fallback.
-for scenario in file cmdline loaded touchid; do
+for scenario in file cmdline loaded touchid vanished; do
   fixture j314s t6000 8 13.5
   case $scenario in
     file) touch "$opt_in" ;;
     cmdline) echo 'root=UUID=1 rw mem_sleep_default=deep quiet' >"$root/proc/cmdline" ;;
     loaded) touch "$opt_in"; mkdir -p "$root/sys/module/apple_sep/parameters" ;;
     touchid) touch "$opt_in" "$root/etc/omarchy-mac/touchid-on" ;;
+    vanished) touch "$opt_in"; ln -s ../gone "$driver/396400000.sep" ;;
   esac
   run "unbound $scenario"
   [[ $(<"$mode") == "s2idle" && ! -s $root/calls ]] || fail "an unbound opt-in ($scenario) still gets s2idle" "$(<"$mode")"
