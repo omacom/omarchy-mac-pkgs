@@ -268,32 +268,44 @@ collect_ready_esps 1 ||
 for ready_esp in "${ready_esps[@]}"; do
   { exec {esp_fd}<"$ready_esp"; } 2>/dev/null ||
     fail "the Mac's EFI partition is not mounted; mount it at /boot/efi or /boot and try again"
-  esp_id=$(stat -L -c '%d:%i' "/proc/self/fd/$esp_fd" 2>/dev/null) || {
-    exec {esp_fd}<&-
+  esp_path=/proc/self/fd/$esp_fd
+  esp_id=$(stat -L -c '%d:%i' "$esp_path" 2>/dev/null) ||
     fail "the Mac's EFI partition could not be checked; mount it at /boot/efi or /boot and try again"
-  }
-  if ! esp_still_mounted "$ready_esp" "$esp_id"; then
-    exec {esp_fd}<&-
+  esp_still_mounted "$ready_esp" "$esp_id" ||
     fail "the Mac's EFI partition is not mounted; mount it at /boot/efi or /boot and try again"
+
+  # A mount can cover even the omarchy directory. Keep the checked directory
+  # open so a later mount cannot redirect the removal.
+  ready_fd=""
+  ready_dir=$esp_path/omarchy
+  if [[ -d $ready_dir ]]; then
+    { exec {ready_fd}<"$ready_dir"; } 2>/dev/null &&
+      mount_info=$(grep '^mnt_id:' "/proc/self/fdinfo/$esp_fd") &&
+      grep -Fxq "$mount_info" "/proc/self/fdinfo/$ready_fd" ||
+      fail "the firmware upgrade directory could not be checked on the EFI partition"
+    ready_dir=/proc/self/fd/$ready_fd
   fi
   # A later sync can miss a write error already reported. Mark the attempt before
   # unlink so even an interrupted flush blocks retries for the rest of this boot.
   [[ ! -e $pending && ! -L $pending ]] ||
     fail "the last EFI sync did not finish; restart this Mac before trying again"
   (set -C; : >"$pending") 2>/dev/null || fail "the EFI check could not be recorded"
-  ready_file=$ready_esp/omarchy/upgrade-272-ready.json
+  ready_file=$ready_dir/upgrade-272-ready.json
   removed=1
-  rm -f "$ready_file" "$ready_file.tmp" "$ready_esp/omarchy"/.upgrade-272-ready.json.tmp.* || removed=0
-  sync -f "$ready_esp" || fail "the EFI partition could not be synced; restart this Mac before trying again"
-  if ! esp_still_mounted "$ready_esp" "$esp_id"; then
-    exec {esp_fd}<&-
+  rm -f "$ready_file" "$ready_file.tmp" "$ready_dir"/.upgrade-272-ready.json.tmp.* || removed=0
+  sync -f "$esp_path" || fail "the EFI partition could not be synced; restart this Mac before trying again"
+  esp_still_mounted "$ready_esp" "$esp_id" ||
     fail "the EFI partition was unmounted before sync finished; restart this Mac before trying again"
+  if [[ -n $ready_fd ]]; then
+    [[ $ready_dir -ef $esp_path/omarchy ]] ||
+      fail "the firmware upgrade directory changed during setup; restart this Mac before trying again"
   fi
-  exec {esp_fd}<&-
   if (( ! removed )) || [[ -e $ready_file || -L $ready_file ]]; then
     rm -f "$pending"
-    fail "a staged firmware-upgrade file ($ready_file) could not be removed"
+    fail "a staged firmware-upgrade file ($ready_esp/omarchy/upgrade-272-ready.json) could not be removed"
   fi
+  [[ -z $ready_fd ]] || exec {ready_fd}<&-
+  exec {esp_fd}<&-
   rm -f "$pending" || fail "the EFI check could not be cleared; restart this Mac before trying again"
 done
 

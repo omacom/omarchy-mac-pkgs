@@ -38,7 +38,7 @@ printf 'cal' >"$fixture/fw/apple/mesa_calibration.bin"
 # read real ones. An "after" line shows up only once its path has been used.
 base_bin=$fixture/base-bin
 mkdir -p "$base_bin"
-for cmd in bash sh cat chmod flock grep mkdir mktemp mv rm sleep touch tr; do
+for cmd in bash sh cat chmod flock grep mkdir mktemp mv readlink rm sleep touch tr; do
   target=$(command -v "$cmd")
   ln -s "$target" "$base_bin/$cmd"
 done
@@ -69,7 +69,7 @@ exec $(command -v stat) "\$@"
 STUB
 cat >"$base_bin/sync" <<STUB
 #!/bin/bash
-echo "sync \$* agreed=\$([[ -e $fixture/etc/touchid-on ]] && echo yes || echo no)" >>"$fixture/syncs"
+echo "sync \$1 \$(readlink -f "\$2") agreed=\$([[ -e $fixture/etc/touchid-on ]] && echo yes || echo no)" >>"$fixture/syncs"
 if [[ -e $fixture/swap-in-sync ]]; then
   rm -f "$fixture/swap-in-sync"
   mv "$fixture/esp" "$fixture/esp.swapped"
@@ -77,7 +77,16 @@ if [[ -e $fixture/swap-in-sync ]]; then
 fi
 [[ ! -e "$fixture/sync-fails" ]]
 STUB
-chmod +x "$base_bin/findmnt" "$base_bin/stat" "$base_bin/sync"
+cat >"$fixture/bin/rm" <<STUB
+#!/bin/bash
+if [[ -e "$fixture/swap-at-rm" && \$* == *upgrade-272-ready.json* ]]; then
+  mv "$fixture/esp/omarchy" "$fixture/esp/original"
+  mkdir "$fixture/esp/omarchy"
+  touch "$fixture/esp/omarchy/upgrade-272-ready.json"
+fi
+exec "$base_bin/rm" "\$@"
+STUB
+chmod +x "$fixture/bin/rm" "$base_bin/findmnt" "$base_bin/stat" "$base_bin/sync"
 
 reset_state() {
   rm -f "$fixture"/used_* "$fixture/syncs" "$fixture/sleep-checked" \
@@ -195,6 +204,20 @@ out=$(run_enable 2>&1) || fail 'touchid-enable should work when no staged file e
   fail 'temporary files must be cleared even without the ready file'
 grep -Fxq "sync -f $fixture/esp agreed=no" "$fixture/syncs" || fail 'flush even without a visible file'
 pass 'touchid-enable succeeds cleanly when no staged file exists'
+
+reset_state
+touch "$fixture/swap-at-rm" "$fixture/esp/omarchy/upgrade-272-ready.json"
+if out=$(run_enable 2>&1); then
+  fail 'a directory swap during removal must stop setup' "$out"
+fi
+[[ ! -e $fixture/etc/touchid-on && ! -e $fixture/calls && -e $fixture/run/touchid-efi-pending ]] ||
+  fail 'a directory swap must block consent and retries' "$out"
+rm "$fixture/run/touchid-efi-pending"
+[[ ! -e $fixture/esp/original/upgrade-272-ready.json && -e $fixture/esp/omarchy/upgrade-272-ready.json ]] ||
+  fail 'the removal must not follow a replacement directory'
+rm -rf "$fixture/esp/omarchy" "$fixture/swap-at-rm"
+mv "$fixture/esp/original" "$fixture/esp/omarchy"
+pass 'a replacement directory cannot redirect removal'
 
 # The Mac's own EFI partition is cleared wherever it is mounted.
 esp_uuid=aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa
