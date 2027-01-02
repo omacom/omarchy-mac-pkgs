@@ -110,6 +110,20 @@ case $3 in
   *) exit 1 ;;
 esac
 SH
+  cat >"$mac_stubs/omarchy-mac-esp" <<'SH'
+#!/bin/bash
+if [[ -d $OMARCHY_BOOT_CHECK_ROOT/boot/efi ]]; then
+  echo /boot/efi
+elif [[ -d $OMARCHY_BOOT_CHECK_ROOT/boot/m1n1 ]]; then
+  echo /boot
+else
+  exit 1
+fi
+SH
+  # Tests that do not provide rebuild stubs must never reach the host's boot commands.
+  for cmd in mkinitcpio update-m1n1 asahi-fwupdate omarchy-mac-boot-update; do
+    printf '#!/bin/bash\nexit 1\n' >"$mac_stubs/$cmd"
+  done
   chmod +x "$mac_stubs"/*
 }
 
@@ -293,5 +307,9 @@ limine_mac_env() {
     "$(printf 'MAC_STATE=%q' "$mac_state")" \
     "$(printf 'OMARCHY_BOOT_CHECK_ROOT=%q' "$mac_root")" \
     "$(printf 'OMARCHY_BOOT_CHECK_UNAME=%q' "${2:-$mac_kver}")" \
+    "$(printf 'OMARCHY_LIMINE_GATE=%q' "$mac_root/var/lib/omarchy/limine.enabled")" \
+    "$(printf 'OMARCHY_LIMINE_DEFAULT=%q' "$mac_root/etc/default/limine")" \
+    "$(printf 'OMARCHY_MAC_BOOT_DIR=%q' "$mac_root/boot")" \
+    "$(printf 'OMARCHY_MACHINE_ID=%q' "$mac_root/etc/machine-id")" \
     "$(printf 'PATH=%q' "$mac_stubs:$1:$PATH")"
 }
