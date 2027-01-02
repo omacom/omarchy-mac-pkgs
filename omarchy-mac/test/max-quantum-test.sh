@@ -36,8 +36,12 @@ if command -v pw-config >/dev/null 2>&1; then
   mkdir -p "$pw_work/cfg/pipewire.conf.d"
   printf 'context.properties = {\n  default.clock.max-quantum = 2048\n}\n' >"$pw_work/cfg/pipewire.conf"
   cp "$conf" "$pw_work/cfg/pipewire.conf.d/"
-  merged=$(PIPEWIRE_CONFIG_DIR="$pw_work/cfg" \
-    pw-config -N -n pipewire.conf merge context.properties)
+  run_pw_config() {
+    env -u PIPEWIRE_NO_CONFIG -u PIPEWIRE_CONFIG_PREFIX -u PIPEWIRE_CONFIG_NAME \
+      -u XDG_CONFIG_HOME PIPEWIRE_CONFIG_DIR="$pw_work/cfg" \
+      pw-config -N -n pipewire.conf merge context.properties
+  }
+  merged=$(run_pw_config)
   python3 - "$merged" <<'PY'
 import json
 import sys
@@ -47,8 +51,7 @@ PY
 
   printf 'context.properties = {\n  default.clock.max-quantum = 2048\n}\n' \
     >"$pw_work/cfg/pipewire.conf.d/99-restore-max-quantum.conf"
-  overridden=$(PIPEWIRE_CONFIG_DIR="$pw_work/cfg" \
-    pw-config -N -n pipewire.conf merge context.properties)
+  overridden=$(run_pw_config)
   python3 - "$overridden" <<'PY'
 import json
 import sys
