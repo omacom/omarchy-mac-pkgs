@@ -70,10 +70,19 @@ reset_fixture() {
   done
 }
 
+helper_run=$helper
+if (( EUID == 0 )); then
+  helper_run=$work/pcie-aspm-apply-root
+  sed -e "s|^sys_root=/sys$|sys_root=$sys|" \
+    -e "s|^cmdline_path=/proc/cmdline$|cmdline_path=$cmdline|" \
+    "$helper" >"$helper_run"
+  chmod +x "$helper_run"
+fi
+
 run_helper() {
   (
     cd "$work/globdir"
-    env PATH="$work/bin:$PATH" OMARCHY_SYS_ROOT="$sys" OMARCHY_PROC_CMDLINE="$cmdline" "$@" "$helper"
+    env PATH="$work/bin:$PATH" OMARCHY_SYS_ROOT="$sys" OMARCHY_PROC_CMDLINE="$cmdline" "$@" "$helper_run"
   )
 }
 
