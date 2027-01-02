@@ -205,20 +205,30 @@ ready_root=${ready_root%/}
 ready_esps=()
 if [[ -n ${OMARCHY_MAC_TOUCHID_ESP:-} ]]; then
   ready_esps=("$esp")
-elif command -v omarchy-mac-esp >/dev/null 2>&1; then
-  # An automounted partition is mounted only once its path is used.
-  stat -- "$ready_root/boot/efi/omarchy" "$ready_root/boot/omarchy" >/dev/null 2>&1 || true
-  ready_esp=$(omarchy-mac-esp 2>/dev/null) && [[ $ready_esp == /* ]] ||
-    fail "the Mac's EFI partition is not mounted; mount it at /boot/efi or /boot and try again"
-  ready_esps=("$ready_root$ready_esp")
 else
-  ready_esps=("$ready_root/boot/efi" "$ready_root/boot")
+  # An automounted partition is mounted only once its path is used.
+  stat -- "$ready_root"/{boot/efi,boot,efi}/omarchy >/dev/null 2>&1 || true
+  # The device tree names the Mac's EFI partition; without that name, take the
+  # FAT partitions at the usual places.
+  esp_node=$tree/chosen/asahi,efi-system-partition esp_uuid=""
+  [[ ! -r $esp_node ]] || esp_uuid=$(tr -d '\0' <"$esp_node")
+  while read -r target fsroot partuuid; do
+    [[ $fsroot == "/" ]] || continue
+    if [[ -n $esp_uuid ]]; then
+      [[ ${partuuid,,} == "${esp_uuid,,}" ]] || continue
+    else
+      [[ $target == /boot/efi || $target == /boot || $target == /efi ]] || continue
+    fi
+    ready_esps+=("$ready_root$(printf '%b' "$target")")
+  done < <(findmnt -n -r -t vfat -o TARGET,FSROOT,PARTUUID 2>/dev/null)
+  (( ${#ready_esps[@]} )) ||
+    fail "the Mac's EFI partition is not mounted; mount it at /boot/efi and try again"
 fi
 for ready_esp in "${ready_esps[@]}"; do
   ready_file=$ready_esp/omarchy/upgrade-272-ready.json
   if [[ -e $ready_file || -L $ready_file ]]; then
     rm -f "$ready_file" "$ready_esp/omarchy/upgrade-272-ready.json.tmp" "$ready_esp/omarchy"/.upgrade-272-ready.json.tmp.*
-    sync "$ready_esp" 2>/dev/null || sync
+    sync -f "$ready_esp" 2>/dev/null || sync
     if [[ -e $ready_file || -L $ready_file ]]; then
       fail "a staged firmware-upgrade file ($ready_file) could not be removed"
     fi

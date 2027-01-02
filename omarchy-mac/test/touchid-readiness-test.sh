@@ -1,6 +1,6 @@
 #!/bin/bash
 # Turning Touch ID on clears any staged firmware-upgrade check on the EFI
-# partition (at /boot/efi or /boot), and stops if the partition is unmounted.
+# partition, wherever it is mounted, and stops if it isn't mounted.
 set -euo pipefail
 source "$(dirname "$0")/base-test.sh"
 
@@ -12,8 +12,7 @@ enable_bin=$work/root/usr/lib/omarchy-mac/touchid-enable
 
 fixture=$work/fixture
 mkdir -p "$fixture/bin" "$fixture/dt/chosen" "$fixture/etc" "$fixture/esp/omarchy/upgrade-272" \
-  "$fixture/fw/apple" "$fixture/run" "$fixture/modprobe.d" "$fixture/helpers" \
-  "$fixture/fake-root/boot/efi/omarchy" "$fixture/fake-root/boot/omarchy/upgrade-272"
+  "$fixture/fw/apple" "$fixture/run" "$fixture/modprobe.d" "$fixture/helpers"
 printf '#!/bin/sh\nexit 0\n' >"$fixture/bin/omarchy-hw-apple-silicon"
 printf '#!/bin/sh\nif [ "$1" = sensor ]; then echo "%s/dt/soc/fingerprint@0"; else echo available; fi\n' "$fixture" >"$fixture/helpers/touchid-eligibility"
 printf '#!/bin/sh\nexit 0\n' >"$fixture/helpers/sep-readonly"
@@ -35,21 +34,46 @@ printf 'apple,j613\0apple,t8122\0' >"$fixture/dt/compatible"
 printf '11111111-1111-4111-8111-111111111111\0' >"$fixture/dt/chosen/apfs-preboot-uuid"
 printf 'cal' >"$fixture/fw/apple/mesa_calibration.bin"
 
-# Minimal PATH without host omarchy-mac-esp so tests never read real mounts.
-no_esp_bin=$fixture/no-esp-bin
-mkdir -p "$no_esp_bin"
-for cmd in bash sh cat chmod env flock grep mkdir mktemp mv rm sleep stat sync touch tr; do
+# A minimal PATH whose findmnt lists only the fixture's mounts, so tests never
+# read real ones. An "after" line shows up only once its path has been used.
+base_bin=$fixture/base-bin
+mkdir -p "$base_bin"
+for cmd in bash sh cat chmod env flock grep mkdir mktemp mv rm sleep touch tr; do
   target=$(command -v "$cmd")
-  ln -s "$target" "$no_esp_bin/$cmd"
+  ln -s "$target" "$base_bin/$cmd"
 done
 
+fake=$fixture/fake-root
+cat >"$base_bin/findmnt" <<STUB
+#!/bin/bash
+[[ "\$*" == "-n -r -t vfat -o TARGET,FSROOT,PARTUUID" ]] || exit 2
+while read -r when target rest; do
+  [[ \$when == now || ( \$when == after && -e $fixture/used\${target//\//_} ) ]] && echo "\$target \$rest"
+done <"$fixture/mounts"
+STUB
+cat >"$base_bin/stat" <<STUB
+#!/bin/bash
+for arg in "\$@"; do
+  case \$arg in
+    "$fake"/*/omarchy) at=\${arg#"$fake"}; at=\${at%/omarchy}; : >"$fixture/used\${at//\//_}" ;;
+  esac
+done
+exec $(command -v stat) "\$@"
+STUB
+cat >"$base_bin/sync" <<STUB
+#!/bin/bash
+echo "sync \$* agreed=\$([[ -e $fixture/etc/touchid-on ]] && echo yes || echo no)" >>"$fixture/syncs"
+STUB
+chmod +x "$base_bin/findmnt" "$base_bin/stat" "$base_bin/sync"
+
 reset_state() {
+  rm -f "$fixture"/used_* "$fixture/syncs"
   rm -f "$fixture/etc/touchid-on" "$fixture/sep-bio" "$fixture/keybag" "$fixture/calls" \
     "$fixture/run/touchid" "$fixture/run/touchid-loaded" "$fixture/run/touchid-activated"
 }
 
 run_enable() {
-  PATH="$fixture/bin:$no_esp_bin" \
+  PATH="$fixture/bin:$base_bin" \
     OMARCHY_MAC_TOUCHID_TREE="$fixture/dt" \
     OMARCHY_MAC_TOUCHID_FIRMWARE="$fixture/fw" \
     OMARCHY_MAC_TOUCHID_AGREED="$fixture/etc/touchid-on" \
@@ -63,10 +87,10 @@ run_enable() {
     "$enable_bin"
 }
 
-run_enable_auto_esp() {
-  local extra_path=$1
+run_enable_mounted() {
+  printf '%s\n' "$@" >"$fixture/mounts"
   env -u OMARCHY_MAC_TOUCHID_ESP \
-    PATH="$extra_path:$fixture/bin:$no_esp_bin" \
+    PATH="$fixture/bin:$base_bin" \
     OMARCHY_MAC_TOUCHID_TREE="$fixture/dt" \
     OMARCHY_MAC_TOUCHID_FIRMWARE="$fixture/fw" \
     OMARCHY_MAC_TOUCHID_AGREED="$fixture/etc/touchid-on" \
@@ -76,7 +100,7 @@ run_enable_auto_esp() {
     OMARCHY_MAC_TOUCHID_HELPERS="$fixture/helpers" \
     OMARCHY_MAC_TOUCHID_NODE="$fixture/sep-bio" \
     OMARCHY_MAC_TOUCHID_KEYBAG="$fixture/keybag" \
-    OMARCHY_MAC_TOUCHID_ESP_ROOT="$fixture/fake-root" \
+    OMARCHY_MAC_TOUCHID_ESP_ROOT="$fake" \
     "$enable_bin"
 }
 
@@ -110,74 +134,65 @@ reset_state
 out=$(run_enable 2>&1) || fail 'touchid-enable should work when no staged file exists' "$out"
 pass 'touchid-enable succeeds cleanly when no staged file exists'
 
-# 4. EFI partition mounted at /boot (found by omarchy-mac-esp): file at /boot is removed.
-reset_state
-esp_boot_bin=$fixture/esp-boot-bin
-mkdir -p "$esp_boot_bin"
-printf '#!/bin/sh\necho /boot\n' >"$esp_boot_bin/omarchy-mac-esp"
-chmod +x "$esp_boot_bin/omarchy-mac-esp"
-printf '{"schema":1,"touchIDOff":true}\n' >"$fixture/fake-root/boot/omarchy/upgrade-272-ready.json"
-printf 'keep=1\n' >"$fixture/fake-root/boot/omarchy/install.conf"
-printf 't6034-stage2\n' >"$fixture/fake-root/boot/omarchy/upgrade-272/boot.bin"
-out=$(run_enable_auto_esp "$esp_boot_bin" 2>&1) || fail 'touchid-enable should remove file on /boot ESP' "$out"
-[[ ! -e $fixture/fake-root/boot/omarchy/upgrade-272-ready.json ]] ||
-  fail 'touchid-enable must remove upgrade-272-ready.json when omarchy-mac-esp reports /boot'
-[[ -f $fixture/fake-root/boot/omarchy/install.conf && -f $fixture/fake-root/boot/omarchy/upgrade-272/boot.bin ]] ||
-  fail 'sibling files and T6034 boot.bin on /boot must stay intact'
-pass 'file at /boot is removed when omarchy-mac-esp reports /boot'
-
-# 5. An automounted EFI partition shows up only after its path is used. Each
-# stub reports it only then; before that, nothing or a FAT /boot is mounted.
-esp_auto_bin=$fixture/esp-auto-bin
-mkdir -p "$esp_auto_bin"
-cat >"$esp_auto_bin/stat" <<STUB
-#!/bin/bash
-for arg in "\$@"; do
-  case \$arg in
-    "$fixture/fake-root/boot/efi/"*) : >"$fixture/used-efi" ;;
-    "$fixture/fake-root/boot/"*) : >"$fixture/used-boot" ;;
-  esac
-done
-exec "$no_esp_bin/stat" "\$@"
-STUB
-chmod +x "$esp_auto_bin/stat"
-check_automount() {
-  local mount=$1 used=$2 before=$3 file=$fixture/fake-root$1/omarchy/upgrade-272-ready.json
-  reset_state
-  rm -f "$fixture/used-efi" "$fixture/used-boot"
-  printf '#!/bin/sh\nif [ -e "%s" ]; then echo %s; else %s; fi\n' "$fixture/$used" "$mount" "$before" >"$esp_auto_bin/omarchy-mac-esp"
-  chmod +x "$esp_auto_bin/omarchy-mac-esp"
-  printf '{"schema":1,"touchIDOff":true}\n' >"$file"
-  out=$(run_enable_auto_esp "$esp_auto_bin" 2>&1) || fail "touchid-enable must not refuse an automounted $mount" "$out"
-  [[ ! -e $file && -e $fixture/etc/touchid-on ]] || fail "touchid-enable must clear the staged file on an automounted $mount" "$out"
+# The Mac's own EFI partition is cleared wherever it is mounted.
+esp_uuid=aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa
+other_uuid=bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb
+esp_node=$fixture/dt/chosen/asahi,efi-system-partition
+stage() {
+  mkdir -p "$fake$1/omarchy/upgrade-272"
+  printf '{"schema":1,"touchIDOff":true}\n' >"$fake$1/omarchy/upgrade-272-ready.json"
+  printf 'keep=1\n' >"$fake$1/omarchy/install.conf"
+  printf 't6034-stage2\n' >"$fake$1/omarchy/upgrade-272/boot.bin"
 }
-check_automount /boot/efi used-efi 'exit 1'
-check_automount /boot used-boot 'exit 1'
-check_automount /boot/efi used-efi 'echo /boot'
-pass 'an EFI partition that mounts on first use is used before it is looked up, at /boot/efi and /boot'
+staged() { [[ -e $fake$1/omarchy/upgrade-272-ready.json ]]; }
+expect_cleared() {
+  local at=$1
+  shift
+  reset_state
+  stage "$at"
+  out=$(run_enable_mounted "$@" 2>&1) || fail "touchid-enable must work with the EFI partition at $at" "$out"
+  ! staged "$at" || fail "touchid-enable must clear the staged file at $at" "$out"
+  [[ -f $fake$at/omarchy/install.conf && -f $fake$at/omarchy/upgrade-272/boot.bin ]] ||
+    fail "the other files at $at must stay"
+  [[ -e $fixture/etc/touchid-on ]] || fail "Touch ID must be on with the EFI partition at $at" "$out"
+  grep -Fxq "sync -f $fake$at agreed=no" "$fixture/syncs" ||
+    fail "the removal at $at must be flushed before the choice is saved" "$(cat "$fixture/syncs" 2>/dev/null)"
+}
 
-# 6. EFI partition not mounted: omarchy-mac-esp exits 1 -> stop before agreement or modprobe.
-reset_state
-esp_unmounted_bin=$fixture/esp-unmounted-bin
-mkdir -p "$esp_unmounted_bin"
-printf '#!/bin/sh\nexit 1\n' >"$esp_unmounted_bin/omarchy-mac-esp"
-chmod +x "$esp_unmounted_bin/omarchy-mac-esp"
-if out=$(run_enable_auto_esp "$esp_unmounted_bin" 2>&1); then
-  fail 'touchid-enable must refuse when omarchy-mac-esp says EFI partition is not mounted' "$out"
-fi
-grep -Fq 'not mounted' <<<"$out" && grep -Fq 'mount it' <<<"$out" ||
-  fail 'unmounted EFI partition error should tell the owner to mount it and try again' "$out"
-[[ ! -e $fixture/etc/touchid-on && ! -e $fixture/calls ]] ||
-  fail 'unmounted EFI partition must not write touchid-on or call modprobe'
-pass 'unmounted EFI partition stops touchid-enable before writing touchid-on or loading apple-sep'
+# 4. Found by the device tree's name, in any case, at any mount point.
+printf '%s\0' "$esp_uuid" >"$esp_node"
+for at in /boot/efi /boot /efi /mnt/esp; do
+  expect_cleared "$at" "now $at / ${esp_uuid^^}"
+done
+pass 'the staged file is cleared and flushed wherever the EFI partition is mounted'
 
-# 7. omarchy-mac-esp not installed: checks both /boot/efi and /boot.
-reset_state
-esp_missing_bin=$fixture/esp-missing-bin
-mkdir -p "$esp_missing_bin"
-printf '{"schema":1,"touchIDOff":true}\n' >"$fixture/fake-root/boot/efi/omarchy/upgrade-272-ready.json"
-printf '{"schema":1,"touchIDOff":true}\n' >"$fixture/fake-root/boot/omarchy/upgrade-272-ready.json"
-out=$(run_enable_auto_esp "$esp_missing_bin" 2>&1) || fail 'touchid-enable should work when omarchy-mac-esp is not installed' "$out"
-[[ ! -e $fixture/fake-root/boot/efi/omarchy/upgrade-272-ready.json && ! -e $fixture/fake-root/boot/omarchy/upgrade-272-ready.json ]] ||
-  fail 'when omarchy-mac-esp is missing, touchid-enable must clear staged files in both /boot/efi and /boot'
-pass 'missing omarchy-mac-esp falls back to checking both /boot/efi and /boot'
+# 5. Another FAT partition is neither cleared nor taken for the Mac's own.
+stage /boot/efi
+expect_cleared /boot "now /boot/efi / $other_uuid" "now /boot / $esp_uuid"
+staged /boot/efi || fail "another partition's file must stay"
+pass "only the Mac's own EFI partition is cleared"
+
+# 6. An automounted partition is used before the mounts are read.
+for at in /boot/efi /boot /efi; do
+  expect_cleared "$at" "after $at / $esp_uuid"
+done
+pass 'an EFI partition that mounts on first use is not refused'
+
+# 7. Not mounted: stop before saving the choice or loading the driver.
+for mounts in '' "now /boot/efi / $other_uuid" "now /boot/efi /sub $esp_uuid"; do
+  reset_state
+  if out=$(run_enable_mounted "$mounts" 2>&1); then
+    fail "touchid-enable must refuse when the EFI partition isn't mounted ($mounts)" "$out"
+  fi
+  grep -Fq 'not mounted; mount it' <<<"$out" || fail 'the error must say to mount the EFI partition' "$out"
+  [[ ! -e $fixture/etc/touchid-on && ! -e $fixture/calls ]] ||
+    fail 'an unmounted EFI partition must not save the choice or load the driver'
+done
+pass 'an unmounted EFI partition stops touchid-enable before it saves or loads anything'
+
+# 8. Without the device tree's name, every usual mount point is cleared.
+rm -f "$esp_node"
+stage /boot
+expect_cleared /boot/efi "now /boot/efi / $other_uuid" "now /boot / $esp_uuid"
+! staged /boot || fail 'without a name, /boot must be cleared too'
+pass 'without a named EFI partition, the usual mount points are all cleared'
