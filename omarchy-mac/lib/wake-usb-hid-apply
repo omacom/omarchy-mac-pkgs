@@ -7,6 +7,7 @@ omarchy-hw-apple-silicon 2>/dev/null || exit 0
 
 sys_root=${OMARCHY_SYS_ROOT:-/sys}
 etc_root=${OMARCHY_ETC_ROOT:-/etc}
+run_root=${OMARCHY_RUN_ROOT:-/run}
 
 apply_interface() {
   local iface_name=$1 iface_dir parent_dir class rem cur wakeup
@@ -36,9 +37,11 @@ apply_interface() {
 }
 
 apply_all() {
-  local iface override=$etc_root/udev/rules.d/63-omarchy-mac-wake-usb-hid.rules
+  local iface rule=63-omarchy-mac-wake-usb-hid.rules
+  local etc_override=$etc_root/udev/rules.d/$rule
+  local run_override=$run_root/udev/rules.d/$rule
   udevadm control --reload 2>/dev/null || true
-  if [[ -e $override || -L $override ]]; then
+  if [[ -e $etc_override || -L $etc_override || -e $run_override || -L $run_override ]]; then
     return 0
   fi
 

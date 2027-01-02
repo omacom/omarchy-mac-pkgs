@@ -107,7 +107,7 @@ stub_apple_predicate "$mock_bin"
 chmod +x "$mock_bin/udevadm" "$mock_bin/omarchy-hw-platform"
 
 run_apply() {
-  PATH="$mock_bin:$PATH" OMARCHY_SYS_ROOT=$mock_sys OMARCHY_ETC_ROOT=$work/mock-etc UDEV_LOG=$udev_log "$helper" "$@"
+  PATH="$mock_bin:$PATH" OMARCHY_SYS_ROOT=$mock_sys OMARCHY_ETC_ROOT=$work/mock-etc OMARCHY_RUN_ROOT=$work/mock-run UDEV_LOG=$udev_log "$helper" "$@"
 }
 
 assert_wakeup() {
@@ -183,3 +183,15 @@ assert_wakeup 1-1 disabled 'masked --all enabled removable USB HID'
 assert_wakeup 1-2.3 disabled 'masked --all enabled hub-attached USB HID'
 rm -rf "$work/mock-etc"
 pass 'administrator mask in /etc/udev/rules.d prevents --all from enabling USB HID wakeup'
+
+# 6. Runtime mask (/run/udev/rules.d/63-omarchy-mac-wake-usb-hid.rules -> /dev/null) also suppresses --all.
+seed_usb_sysfs
+mkdir -p "$work/mock-run/udev/rules.d"
+ln -s /dev/null "$work/mock-run/udev/rules.d/63-omarchy-mac-wake-usb-hid.rules"
+: >"$udev_log"
+run_apply --all
+[[ $(<"$udev_log") == "control --reload" ]] || fail 'runtime-masked --all did not reload udev rules' "$(<"$udev_log")"
+assert_wakeup 1-1 disabled 'runtime-masked --all enabled removable USB HID'
+assert_wakeup 1-2.3 disabled 'runtime-masked --all enabled hub-attached USB HID'
+rm -rf "$work/mock-run"
+pass 'runtime mask in /run/udev/rules.d prevents --all from enabling USB HID wakeup'
