@@ -206,12 +206,9 @@ ready_esps=()
 if [[ -n ${OMARCHY_MAC_TOUCHID_ESP:-} ]]; then
   ready_esps=("$esp")
 elif command -v omarchy-mac-esp >/dev/null 2>&1; then
-  if ! ready_esp=$(omarchy-mac-esp 2>/dev/null); then
-    stat -- "$ready_root/boot/efi/omarchy" "$ready_root/boot/omarchy" >/dev/null 2>&1 || true
-    ready_esp=$(omarchy-mac-esp 2>/dev/null) ||
-      fail "the Mac's EFI partition is not mounted; mount it at /boot/efi or /boot and try again"
-  fi
-  [[ $ready_esp == /* ]] ||
+  # An automounted partition is mounted only once its path is used.
+  stat -- "$ready_root/boot/efi/omarchy" "$ready_root/boot/omarchy" >/dev/null 2>&1 || true
+  ready_esp=$(omarchy-mac-esp 2>/dev/null) && [[ $ready_esp == /* ]] ||
     fail "the Mac's EFI partition is not mounted; mount it at /boot/efi or /boot and try again"
   ready_esps=("$ready_root$ready_esp")
 else

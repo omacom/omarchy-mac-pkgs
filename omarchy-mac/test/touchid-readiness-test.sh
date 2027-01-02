@@ -126,24 +126,35 @@ out=$(run_enable_auto_esp "$esp_boot_bin" 2>&1) || fail 'touchid-enable should r
   fail 'sibling files and T6034 boot.bin on /boot must stay intact'
 pass 'file at /boot is removed when omarchy-mac-esp reports /boot'
 
-# 5. Untriggered automount: omarchy-mac-esp fails once, then succeeds after lookup triggers mount.
-reset_state
+# 5. An automounted EFI partition shows up only after its path is used. Each
+# stub reports it only then; before that, nothing or a FAT /boot is mounted.
 esp_auto_bin=$fixture/esp-auto-bin
 mkdir -p "$esp_auto_bin"
-cat >"$esp_auto_bin/omarchy-mac-esp" <<STUB
-#!/bin/sh
-if [ ! -e "$fixture/esp-auto-tried" ]; then
-  : >"$fixture/esp-auto-tried"
-  exit 1
-fi
-echo /boot/efi
+cat >"$esp_auto_bin/stat" <<STUB
+#!/bin/bash
+for arg in "\$@"; do
+  case \$arg in
+    "$fixture/fake-root/boot/efi/"*) : >"$fixture/used-efi" ;;
+    "$fixture/fake-root/boot/"*) : >"$fixture/used-boot" ;;
+  esac
+done
+exec "$no_esp_bin/stat" "\$@"
 STUB
-chmod +x "$esp_auto_bin/omarchy-mac-esp"
-printf '{"schema":1,"touchIDOff":true}\n' >"$fixture/fake-root/boot/efi/omarchy/upgrade-272-ready.json"
-out=$(run_enable_auto_esp "$esp_auto_bin" 2>&1) || fail 'touchid-enable should retry omarchy-mac-esp for automounts' "$out"
-[[ ! -e $fixture/fake-root/boot/efi/omarchy/upgrade-272-ready.json ]] ||
-  fail 'touchid-enable must remove staged file after automount retry succeeds'
-pass 'automount retry finds /boot/efi and removes the staged file'
+chmod +x "$esp_auto_bin/stat"
+check_automount() {
+  local mount=$1 used=$2 before=$3 file=$fixture/fake-root$1/omarchy/upgrade-272-ready.json
+  reset_state
+  rm -f "$fixture/used-efi" "$fixture/used-boot"
+  printf '#!/bin/sh\nif [ -e "%s" ]; then echo %s; else %s; fi\n' "$fixture/$used" "$mount" "$before" >"$esp_auto_bin/omarchy-mac-esp"
+  chmod +x "$esp_auto_bin/omarchy-mac-esp"
+  printf '{"schema":1,"touchIDOff":true}\n' >"$file"
+  out=$(run_enable_auto_esp "$esp_auto_bin" 2>&1) || fail "touchid-enable must not refuse an automounted $mount" "$out"
+  [[ ! -e $file && -e $fixture/etc/touchid-on ]] || fail "touchid-enable must clear the staged file on an automounted $mount" "$out"
+}
+check_automount /boot/efi used-efi 'exit 1'
+check_automount /boot used-boot 'exit 1'
+check_automount /boot/efi used-efi 'echo /boot'
+pass 'an EFI partition that mounts on first use is used before it is looked up, at /boot/efi and /boot'
 
 # 6. EFI partition not mounted: omarchy-mac-esp exits 1 -> stop before agreement or modprobe.
 reset_state
