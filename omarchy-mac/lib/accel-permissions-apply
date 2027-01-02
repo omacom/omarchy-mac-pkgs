@@ -1,0 +1,12 @@
+#!/bin/bash
+# Reapply /dev/accel permissions to existing nodes after install or upgrade
+# so nodes created before the rule drop systemd's world-writable 0666 mode.
+set -euo pipefail
+
+omarchy-hw-apple-silicon 2>/dev/null || exit 0
+
+udev_control=${OMARCHY_UDEV_CONTROL:-/run/udev/control}
+[[ -S $udev_control ]] || exit 0
+
+udevadm control --reload 2>/dev/null || true
+udevadm trigger --action=add --subsystem-match=accel --settle 2>/dev/null || true

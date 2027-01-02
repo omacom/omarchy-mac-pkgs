@@ -1,0 +1,14 @@
+# Reapply /dev/accel permissions to existing nodes after systemd's sysusers
+# (20-) and udev reload (35-) hooks run.
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Target = usr/lib/udev/rules.d/70-omarchy-mac-accel.rules
+Target = usr/lib/sysusers.d/omarchy-mac-accel.conf
+Target = usr/lib/omarchy-mac/accel-permissions-apply
+
+[Action]
+Description = Applying /dev/accel permissions to existing nodes...
+When = PostTransaction
+Exec = /usr/bin/sh -c 'systemd-detect-virt --quiet --chroot && exit 0; ! systemd-notify --booted && exit 0; /usr/lib/omarchy-mac/accel-permissions-apply || true'
