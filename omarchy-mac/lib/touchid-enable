@@ -293,7 +293,9 @@ for ready_esp in "${ready_esps[@]}"; do
   ready_file=$ready_dir/upgrade-272-ready.json
   removed=1
   rm -f "$ready_file" "$ready_file.tmp" "$ready_dir"/.upgrade-272-ready.json.tmp.* || removed=0
-  sync -f "$esp_path" || fail "the EFI partition could not be synced; restart this Mac before trying again"
+  # Keep the filesystem writeback check; FAT requests a device flush on fsync.
+  { sync -f "$esp_path" && sync "$esp_path"; } ||
+    fail "the EFI partition could not be synced; restart this Mac before trying again"
   esp_still_mounted "$ready_esp" "$esp_id" ||
     fail "the EFI partition was unmounted before sync finished; restart this Mac before trying again"
   if [[ -n $ready_fd ]]; then
