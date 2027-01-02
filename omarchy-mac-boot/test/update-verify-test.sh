@@ -246,6 +246,9 @@ limine_mac
 printf '/usr/lib/modules/%s/kernel/drivers/gpu/drm/apple/appledrm.ko.zst\n' "$mac_kver" >"$mac_state/drift-linux-aurora"
 verify
 expect_verified "a fresh image with a drifted module"
+printf 'warning: linux-aurora: /usr/lib/modules/%s/modules.dep (Modification time mismatch)\n' "$mac_kver" >"$mac_state/report-linux-aurora"
+verify
+expect_refused "pacman stopping after a depmod warning, before its summary" "pacman -Qkk linux-aurora failed"
 printf 'error: linux-aurora: could not read the mtree\n' >"$mac_state/report-linux-aurora"
 verify
 expect_refused "a package pacman cannot check, on a fresh image" "installed linux-aurora files do not match the package mtree: error: linux-aurora: could not read the mtree"
