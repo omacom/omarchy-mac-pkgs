@@ -1027,7 +1027,7 @@ with tempfile.TemporaryDirectory() as temporary:
                                         (' 0 [AppleJ623Mic   ]: aop_audio - iMac Microphones\n', 0)):
             cards.write_text(text)
             m.installed.update(pending=True, retry_at=None, record=None, signature=None)
-            m.recheck['at'] = None; m.outage.update(since=None, notified=False, repaired=False); m.lid['closed'] = False
+            m.recheck.update(at=None, retry_at=None); m.outage.update(since=None, notified=False, repaired=False); m.lid['closed'] = False
             m.seen_dsp.update(wp=False, was_default_audible=False)
             m.restored.update(instance=None, record=None); m.probed['pending'] = False
             m.wp_upgrade.update(record=None, loaded=False, done=False, retry_at=None, signature=None)
@@ -1042,7 +1042,7 @@ print('ok - array() matches AppleJ<chassis>Mic and legacy HPAI/AOP cards with li
 # event: once the update ends, a missing DSP with an array present restarts
 # WirePlumber once, through the watchdog, whatever the repair interval.
 def reset():
-    m.installed.update(pending=False, retry_at=None, record=None, signature=None); m.recheck['at'] = None
+    m.installed.update(pending=False, retry_at=None, record=None, signature=None); m.recheck.update(at=None, retry_at=None)
     m.outage.update(since=None, notified=False, repaired=False); m.lid['closed'] = False
     m.seen_dsp.update(wp=False, was_default_audible=False)
     m.restored.update(instance=None, record=None); m.probed['pending'] = False
@@ -1063,12 +1063,21 @@ with tempfile.TemporaryDirectory() as temporary:
         assert m.installed['pending'] and m.installed['retry_at'] == 530.0 and m.outage_due() == 30.0, 'a first start looks once, later'
         audio = Audio(); m.reconcile(audio, directory / 'first.json')
         assert audio.restarts == 0 and not m.installed['pending'] and not json.loads(record.read_text())['pending'], 'a present DSP ends the first look'
+        assert m.outage_due() is None, 'a present DSP cancels the first look timer'
     assert record.exists() and not watched.changed() and not m.installed['pending'], 'an unchanged tree is no update'
     lock.touch(); pacman[0] = True
     (lv2 / 'triforce.lv2').mkdir()
     assert not watched.changed() and not m.installed['pending'], 'nothing happens while pacman holds the database'
     pacman[0] = False
     assert watched.changed() and m.installed['pending'] and not watched.changed(), 'a finished update wakes one pass'
+    # An audio query can time out before this pass sees the new plugin.
+    with mock.patch.object(audio, 'objects', side_effect=subprocess.TimeoutExpired('pactl', 5)):
+        try:
+            m.reconcile(audio, directory / 'first.json')
+        except subprocess.TimeoutExpired:
+            pass
+    assert m.installed['pending'] and m.outage_due() == 0.1, 'retry an interrupted update check without waiting for an event'
+    assert m.outage_due() is None, 'a persistent failure must not leave the watcher polling'
     # A watcher that reloads before the pending repair ran keeps it.
     retry = m.installed['retry_at']
     reset(); reloaded = watcher()
@@ -1077,7 +1086,11 @@ with tempfile.TemporaryDirectory() as temporary:
     reset(); watcher()
     assert not m.installed['pending'], 'a repair that ran is not run again after a reload'
     os.utime(lv2 / 'lsp-plugins.lv2', ns=(2 * 10**18, 2 * 10**18))
-    assert watcher().changed(), 'a changed plugin bundle counts too'
+    with mock.patch.object(m.time, 'monotonic', return_value=550.0):
+        m.record_wp_upgrade(False, 'previous', retry_at=565.0)
+        m.recheck['retry_at'] = m.wp_upgrade['retry_at']
+        assert watcher().changed(), 'a changed plugin bundle counts too'
+        assert m.outage_due() == 15.0, 'keep a WirePlumber retry that is already scheduled'
     record.write_text('not json'); reset()
     assert not watcher().changed() and m.installed['pending'] and m.installed['retry_at'] is not None, 'a damaged record starts from the current tree, with a first look'
     m.record_installed(False)
@@ -1087,6 +1100,15 @@ with tempfile.TemporaryDirectory() as temporary:
     def pass_(audio):
         try: m.reconcile(audio, directory / 'state.json')
         except m.Deferred: pass
+    # On an undocked J316c both display cards are off even with built-in audio on.
+    for profile, expected in (('HiFi', 1), ('off', 0)):
+        reset(); audio = Audio(); audio.no_dsp = True
+        audio.cards[0]['active_profile'] = profile
+        audio.cards.extend(dict(name='alsa_card.platform-' + address + '.audio-controller', active_profile='off',
+                                properties={'alsa.driver_name': 'appledrm'}) for address in ('39b540000', '39b580000'))
+        m.installed['pending'] = True; pass_(audio)
+        assert audio.restarts == expected, 'display outputs must not decide microphone recovery for ' + profile
+    reset()
     stamp = directory / 'repaired'; stamp.write_text(repr(time.monotonic()))
     audio = Audio(); audio.no_dsp = True; audio.stamp = stamp
     m.installed['pending'] = True; pass_(audio)
@@ -1166,10 +1188,12 @@ with tempfile.TemporaryDirectory() as temporary:
     with mock.patch.object(m.time, 'monotonic', return_value=100.0):
         pass_(audio)
         assert audio.restarts == 0 and m.installed['pending'] and m.outage_due() == 5.0, 'no restart while pacman runs'
+        m.schedule_soon(0.1)
     audio.busy = False
     with mock.patch.object(m.time, 'monotonic', return_value=104.99):
         pass_(audio)
         assert audio.restarts == 0, 'nor before the retry time'
+        assert m.outage_due() == 0.1, 'an expired graph check cannot cancel the install retry'
     with mock.patch.object(m.time, 'monotonic', return_value=105.0):
         assert m.outage_due() == 0.1, 'a confirmation pass that crossed the retry deadline must wake again'
         assert m.outage_due() is None, 'a failed pass must not leave the watcher polling'
@@ -2720,9 +2744,20 @@ with tempfile.TemporaryDirectory() as temporary:
         with mock.patch.object(m.time, 'monotonic', return_value=3000.0):
             m.reconcile(audio, wp_state_path('wp-upgrade-defer'))
             assert m.outage_due() == 30.0
+            # A silent mapping can request a faster fallback check. Two
+            # slow source listings can outlast it before this pass ends.
+            m.schedule_soon(2.0)
+            assert m.outage_due() == 2.0
+        with mock.patch.object(m.time, 'monotonic', return_value=3002.5):
+            assert m.outage_due() == 27.5, 'an expired fallback check must leave the later upgrade retry armed'
         assert audio.restarts == 1 and not m.wp_upgrade['done'] and m.wp_upgrade['retry_at'] == 3030.0
         assert audio.default == m.MAPPING, 'legacy fallback keeps working while WirePlumber restart is deferred'
+        with mock.patch.object(m.time, 'monotonic', return_value=3029.99):
+            m.reconcile(audio, wp_state_path('wp-upgrade-defer'))
+            assert audio.restarts == 1, 'an event just before the upgrade retry must not restart audio early'
         with mock.patch.object(m.time, 'monotonic', return_value=3030.0):
+            assert m.outage_due() == 0.1, 'a pass finishing at the upgrade deadline must wake the watcher again'
+            assert m.outage_due() is None, 'a missed deadline wakes the watcher only once'
             m.reconcile(audio, wp_state_path('wp-upgrade-defer2'))
             assert m.wp_upgrade['retry_at'] == 3060.0 and m.outage_due() == 30.0, 'consecutive deferral must advance recheck past expired deadline'
         # When omarchy-asahi-mic.lua IS loaded in WP (wp_state present with loopback=False),
