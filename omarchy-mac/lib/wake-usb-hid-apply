@@ -1,0 +1,52 @@
+#!/bin/bash
+# Check Apple Silicon desktop eligibility for 63-omarchy-mac-wake-usb-hid.rules
+# and replay USB keyboard/mouse add events on initial package install.
+set -euo pipefail
+
+omarchy-hw-apple-silicon 2>/dev/null || exit 0
+
+sys_root=/sys
+udev_control=/run/udev/control
+if (( EUID != 0 )); then
+  sys_root=${OMARCHY_SYS_ROOT:-/sys}
+  udev_control=${OMARCHY_UDEV_CONTROL:-/run/udev/control}
+fi
+
+is_desktop_mac() {
+  local chassis_file=$sys_root/firmware/devicetree/base/chassis-type chassis=""
+  [[ -r $chassis_file ]] || return 1
+  # Device-tree strings are NUL-terminated; reading up to NUL avoids Bash 5.3 warnings.
+  IFS= read -r -d '' chassis 2>/dev/null <"$chassis_file" || true
+  chassis=${chassis%$'\n'}
+  # Mac mini / Mac Studio report "desktop"; iMacs report "all-in-one".
+  [[ $chassis == "desktop" || $chassis == "all-in-one" ]]
+}
+
+apply_all() {
+  is_desktop_mac || return 0
+  [[ -S $udev_control ]] || return 0
+
+  udevadm control --reload 2>/dev/null || true
+  udevadm trigger --action=add --subsystem-match=usb \
+    --property-match=DEVTYPE=usb_interface \
+    --attr-match=bInterfaceClass=03 \
+    --attr-match=bInterfaceSubClass=01 \
+    --attr-match=bInterfaceProtocol=01 2>/dev/null || true
+  udevadm trigger --action=add --subsystem-match=usb \
+    --property-match=DEVTYPE=usb_interface \
+    --attr-match=bInterfaceClass=03 \
+    --attr-match=bInterfaceSubClass=01 \
+    --attr-match=bInterfaceProtocol=02 2>/dev/null || true
+  udevadm settle --timeout=5 2>/dev/null || true
+}
+
+case ${1:-} in
+  --eligible)
+    if is_desktop_mac; then
+      printf 'desktop\n'
+    fi
+    ;;
+  --all)
+    apply_all
+    ;;
+esac
