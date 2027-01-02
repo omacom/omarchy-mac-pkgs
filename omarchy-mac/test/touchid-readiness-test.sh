@@ -15,7 +15,7 @@ mkdir -p "$fixture/bin" "$fixture/dt/chosen" "$fixture/etc" "$fixture/esp/omarch
   "$fixture/fw/apple" "$fixture/run" "$fixture/modprobe.d" "$fixture/helpers"
 printf '#!/bin/sh\nexit 0\n' >"$fixture/bin/omarchy-hw-apple-silicon"
 printf '#!/bin/sh\nif [ "$1" = sensor ]; then echo "%s/dt/soc/fingerprint@0"; else echo available; fi\n' "$fixture" >"$fixture/helpers/touchid-eligibility"
-printf '#!/bin/sh\ntouch "%s/sleep-checked"\n' "$fixture" >"$fixture/helpers/sep-readonly"
+printf '#!/bin/sh\ntouch "%s/sleep-checked"\nif [ -e "%s/stage-in-sleep" ]; then\n  printf '\''{"schema":1,"touchIDOff":true}\n'\'' >"%s/esp/omarchy/upgrade-272-ready.json"\nfi\n' "$fixture" "$fixture" "$fixture" >"$fixture/helpers/sep-readonly"
 printf '#!/bin/sh\nexit 0\n' >"$fixture/helpers/touchid-options"
 printf '#!/bin/sh\nexit 0\n' >"$fixture/helpers/touchid-pam"
 cat >"$fixture/bin/modprobe" <<STUB
@@ -50,6 +50,12 @@ cat >"$base_bin/findmnt" <<STUB
 while read -r when target root uuid mode; do
   [[ \$when == now || ( \$when == after && -e $fixture/used\${target//\//_} ) ]] && echo "\$target \$root \${mode:-rw} \$uuid"
 done <"$fixture/mounts"
+if [[ -e $fixture/unmount-on-clear-findmnt && -e $fixture/sleep-checked ]]; then
+  rm -f "$fixture/unmount-on-clear-findmnt"
+  mv "$fake/boot/efi" "$fake/boot/efi.unmounted"
+  mkdir -p "$fake/boot/efi"
+  : >"$fixture/mounts"
+fi
 STUB
 cat >"$base_bin/stat" <<STUB
 #!/bin/bash
@@ -63,12 +69,18 @@ STUB
 cat >"$base_bin/sync" <<STUB
 #!/bin/bash
 echo "sync \$* agreed=\$([[ -e $fixture/etc/touchid-on ]] && echo yes || echo no)" >>"$fixture/syncs"
+if [[ -e $fixture/swap-in-sync ]]; then
+  rm -f "$fixture/swap-in-sync"
+  mv "$fixture/esp" "$fixture/esp.swapped"
+  mkdir -p "$fixture/esp/omarchy"
+fi
 [[ ! -e "$fixture/sync-fails" ]]
 STUB
 chmod +x "$base_bin/findmnt" "$base_bin/stat" "$base_bin/sync"
 
 reset_state() {
-  rm -f "$fixture"/used_* "$fixture/syncs" "$fixture/sleep-checked"
+  rm -f "$fixture"/used_* "$fixture/syncs" "$fixture/sleep-checked" \
+    "$fixture/stage-in-sleep" "$fixture/unmount-on-clear-findmnt" "$fixture/swap-in-sync"
   rm -f "$fixture/etc/touchid-on" "$fixture/sep-bio" "$fixture/keybag" "$fixture/calls" \
     "$fixture/run/touchid" "$fixture/run/touchid-loaded" "$fixture/run/touchid-activated"
 }
@@ -118,6 +130,18 @@ grep -Fq 'could not be removed' <<<"$out" || fail 'wrong error on unremovable fi
 rm -rf "$fixture/esp/omarchy/upgrade-272-ready.json"
 pass 'unremovable staged file stops touchid-enable before recording touchid-on or loading apple-sep'
 
+# 2b. Unremovable .tmp leftover alone must also fail before agreement or modprobe.
+reset_state
+mkdir -p "$fixture/esp/omarchy/upgrade-272-ready.json.tmp/blocker"
+if out=$(run_enable 2>&1); then
+  fail 'touchid-enable must refuse if a .tmp leftover cannot be removed' "$out"
+fi
+grep -Fq 'could not be removed' <<<"$out" || fail 'wrong error on unremovable .tmp leftover' "$out"
+[[ ! -e $fixture/calls && ! -e $fixture/etc/touchid-on && ! -e $fixture/run/touchid-efi-pending ]] ||
+  fail 'unremovable .tmp leftover must leave touchid-on, modprobe and pending marker absent' "$out"
+rm -rf "$fixture/esp/omarchy/upgrade-272-ready.json.tmp"
+pass 'unremovable .tmp leftover alone stops touchid-enable before agreement or modprobe'
+
 # Unlink can succeed even if the EFI partition cannot save the change.
 reset_state
 touch "$fixture/esp/omarchy/upgrade-272-ready.json" "$fixture/sync-fails"
@@ -126,20 +150,40 @@ if out=$(run_enable 2>&1); then
 fi
 [[ ! -e $fixture/etc/touchid-on && ! -e $fixture/calls && $out == *"could not be synced"* && $out == *"restart"* ]] ||
   fail 'a failed sync must stop setup before agreement or modprobe' "$out"
-[[ ! -e $fixture/sleep-checked ]] || fail 'a failed sync must not change sleep mode'
 [[ ! -e $fixture/esp/omarchy/upgrade-272-ready.json ]] || fail 'the retry must start after unlink'
 for state in failing recovered; do
+  rm -f "$fixture/sleep-checked"
   if [[ $state == "recovered" ]]; then
     rm "$fixture/sync-fails"
   fi
   if out=$(run_enable 2>&1); then
     fail "a retry with sync $state must wait for a restart" "$out"
   fi
-  [[ ! -e $fixture/etc/touchid-on && ! -e $fixture/calls && $out == *"restart"* ]] ||
-    fail "a retry with sync $state must leave Touch ID off and explain how to recover" "$out"
+  [[ ! -e $fixture/etc/touchid-on && ! -e $fixture/calls && ! -e $fixture/sleep-checked && $out == *"restart"* ]] ||
+    fail "a retry with sync $state must leave Touch ID off, skip sleep checks and explain how to recover" "$out"
 done
 rm "$fixture/run/touchid-efi-pending"
 pass 'a failed sync blocks retries until the Mac restarts'
+
+# A broken symlink at the pending marker must also block setup and not be followed.
+reset_state
+ln -s "$fixture/missing-pending-target" "$fixture/run/touchid-efi-pending"
+if out=$(run_enable 2>&1); then
+  fail 'a broken symlink at touchid-efi-pending must refuse setup' "$out"
+fi
+[[ ! -e $fixture/etc/touchid-on && ! -e $fixture/calls && ! -e $fixture/sleep-checked &&
+  ! -e $fixture/missing-pending-target && $out == *"restart"* ]] ||
+  fail 'a broken symlink marker must refuse before any changes without creating its target' "$out"
+rm -f "$fixture/run/touchid-efi-pending"
+pass 'a broken symlink at the pending marker refuses setup'
+
+# Clearing happens right before agreement, after sep-readonly --touchid-sleep.
+reset_state
+touch "$fixture/stage-in-sleep"
+out=$(run_enable 2>&1) || fail 'touchid-enable should clear a file staged during sep-readonly' "$out"
+[[ ! -e $fixture/esp/omarchy/upgrade-272-ready.json && -f $fixture/etc/touchid-on && -e $fixture/sleep-checked ]] ||
+  fail 'a file staged during sep-readonly must be cleared before agreement is recorded' "$out"
+pass 'EFI clear runs after sep-readonly right before recording agreement'
 
 # 3. No staged file present works normally, even if preparation left temporary files.
 reset_state
@@ -213,6 +257,33 @@ for mounts in '' "now /boot/efi / $other_uuid" "now /boot/efi /sub $esp_uuid"; d
 done
 pass 'an unmounted EFI partition stops touchid-enable before it saves or loads anything'
 
+# Unmount between findmnt and rm/sync, or swap during sync, must refuse.
+reset_state
+printf '%s\0' "$esp_uuid" >"$esp_node"
+stage /boot/efi
+touch "$fixture/unmount-on-clear-findmnt"
+if out=$(run_enable "now /boot/efi / $esp_uuid" 2>&1); then
+  fail 'an unmount between findmnt and clear must refuse setup' "$out"
+fi
+[[ ! -e $fixture/etc/touchid-on && ! -e $fixture/calls &&
+  -f $fake/boot/efi.unmounted/omarchy/upgrade-272-ready.json ]] ||
+  fail 'an unmount before clear must leave Touch ID off and not succeed against the empty mountpoint' "$out"
+rm -rf "$fake/boot/efi"
+mv "$fake/boot/efi.unmounted" "$fake/boot/efi"
+
+reset_state
+touch "$fixture/esp/omarchy/upgrade-272-ready.json" "$fixture/swap-in-sync"
+if out=$(run_enable 2>&1); then
+  fail 'swapping the EFI directory during sync must refuse setup' "$out"
+fi
+[[ ! -e $fixture/etc/touchid-on && ! -e $fixture/calls && -e $fixture/run/touchid-efi-pending &&
+  $out == *"restart"* ]] ||
+  fail 'a mount swap during sync must leave Touch ID off and keep the pending marker' "$out"
+rm -f "$fixture/run/touchid-efi-pending"
+rm -rf "$fixture/esp"
+mv "$fixture/esp.swapped" "$fixture/esp"
+pass 'unmounting or swapping the EFI mount before or during sync stops setup'
+
 reset_state
 : >"$esp_node"
 stage /boot
@@ -222,6 +293,18 @@ fi
 staged /boot && [[ ! -e $fixture/sleep-checked && $out == *"ID could not be read"* ]] ||
   fail 'an empty ID must leave the other partition and sleep mode alone' "$out"
 pass 'an empty EFI partition ID stops setup'
+
+reset_state
+rm -f "$esp_node"
+ln -s "$fixture/missing-dt-target" "$esp_node"
+stage /boot
+if out=$(run_enable "now /boot / $other_uuid" 2>&1); then
+  fail 'a broken symlink at the EFI partition ID node must not select a fallback mount' "$out"
+fi
+staged /boot && [[ ! -e $fixture/sleep-checked && ! -e $fixture/etc/touchid-on &&
+  $out == *"ID could not be read"* ]] ||
+  fail 'a broken-symlink ID must leave the other partition and sleep mode alone' "$out"
+pass 'a broken symlink at the EFI partition ID stops setup'
 
 # 8. Without the device tree's name, every usual mount point is cleared.
 rm -f "$esp_node"
