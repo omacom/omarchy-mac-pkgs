@@ -1,0 +1,11 @@
+# Stop True Tone before removal so its stop handler restores the panel's own white.
+[Trigger]
+Type = Path
+Operation = Remove
+Target = usr/bin/omarchy-mac-truetone
+
+[Action]
+Description = Stopping True Tone and restoring panel white...
+When = PreTransaction
+# Skipped in a chroot or an unbooted root; never fails the transaction.
+Exec = /usr/bin/sh -c 'systemd-detect-virt --quiet --chroot || ! systemd-notify --booted || { systemctl --quiet stop omarchy-mac-truetone.service 2>/dev/null || true; }'
