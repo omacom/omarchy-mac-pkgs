@@ -34,6 +34,9 @@ timeout 2 "$wait" || fail 'a ready display controller starts the greeter at once
 pass 'no wait off Apple Silicon, without the controller, or once its card exists'
 
 rm "$card"
+printf 'disabled\0' >"$node/status"
+timeout 2 "$wait" || fail 'a disabled SoC display controller starts the greeter at once'
+rm "$node/status"
 "$wait" &
 waiter=$!
 sleep 0.5
