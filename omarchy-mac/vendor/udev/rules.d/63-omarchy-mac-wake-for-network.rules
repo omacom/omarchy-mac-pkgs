@@ -1,0 +1,5 @@
+# Opt-in Wake-on-LAN and magic-packet WoWLAN helper trigger.
+# Does nothing unless /etc/omarchy-mac/wake-for-network sets power-adapter, always, or never.
+SUBSYSTEM=="power_supply", ACTION=="change", ATTR{type}=="Mains", RUN+="/usr/lib/omarchy-mac/wake-for-network-apply"
+SUBSYSTEM=="net", ACTION=="add", ENV{DEVTYPE}!="wlan", RUN+="/usr/lib/omarchy-mac/wake-for-network-apply"
+SUBSYSTEM=="ieee80211", ACTION=="add", RUN+="/usr/lib/omarchy-mac/wake-for-network-apply"
