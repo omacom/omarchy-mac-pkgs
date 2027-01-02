@@ -173,6 +173,18 @@ expect_allowed "a snapshot taken with the installed kernel and boot firmware"
 grep -Fq "Snapshot 7 matches this Mac's boot files" "$tmp/out" || fail "the check says the snapshot matches"
 pass "a snapshot that matches the boot files is restored"
 
+# The post hook needs a fresh start time and only this restore's mode.
+for marker in started rollback undoing; do
+  rm -rf "$tmp/state"
+  mkdir -p "$tmp/state/$marker"
+  echo 12 >"$tmp/state/undo"
+  run_check "--restore --no-mutex" "$snapshot_cmdline"
+  expect_refused "a restore with an unusable $marker marker" "Cannot record the restore" "$tmp/state"
+  [[ $(<"$tmp/state/undo") == "12" ]] || fail "a refused restore keeps the original backup"
+done
+rm -rf "$tmp/state"
+pass "a restore cannot start with stale or unwritable state"
+
 # Only what the next boot reads, as update-verify checks it: LUKS keyslots are
 # outside every snapshot and a drifted module is the snapshot's own, so neither
 # stops a restore, though the full boot check refuses both.
@@ -282,8 +294,11 @@ snapshot_tree() {
 }
 limine_mac
 snapshot_tree "$tmp/snapshots/7/snapshot" "linux-aurora kernel $mac_kver"
+mkdir -p "$tmp/state"
+echo "$mac_kver" >"$tmp/state/rollback"
 run_check "--restore-kernels 7" "$live_cmdline"
 expect_allowed "kernel files from a snapshot with the kernel on /boot"
+[[ $(<"$tmp/state/rollback") == "$mac_kver" ]] || fail "a kernel-only restore leaves a full restore's state alone"
 snapshot_tree "$tmp/snapshots/7/snapshot" "linux-aurora kernel from another build"
 run_check "--restore-kernels 7" "$live_cmdline"
 expect_refused "kernel files from a snapshot with another kernel" \
@@ -450,6 +465,18 @@ run_post "--restore --no-mutex" "$snapshot_cmdline"
 expect_allowed "the previous root put back"
 [[ ! -e $tmp/state/undo ]] || fail "a restored root that matches ends the undo"
 pass "a refused restore can be undone through the hooks"
+
+# A failed restore is already on disk. If its backup number cannot be
+# recorded, another restore would not know which backup to keep.
+limine_mac
+restored_root "linux-aurora kernel from another build"
+mkdir "$tmp/state/undo"
+run_post "--restore --no-mutex" "$snapshot_cmdline"
+expect_refused "a backup that cannot be recorded" "Do not reboot yet" "Cannot record snapshot 12" \
+  "Stop here" 'Ignore the "Please reboot manually"'
+! grep -Fq "omarchy-snapshot restore" "$tmp/err" || fail "an unrecorded backup never prompts another restore"
+[[ -z $(ls -A "$tmp/state/undo") ]] || fail "the backup record did not land inside a directory"
+pass "an unrecorded backup is named without offering an unsafe retry"
 
 # File syncs succeed, but the boot partition rejects the renamed pair.
 mkdir -p "$tmp/failing-sync"

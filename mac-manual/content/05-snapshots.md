@@ -15,6 +15,8 @@ Restore from the snapshot you booted: run from the current system, the restore t
 
 Snapshots taken before Limine was activated on your Mac can't be restored. Limine saved no kernel for most of them, so they aren't in the menu, and one that is gets refused. `limine-snapper-list` shows the snapshots the menu offers.
 
+If Omarchy cannot record the restore in `/run/omarchy-mac-snapshot-check`, it stops before replacing the root. Check the reported file error and the free space on `/run` before retrying. If you were undoing a failed restore, keep the original backup and do not reboot.
+
 ## What a snapshot does not hold on a Mac
 
 Part of what boots a Mac lives outside the root file system: the kernel and initramfs on the boot partition, Limine on the EFI system partition, and m1n1, U-Boot and the device trees. A snapshot does not hold those.
@@ -22,6 +24,8 @@ Part of what boots a Mac lives outside the root file system: the kernel and init
 A snapshot from before a kernel, m1n1, U-Boot or Limine update can still be restored. You just booted it from the Limine menu with the boot firmware that's on your Mac now, so the restore keeps that firmware and puts the snapshot's kernel and initramfs on the boot partition. It checks what the next boot reads before it offers the reboot. Your next `omarchy update` rebuilds m1n1, the device trees, U-Boot and Limine from the installed packages. If the kernel you're running doesn't belong to the snapshot's own packages, the restore is refused and the message says why.
 
 If the boot partition fails to save the restored kernel and initramfs, the restore tries to put the previous pair back and stops before offering a reboot. Do not reboot. Resolve the disk error and follow the prompt to restore the backup. If the undo fails a boot check or the boot partition still fails to flush, resolve the reported problem first. Retry with the original backup. The newer backup holds the root you were trying to leave. If the restore cannot confirm the original backup is available, stop and check your snapshots before attempting recovery.
+
+If Omarchy finds the backup but cannot record its number after a failed restore, write down the snapshot number it reports. Do not reboot or start another restore. Check your snapshots before attempting recovery.
 
 The check runs from the snapshot you booted, so a snapshot taken before your Mac had this version follows the rules of the version it holds. It may refuse the restore, or restore unchecked, so compare its packages with the current ones first.
 

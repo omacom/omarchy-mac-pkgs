@@ -165,6 +165,17 @@ run_restore aarch64-apple limine "$tmp/hooks"
   fail "a boot of a snapshot from before Limine is refused by Limine's restore hook" "$(cat "$tmp/calls" "$tmp/err")"
 pass "a boot of a snapshot from before Limine is told why it cannot be restored"
 
+# Without its state directory the post hook cannot identify the backup.
+limine_mac
+rm -rf "$tmp/state"
+: >"$tmp/state"
+run_restore aarch64-apple limine "$tmp/hooks"
+if (( status == 0 )) || grep -Fxq restored "$tmp/calls" || ! grep -Fq "Cannot record the restore" "$tmp/err"; then
+  fail "unwritable restore state stops the restore before replacing the root" "$(cat "$tmp/calls" "$tmp/out" "$tmp/err")"
+fi
+rm "$tmp/state"
+pass "a Mac cannot start a restore without its recovery state"
+
 # A Limine Mac booted into snapshot 7 from the menu: the x86 restore, which the
 # package's pre hook lets through when the snapshot matches the boot files.
 limine_mac

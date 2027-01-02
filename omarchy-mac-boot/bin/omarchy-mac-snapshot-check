@@ -226,11 +226,19 @@ on_a_mac() {
   return 2
 }
 
-# Lets the restore through, noting when, so the post hook can tell the backup
-# the restore makes from older snapshots.
-let_through() {
-  mkdir -p "$state" 2>/dev/null && : >"$state/started"
-  exit 0
+cannot_record_restore() {
+  echo "Cannot record the restore in $state. The restore has not started." >&2
+  refuse
+}
+
+# The post hook uses the start time to identify the backup, and the mode to
+# decide whether to put the restored kernel on the boot partition.
+record_restore() {
+  : >"$state/started" || cannot_record_restore
+  case ${1:-} in
+    undoing) : >"$state/undoing" || cannot_record_restore ;;
+    rollback) running_kernel >"$state/rollback" || cannot_record_restore ;;
+  esac
 }
 
 backup_available() {
@@ -253,7 +261,6 @@ before_restore() {
     refuse
   fi
   (( platform == 0 )) || exit 0
-  rm -f "$state/rollback" "$state/undoing" 2>/dev/null
 
   # Kernel files alone (snapper rollback's plugin): the snapshot's kernel must
   # be the one on /boot, or the root would boot a kernel it has no modules for.
@@ -311,6 +318,10 @@ MESSAGE
     refuse
   fi
 
+  if ! mkdir -p "$state" || ! rm -f "$state/rollback" "$state/undoing"; then
+    cannot_record_restore
+  fi
+
   # Only what the next boot reads, as update-verify checks it: LUKS keyslots
   # and package file drift are not boot coherence. The running kernel is the
   # one Limine saved with the snapshot, which the restore puts back: it must be
@@ -326,23 +337,23 @@ MESSAGE
         backup_unavailable
         refuse
       fi
+      record_restore undoing
       cat <<MESSAGE
 The original restore failed its boot checks. This restore can put the previous root back.
 Press l and pick snapshot $backup, the backup that restore made.
 It is checked afterwards.
 MESSAGE
-      mkdir -p "$state" 2>/dev/null && : >"$state/undoing"
-      let_through
+      exit 0
     fi
     # From before a kernel, boot firmware or Limine update. This boot read the
     # ESP as it is and the kernel Limine saved with this snapshot, so the
     # restore keeps the ESP, and the post hook syncs /boot and checks the rest.
     if running_kernel_installed; then
+      record_restore rollback
       echo "Snapshot $number is from before this Mac's last boot file update:"
       sed 's/^/  /' <<<"${reason:-omarchy-apple-silicon-boot-check failed}"
       echo "It is restored with the kernel it is running, and the boot firmware that just booted it."
-      mkdir -p "$state" 2>/dev/null && running_kernel >"$state/rollback"
-      let_through
+      exit 0
     fi
     {
       echo "Snapshot $number does not match this Mac's boot files, so it is not restored:"
@@ -361,8 +372,9 @@ MESSAGE
     fi
     refuse
   fi
+  record_restore
   echo "Snapshot $number matches this Mac's boot files"
-  let_through
+  exit 0
 }
 
 # The ESP a Limine defaults file names.
@@ -525,10 +537,27 @@ sync_boot_files() {
   return 1
 }
 
+# A partial snapshot number could name an older backup. Publish it only
+# after the whole number has been written.
+record_backup() {
+  local backup=$1 staged
+  mkdir -p "$state" || return 1
+  staged=$(mktemp "$state/.undo.XXXXXX") || return 1
+  if ! printf '%s\n' "$backup" >"$staged" || ! mv -fT "$staged" "$state/undo"; then
+    rm -f "$staged"
+    return 1
+  fi
+}
+
 explain_undo() {
   local backup=$1
   if ! backup_available "$backup"; then
     backup_unavailable
+  elif [[ $2 == "unrecorded" ]]; then
+    cat >&2 <<MESSAGE
+Do not reboot yet. Cannot record snapshot $backup as the original backup in $state.
+Write down its number. Stop here and check your snapshots before attempting recovery.
+MESSAGE
   elif [[ $2 == "retry" ]]; then
     cat >&2 <<MESSAGE
 Do not reboot yet. Resolve the problem above before retrying the undo.
@@ -547,7 +576,7 @@ MESSAGE
 }
 
 after_restore() {
-  local lock restored="" reason="" unchecked="" backup="" platform=0
+  local lock restored="" reason="" unchecked="" backup="" platform=0 action=first
   [[ $(restore_mode) == restore ]] || exit 0
   # Only a lock the hook's own user owns: /tmp is anyone's.
   for lock in "${restore_locks[@]}"; do
@@ -621,9 +650,9 @@ MESSAGE
     backup=$(find "$top/@/.snapshots" -mindepth 2 -maxdepth 2 -name info.xml -newer "$state/started" -printf '%h\n' 2>/dev/null |
       sed 's|.*/||' | grep -E '^[0-9]+$' | sort -n | tail -n 1)
   fi
-  mkdir -p "$state" 2>/dev/null && printf '%s\n' "$backup" >"$state/undo"
+  record_backup "$backup" || action=unrecorded
   rm -f "$state/rollback" "$state/undoing"
-  explain_undo "$backup" first
+  explain_undo "$backup" "$action"
 }
 
 case $# in
