@@ -1,3 +1,5 @@
-# Bound USB-attached block devices with strict_limit so sustained external
-# writes cannot fill the global dirty writeback cap and stall internal NVMe.
+# Bound USB block disks, USB-backed device-mapper volumes, and USB Btrfs BDIs
+# so external writes cannot exhaust the 64 MiB dirty cap and stall internal NVMe.
 ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", SUBSYSTEMS=="usb", ATTR{bdi/max_ratio}="40", ATTR{bdi/strict_limit}="1"
+ACTION=="add|change", SUBSYSTEM=="block", KERNEL=="dm-[0-9]*", RUN+="/usr/lib/omarchy-mac/usb-bdi-apply dm %k"
+ACTION=="add|change", SUBSYSTEM=="bdi", KERNEL=="btrfs-*", RUN+="/usr/lib/omarchy-mac/usb-bdi-apply btrfs %k"
