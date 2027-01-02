@@ -15,8 +15,16 @@ mkdir -p "$stub_bin"
 
 cat >"$stub_bin/findmnt" <<'SH'
 #!/bin/bash
+uniq=0
+if [[ $1 == --uniq ]]; then
+  uniq=1
+  shift
+fi
 [[ "${*:1:5}" == "-n -r -o FSTYPE,FSROOT,PARTUUID --mountpoint" ]] || exit 1
-awk -v target="$6" '$1 == target { print $2, $3, $4; found = 1 } END { exit !found }' "$TEST_MOUNTS"
+awk -v target="$6" -v uniq="$uniq" '
+  $1 == target { row = $2 " " $3 " " $4; if (!uniq) print row }
+  END { if (!row) exit 1; if (uniq) print row }
+' "$TEST_MOUNTS"
 SH
 chmod +x "$stub_bin/findmnt"
 
@@ -36,6 +44,8 @@ printf '/boot/efi vfat /EFI 5f2b0c3e-0002\n' >"$mounts"
 grep -Fq 'PARTUUID=5f2b0c3e-0002' "$test_tmp/err" || fail "the missing ESP is named"
 printf '/boot/efi autofs / \n/boot/efi vfat / 5f2b0c3e-0002\n' >"$mounts"
 [[ $(find_esp) == /boot/efi ]] || fail "an ESP mounted over its automount point is found"
+printf '/boot/efi vfat / 5f2b0c3e-0002\n/boot/efi vfat / 11111111-0001\n' >"$mounts"
+! find_esp >/dev/null || fail "the ESP hidden by another mount is not usable"
 rm -f "$esp_node"
 printf '/boot vfat / 11111111-0001\n' >"$mounts"
 [[ $(find_esp) == /boot ]] || fail "without a device tree name the FAT filesystem at /boot is the ESP"
