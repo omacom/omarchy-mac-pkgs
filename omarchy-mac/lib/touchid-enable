@@ -198,16 +198,35 @@ fi
 # before recording permission to load the driver then or now.
 "$helpers/sep-readonly" --touchid-sleep || fail "the sleep mode could not be checked for this Mac"
 
-# Invalidate any staged 27.2 readiness file before recording agreement or
-# loading writable apple-sep; keep sibling files and T6034 boot.bin intact.
-ready_file=$esp/omarchy/upgrade-272-ready.json
-if [[ -e $ready_file || -L $ready_file ]]; then
-  rm -f "$ready_file" "$esp/omarchy/upgrade-272-ready.json.tmp" "$esp/omarchy"/.upgrade-272-ready.json.tmp.*
-  sync "$esp" 2>/dev/null || sync
-  if [[ -e $ready_file || -L $ready_file ]]; then
-    fail "the older 27.2 readiness file ($ready_file) could not be removed"
+# Clear any staged firmware-upgrade check before saving the choice or loading
+# apple-sep, leaving other files and T6034 boot.bin alone.
+ready_root=${OMARCHY_MAC_TOUCHID_ESP_ROOT:-}
+ready_root=${ready_root%/}
+ready_esps=()
+if [[ -n ${OMARCHY_MAC_TOUCHID_ESP:-} ]]; then
+  ready_esps=("$esp")
+elif command -v omarchy-mac-esp >/dev/null 2>&1; then
+  if ! ready_esp=$(omarchy-mac-esp 2>/dev/null); then
+    stat -- "$ready_root/boot/efi/omarchy" "$ready_root/boot/omarchy" >/dev/null 2>&1 || true
+    ready_esp=$(omarchy-mac-esp 2>/dev/null) ||
+      fail "the Mac's EFI partition is not mounted; mount it at /boot/efi or /boot and try again"
   fi
+  [[ $ready_esp == /* ]] ||
+    fail "the Mac's EFI partition is not mounted; mount it at /boot/efi or /boot and try again"
+  ready_esps=("$ready_root$ready_esp")
+else
+  ready_esps=("$ready_root/boot/efi" "$ready_root/boot")
 fi
+for ready_esp in "${ready_esps[@]}"; do
+  ready_file=$ready_esp/omarchy/upgrade-272-ready.json
+  if [[ -e $ready_file || -L $ready_file ]]; then
+    rm -f "$ready_file" "$ready_esp/omarchy/upgrade-272-ready.json.tmp" "$ready_esp/omarchy"/.upgrade-272-ready.json.tmp.*
+    sync "$ready_esp" 2>/dev/null || sync
+    if [[ -e $ready_file || -L $ready_file ]]; then
+      fail "a staged firmware-upgrade file ($ready_file) could not be removed"
+    fi
+  fi
+done
 
 # The record is the agreement: omarchy-mac-touchid-load.service loads the
 # driver at every boot while it exists, and disable-fingerprint removes it.
