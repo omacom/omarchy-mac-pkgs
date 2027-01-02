@@ -1,4 +1,23 @@
 #!/bin/bash
-# The pacman entrypoints check readiness before reading ESP defaults; this
-# also keeps direct Limine updates behind the same Apple activation contract.
-/usr/lib/omarchy/mac-boot/limine-ready
+# Keep direct Limine updates behind the Apple activation gate and abort at >=100
+# when the mounted ESP lacks UKI staging headroom.
+if (( EUID == 0 )); then
+  ready_helper=/usr/lib/omarchy/mac-boot/limine-ready
+  space_guard=/usr/lib/omarchy/mac-boot/esp-space-guard
+else
+  ready_helper=${OMARCHY_LIMINE_READY:-/usr/lib/omarchy/mac-boot/limine-ready}
+  space_guard=${OMARCHY_ESP_SPACE_GUARD:-/usr/lib/omarchy/mac-boot/esp-space-guard}
+fi
+status=0
+"$ready_helper" || status=$?
+if (( status != 0 )); then
+  exit "$status"
+else
+  guard_status=0
+  "$space_guard" || guard_status=$?
+  if (( guard_status != 0 )); then
+    exit 101
+  else
+    exit 0
+  fi
+fi

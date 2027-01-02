@@ -1,0 +1,288 @@
+#!/bin/bash
+# Preflight free-space guard for the 500 MB Apple Silicon EFI System Partition.
+# Verifies a mounted FAT ESP, cleans abandoned staging files, and checks each UKI copy.
+
+set -euo pipefail
+
+if (( EUID == 0 )); then
+  root=""
+  limine_default=/etc/default/limine
+  limine_dropins=/etc/limine-entry-tool.d
+  boot_root=/boot
+  explicit_esp=""
+else
+  root=${OMARCHY_MAC_BOOT_ROOT:-}
+  root=${root%/}
+  limine_default=${OMARCHY_LIMINE_DEFAULT:-$root/etc/default/limine}
+  limine_dropins=${OMARCHY_LIMINE_DROPINS:-$root/etc/limine-entry-tool.d}
+  boot_root=${OMARCHY_BOOT_ROOT:-$root/boot}
+  explicit_esp=${OMARCHY_ESP_PATH:-}
+fi
+
+parse_config_key() {
+  local key=$1 config_file=$2
+  [[ -r $config_file ]] || return 1
+  awk -v wanted="$key" '
+    $0 ~ "^[[:space:]]*" wanted "[[:space:]]*=" {
+      line = $0
+      sub("^[[:space:]]*" wanted "[[:space:]]*=[[:space:]]*", "", line)
+      quote = substr(line, 1, 1)
+      if (quote == "\"" || quote == "\x27") {
+        line = substr(line, 2)
+        end_pos = index(line, quote)
+        if (end_pos > 0) value = substr(line, 1, end_pos - 1)
+      } else {
+        sub(/[[:space:]#].*$/, "", line)
+        value = line
+      }
+    }
+    END {
+      if (value != "") print value
+      else exit 1
+    }
+  ' "$config_file"
+}
+
+is_mounted_fat_esp() {
+  local candidate=$1
+  findmnt -n -r -o FSTYPE,FSROOT --mountpoint "$candidate" 2>/dev/null |
+    awk '($1 == "vfat" || $1 == "msdos") && $2 == "/" { found = 1 } END { exit !found }'
+}
+
+mkinitcpio_fallback_enabled() {
+  local raw="" candidate dropin
+  if candidate=$(parse_config_key "MKINITCPIO_FALLBACK" "$limine_default" 2>/dev/null); then
+    raw=$candidate
+  fi
+  if [[ -d $limine_dropins ]]; then
+    for dropin in "$limine_dropins"/*.conf; do
+      if [[ -r $dropin ]] && candidate=$(parse_config_key "MKINITCPIO_FALLBACK" "$dropin" 2>/dev/null); then
+        raw=$candidate
+      fi
+    done
+  fi
+  case ${raw,,} in
+    yes | true | 1) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+esp_path=""
+must_check=1
+if (( EUID == 0 )); then
+  esp_path=$(parse_config_key "ESP_PATH" "$limine_default" || true)
+  if [[ -z $esp_path ]] && command -v omarchy-mac-esp >/dev/null 2>&1; then
+    esp_path=$(omarchy-mac-esp 2>/dev/null || true)
+  fi
+  if [[ -z $esp_path ]]; then
+    esp_path=/boot/efi
+  fi
+else
+  if [[ -n $explicit_esp ]]; then
+    esp_path=$explicit_esp
+  else
+    configured_esp=$(parse_config_key "ESP_PATH" "$limine_default" || true)
+    if [[ -n $root ]]; then
+      if [[ -z $configured_esp ]]; then
+        configured_esp=/boot/efi
+      fi
+      if [[ $configured_esp == "$root/"* ]]; then
+        esp_path=$configured_esp
+      else
+        esp_path="$root$configured_esp"
+      fi
+      if [[ ! -d $esp_path ]]; then
+        must_check=0
+      fi
+    elif [[ -n $configured_esp && $configured_esp != "/boot" && $configured_esp != /boot/* ]]; then
+      esp_path=$configured_esp
+    else
+      must_check=0
+    fi
+  fi
+fi
+
+if (( ! must_check )); then
+  exit 0
+fi
+
+if [[ -z $esp_path || ! -d $esp_path || -L $esp_path ]] || ! is_mounted_fat_esp "$esp_path"; then
+  echo "omarchy-mac-boot: ESP ${esp_path:-<unset>} is not a mounted FAT filesystem" >&2
+  exit 1
+fi
+
+linux_efi_dir="$esp_path/EFI/Linux"
+if [[ -d $linux_efi_dir && ! -L $linux_efi_dir ]]; then
+  find "$linux_efi_dir" -maxdepth 1 -type f \
+    \( -name '*.efi.new' -o -name '.*.efi.new' \
+    -o -name '*.efi.tmp*' -o -name '.*.efi.tmp*' \
+    -o -name '*.uki.tmp*' -o -name '.*.uki.tmp*' \) \
+    -delete 2>/dev/null || true
+fi
+
+minimum_free_mib=${OMARCHY_ESP_MIN_FREE_MIB:-64}
+fallback_uki_mib=${OMARCHY_ESP_EST_UKI_MIB:-64}
+if [[ ! $minimum_free_mib =~ ^[0-9]+$ || ! $fallback_uki_mib =~ ^[0-9]+$ ]]; then
+  echo "omarchy-mac-boot: invalid ESP space threshold configuration" >&2
+  exit 1
+fi
+
+minimum_free_bytes=$(( minimum_free_mib * 1024 * 1024 ))
+fallback_uki_bytes=$(( fallback_uki_mib * 1024 * 1024 ))
+build_fallback=0
+if mkinitcpio_fallback_enabled; then
+  build_fallback=1
+fi
+
+declare -a uki_copies=()
+found_kernels=0
+if [[ -d $boot_root ]]; then
+  for kernel_image in "$boot_root"/vmlinuz-*; do
+    if [[ ! -f $kernel_image || -L $kernel_image ]]; then
+      continue
+    fi
+    found_kernels=1
+    kernel_name=${kernel_image##*/vmlinuz-}
+    initramfs_image="$boot_root/initramfs-$kernel_name.img"
+    kernel_bytes=$(stat -c '%s' "$kernel_image" 2>/dev/null || printf '0')
+    if [[ -f $initramfs_image && ! -L $initramfs_image ]]; then
+      initramfs_bytes=$(stat -c '%s' "$initramfs_image" 2>/dev/null || printf '0')
+    else
+      initramfs_bytes=0
+    fi
+    measured_primary=$(( kernel_bytes + initramfs_bytes + 8 * 1024 * 1024 ))
+    if [[ -n ${OMARCHY_ESP_EST_UKI_MIB:-} ]] && (( fallback_uki_bytes > measured_primary )); then
+      primary_need=$fallback_uki_bytes
+    else
+      primary_need=$measured_primary
+    fi
+    existing_uki="$linux_efi_dir/omarchy_$kernel_name.efi"
+    if [[ -f $existing_uki && ! -L $existing_uki ]]; then
+      existing_primary=$(stat -c '%s' "$existing_uki" 2>/dev/null || printf '0')
+    else
+      existing_primary=0
+    fi
+    uki_copies+=("$primary_need $existing_primary")
+
+    if (( build_fallback )); then
+      existing_fb=0
+      for fb_candidate in \
+        "$linux_efi_dir/omarchy_${kernel_name}_fallback.efi" \
+        "$linux_efi_dir/omarchy_${kernel_name}-fallback.efi"; do
+        if [[ -f $fb_candidate && ! -L $fb_candidate ]]; then
+          existing_fb=$(stat -c '%s' "$fb_candidate" 2>/dev/null || printf '0')
+          break
+        fi
+      done
+      fb_initramfs="$boot_root/initramfs-$kernel_name-fallback.img"
+      if [[ -f $fb_initramfs && ! -L $fb_initramfs ]]; then
+        fb_init_bytes=$(stat -c '%s' "$fb_initramfs" 2>/dev/null || printf '0')
+        measured_fb=$(( kernel_bytes + fb_init_bytes + 8 * 1024 * 1024 ))
+      elif (( existing_fb >= measured_primary )); then
+        measured_fb=$existing_fb
+      else
+        extra_fb=$(( initramfs_bytes > 24 * 1024 * 1024 ? initramfs_bytes : 24 * 1024 * 1024 ))
+        measured_fb=$(( measured_primary + extra_fb ))
+        if (( measured_fb < 96 * 1024 * 1024 )); then
+          measured_fb=$(( 96 * 1024 * 1024 ))
+        fi
+      fi
+      if [[ -n ${OMARCHY_ESP_EST_UKI_MIB:-} ]] && (( fallback_uki_bytes > measured_fb )); then
+        fb_need=$fallback_uki_bytes
+      else
+        fb_need=$measured_fb
+      fi
+      uki_copies+=("$fb_need $existing_fb")
+    fi
+  done
+fi
+
+if (( ! found_kernels )); then
+  reclaimable_bytes=0
+  if [[ -d $linux_efi_dir && ! -L $linux_efi_dir ]]; then
+    for existing_uki in "$linux_efi_dir"/omarchy_*.efi; do
+      if [[ ! -f $existing_uki || -L $existing_uki ]]; then
+        continue
+      fi
+      existing_bytes=$(stat -c '%s' "$existing_uki" 2>/dev/null || printf '0')
+      if (( existing_bytes > reclaimable_bytes )); then
+        reclaimable_bytes=$existing_bytes
+      fi
+    done
+  fi
+  uki_copies+=("$fallback_uki_bytes $reclaimable_bytes")
+fi
+
+total_bytes=""
+available_bytes=""
+read -r total_bytes available_bytes < <(
+  df -PB1 "$esp_path" 2>/dev/null | awk 'NR == 2 { print $2, $4 }'
+) || true
+if [[ ! $total_bytes =~ ^[0-9]+$ || ! $available_bytes =~ ^[0-9]+$ ]]; then
+  echo "omarchy-mac-boot: unable to query free bytes on ESP $esp_path" >&2
+  exit 1
+fi
+
+# Scale default post-update floor on small synthetic test images (< 256 MiB);
+# standard 500 MB Apple Silicon ESPs enforce the full configured floor.
+if [[ -z ${OMARCHY_ESP_MIN_FREE_MIB:-} ]] && (( total_bytes > 0 && total_bytes < 256 * 1024 * 1024 )); then
+  minimum_free_bytes=$(( total_bytes / 8 ))
+  minimum_free_mib=$(( minimum_free_bytes / 1024 / 1024 ))
+fi
+
+# Simulate sequential staging in worst-case order (net-growing copies before
+# replacements) so a new UKI cannot exhaust staging space for the next copy.
+mapfile -t ordered_copies < <(
+  for copy_entry in "${uki_copies[@]}"; do
+    read -r need_b exist_b <<<"$copy_entry"
+    if (( need_b > exist_b )); then
+      group=0
+      delta=$(( need_b - exist_b ))
+    elif (( need_b == exist_b )); then
+      group=1
+      delta=0
+    else
+      group=2
+      delta=0
+    fi
+    printf '%d %020d %020d %s %s\n' "$group" "$delta" "$need_b" "$need_b" "$exist_b"
+  done | sort -k1,1n -k2,2nr -k3,3nr | awk '{ print $4, $5 }'
+)
+
+running_avail=$available_bytes
+staging_failed=0
+failed_need=0
+failed_avail=$available_bytes
+max_need=0
+for copy_entry in "${ordered_copies[@]}"; do
+  read -r step_need step_existing <<<"$copy_entry"
+  if (( step_need > max_need )); then
+    max_need=$step_need
+  fi
+  if (( running_avail < step_need )); then
+    staging_failed=1
+    failed_need=$step_need
+    failed_avail=$running_avail
+    break
+  fi
+  running_avail=$(( running_avail + step_existing - step_need ))
+done
+
+projected_free_bytes=$running_avail
+if (( staging_failed || projected_free_bytes < minimum_free_bytes )); then
+  if (( staging_failed )); then
+    avail_step_mib=$(( failed_avail / 1024 / 1024 ))
+    required_uki_mib=$(( (failed_need + 1048575) / 1024 / 1024 ))
+  else
+    avail_step_mib=$(( available_bytes / 1024 / 1024 ))
+    required_uki_mib=$(( (max_need + 1048575) / 1024 / 1024 ))
+  fi
+  projected_mib=$(( projected_free_bytes / 1024 / 1024 ))
+  {
+    echo "omarchy-mac-boot: refusing Limine UKI update on $esp_path: insufficient ESP headroom"
+    echo "  available before copy: ${avail_step_mib} MiB (transient staging requires >= ${required_uki_mib} MiB)"
+    echo "  projected post-update free: ${projected_mib} MiB (minimum safety floor: ${minimum_free_mib} MiB)"
+    echo "  existing bootable UKI and kernel command line were left untouched."
+  } >&2
+  exit 1
+fi

@@ -1,6 +1,5 @@
-# A package added, changed or removed a device tree overlay: rebuild m1n1
-# stage 2 the way 95-m1n1-install.hook does after a kernel update, so the
-# next boot and the boot check read the same device trees.
+# Rebuild m1n1 stage 2 when a device tree overlay is added, changed or removed,
+# skipping a duplicate write when 95-m1n1-install.hook already updated Stage 2.
 [Trigger]
 Type = Path
 Operation = Install
@@ -11,4 +10,4 @@ Target = usr/lib/omarchy-mac-boot/dtb-overlays/*/*.dtbo
 [Action]
 Description = Updating m1n1 image for device tree overlays...
 When = PostTransaction
-Exec = /usr/bin/update-m1n1
+Exec = /usr/share/libalpm/scripts/omarchy-mac-dtb-overlays

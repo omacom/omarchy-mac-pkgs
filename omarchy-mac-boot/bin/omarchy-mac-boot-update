@@ -265,6 +265,23 @@ if [[ ${OMARCHY_MAC_BOOT_UPDATE_GRUB:-1} != 0 ]] &&
   omarchy-cmd-present grub-probe && omarchy-cmd-present grub-mkconfig; then
   update-grub >/dev/null || echo "omarchy-mac-boot-update: update-grub failed; Limine is unaffected" >&2
 fi
+if (( EUID == 0 )); then
+  esp_space_guard=/usr/lib/omarchy/mac-boot/esp-space-guard
+else
+  script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+  if [[ -n ${OMARCHY_ESP_SPACE_GUARD:-} ]]; then
+    esp_space_guard=$OMARCHY_ESP_SPACE_GUARD
+  elif [[ -n $grub_root && -x $grub_root/usr/lib/omarchy/mac-boot/esp-space-guard ]]; then
+    esp_space_guard=$grub_root/usr/lib/omarchy/mac-boot/esp-space-guard
+  elif [[ -x $script_dir/../lib/omarchy/mac-boot/esp-space-guard ]]; then
+    esp_space_guard=$script_dir/../lib/omarchy/mac-boot/esp-space-guard
+  elif [[ -x $script_dir/../files/usr/lib/omarchy/mac-boot/esp-space-guard ]]; then
+    esp_space_guard=$script_dir/../files/usr/lib/omarchy/mac-boot/esp-space-guard
+  else
+    esp_space_guard=/usr/lib/omarchy/mac-boot/esp-space-guard
+  fi
+fi
+"$esp_space_guard" || { echo "omarchy-mac-boot-update: ESP free-space preflight failed" >&2; exit 1; }
 omarchy-mac-limine-cmdline || { echo "omarchy-mac-boot-update: could not derive the Limine command line" >&2; exit 1; }
 limine-update || { echo "omarchy-mac-boot-update: limine-update failed" >&2; exit 1; }
 omarchy-mac-limine-deploy || exit 1
