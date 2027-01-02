@@ -164,6 +164,9 @@ for path in ('hw:AppleJ416HPAI,0', 'hw:AppleJ700AOP,1', 'hw:AppleJ716AOP,0', 'hw
 PY
 pass 'the vendor speaker no-suspend policy ships, for the jack and speakers only'
 
+[[ ! -e $stage/usr/share/wireplumber/wireplumber.conf.d/asahi-headset-mic.conf ]] || fail 'no vendor headset mic priority override ships'
+pass 'no vendor headset mic priority override ships'
+
 # sudo -i clears XDG_RUNTIME_DIR while the owner's session bus still exists at
 # /run/user/UID. systemctl --user cannot reach it then, so setup must not try.
 python3 - "$user_setup" "$stage" "$work" <<'PY'
