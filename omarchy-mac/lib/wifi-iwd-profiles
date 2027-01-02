@@ -28,7 +28,7 @@ escape() {
 }
 
 write_profile() {
-  local key file tmp
+  local key file tmp escaped_psk content
 
   [[ -n $ssid && ${#ssid} -le 32 && $mode =~ ^(infrastructure)?$ && $key_mgmt =~ ^(wpa-psk|sae)$ ]] || return 0
   # iwd offers every profile to every user, so NetworkManager writes none for a
@@ -51,21 +51,36 @@ write_profile() {
   fi
   [[ ! -e $file ]] || return 0
 
+  escaped_psk=$(escape "$psk")
+  printf -v content '# Carried over from NetworkManager connection "%s" by omarchy-mac\n' "$id"
+  if [[ $autoconnect == "no" || $hidden == "yes" ]]; then
+    content+=$'[Settings]\n'
+    [[ $autoconnect != "no" ]] || content+=$'AutoConnect=false\n'
+    [[ $hidden != "yes" ]] || content+=$'Hidden=true\n'
+    content+=$'\n'
+  fi
+  printf -v content '%s[Security]\n%s=%s\n' "$content" "$key" "$escaped_psk"
+
   install -d -m 700 "$dir"
   # iwd only reads names ending in .psk, so the temporary file is ignored.
-  tmp=$(mktemp "$dir/.omarchy-mac.XXXXXX")
-  {
-    printf '# Carried over from NetworkManager connection "%s" by omarchy-mac\n' "$id"
-    if [[ $autoconnect == "no" || $hidden == "yes" ]]; then
-      printf '[Settings]\n'
-      [[ $autoconnect != "no" ]] || printf 'AutoConnect=false\n'
-      [[ $hidden != "yes" ]] || printf 'Hidden=true\n'
-      printf '\n'
-    fi
-    printf '[Security]\n%s=%s\n' "$key" "$(escape "$psk")"
-  } >"$tmp"
-  mv -f -- "$tmp" "$file"
+  tmp=$(umask 077 && mktemp "$dir/.omarchy-mac.XXXXXX")
+  if ! printf '%s' "$content" >"$tmp" || ! chmod 600 "$tmp" || ! mv -f -- "$tmp" "$file"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
   echo "Gave iwd the saved Wi-Fi network $ssid"
+}
+
+reset_parsed_profiles() {
+  parsed_ids=()
+  parsed_ssids=()
+  parsed_modes=()
+  parsed_hiddens=()
+  parsed_autoconnects=()
+  parsed_permissions=()
+  parsed_key_mgmts=()
+  parsed_flags=()
+  parsed_psks=()
 }
 
 reset_record() {
@@ -80,20 +95,36 @@ reset_record() {
 buffer_record() {
   if (( have_record )); then
     if (( record_valid && last_field > 0 )); then
-      buf_id+=("$id")
-      buf_ssid+=("$ssid")
-      buf_mode+=("$mode")
-      buf_hidden+=("$hidden")
-      buf_autoconnect+=("$autoconnect")
-      buf_permissions+=("$permissions")
-      buf_key_mgmt+=("$key_mgmt")
-      buf_flags+=("$flags")
-      buf_psk+=("$psk")
+      parsed_ids+=("$id")
+      parsed_ssids+=("$ssid")
+      parsed_modes+=("$mode")
+      parsed_hiddens+=("$hidden")
+      parsed_autoconnects+=("$autoconnect")
+      parsed_permissions+=("$permissions")
+      parsed_key_mgmts+=("$key_mgmt")
+      parsed_flags+=("$flags")
+      parsed_psks+=("$psk")
     else
       all_valid=0
     fi
     reset_record
   fi
+}
+
+write_parsed_profiles() {
+  local idx
+  for (( idx = 0; idx < ${#parsed_ids[@]}; idx++ )); do
+    id=${parsed_ids[idx]}
+    ssid=${parsed_ssids[idx]}
+    mode=${parsed_modes[idx]}
+    hidden=${parsed_hiddens[idx]}
+    autoconnect=${parsed_autoconnects[idx]}
+    permissions=${parsed_permissions[idx]}
+    key_mgmt=${parsed_key_mgmts[idx]}
+    flags=${parsed_flags[idx]}
+    psk=${parsed_psks[idx]}
+    write_profile
+  done
 }
 
 uuids=()
@@ -117,9 +148,9 @@ parse_profiles() {
   local details=$1
   shift
   local expected=("$@")
-  local next_record=0 all_valid=1 line field value field_index idx
-  local -a buf_id=() buf_ssid=() buf_mode=() buf_hidden=() buf_autoconnect=()
-  local -a buf_permissions=() buf_key_mgmt=() buf_flags=() buf_psk=()
+  local next_record=0 all_valid=1 line field value field_index
+
+  reset_parsed_profiles
 
   if [[ -z $details || $details != *$'\n' ]]; then
     return 1
@@ -203,21 +234,9 @@ parse_profiles() {
   buffer_record
 
   if (( ! all_valid || next_record != ${#expected[@]} )); then
+    reset_parsed_profiles
     return 1
   fi
-
-  for (( idx = 0; idx < ${#buf_id[@]}; idx++ )); do
-    id=${buf_id[idx]}
-    ssid=${buf_ssid[idx]}
-    mode=${buf_mode[idx]}
-    hidden=${buf_hidden[idx]}
-    autoconnect=${buf_autoconnect[idx]}
-    permissions=${buf_permissions[idx]}
-    key_mgmt=${buf_key_mgmt[idx]}
-    flags=${buf_flags[idx]}
-    psk=${buf_psk[idx]}
-    write_profile
-  done
 }
 
 batch_size=256
@@ -243,7 +262,11 @@ for (( i = 0; i < ${#uuids[@]}; i += batch_size )); do
     details=${details%x}
 
     if (( nm_rc == 0 )); then
-      if ! parse_profiles "$details" "${batch[@]}"; then
+      parse_rc=0
+      parse_profiles "$details" "${batch[@]}" || parse_rc=$?
+      if (( parse_rc == 0 )); then
+        write_parsed_profiles
+      else
         run_per_uuid=1
       fi
     elif (( nm_rc == 10 )); then
@@ -266,7 +289,11 @@ for (( i = 0; i < ${#uuids[@]}; i += batch_size )); do
       details=${details%x}
 
       if (( nm_rc == 0 )); then
-        parse_profiles "$details" "$uuid" || true
+        parse_rc=0
+        parse_profiles "$details" "$uuid" || parse_rc=$?
+        if (( parse_rc == 0 )); then
+          write_parsed_profiles
+        fi
       elif (( nm_rc != 10 )); then
         echo "Warning: could not read saved Wi-Fi profile $uuid (nmcli exited $nm_rc)." >&2
       fi

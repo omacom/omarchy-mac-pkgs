@@ -407,6 +407,48 @@ out=$(NM="$vanished_nm" NM_SHOW_RC=8 OMARCHY_MAC_IWD_STATE="$work/iwd-err" "$hel
 grep -qi 'warning' "$err_file" || fail 'nmcli details error prints a warning' "$(<"$err_file")"
 pass 'nmcli details errors warn on stderr and exit 0 so setup carries on'
 
+fail_mv_bin="$work/bin-fail-mv"
+mkdir -p "$fail_mv_bin"
+cat >"$fail_mv_bin/mv" <<'STUB'
+#!/bin/bash
+exit 1
+STUB
+chmod +x "$fail_mv_bin/mv"
+
+fail_mktemp_bin="$work/bin-fail-mktemp"
+mkdir -p "$fail_mktemp_bin"
+cat >"$fail_mktemp_bin/mktemp" <<'STUB'
+#!/bin/bash
+exit 1
+STUB
+chmod +x "$fail_mktemp_bin/mktemp"
+
+fail_batch_state="$work/iwd-fail-batch-mv"
+rc=0
+out=$(PATH="$fail_mv_bin:$PATH" OMARCHY_MAC_IWD_STATE="$fail_batch_state" "$helper" 2>/dev/null) || rc=$?
+(( rc != 0 )) && [[ -z $(LC_ALL=C ls -A "$fail_batch_state") ]] ||
+  fail 'batch write failure exits non-zero and leaves no profile or temp file' "rc=$rc files=$(ls -A "$fail_batch_state")"
+
+fail_batch_mktemp_state="$work/iwd-fail-batch-mktemp"
+rc=0
+out=$(PATH="$fail_mktemp_bin:$PATH" OMARCHY_MAC_IWD_STATE="$fail_batch_mktemp_state" "$helper" 2>/dev/null) || rc=$?
+(( rc != 0 )) && [[ -z $(LC_ALL=C ls -A "$fail_batch_mktemp_state") ]] ||
+  fail 'batch mktemp failure exits non-zero and leaves no profile' "rc=$rc files=$(ls -A "$fail_batch_mktemp_state")"
+
+fail_fallback_state="$work/iwd-fail-fallback-mv"
+rc=0
+out=$(PATH="$fail_mv_bin:$PATH" NM="$vanished_nm" OMARCHY_MAC_IWD_STATE="$fail_fallback_state" "$helper" 2>/dev/null) || rc=$?
+(( rc != 0 )) && [[ -z $(LC_ALL=C ls -A "$fail_fallback_state") ]] ||
+  fail 'per-UUID fallback write failure exits non-zero and leaves no profile or temp file' "rc=$rc files=$(ls -A "$fail_fallback_state")"
+
+fail_fallback_mktemp_state="$work/iwd-fail-fallback-mktemp"
+rc=0
+out=$(PATH="$fail_mktemp_bin:$PATH" NM="$vanished_nm" OMARCHY_MAC_IWD_STATE="$fail_fallback_mktemp_state" "$helper" 2>/dev/null) || rc=$?
+(( rc != 0 )) && [[ -z $(LC_ALL=C ls -A "$fail_fallback_mktemp_state") ]] ||
+  fail 'per-UUID fallback mktemp failure exits non-zero and leaves no profile' "rc=$rc files=$(ls -A "$fail_fallback_mktemp_state")"
+
+pass 'write failures exit non-zero and leave no partial profiles on batch and fallback paths'
+
 grep -Fxq '  "$root/usr/lib/omarchy-mac/wifi-iwd-profiles"' \
   < <(sed -n '/^if \[\[ -z \$root \]\]; then$/,/^fi$/p' "$ROOT/bin/omarchy-mac-setup-system") ||
   fail 'system setup runs the helper on the live machine only'
