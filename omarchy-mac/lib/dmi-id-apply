@@ -10,4 +10,5 @@ udev_control=${OMARCHY_UDEV_CONTROL:-/run/udev/control}
 
 systemd-hwdb update 2>/dev/null || true
 udevadm control --reload 2>/dev/null || true
-udevadm trigger --action=change --subsystem-match=dmi --settle 2>/dev/null || true
+udevadm trigger --action=change --subsystem-match=dmi 2>/dev/null || true
+udevadm settle --timeout=5 2>/dev/null || true

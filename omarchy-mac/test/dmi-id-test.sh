@@ -154,10 +154,10 @@ PATH="$mock_bin:$PATH" OMARCHY_UDEV_CONTROL="$work/missing.sock" CALL_LOG=$call_
 [[ ! -s $call_log ]] || fail 'ran commands without a udev control socket' "$(<"$call_log")"
 pass 'dmi-id-apply skips cleanly when udevd is not running'
 
-# 3. With a live udev control socket, updates hwdb, reloads udev, and replays dmi change events.
+# 3. With a live udev control socket, updates hwdb, reloads udev, and replays dmi change events with bounded settle.
 : >"$call_log"
 HWDB_RC=1 UDEV_RC=1 run_apply
-expected=$'systemd-hwdb update\nudevadm control --reload\nudevadm trigger --action=change --subsystem-match=dmi --settle'
+expected=$'systemd-hwdb update\nudevadm control --reload\nudevadm trigger --action=change --subsystem-match=dmi\nudevadm settle --timeout=5'
 [[ $(<"$call_log") == "$expected" ]] ||
   fail 'dmi-id-apply ran unexpected commands' "$(<"$call_log")"
-pass 'dmi-id-apply updates hwdb, reloads udev, and replays dmi change events without failing on tool errors'
+pass 'dmi-id-apply updates hwdb, reloads udev, and replays dmi change events with bounded settle'
