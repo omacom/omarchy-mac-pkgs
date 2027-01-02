@@ -2,12 +2,12 @@
 # omarchy:summary=Check aarch64 ELF binaries for 16 KiB PT_LOAD page alignment
 # omarchy:group=hardware
 # omarchy:args=[--json] [--scan-user] [PATH...]
-"""Check aarch64 ELF64 binaries and shared libraries for 16 KiB PT_LOAD alignment.
+"""Check aarch64 ELF64 binaries and shared libraries for 16 KiB PT_LOAD compatibility.
 
 Exit codes:
-  0  Active page size is below 16 KiB, or no incompatible binaries were found.
+  0  Not Apple Silicon, active page size is below 16 KiB, or no incompatible binaries were found.
   1  One or more incompatible aarch64 ELF64 binaries or libraries were found.
-  2  Invalid arguments, invalid page size override, or inaccessible explicit path.
+  2  Invalid arguments, missing platform detector, invalid page size override, or inaccessible explicit path.
 """
 
 import argparse
@@ -48,6 +48,22 @@ def format_page_size(page_size):
     if page_size % 1024 == 0:
         return f"{page_size // 1024} KiB"
     return f"{page_size} bytes"
+
+
+def check_apple_silicon():
+    """Return True on Apple Silicon, False otherwise, or None if detector cannot run."""
+    try:
+        res = subprocess.run(
+            ["omarchy-hw-apple-silicon"],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+            stdin=subprocess.DEVNULL,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return res.returncode == 0
 
 
 def detect_page_size():
@@ -181,7 +197,22 @@ def inspect_elf_file(path, page_size, follow_symlink=False):
     except OSError:
         return "not_elf", None
 
-    violations = []
+    violations_by_idx = {}
+    mapped_segments = []
+
+    def add_violation(idx, p_align, p_vaddr, p_offset, reason):
+        entry = violations_by_idx.get(idx)
+        if entry is None:
+            entry = {
+                "index": idx,
+                "p_align": p_align,
+                "p_vaddr": p_vaddr,
+                "p_offset": p_offset,
+                "reasons": [],
+            }
+            violations_by_idx[idx] = entry
+        entry["reasons"].append(reason)
+
     for idx in range(e_phnum):
         offset = idx * e_phentsize
         (
@@ -191,37 +222,58 @@ def inspect_elf_file(path, page_size, follow_symlink=False):
             p_vaddr,
             _p_paddr,
             _p_filesz,
-            _p_memsz,
+            p_memsz,
             p_align,
         ) = PHDR_STRUCT.unpack_from(ph_table, offset)
         if p_type != PT_LOAD:
             continue
 
-        reasons = []
         valid_align = p_align in (0, 1) or is_power_of_two(p_align)
         if not valid_align:
-            reasons.append(f"p_align=0x{p_align:x} is not a power of two")
-        elif p_align not in (0, 1) and p_align < page_size:
-            reasons.append(f"p_align=0x{p_align:x} < 0x{page_size:x}")
+            add_violation(
+                idx,
+                p_align,
+                p_vaddr,
+                p_offset,
+                f"p_align=0x{p_align:x} is not a power of two",
+            )
 
-        eff_align = max(page_size, p_align) if valid_align else page_size
+        eff_align = max(page_size, p_align) if (valid_align and p_align > 1) else page_size
         if ((p_vaddr - p_offset) & (eff_align - 1)) != 0:
-            reasons.append(
+            add_violation(
+                idx,
+                p_align,
+                p_vaddr,
+                p_offset,
                 f"(p_vaddr - p_offset) & 0x{eff_align - 1:x} != 0 "
-                f"(p_vaddr=0x{p_vaddr:x}, p_offset=0x{p_offset:x})"
+                f"(p_vaddr=0x{p_vaddr:x}, p_offset=0x{p_offset:x})",
             )
 
-        if reasons:
-            violations.append(
-                {
-                    "index": idx,
-                    "p_align": p_align,
-                    "p_vaddr": p_vaddr,
-                    "p_offset": p_offset,
-                    "reasons": reasons,
-                }
+        if p_memsz > 0:
+            page_start = p_vaddr & ~(page_size - 1)
+            page_end = (p_vaddr + p_memsz + page_size - 1) & ~(page_size - 1)
+            mapped_segments.append(
+                (page_start, page_end, idx, p_align, p_vaddr, p_offset)
             )
 
+    if len(mapped_segments) > 1:
+        mapped_segments.sort(key=lambda seg: (seg[0], seg[2]))
+        active = mapped_segments[0]
+        for seg in mapped_segments[1:]:
+            if seg[0] < active[1]:
+                add_violation(
+                    seg[2],
+                    seg[3],
+                    seg[4],
+                    seg[5],
+                    f"page-rounded virtual range [0x{seg[0]:x}, 0x{seg[1]:x}) overlaps "
+                    f"PT_LOAD[{active[2]}] [0x{active[0]:x}, 0x{active[1]:x}) under "
+                    f"0x{page_size:x}-byte pages",
+                )
+            if seg[1] > active[1]:
+                active = seg
+
+    violations = [violations_by_idx[k] for k in sorted(violations_by_idx)]
     if violations:
         return "incompatible", {"elf_type": elf_type, "violations": violations}
     return "ok", elf_type
@@ -386,9 +438,11 @@ def format_human(report):
             "",
             "Why this fails on Apple Silicon Linux:",
             f"  Linux arm64 kernels built with {page_label} pages (16K_PAGES on Apple Silicon)",
-            f"  reject mapping PT_LOAD segments aligned below {page_label} (0x{page_size:x}) or",
-            f"  with misaligned (p_vaddr - p_offset) with EINVAL, and unpatched jemalloc",
-            f"  builds compiled for 4 KiB pages crash at startup on {page_label} kernels.",
+            f"  reject PT_LOAD segments with non-power-of-two p_align or misaligned",
+            f"  (p_vaddr - p_offset) modulo max({page_label}, p_align) with EINVAL, and",
+            f"  multi-segment 4 KiB-linked binaries whose PT_LOAD segments share a {page_label}",
+            f"  virtual page collide when mapped; unpatched jemalloc builds compiled for",
+            f"  4 KiB pages also crash at startup on {page_label} kernels.",
             "",
             "How to fix:",
             f"  Rebuild the affected binary or library with {page_label} page alignment:",
@@ -465,6 +519,25 @@ def main(argv=None):
         print("--max-depth must be >= 0 and --max-files must be > 0.", file=sys.stderr)
         return 2
 
+    is_apple = check_apple_silicon()
+    if is_apple is None:
+        print("omarchy-hw-apple-silicon could not be executed.", file=sys.stderr)
+        return 2
+    if not is_apple:
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "apple_silicon": False,
+                        "status": "not_apple_silicon",
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            print("Not an Apple Silicon Mac; skipping 16 KiB ELF alignment check.")
+        return 0
+
     page_size, err = detect_page_size()
     if err is not None:
         print(err, file=sys.stderr)
@@ -472,6 +545,7 @@ def main(argv=None):
 
     if page_size < PAGE_16K:
         report = {
+            "apple_silicon": True,
             "page_size": page_size,
             "status": "skipped",
             "scanned_files": 0,
@@ -515,6 +589,7 @@ def main(argv=None):
     )
     status = "incompatible" if result["incompatible_count"] > 0 else "ok"
     report = {
+        "apple_silicon": True,
         "page_size": page_size,
         "status": status,
         **result,
