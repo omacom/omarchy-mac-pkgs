@@ -176,6 +176,8 @@ pass "a Limine Mac restores a snapshot that matches its boot files through limin
 
 # The same, after a kernel update the snapshot predates.
 limine_mac
+previous=$mac_root/boot/initramfs-linux-aurora.img.previous
+printf 'kept after a failed recovery\n' >"$previous"
 printf 'linux-aurora kernel 6.18.0-aurora1-ARCH\n' >"$mac_root/boot/vmlinuz-linux-aurora"
 printf 'linux-aurora\n' >"$mac_root/usr/lib/modules/$mac_kver/pkgbase"
 run_restore aarch64-apple limine "$tmp/hooks"
@@ -187,6 +189,8 @@ grep -Fq "Snapshot 7 is from before this Mac's last boot file update" "$tmp/out"
 cmp -s "$mac_root/boot/vmlinuz-linux-aurora" "$mac_root/usr/lib/modules/$mac_kver/vmlinuz" &&
   [[ -e $mac_root/boot/.omarchy-mac-rolled-back ]] ||
   fail "the restored kernel is on /boot, with the marker for the next update"
+[[ -f $previous && $(<"$previous") == "kept after a failed recovery" ]] ||
+  fail "a later rollback leaves the saved initramfs from an earlier recovery alone"
 rm -rf "$tmp/state"
 pass "a Limine Mac rolls back across a kernel update through limine-snapper-restore"
 

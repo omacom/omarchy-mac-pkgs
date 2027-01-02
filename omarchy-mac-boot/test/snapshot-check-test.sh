@@ -594,11 +594,16 @@ boot_pair_unchanged() {
   [[ $(cat "$mac_root/boot/vmlinuz-linux-aurora") == "linux-aurora kernel 6.18.0-aurora1-ARCH" &&
     $(cat "$mac_root/boot/initramfs-linux-aurora.img") == "next initramfs" ]] || fail "$1 leaves /boot as it was"
 }
+no_staged_files() {
+  if compgen -G "$mac_root/boot/*.rollback" >/dev/null || compgen -G "$mac_root/boot/*.previous" >/dev/null ||
+    compgen -G "$mac_root/boot/.omarchy-rollback.*" >/dev/null; then
+    fail "$1 leaves no staged files"
+  fi
+}
 boot_unchanged() {
   boot_pair_unchanged "$1"
   [[ ! -e $mac_root/boot/.omarchy-mac-rolled-back ]] || fail "$1 leaves no rollback marker"
-  ! compgen -G "$mac_root/boot/*.rollback" >/dev/null && ! compgen -G "$mac_root/boot/*.previous" >/dev/null ||
-    fail "$1 leaves no staged files"
+  no_staged_files "$1"
 }
 
 rollback_mac
@@ -611,8 +616,7 @@ grep -Fq "initrd of $mac_esp/EFI/Linux/omarchy_linux-aurora.efi" "$mac_root/boot
   fail "the initramfs on the boot partition is the one in the UKI"
 [[ -e $mac_root/boot/.omarchy-mac-rolled-back ]] || fail "a rollback leaves the marker for the next update"
 cmp -s "$tmp/esp-boot.bin" "$mac_esp/m1n1/boot.bin" || fail "a rollback keeps the ESP's m1n1"
-! compgen -G "$mac_root/boot/*.rollback" >/dev/null && ! compgen -G "$mac_root/boot/*.previous" >/dev/null ||
-  fail "a rollback leaves no staged files"
+no_staged_files "a rollback"
 grep -Fq "The next omarchy update rebuilds them" "$tmp/out" || fail "the post hook says what stays and until when"
 [[ ! -e $tmp/state/rollback ]] || fail "a finished rollback clears its state"
 pass "a rollback puts the restored kernel and initramfs on /boot, and keeps the ESP"
@@ -705,6 +709,25 @@ expect_backup "a rollback that cannot keep the current kernel" "Cannot keep the 
 boot_unchanged "a rollback that cannot keep the current kernel"
 pass "a failed backup copy never replaces the good kernel and initramfs"
 
+# An earlier failed recovery can leave the only saved copy under this name.
+for attempt in partial complete; do
+  rollback_mac
+  previous=$mac_root/boot/vmlinuz-linux-aurora.previous
+  printf 'saved by an earlier recovery\n' >"$previous"
+  if [[ $attempt == "partial" ]]; then
+    TEST_PATH_FIRST=$tmp/failing-cp TEST_BOOT_WRITES=1 run_post "--restore --no-mutex" "$snapshot_cmdline"
+    expect_backup "a later backup that runs out of space" "Cannot keep the current kernel"
+    boot_pair_unchanged "a later backup that runs out of space"
+  else
+    TEST_BOOT_WRITES=1 run_post "--restore --no-mutex" "$snapshot_cmdline"
+    expect_allowed "a later rollback beside an earlier recovery copy"
+  fi
+  [[ -f $previous && $(<"$previous") == "saved by an earlier recovery" ]] ||
+    fail "a $attempt attempt preserves the earlier recovery copy"
+  ! compgen -G "$mac_root/boot/.omarchy-rollback.*" >/dev/null || fail "a $attempt attempt cleans up its own files"
+done
+pass "an interrupted or successful rollback leaves earlier recovery copies alone"
+
 # Putting /boot back tries both files, and a failure keeps the marker.
 rollback_mac
 printf 'stale\n' >>"$mac_esp/EFI/Linux/omarchy_linux-aurora.efi"
@@ -718,6 +741,9 @@ SH
 chmod +x "$tmp/failing-mv/mv"
 TEST_PATH_FIRST=$tmp/failing-mv TEST_BOOT_WRITES=1 run_post "--restore --no-mutex" "$snapshot_cmdline"
 expect_backup "a rollback that cannot put the kernel back" "could not be put back"
+saved=$(find "$mac_root/boot" -name vmlinuz-linux-aurora.previous -type f)
+[[ -f $saved && $(<"$saved") == "linux-aurora kernel 6.18.0-aurora1-ARCH" ]] || fail "the old kernel remains available"
+grep -Fq "$saved" "$tmp/err" || fail "an incomplete recovery names the copy it kept"
 [[ $(cat "$mac_root/boot/initramfs-linux-aurora.img") == "next initramfs" ]] || fail "the initramfs comes back when the kernel cannot"
 [[ -e $mac_root/boot/.omarchy-mac-rolled-back ]] || fail "an incomplete recovery keeps the marker"
 pass "a recovery that cannot put the kernel back still restores the initramfs, and keeps the marker"

@@ -473,7 +473,8 @@ restored_mismatch() {
 # ESP's boot firmware. Limine boots the UKI: these two are for the tools that
 # read /boot. The old pair comes back when anything fails. A failure prints why.
 sync_boot_files() {
-  local restored=$1 kernel esp uki image initramfs new_image new_initramfs reason had_marker=0 put_back=1
+  local restored=$1 kernel esp uki image initramfs reason had_marker=0 put_back=1
+  local stage new_image new_initramfs old_image old_initramfs
   if ! kernel=$(omarchy-mac-kernel 2>/dev/null); then
     echo "Cannot tell which Apple kernel is installed."
     return 1
@@ -482,19 +483,29 @@ sync_boot_files() {
   uki=$root$esp/EFI/Linux/omarchy_$kernel.efi
   image=$boot_dir/vmlinuz-$kernel
   initramfs=$boot_dir/initramfs-$kernel.img
-  new_image=$image.rollback
-  new_initramfs=$initramfs.rollback
+  # A failed recovery may have left the only copy of the previous kernel.
+  # Keep this attempt's files separate, on the same filesystem for renames.
+  if ! stage=$(mktemp -d "$boot_dir/.omarchy-rollback.XXXXXX"); then
+    echo "Cannot stage the restored kernel and initramfs on the boot partition."
+    return 1
+  fi
+  new_image=$stage/${image##*/}.rollback
+  new_initramfs=$stage/${initramfs##*/}.rollback
+  old_image=$stage/${image##*/}.previous
+  old_initramfs=$stage/${initramfs##*/}.previous
   if ! cp "$restored/usr/lib/modules/$rollback_kver/vmlinuz" "$new_image" ||
     ! objcopy -O binary --only-section=.initrd "$uki" "$new_initramfs" 2>/dev/null ||
     [[ ! -s $new_initramfs ]] || ! sync "$new_image" "$new_initramfs"; then
     rm -f "$new_image" "$new_initramfs"
+    rmdir "$stage"
     echo "Cannot stage the restored kernel and initramfs on the boot partition."
     return 1
   fi
   # Nothing on /boot has moved until both complete copies of the old pair exist.
-  if ! cp -p "$image" "$image.previous" || ! cp -p "$initramfs" "$initramfs.previous" ||
-    ! sync "$image.previous" "$initramfs.previous"; then
-    rm -f "$image.previous" "$initramfs.previous" "$new_image" "$new_initramfs"
+  if ! cp -p "$image" "$old_image" || ! cp -p "$initramfs" "$old_initramfs" ||
+    ! sync "$old_image" "$old_initramfs" "$stage" "$boot_dir"; then
+    rm -f "$old_image" "$old_initramfs" "$new_image" "$new_initramfs"
+    rmdir "$stage"
     echo "Cannot keep the current kernel and initramfs while the boot partition changes."
     return 1
   fi
@@ -507,15 +518,23 @@ sync_boot_files() {
   elif ! sync -f "$boot_dir"; then
     reason="Cannot flush the restored kernel and initramfs to the boot partition."
   else
-    rm -f "$image.previous" "$initramfs.previous"
+    rm -f "$old_image" "$old_initramfs"
+    rmdir "$stage"
     return 0
   fi
   # Each one is tried, and the marker stays unless both came back.
-  mv "$image.previous" "$image" || put_back=0
-  mv "$initramfs.previous" "$initramfs" || put_back=0
-  (( put_back )) ||
-    reason+=$'\n'"The previous kernel and initramfs could not be put back: see $image.previous and $initramfs.previous."
+  if ! mv "$old_image" "$image"; then
+    reason+=$'\n'"The previous kernel could not be put back. Its copy is at $old_image."
+    put_back=0
+  fi
+  if ! mv "$old_initramfs" "$initramfs"; then
+    reason+=$'\n'"The previous initramfs could not be put back. Its copy is at $old_initramfs."
+    put_back=0
+  fi
   rm -f "$new_image" "$new_initramfs"
+  if (( put_back )); then
+    rmdir "$stage"
+  fi
   if ! sync -f "$boot_dir"; then
     reason+=$'\n'"Cannot flush the previous kernel and initramfs to the boot partition."
     put_back=0
