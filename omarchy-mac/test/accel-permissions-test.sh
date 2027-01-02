@@ -190,10 +190,10 @@ PATH="$mock_bin:$PATH" OMARCHY_UDEV_CONTROL="$work/not-a-socket" UDEV_LOG=$udev_
 [[ ! -s $udev_log ]] || fail 'ran udevadm on a non-socket control path' "$(<"$udev_log")"
 pass 'accel-permissions-apply skips cleanly when udevd is not running'
 
-# 3. With a live udev control socket, helper reloads udev and triggers accel add events, ignoring udevadm failures.
+# 3. With a live udev control socket, helper reloads udev and triggers accel add events with a bounded settle, ignoring udevadm failures.
 : >"$udev_log"
 UDEV_RC=1 run_apply
-expected=$'control --reload\ntrigger --action=add --subsystem-match=accel --settle'
+expected=$'control --reload\ntrigger --action=add --subsystem-match=accel\nsettle --timeout=5'
 [[ $(<"$udev_log") == "$expected" ]] ||
   fail 'accel-permissions-apply ran unexpected udevadm commands' "$(<"$udev_log")"
-pass 'accel-permissions-apply reloads udev and replays accel add events without failing on udevadm errors'
+pass 'accel-permissions-apply reloads udev and replays accel add events with bounded settle'

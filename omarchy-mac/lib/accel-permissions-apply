@@ -9,4 +9,5 @@ udev_control=${OMARCHY_UDEV_CONTROL:-/run/udev/control}
 [[ -S $udev_control ]] || exit 0
 
 udevadm control --reload 2>/dev/null || true
-udevadm trigger --action=add --subsystem-match=accel --settle 2>/dev/null || true
+udevadm trigger --action=add --subsystem-match=accel 2>/dev/null || true
+udevadm settle --timeout=5 2>/dev/null || true
