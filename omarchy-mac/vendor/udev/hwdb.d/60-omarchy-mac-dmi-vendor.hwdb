@@ -1,0 +1,4 @@
+# Map Apple's firmware vendor string ("Apple Inc.") to its brand name,
+# matching systemd's 20-dmi-id.hwdb convention for hostnamectl and desktops.
+dmi:*:svnAppleInc.:*
+ ID_VENDOR_FROM_DATABASE=Apple

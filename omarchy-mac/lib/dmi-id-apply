@@ -1,0 +1,22 @@
+#!/bin/bash
+# Rebuild hwdb, reload udev, and replay the DMI udev event so updated Apple
+# vendor and model names take effect on an upgrading Mac before reboot.
+set -euo pipefail
+
+omarchy-hw-apple-silicon 2>/dev/null || exit 0
+
+udev_control=${OMARCHY_UDEV_CONTROL:-/run/udev/control}
+[[ -S $udev_control ]] || exit 0
+
+# Match Arch's 25-systemd-hwdb.hook (--usr) so we do not create /etc/udev/hwdb.bin,
+# which would shadow future /usr/lib/udev/hwdb.bin updates; update /etc in place only
+# when an administrator already maintains /etc/udev/hwdb.bin.
+etc_root=${OMARCHY_ETC_ROOT:-/etc}
+if [[ -e $etc_root/udev/hwdb.bin ]]; then
+  systemd-hwdb update 2>/dev/null || true
+else
+  systemd-hwdb --usr update 2>/dev/null || true
+fi
+udevadm control --reload 2>/dev/null || true
+udevadm trigger --action=change --subsystem-match=dmi 2>/dev/null || true
+udevadm settle --timeout=5 2>/dev/null || true

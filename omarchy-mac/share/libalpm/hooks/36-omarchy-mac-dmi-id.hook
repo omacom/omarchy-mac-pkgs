@@ -1,0 +1,14 @@
+# Reapply Apple DMI vendor and model udev properties after systemd's hwdb
+# (25-) and udev reload (35-) hooks run.
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Target = usr/lib/udev/hwdb.d/60-omarchy-mac-dmi-vendor.hwdb
+Target = usr/lib/udev/rules.d/61-omarchy-mac-dmi-id.rules
+Target = usr/lib/omarchy-mac/dmi-id-apply
+
+[Action]
+Description = Applying Apple DMI vendor and model properties...
+When = PostTransaction
+Exec = /usr/bin/sh -c 'systemd-detect-virt --quiet --chroot && exit 0; ! systemd-notify --booted && exit 0; /usr/lib/omarchy-mac/dmi-id-apply || true'

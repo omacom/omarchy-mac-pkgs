@@ -245,6 +245,10 @@ The 16-inch notch entry is its panel's size (3456×2234) and applies while the k
 
 On a J716s already running Omarchy, `omarchy-mac` offers experimental Touch ID setup with the owner's consent. A [separate J716s test](https://github.com/omacom/omarchy-mac-pkgs/pull/375) reported enrollment, matching, restored enrollment after a restart and lock-screen unlock. Setup rebuilds missing `apple/mesacal-j716s.bin` and `apple/msrk-j716s.bin` files from this Mac's `00006050` factory records. When the installer leaves those records out, `linux-aurora` 7.3.0-12 or newer reads them directly.
 
+### Hardware vendor and model names
+
+Systemd's `60-dmi-id.rules` replaces characters such as parentheses in `$attr{product_name}` with underscores (turning `MacBook Air (M1)` into `MacBook Air _M1_`), and Apple's firmware reports `Apple Inc.` as the DMI vendor. `omarchy-mac` ships `/usr/lib/udev/hwdb.d/60-omarchy-mac-dmi-vendor.hwdb` (mapping `Apple Inc.` to `Apple`) and `/usr/lib/udev/rules.d/61-omarchy-mac-dmi-id.rules` (importing the firmware `product_name` unchanged into `ID_MODEL`) so `hostnamectl` and desktop dialogs report the exact hardware vendor and model name. To restore systemd's defaults, mask `/etc/udev/hwdb.d/60-omarchy-mac-dmi-vendor.hwdb` and `/etc/udev/rules.d/61-omarchy-mac-dmi-id.rules` to `/dev/null` and run `sudo /usr/lib/omarchy-mac/dmi-id-apply`. If `hostnamectl` still shows the previous name, wait for `systemd-hostnamed` to exit and try again.
+
 ## Reporting a problem
 
 Open an issue on [omacom/omarchy-mac-pkgs](https://github.com/omacom/omarchy-mac-pkgs/issues), or on [omacom/omarchy-mac-installer](https://github.com/omacom/omarchy-mac-installer/issues) for the macOS installer app. For a desktop stuck on software rendering (`llvmpipe` or `softpipe`), include the output of `omarchy-mac-gpu-check` (or `sudo omarchy-mac-gpu-check` if kernel logs require root). If it reports that the Apple GPU is waiting for a device dependency, save the report and the current kernel log (`journalctl -b -k`, or `sudo journalctl -b -k` if access is restricted) before rebooting.

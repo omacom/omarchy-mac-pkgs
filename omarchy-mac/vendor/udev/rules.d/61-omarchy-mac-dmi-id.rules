@@ -1,0 +1,11 @@
+# Preserve parentheses in firmware DMI product_name (such as "MacBook Air (M1)")
+# in ID_MODEL instead of the underscores systemd's 60-dmi-id.rules substitutes.
+ACTION=="remove", GOTO="omarchy_mac_dmi_end"
+SUBSYSTEM!="dmi", GOTO="omarchy_mac_dmi_end"
+KERNEL!="id", GOTO="omarchy_mac_dmi_end"
+
+ENV{ID_SYSFS_ATTRIBUTE_MODEL}=="product_version", GOTO="omarchy_mac_dmi_end"
+ENV{ID_PRODUCT_NAME_IS_RUBBISH}=="1", GOTO="omarchy_mac_dmi_end"
+ATTR{product_name}=="?*", IMPORT{program}="/usr/bin/sed -n 1s/^/ID_MODEL=/p %S%p/product_name"
+
+LABEL="omarchy_mac_dmi_end"
