@@ -69,18 +69,19 @@ exec $(command -v stat) "\$@"
 STUB
 cat >"$base_bin/sync" <<STUB
 #!/bin/bash
-if [[ \$1 == -f ]]; then
-  echo "sync -f \$(readlink -f "\$2") agreed=\$([[ -e $fixture/etc/touchid-on ]] && echo yes || echo no)" >>"$fixture/syncs"
+if [[ \$1 == "-f" ]]; then
+  operation=writeback
+  shift
 else
-  echo "sync \$(readlink -f "\$1") agreed=\$([[ -e $fixture/etc/touchid-on ]] && echo yes || echo no)" >>"$fixture/syncs"
+  operation=flush
 fi
+echo "\$operation \$(readlink -f "\$1") agreed=\$([[ -e $fixture/etc/touchid-on ]] && echo yes || echo no)" >>"$fixture/syncs"
 if [[ -e $fixture/swap-in-sync ]]; then
   rm -f "$fixture/swap-in-sync"
   mv "$fixture/esp" "$fixture/esp.swapped"
   mkdir -p "$fixture/esp/omarchy"
 fi
-[[ \$1 != -f || ! -e "$fixture/sync-fails" ]] || exit 1
-[[ \$1 == -f || ! -e "$fixture/sync-flush-fails" ]]
+[[ ! -e "$fixture/\$operation-fails" ]]
 STUB
 cat >"$fixture/bin/rm" <<STUB
 #!/bin/bash
@@ -95,8 +96,7 @@ chmod +x "$fixture/bin/rm" "$base_bin/findmnt" "$base_bin/stat" "$base_bin/sync"
 
 reset_state() {
   rm -f "$fixture"/used_* "$fixture/syncs" "$fixture/sleep-checked" \
-    "$fixture/stage-in-sleep" "$fixture/unmount-on-clear-findmnt" "$fixture/swap-in-sync" \
-    "$fixture/sync-fails" "$fixture/sync-flush-fails"
+    "$fixture/stage-in-sleep" "$fixture/unmount-on-clear-findmnt" "$fixture/swap-in-sync"
   rm -f "$fixture/etc/touchid-on" "$fixture/sep-bio" "$fixture/keybag" "$fixture/calls" \
     "$fixture/run/touchid" "$fixture/run/touchid-loaded" "$fixture/run/touchid-activated"
 }
@@ -158,55 +158,36 @@ grep -Fq 'could not be removed' <<<"$out" || fail 'wrong error on unremovable .t
 rm -rf "$fixture/esp/omarchy/upgrade-272-ready.json.tmp"
 pass 'unremovable .tmp leftover alone stops touchid-enable before agreement or modprobe'
 
-# Unlink can succeed even if the EFI partition cannot save the change.
-reset_state
-touch "$fixture/esp/omarchy/upgrade-272-ready.json" "$fixture/sync-fails"
-if out=$(run_enable 2>&1); then
-  fail 'touchid-enable must stop when syncing the removal fails' "$out"
-fi
-[[ ! -e $fixture/etc/touchid-on && ! -e $fixture/calls && $out == *"could not be synced"* && $out == *"restart"* ]] ||
-  fail 'a failed sync must stop setup before agreement or modprobe' "$out"
-[[ ! -e $fixture/esp/omarchy/upgrade-272-ready.json ]] || fail 'the retry must start after unlink'
-for state in failing recovered; do
-  rm -f "$fixture/sleep-checked"
-  if [[ $state == "recovered" ]]; then
-    rm "$fixture/sync-fails"
-  fi
+# Either writeback or the device flush can fail after unlink.
+for failure in writeback flush; do
+  reset_state
+  touch "$fixture/esp/omarchy/upgrade-272-ready.json" "$fixture/$failure-fails"
   if out=$(run_enable 2>&1); then
-    fail "a retry with sync $state must wait for a restart" "$out"
+    fail "touchid-enable must stop when $failure fails" "$out"
   fi
-  [[ ! -e $fixture/etc/touchid-on && ! -e $fixture/calls && ! -e $fixture/sleep-checked && $out == *"restart"* ]] ||
-    fail "a retry with sync $state must leave Touch ID off, skip sleep checks and explain how to recover" "$out"
+  [[ ! -e $fixture/etc/touchid-on && ! -e $fixture/calls && -e $fixture/run/touchid-efi-pending &&
+    $out == *"could not be synced"* && $out == *"restart"* ]] ||
+    fail "a failed $failure must keep the pending marker and stop setup before agreement or modprobe" "$out"
+  if [[ $failure == "flush" ]]; then
+    grep -Fxq "writeback $fixture/esp agreed=no" "$fixture/syncs" &&
+      grep -Fxq "flush $fixture/esp agreed=no" "$fixture/syncs" ||
+      fail 'both sync -f and plain sync must run before agreement' "$(cat "$fixture/syncs" 2>/dev/null)"
+  fi
+  [[ ! -e $fixture/esp/omarchy/upgrade-272-ready.json ]] || fail 'the retry must start after unlink'
+  for state in failing recovered; do
+    rm -f "$fixture/sleep-checked"
+    if [[ $state == "recovered" ]]; then
+      rm "$fixture/$failure-fails"
+    fi
+    if out=$(run_enable 2>&1); then
+      fail "a retry after a failed $failure ($state) must wait for a restart" "$out"
+    fi
+    [[ ! -e $fixture/etc/touchid-on && ! -e $fixture/calls && ! -e $fixture/sleep-checked && $out == *"restart"* ]] ||
+      fail "a retry after a failed $failure ($state) must leave Touch ID off, skip sleep checks and explain recovery" "$out"
+  done
+  rm "$fixture/run/touchid-efi-pending"
+  pass "a failed $failure blocks retries until the Mac restarts"
 done
-rm "$fixture/run/touchid-efi-pending"
-pass 'a failed sync blocks retries until the Mac restarts'
-
-# If only the second (device-flush) sync fails, pending must stay and block retries too.
-reset_state
-touch "$fixture/esp/omarchy/upgrade-272-ready.json" "$fixture/sync-flush-fails"
-if out=$(run_enable 2>&1); then
-  fail 'touchid-enable must stop when the device-flush sync fails' "$out"
-fi
-[[ ! -e $fixture/etc/touchid-on && ! -e $fixture/calls && -e $fixture/run/touchid-efi-pending &&
-  $out == *"could not be synced"* && $out == *"restart"* ]] ||
-  fail 'a failed device-flush sync must keep pending and stop setup before agreement or modprobe' "$out"
-grep -Fxq "sync -f $fixture/esp agreed=no" "$fixture/syncs" &&
-  grep -Fxq "sync $fixture/esp agreed=no" "$fixture/syncs" ||
-  fail 'both sync -f and plain sync must run before agreement' "$(cat "$fixture/syncs" 2>/dev/null)"
-[[ ! -e $fixture/esp/omarchy/upgrade-272-ready.json ]] || fail 'the retry must start after unlink'
-for state in failing recovered; do
-  rm -f "$fixture/sleep-checked"
-  if [[ $state == "recovered" ]]; then
-    rm "$fixture/sync-flush-fails"
-  fi
-  if out=$(run_enable 2>&1); then
-    fail "a retry after device-flush failure ($state) must wait for a restart" "$out"
-  fi
-  [[ ! -e $fixture/etc/touchid-on && ! -e $fixture/calls && ! -e $fixture/sleep-checked && $out == *"restart"* ]] ||
-    fail "a retry after device-flush failure ($state) must leave Touch ID off and skip sleep checks" "$out"
-done
-rm "$fixture/run/touchid-efi-pending"
-pass 'a failed device-flush sync blocks retries until the Mac restarts'
 
 # A broken symlink at the pending marker must also block setup and not be followed.
 reset_state
@@ -235,8 +216,8 @@ out=$(run_enable 2>&1) || fail 'touchid-enable should work when no staged file e
 [[ -f $fixture/etc/touchid-on && -s $fixture/calls ]] || fail 'setup skipped consent or modprobe without a staged file'
 [[ ! -e $fixture/esp/omarchy/upgrade-272-ready.json.tmp && ! -e $fixture/esp/omarchy/.upgrade-272-ready.json.tmp.456 ]] ||
   fail 'temporary files must be cleared even without the ready file'
-grep -Fxq "sync -f $fixture/esp agreed=no" "$fixture/syncs" &&
-  grep -Fxq "sync $fixture/esp agreed=no" "$fixture/syncs" || fail 'flush even without a visible file'
+grep -Fxq "writeback $fixture/esp agreed=no" "$fixture/syncs" &&
+  grep -Fxq "flush $fixture/esp agreed=no" "$fixture/syncs" || fail 'flush even without a visible file'
 pass 'touchid-enable succeeds cleanly when no staged file exists'
 
 reset_state
@@ -274,8 +255,8 @@ expect_cleared() {
   [[ -f $fake$at/omarchy/install.conf && -f $fake$at/omarchy/upgrade-272/boot.bin ]] ||
     fail "the other files at $at must stay"
   [[ -e $fixture/etc/touchid-on ]] || fail "Touch ID must be on with the EFI partition at $at" "$out"
-  grep -Fxq "sync -f $fake$at agreed=no" "$fixture/syncs" &&
-    grep -Fxq "sync $fake$at agreed=no" "$fixture/syncs" ||
+  grep -Fxq "writeback $fake$at agreed=no" "$fixture/syncs" &&
+    grep -Fxq "flush $fake$at agreed=no" "$fixture/syncs" ||
     fail "the removal at $at must be flushed before the choice is saved" "$(cat "$fixture/syncs" 2>/dev/null)"
 }
 
