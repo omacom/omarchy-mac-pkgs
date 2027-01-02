@@ -26,9 +26,9 @@ vconsole_keyboard() {
   done
 }
 
-# Succeeds when the boot image must carry this vconsole.conf: a layout other
-# than US that types Latin letters. The others are left out of the image on
-# purpose (94-omarchy-mac-vconsole.conf), so the prompt uses the kernel's map.
+# The kernel already types plain US. A US variant like dvorak-mac changes
+# what Plymouth types even when KEYMAP stays us. Non-Latin layouts stay out
+# of the image on purpose (94-omarchy-mac-vconsole.conf).
 vconsole_layout_carried() {
   local keymap layout
   [[ -f $1 ]] || return 1
@@ -37,7 +37,8 @@ vconsole_layout_carried() {
   case ${layout%%,*} in
     af | am | ara | bd | bg | by | et | ge | gr | il | in | iq | ir | kg | kh | kz | la | lk | mk | mm | mn | mv | np | rs | ru | sy | th | tj | ua) return 1 ;;
   esac
-  [[ ${keymap:-us} != us || ${layout:-us} != us ]]
+  [[ ${keymap:-us} != "us" || ${layout:-us} != "us" ]] ||
+    [[ $layout == "us" && -n $(vconsole_value XKBVARIANT "$1") ]]
 }
 
 # boot_image_carries_vconsole <extracted image> <vconsole.conf>

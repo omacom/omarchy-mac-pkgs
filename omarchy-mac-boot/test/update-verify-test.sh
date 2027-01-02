@@ -429,6 +429,12 @@ limine_mac_keyboard "${danish[@]}"
 printf 'KEYMAP=us\nXKBLAYOUT=us\n' >"$mac_state/initrd-tree/etc/vconsole.conf"
 verify
 expect_refused "an encrypted Limine Mac whose UKI was built before the layout changed" "does not carry the keyboard layout of /etc/vconsole.conf (KEYMAP=dk-latin1 XKBLAYOUT=dk)"
+limine_mac_keyboard KEYMAP=us XKBLAYOUT=us XKBVARIANT=dvorak-mac
+verify
+expect_verified "a UKI with the owner's US Dvorak variant"
+sed -i '/^XKBVARIANT=/d' "$mac_state/initrd-tree/etc/vconsole.conf"
+verify
+expect_refused "a UKI built for plain US before the owner selected US Dvorak" "does not carry the keyboard layout of /etc/vconsole.conf (KEYMAP=us XKBLAYOUT=us XKBVARIANT=dvorak-mac)"
 limine_mac
 limine_mac_busybox
 limine_mac_keyboard "${danish[@]}"

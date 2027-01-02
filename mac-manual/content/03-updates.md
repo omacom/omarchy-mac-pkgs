@@ -41,6 +41,8 @@ When a kernel or boot package changes, `omarchy-mac-boot` rebuilds the initramfs
 
 On an encrypted Mac running Linux Aurora with Limine, the check also looks inside the boot image for the keyboard and USB drivers requested by `92-omarchy-mac-hid.conf` for the installed kernel. Each driver built as a module must be present and listed for loading before the passphrase prompt.
 
+On an encrypted Mac, the check compares the keyboard layout in the boot image with `/etc/vconsole.conf` for Latin layouts other than plain US. This includes US variants such as `XKBVARIANT=dvorak-mac`. The passphrase prompt can type different characters with that variant even when `KEYMAP` and `XKBLAYOUT` both say `us`.
+
 If that check fails, the update refuses to finish, says what failed and does not offer a reboot. Do not reboot. Keep the output and [report it]({{page:hardware}}#reporting-a-problem).
 
 If you build your own kernel or m1n1, you can create an empty file at `/etc/omarchy-mac-boot/owner-boot-chain` to take responsibility for verifying the boot files. While the file exists, `omarchy update` reports that you manage the boot chain and shows the first reason if the packaged check fails. The update can still finish and offer a reboot. Remove the file to restore enforced verification, for example after going back to the packaged kernel and m1n1. The check before a snapshot restore runs regardless of whether the file exists.
