@@ -164,6 +164,7 @@ printf '%s\0' "$esp_uuid" >"$esp_node"
 for at in /boot/efi /boot /efi /mnt/esp; do
   expect_cleared "$at" "now $at / ${esp_uuid^^}"
 done
+expect_cleared '/mnt/my esp' "now /mnt/my\\x20esp / $esp_uuid"
 pass 'the staged file is cleared and flushed wherever the EFI partition is mounted'
 
 # 5. Another FAT partition is neither cleared nor taken for the Mac's own.
@@ -193,6 +194,7 @@ pass 'an unmounted EFI partition stops touchid-enable before it saves or loads a
 # 8. Without the device tree's name, every usual mount point is cleared.
 rm -f "$esp_node"
 stage /boot
-expect_cleared /boot/efi "now /boot/efi / $other_uuid" "now /boot / $esp_uuid"
-! staged /boot || fail 'without a name, /boot must be cleared too'
+stage /efi
+expect_cleared /boot/efi "now /boot/efi / $other_uuid" "now /boot / $esp_uuid" "now /efi / $other_uuid"
+! staged /boot && ! staged /efi || fail 'without a name, /boot and /efi must be cleared too'
 pass 'without a named EFI partition, the usual mount points are all cleared'
