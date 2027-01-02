@@ -73,7 +73,9 @@ attributes() {
 }
 run_script() {
   : >"$fixture/sleeps"
-  (umask 077 && PATH="$fixture/bin:$PATH" OMARCHY_MAC_TOUCHID_NODE=$fixture/sep-bio OMARCHY_MAC_TOUCHID_DRIVER=$fixture/apple_sep \
+  echo '10.00 3.00' >"$fixture/uptime"
+  if [[ ${STEP:-} == "no-uptime" ]]; then rm "$fixture/uptime"; fi
+  (umask 077 && PATH="$fixture/bin:$PATH" OMARCHY_MAC_TOUCHID_UPTIME=$fixture/uptime OMARCHY_MAC_TOUCHID_NODE=$fixture/sep-bio OMARCHY_MAC_TOUCHID_DRIVER=$fixture/apple_sep \
     OMARCHY_MAC_TOUCHID_STATUS=$status "$ROOT/lib/touchid-activate" 2>"$fixture/journal")
 }
 activate() {
@@ -128,6 +130,31 @@ activate && [[ $(<"$status") == "ready" && $(wc -l <"$fixture/sleeps") == 3 ]] |
   fail 'an attach that settles during the wait records ready as soon as it does' "$(wc -l <"$fixture/sleeps")"
 printf '#!/bin/sh\necho >>"%s"\nexit 0\n' "$fixture/sleeps" >"$fixture/bin/sleep"
 pass 'the wait follows the attach as it settles'
+
+# A sleep in the script's own shell can step its wall clock or its uptime.
+sleep() {
+  echo >>"$SLEEPS"
+  if [[ $STEP == "clock" ]]; then
+    ((SECONDS += 57))
+    if (( $(wc -l <"$SLEEPS") == 3 )); then echo attached >"$SENSOR_ATTACH"; fi
+  else
+    echo '55.00 4.00' >"$UPTIME"
+  fi
+}
+export -f sleep
+export SLEEPS=$fixture/sleeps SENSOR_ATTACH=$diag/sensor_attach UPTIME=$fixture/uptime
+attributes ready retrying restored usable
+STEP=clock activate && [[ $(<"$status") == "ready" && $(wc -l <"$fixture/sleeps") == 3 ]] ||
+  fail 'a clock correction during the wait does not end it' "$(<"$status") after $(wc -l <"$fixture/sleeps")"
+attributes ready retrying restored usable
+! STEP=uptime activate && [[ $(<"$status") == "not-ready" && $(wc -l <"$fixture/sleeps") == 1 ]] ||
+  fail 'the wait ends 45 s of uptime after the start' "$(<"$status") after $(wc -l <"$fixture/sleeps")"
+unset -f sleep
+attributes ready retrying restored usable
+! STEP=no-uptime activate && [[ $(<"$status") == "not-ready" && $(wc -l <"$fixture/sleeps") == 90 && $(wc -l <"$fixture/journal") == 1 ]] ||
+  fail 'without an uptime the attempts still end the wait, and the journal only says why' "$(<"$fixture/journal")"
+unset SLEEPS SENSOR_ATTACH UPTIME
+pass 'the wait follows uptime, not the wall clock'
 
 # fprintd pulls the activation into each of its starts: once this node has a
 # result those starts go straight on; a new node, an update or

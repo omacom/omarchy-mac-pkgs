@@ -9,6 +9,7 @@ helper="$work/root/usr/lib/omarchy-mac/wait-for-display"
 sed -i "s|^proc=/proc$|proc=$work/proc|;s|^dev=/dev$|dev=$work/dev|;s|^sys=/sys$|sys=$work/sys|" "$helper"
 export OMARCHY_PROC_ROOT="$work/proc" OMARCHY_DEV_ROOT="$work/dev" OMARCHY_SYS_ROOT="$work/sys"
 mkdir -p "$work/bin" "$work/proc/device-tree" "$work/dev/dri" "$work/sys/class/drm"
+echo '10.00 3.00' >"$work/proc/uptime"
 cat >"$work/bin/omarchy-hw-apple-silicon" <<'STUB'
 #!/bin/bash
 [[ ${APPLE:-1} == "1" ]]
@@ -119,7 +120,36 @@ touch "$work/dev/dri/renderD128"
 wait "$waiter" || fail 'late GPU readiness permits the greeter'
 pass 'the greeter proceeds when native devices arrive'
 
-rm "$work/dev/dri/renderD128"
-timeout 35 "$helper" >"$work/output" || fail 'missing native GPU reaches a bounded nonfatal timeout'
-grep -q 'native_display=true native_gpu=false' "$work/output" || fail 'timeout records missing GPU'
+# A sleep in the script's own shell can step its wall clock or its uptime.
+sleep() {
+  echo >>"$SLEEPS"
+  if [[ $STEP == "clock" ]]; then
+    ((SECONDS += 57))
+    if (( $(wc -l <"$SLEEPS") == 3 )); then : >"$RENDER_NODE"; fi
+  elif [[ $STEP == "uptime" ]]; then
+    echo "$((38 + $(wc -l <"$SLEEPS"))).99 4.00" >"$UPTIME"
+  fi
+}
+export -f sleep
+export SLEEPS="$work/sleeps" RENDER_NODE="$work/dev/dri/renderD128" UPTIME="$work/proc/uptime"
+rm -f "$UPTIME" "$RENDER_NODE"
+: >"$SLEEPS"
+echo '10.00 3.00' >"$UPTIME"
+STEP=clock timeout 5 "$helper" >"$work/output" 2>"$work/stderr" || fail 'a clock correction during the wait does not fail'
+grep -q 'native_display=true native_gpu=true' "$work/output" && [[ $(wc -l <"$SLEEPS") == 3 && ! -s $work/stderr ]] ||
+  fail 'a clock correction during the wait does not end it' "$(cat "$work/output") after $(wc -l <"$SLEEPS") sleeps"
+rm -f "$RENDER_NODE"
+: >"$SLEEPS"
+echo '10.00 3.00' >"$UPTIME"
+STEP=uptime timeout 5 "$helper" >"$work/output" 2>"$work/stderr" || fail 'the uptime timeout does not fail the greeter'
+grep -q 'native_display=true native_gpu=false wait_seconds=30' "$work/output" && [[ $(wc -l <"$SLEEPS") == 2 && ! -s $work/stderr ]] ||
+  fail 'the wait ends 30 s of uptime after the start' "$(cat "$work/output") after $(wc -l <"$SLEEPS") sleeps"
+rm -f "$UPTIME" "$RENDER_NODE"
+: >"$SLEEPS"
+STEP=no-uptime timeout 60 "$helper" >"$work/output" 2>"$work/stderr" || fail 'a missing uptime still finishes cleanly'
+grep -q 'native_display=true native_gpu=false' "$work/output" && [[ $(wc -l <"$SLEEPS") == 600 && ! -s $work/stderr ]] ||
+  fail 'without an uptime the attempts still end the wait cleanly' "$(cat "$work/output") after $(wc -l <"$SLEEPS") sleeps stderr=$(cat "$work/stderr")"
+unset -f sleep
+unset SLEEPS RENDER_NODE UPTIME
+pass 'the wait follows uptime, not the wall clock'
 pass 'a missing native GPU never blocks login indefinitely'

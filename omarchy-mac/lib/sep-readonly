@@ -186,8 +186,9 @@ j715 t8132 - 26.6.2 - 7.3.0-22 opt-in
 j715 t8132 - 27.2 - 7.3.0-24 opt-in
 j614s t6040 - 26.6.2 - 7.3.0-24 default
 j616s t6040 - 26.6.2 - 7.3.0-24 default
-j614s t6040 - 27.2 - 7.3.0-24 opt-in
-j616s t6040 - 27.2 - 7.3.0-24 opt-in
+# J614s passed its own 27.2 test on 7.3.0-24 with Touch ID off (#473).
+j614s t6040 - 27.2 - 7.3.0-24 default
+j616s t6040 - 27.2 - 7.3.0-24 default
 j614c t6041 - 26.6.2 - 7.3.0-22 opt-in
 # 14-inch M4 Max rests on J616c until a J614c unit passes.
 j614c t6041 - 27.2 - 7.3.0-24 default
@@ -521,11 +522,20 @@ touchid_may_select_deep() {
   [[ $sleep_decision == "allow" ]] && may_select_deep "$sleep_note"
 }
 
+# The wall clock can jump forward while the Mac gets the time at boot.
+within_ready_timeout() {
+  local uptime
+  IFS=. read -r uptime _ <"$root/proc/uptime" || return 1
+  if (( $1 == 0 )); then ready_deadline=$((uptime + ready_timeout)); fi
+  (( uptime < ready_deadline ))
+}
+
 # Touch ID's driver binds before the enclave is up, and stays bound if it never
 # comes up. Only reads the driver's own report, as a read-only start does.
 touchid_enclave_ready() {
-  local attempt deadline=$((SECONDS + ready_timeout)) diag
-  for ((attempt = 0; attempt < 200 && SECONDS < deadline; attempt++)); do
+  local attempt diag
+  for ((attempt = 0; attempt < 200; attempt++)); do
+    within_ready_timeout "$attempt" || return 1
     for diag in "$driver"/*.sep/diag; do
       if [[ -r $diag/attach && $(<"$diag/attach") == "failed" ]]; then
         return 1
@@ -1283,8 +1293,8 @@ loaded_module=$(module_identity) || fail "cannot identify the loaded driver"
 [[ -r $module/parameters/keystore_only && $(<"$module/parameters/keystore_only") == "1" ]] ||
   fail "the driver is not in keystore-only mode"
 
-deadline=$((SECONDS + ready_timeout))
-for ((attempt = 0; attempt < 200 && SECONDS < deadline; attempt++)); do
+for ((attempt = 0; attempt < 200; attempt++)); do
+  within_ready_timeout "$attempt" || break
   for diag in "$driver"/*.sep/diag; do
     if [[ -r $diag/attach && $(<"$diag/attach") == "failed" ]]; then
       fail "the Secure Enclave attach failed"

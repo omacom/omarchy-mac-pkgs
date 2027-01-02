@@ -141,18 +141,21 @@ diag=$root/sys/bus/platform/drivers/apple_sep/396400000.sep/diag
 mkdir -p "${diag%/*}"
 cp -R "$root/diag" "$diag"
 STUB
-cat >"$work/bin/sleep" <<'STUB'
-#!/bin/bash
-echo sleep >>"$OMARCHY_MAC_SEP_ROOT/sleeps"
-if [[ -f $OMARCHY_MAC_SEP_ROOT/turn-off-late ]]; then touch "$OMARCHY_MAC_SEP_ROOT/etc/omarchy-mac/no-deep-sleep"; fi
-if [[ -f $OMARCHY_MAC_SEP_ROOT/fifo-mode-on-sleep ]]; then
-  rm -f "$OMARCHY_MAC_SEP_ROOT/fifo-mode-on-sleep" "$OMARCHY_MAC_SEP_ROOT/sys/power/mem_sleep"
-  mkfifo "$OMARCHY_MAC_SEP_ROOT/sys/power/mem_sleep"
-fi
-if [[ -f $OMARCHY_MAC_SEP_ROOT/delay ]]; then
-  echo open >"$OMARCHY_MAC_SEP_ROOT/sys/bus/platform/drivers/apple_sep/396400000.sep/diag/keystore"
-fi
-STUB
+# Run in the helper's shell so a delayed handshake can simulate a wall clock step.
+sleep() {
+  echo sleep >>"$OMARCHY_MAC_SEP_ROOT/sleeps"
+  if [[ -f $OMARCHY_MAC_SEP_ROOT/turn-off-late ]]; then touch "$OMARCHY_MAC_SEP_ROOT/etc/omarchy-mac/no-deep-sleep"; fi
+  if [[ -f $OMARCHY_MAC_SEP_ROOT/fifo-mode-on-sleep ]]; then
+    rm -f "$OMARCHY_MAC_SEP_ROOT/fifo-mode-on-sleep" "$OMARCHY_MAC_SEP_ROOT/sys/power/mem_sleep"
+    mkfifo "$OMARCHY_MAC_SEP_ROOT/sys/power/mem_sleep"
+  fi
+  if [[ -f $OMARCHY_MAC_SEP_ROOT/delay ]]; then
+    ((SECONDS += 36))
+    echo '11.00 4.00' >"$OMARCHY_MAC_SEP_ROOT/proc/uptime"
+    echo open >"$OMARCHY_MAC_SEP_ROOT/sys/bus/platform/drivers/apple_sep/396400000.sep/diag/keystore"
+  fi
+}
+export -f sleep
 chmod +x "$work/bin/"*
 export PATH="$work/bin:$PATH"
 export MODPROBE_OPTIONS='--config=/unexpected'
@@ -184,6 +187,7 @@ fixture() {
   printf 'mBoot-20457.41.3\0' >"$tree/chosen/asahi,iboot1-version"
   echo 0-7 >"$root/sys/devices/system/cpu/present"
   touch "$tree/chosen/aurora,s2r-mailbox" "$root/config" "$root/calls" "$root/sleeps" "$root/proc/cmdline"
+  echo '10.00 3.00' >"$root/proc/uptime"
   printf '%s\n' keystore_only:byte trusted_keys:u8 filevault_api:u8 xart_guard:i8 >"$root/parameters"
   echo 1 >"$root/keystore_only"
   mkdir "$root/diag"
@@ -244,6 +248,13 @@ for release in 7.3.0-11-1-ARCH 7.3.0-14-1-ARCH 7.3.0-15-1-ARCH; do
   [[ $(<"$mode") == "deep" ]] || fail "the Neo restores deep on $release"
 done
 pass 'two independent Air opt-ins share one idempotent load and the Neo works on Aurora 11+'
+
+fixture
+touch "$settings/sep-deep-sleep" "$root/delay"
+echo closed >"$root/diag/keystore"
+if OMARCHY_MAC_SEP_READY_TIMEOUT=1 "$helper" >"$work/log" 2>&1; then fail 'the keystore opened at the deadline'; fi
+[[ $(<"$root/sleeps") == "sleep" ]] && grep -q 'did not become ready' "$work/log" || fail 'expected a timeout after one second' "$(cat "$work/log")"
+pass 'the readiness timeout follows elapsed uptime'
 
 fixture
 touch "$settings/sep-deep-sleep"
@@ -1232,7 +1243,7 @@ default_mac() {
 }
 # The Macs that sleep deeply by default. J416s rests on J414s; J815, J813,
 # J413 and J415 turn default from 7.3.0-24 with their live MagSafe property.
-declare -A by_default=([t8103-j313/13.5]=7.3.0-24 [t8132-j604/26.6.2]=7.3.0-22 [t8132-j604/27.2]=7.3.0-24 [t6001-j314c/13.5]=7.3.0-23 [t6001-j316c/13.5]=7.3.0-24 [t6020-j414s/13.5]=7.3.0-23 [t6020-j416s/13.5]=7.3.0-23 [t6021-j414c/13.5]=7.3.0-23 [t6021-j416c/13.5]=7.3.0-24 [t6040-j614s/26.6.2]=7.3.0-24 [t6040-j616s/26.6.2]=7.3.0-24)
+declare -A by_default=([t8103-j313/13.5]=7.3.0-24 [t8132-j604/26.6.2]=7.3.0-22 [t8132-j604/27.2]=7.3.0-24 [t6001-j314c/13.5]=7.3.0-23 [t6001-j316c/13.5]=7.3.0-24 [t6020-j414s/13.5]=7.3.0-23 [t6020-j416s/13.5]=7.3.0-23 [t6021-j414c/13.5]=7.3.0-23 [t6021-j416c/13.5]=7.3.0-24 [t6040-j614s/26.6.2]=7.3.0-24 [t6040-j616s/26.6.2]=7.3.0-24 [t6040-j614s/27.2]=7.3.0-24 [t6040-j616s/27.2]=7.3.0-24)
 helper=$shipped_helper
 for key in "${!oldest[@]}"; do
   release=${by_default[$key]:-${oldest[$key]}}
@@ -2443,7 +2454,7 @@ pass 'M5 Airs with Touch ID on sleep lightly before 7.3.0-24 or without MagSafe 
 
 # On an M4 Pro linux-aurora 7.3.0-24 fixes #7901: before 7.3.0-24 Touch ID
 # holds s2idle even with mem_sleep_default=deep; from 7.3.0-24 deep sleep
-# stays on (and 26.6.2 is default without Touch ID while 27.2 is opt-in, with
+# stays on (and both 26.6.2 and 27.2 are default without Touch ID, with
 # no opt-in below 7.3.0-24). The off switch always wins, and uncomparable
 # kernels are left alone.
 for name in t6040-j614s t6040-j616s; do
@@ -2498,23 +2509,19 @@ for name in t6040-j614s t6040-j616s; do
       fi
     done
   done
-  # Shipped table: 26.6.2 is default on 7.3.0-24, 27.2 is opt-in on 7.3.0-24,
+  # Shipped table: both 26.6.2 and 27.2 are default on 7.3.0-24,
   # and off always wins.
   helper=$shipped_helper
-  default_mac "$name" 26.6.2 7.3.0-24-1-ARCH
-  one_load "$name on 26.6.2/7.3.0-24 as shipped"
-  [[ $(<"$mode") == "deep" && -e $root/run/omarchy-mac/sep-deep-by-default ]] ||
-    fail "$name on 26.6.2/7.3.0-24 must sleep deeply by default"
-  default_mac "$name" 26.6.2 7.3.0-24-1-ARCH
-  touch "$off"
-  "$helper" >"$work/log" 2>&1 || fail "$name off switch on 7.3.0-24 must exit cleanly" "$(cat "$work/log")"
-  [[ ! -s $root/calls && $(<"$mode") == "s2idle" ]] || fail "off switch must win on $name default"
-  default_mac "$name" 27.2 7.3.0-24-1-ARCH
-  if "$helper" --needed; then fail "$name on 27.2/7.3.0-24 without opt-in must stay opt-in"; fi
-  mac "$name" 27.2 7.3.0-24-1-ARCH
-  one_load "$name opted in on 27.2/7.3.0-24 as shipped"
-  [[ $(<"$mode") == "deep" && ! -e $root/run/omarchy-mac/sep-deep-by-default ]] ||
-    fail "$name opted in on 27.2/7.3.0-24 must sleep deeply as opt-in"
+  for fw in 26.6.2 27.2; do
+    default_mac "$name" "$fw" 7.3.0-24-1-ARCH
+    one_load "$name on $fw/7.3.0-24 as shipped"
+    [[ $(<"$mode") == "deep" && -e $root/run/omarchy-mac/sep-deep-by-default ]] ||
+      fail "$name on $fw/7.3.0-24 must sleep deeply by default"
+    default_mac "$name" "$fw" 7.3.0-24-1-ARCH
+    touch "$off"
+    "$helper" >"$work/log" 2>&1 || fail "$name off switch on $fw/7.3.0-24 must exit cleanly" "$(cat "$work/log")"
+    [[ ! -s $root/calls && $(<"$mode") == "s2idle" ]] || fail "off switch must win on $name $fw default"
+  done
   helper=$opt_in_helper
 done
 for name in t6040-j614s t8132-j604; do
@@ -2530,7 +2537,7 @@ for name in t6040-j614s t8132-j604; do
     [[ -e $spared ]] || fail 'Touch ID must keep a safe pending SD-card restore'
   fi
 done
-pass 'an M4 Pro sleeps lightly with Touch ID on before 7.3.0-24 and defaults on 26.6.2 (opt-in on 27.2) from 7.3.0-24'
+pass 'an M4 Pro sleeps lightly with Touch ID on before 7.3.0-24 and defaults on 26.6.2 and 27.2 from 7.3.0-24'
 
 # From 7.3.0-23 the kernel can select deep sleep by itself on these Macs. With
 # Touch ID on, its owner gets it only by choosing it, with one file.
@@ -3174,13 +3181,34 @@ for m4pro in t6040-j614s t6040-j616s; do
       fail "$m4pro ($fw, 7.3.0-23) with Touch ID fault must not select deep" "$(<"$mode") $(cat "$work/log")"
     [[ $("$shipped_helper" --status) == $'unavailable\tkernel\tno\t'*'linux#7901'* ]] ||
       fail "$m4pro ($fw, 7.3.0-23) status must report unavailable (#7901)" "$("$shipped_helper" --status)"
-    touchid_s2idle_deep_optin "$m4pro" "$fw" 7.3.0-24-1-ARCH
-    "$shipped_helper" --needed ||
-      fail "healthy $m4pro ($fw, 7.3.0-24) with Touch ID and apple_sleep.deep=1 must need start"
-    "$shipped_helper" >"$work/log" 2>&1 ||
-      fail "healthy $m4pro ($fw, 7.3.0-24) with Touch ID and apple_sleep.deep=1 must exit 0" "$(cat "$work/log")"
-    [[ $(<"$mode") == "deep" && ! -s $root/calls ]] ||
-      fail "healthy $m4pro ($fw, 7.3.0-24) with Touch ID and apple_sleep.deep=1 must select deep" "$(<"$mode") $(cat "$work/log")"
+    # A default Mac needs no opt-in file.
+    for chosen in yes no; do
+      touchid_s2idle_deep_optin "$m4pro" "$fw" 7.3.0-24-1-ARCH
+      [[ $chosen == "yes" ]] || rm "$settings/sep-deep-sleep"
+      "$shipped_helper" --needed ||
+        fail "healthy $m4pro ($fw, 7.3.0-24) with Touch ID and apple_sleep.deep=1 (opt-in file: $chosen) must need start"
+      "$shipped_helper" >"$work/log" 2>&1 ||
+        fail "healthy $m4pro ($fw, 7.3.0-24) with Touch ID and apple_sleep.deep=1 (opt-in file: $chosen) must exit 0" "$(cat "$work/log")"
+      [[ $(<"$mode") == "deep" && ! -s $root/calls ]] ||
+        fail "healthy $m4pro ($fw, 7.3.0-24) with Touch ID and apple_sleep.deep=1 (opt-in file: $chosen) must select deep" "$(<"$mode") $(cat "$work/log")"
+    done
   done
 done
 pass 'touchid_may_select_deep refuses deep sleep while a Touch ID fault is active and still selects deep on healthy Macs'
+
+# From 7.3.0-24, moving M4 MacBook Pros from 26.6.2 to 27.2 must never lose
+# default deep sleep.
+helper=$shipped_helper
+for m4 in t8132-j604 t6040-j614s t6040-j616s t6041-j614c t6041-j616c; do
+  default_mac "$m4" 26.6.2 7.3.0-24-1-ARCH
+  if "$helper" --needed; then
+    default_mac "$m4" 27.2 7.3.0-24-1-ARCH
+    "$helper" --needed ||
+      fail "$m4 is default on 26.6.2/7.3.0-24 and must also be default on 27.2/7.3.0-24"
+    one_load "$m4 parity check on 27.2/7.3.0-24"
+    [[ $(<"$mode") == "deep" && -e $root/run/omarchy-mac/sep-deep-by-default ]] ||
+      fail "$m4 is default on 26.6.2/7.3.0-24 and must sleep deeply by default on 27.2/7.3.0-24"
+  fi
+done
+helper=$opt_in_helper
+pass 'from 7.3.0-24, every M4 MacBook Pro that defaults to deep sleep on 26.6.2 also defaults on 27.2'
