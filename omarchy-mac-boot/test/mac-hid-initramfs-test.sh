@@ -370,6 +370,7 @@ install -Dm644 "$files/usr/lib/omarchy/initcpio/omarchy-mac-encrypt.service" /us
 install -Dm644 "$files/usr/lib/omarchy/initcpio/omarchy-mac-encrypt-cryptsetup.conf" /usr/lib/omarchy/initcpio/omarchy-mac-encrypt-cryptsetup.conf
 install -Dm644 "$files/usr/lib/omarchy/initcpio/omarchy-mac-encrypt-keydev.conf" /usr/lib/omarchy/initcpio/omarchy-mac-encrypt-keydev.conf
 install -Dm644 "$files/usr/lib/omarchy/initcpio/omarchy-mac-encrypt-keydev-umount.conf" /usr/lib/omarchy/initcpio/omarchy-mac-encrypt-keydev-umount.conf
+cp -a "$files"/usr/lib/omarchy/initcpio/omarchy-mac-unlock-fail* /usr/lib/omarchy/initcpio/
 install -Dm755 "$files/usr/lib/omarchy/initcpio/omarchy-mac-snapshot-overlay" /usr/lib/omarchy/initcpio/omarchy-mac-snapshot-overlay
 install -Dm644 "$files/usr/lib/omarchy/initcpio/omarchy-mac-snapshot-overlay.service" /usr/lib/omarchy/initcpio/omarchy-mac-snapshot-overlay.service
 install -Dm644 "$files/usr/lib/omarchy/initcpio/omarchy-mac-plymouth.script" /usr/lib/omarchy/initcpio/omarchy-mac-plymouth.script
