@@ -245,6 +245,10 @@ The 16-inch notch entry is its panel's size (3456×2234) and applies while the k
 
 On a J716s already running Omarchy, `omarchy-mac` offers experimental Touch ID setup with the owner's consent. A [separate J716s test](https://github.com/omacom/omarchy-mac-pkgs/pull/375) reported enrollment, matching, restored enrollment after a restart and lock-screen unlock. Setup rebuilds missing `apple/mesacal-j716s.bin` and `apple/msrk-j716s.bin` files from this Mac's `00006050` factory records. When the installer leaves those records out, `linux-aurora` 7.3.0-12 or newer reads them directly.
 
+### Neural Engine device permissions
+
+Where the kernel exposes a compute accelerator such as the Apple Neural Engine at `/dev/accel/accel*`, `omarchy-mac` restricts the node from systemd's world-writable `0666` default to mode `0660`, group `accel`, plus an automatic ACL for the active local session user (`uaccess`) via `/usr/lib/udev/rules.d/70-omarchy-mac-accel.rules` and `/usr/lib/sysusers.d/omarchy-mac-accel.conf`. The active local session user keeps access automatically, while non-root SSH users, containers, and background services that previously used `/dev/accel` under `0666` lose access until added to the `accel` group (`sudo usermod -aG accel <user>`). To opt out and restore systemd's default permissions immediately on existing nodes, mask `/etc/udev/rules.d/70-omarchy-mac-accel.rules` to `/dev/null` and run `sudo /usr/lib/omarchy-mac/accel-permissions-apply`.
+
 ## Reporting a problem
 
 Open an issue on [omacom/omarchy-mac-pkgs](https://github.com/omacom/omarchy-mac-pkgs/issues), or on [omacom/omarchy-mac-installer](https://github.com/omacom/omarchy-mac-installer/issues) for the macOS installer app. For a desktop stuck on software rendering (`llvmpipe` or `softpipe`), include the output of `omarchy-mac-gpu-check` (or `sudo omarchy-mac-gpu-check` if kernel logs require root). If it reports that the Apple GPU is waiting for a device dependency, save the report and the current kernel log (`journalctl -b -k`, or `sudo journalctl -b -k` if access is restricted) before rebooting.
