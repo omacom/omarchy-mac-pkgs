@@ -291,7 +291,7 @@ if "$tool" on >"$work/out" 2>&1; then fail 'a failed wake must not make unsuppor
 j604 default; did_not_wake 7.3.0-21-1-ARCH; expect 'a restart on another kernel' off not-running yes 'restart this Mac'
 j604 opt-in; touchid; expect 'Touch ID on' on touch-id no "Touch ID's driver"
 j604 opt-in 21; touchid; echo '[s2idle] deep' >"$mode"; expect 'Touch ID on a kernel with a known fault' unavailable kernel no 'linux#6746'
-mac j514s t6030 27.2 7.3.0-22-1-ARCH opt-in; touchid; expect 'Touch ID on a model outside the table' on touch-id no "Touch ID's driver"
+mac j504 t8122 27.2 7.3.0-22-1-ARCH opt-in; touchid; expect 'Touch ID on a model outside the table' on touch-id no "Touch ID's driver"
 mac j415 t8112 13.5 7.3.0-23-1-ARCH opt-in; touchid; echo '[s2idle] deep' >"$mode"; expect 'Touch ID where its owner has to choose' off not-chosen no 'not turned on'
 mac j493 t8112 13.5 7.3.0-23-1-ARCH opt-in; touchid; echo '[s2idle] deep' >"$mode"; expect 'Touch ID on an untested model' unavailable model no 'untested'
 for board in j413 j415; do
@@ -307,7 +307,7 @@ for board in j413 j415; do
   [[ $(stat -c %a "$settings") == "700" ]] || fail 'off must keep private settings private'
 done
 # Touch ID Macs whose kernel booted [s2idle] deep outside touchid_sleep_follows_row.
-for case in 'j604 t8132 26.6.2 default kernel' 'j713 t8132 26.6.2 opt-in kernel' 'j616c t6041 26.6.2 opt-in kernel' 'j514s t6030 27.2 opt-in model' 'j704 t8142 26.6.2 opt-in model'; do
+for case in 'j604 t8132 26.6.2 default kernel' 'j713 t8132 26.6.2 opt-in kernel' 'j616c t6041 26.6.2 opt-in kernel' 'j504 t8122 27.2 opt-in model' 'j704 t8142 26.6.2 opt-in model'; do
   read -r board chip fw rows code <<<"$case"
   mac "$board" "$chip" "$fw" 7.3.0-23-1-ARCH "$rows"
   touchid
@@ -1523,3 +1523,33 @@ expect 'Touch ID on shipped J514c on 27.2/7.3.0-24 keeps deep sleep' on touch-id
 echo '[s2idle] deep' >"$mode"
 expect 'off wins on shipped J514c with Touch ID on' off turned-off no 'you turned it off'
 pass 'shipped J514c is opt-in on 27.2 from 7.3.0-24 once deep is offered, refuses 7.3.0-23, and off wins'
+
+# Shipped table: J514s (14-inch M3 Pro) is opt-in on 27.2 from 7.3.0-24
+# once the kernel offers deep, unavailable without deep or below 7.3.0-24, and off wins.
+mac j514s t6030 27.2 7.3.0-23-1-ARCH opt-in
+export OMARCHY_MAC_SEP_HELPER=$shipped
+echo 's2idle [deep]' >"$mode"
+expect 'shipped J514s on 27.2/7.3.0-23 is unavailable' unavailable model no 'needs linux-aurora 7.3.0-24 or newer'
+mac j514s t6030 27.2 7.3.0-24-1-ARCH opt-in
+export OMARCHY_MAC_SEP_HELPER=$shipped
+echo '[s2idle]' >"$mode"
+expect 'shipped J514s on 27.2/7.3.0-24 without deep in mem_sleep is unavailable' unavailable kernel no 'this kernel does not offer it here'
+if out=$("$tool" on 2>&1); then fail 'on must refuse J514s when kernel DTB lacks deep' "$out"; fi
+echo 's2idle [deep]' >"$mode"
+expect 'shipped J514s on 27.2/7.3.0-24 with deep offered is opt-in' off not-chosen no 'not turned on'
+"$tool" on >/dev/null || fail 'shipped J514s on 27.2/7.3.0-24 must allow on'
+[[ -f $settings/sep-deep-sleep ]] || fail 'shipped J514s on 27.2/7.3.0-24 must write sep-deep-sleep'
+"$tool" off >/dev/null
+: >"$work/sudo"
+echo '[s2idle] deep' >"$mode"
+expect 'off wins on shipped J514s on 27.2' off turned-off no 'you turned it off'
+mac j514s t6030 27.2 7.3.0-24-1-ARCH opt-in
+export OMARCHY_MAC_SEP_HELPER=$shipped
+touchid
+echo 's2idle [deep]' >"$mode"
+expect 'Touch ID on shipped J514s on 27.2/7.3.0-24 keeps deep sleep' on touch-id no "Touch ID's driver"
+"$tool" off >/dev/null
+: >"$work/sudo"
+echo '[s2idle] deep' >"$mode"
+expect 'off wins on shipped J514s with Touch ID on' off turned-off no 'you turned it off'
+pass 'shipped J514s is opt-in on 27.2 from 7.3.0-24 once deep is offered, refuses 7.3.0-23, and off wins'
