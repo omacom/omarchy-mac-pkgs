@@ -94,21 +94,59 @@ source_sync() {
     die "$commit is not on $source_repo $source_branch"
 }
 
+supports_mac_arch() {
+  [[ " $1 " == *" $mac_arch "* || " $1 " == *" any "* ]]
+}
+
+# A split recipe can live under one output's name before any channel publishes it.
+index_split_recipes() {
+  local path directory base output names architectures package_names
+  mkdir "$work/index"
+  git -C "$pkgs" grep -lE '^[[:space:]]*(pkgbase=|pkgname\+?=\()' "$pkgs_head" -- ':(glob)pkgbuilds/*/PKGBUILD' >"$work/split" ||
+    (( $? == 1 )) || die "cannot list split recipes on $omacom_branch"
+  while read -r path; do
+    directory=${path%/PKGBUILD}
+    directory=${directory##*/}
+    git -C "$pkgs" show "$path" >"$work/index/PKGBUILD"
+    architectures=$(pkgbuild_var "$work/index" arch)
+    supports_mac_arch "$architectures" || continue
+    base=$(pkgbuild_var "$work/index" pkgbase)
+    package_names=$(pkgbuild_var "$work/index" pkgname)
+    [[ -z $base ]] || split_recipe[$base]=$directory
+    read -r -a names <<<"$package_names"
+    for output in "${names[@]}"; do
+      split_recipe[$output]=$directory
+    done
+  done <"$work/split"
+}
+
 # What master says about each package in the set.
 read_recipes() {
-  local package
-  declare -gA present=() version=() channels=() ring=() pinned=() arches=() pkgbase=()
+  local package directory
+  local -A split_recipe=()
+  declare -gA present=() version=() channels=() ring=() pinned=() arches=() pkgbase=() outputs=()
   for package in "${packages[@]}"; do
-    recipe_exists "$package" || continue
-    recipe_dir "$package"
+    if recipe_exists "$package"; then
+      recipe_dir "$package"
+      arches[$package]=$(pkgbuild_var "$recipe" arch)
+    fi
+    if ! supports_mac_arch "${arches[$package]:-}"; then
+      [[ -d $work/index ]] || index_split_recipes
+      directory=${split_recipe[$package]:-}
+      [[ -n $directory ]] || continue
+      recipe_dir "$directory"
+      arches[$package]=$(pkgbuild_var "$recipe" arch)
+    fi
     present[$package]=$recipe
     version[$package]=$(pkgbuild_var "$recipe" version)
     channels[$package]=$(recipe_channels "$recipe")
     ring[$package]=$(metadata "$recipe" .release_ring "")
     pinned[$package]=$(metadata "$recipe" .pinned false)
-    arches[$package]=$(pkgbuild_var "$recipe" arch)
     pkgbase[$package]=$(pkgbuild_var "$recipe" pkgbase)
-    [[ -n ${pkgbase[$package]} ]] || pkgbase[$package]=$package
+    outputs[$package]=$(pkgbuild_var "$recipe" pkgname)
+    [[ -n ${outputs[$package]} ]] || die "no outputs for $package on $omacom_branch"
+    # makepkg defaults pkgbase to the first output.
+    [[ -n ${pkgbase[$package]} ]] || pkgbase[$package]=${outputs[$package]%% *}
   done
 }
 
@@ -190,11 +228,12 @@ plan_pins() {
 
 # The set on the source and target channels, and what advancing moves.
 plan_promotion() {
-  local package name base ver file sum tver
-  local -A target_version=() target_file=() base_moves=()
+  local package name base ver file sum tver output names
+  local -A target_version=() target_file=() moving=() known=() published=()
   channel_set "$from" "$work/from.set" "${packages[@]}"
   channel_set "$to" "$work/to.set" "${packages[@]}"
   while IFS=$'\t' read -r name base ver file sum; do
+    known[$name]=1 known[$base]=1
     target_version[$name]=$ver
     target_file[$name]="$file $sum"
   done <"$work/to.set"
@@ -205,6 +244,8 @@ plan_promotion() {
   unpublished=()
   declare -gA conflict_base=()
   while IFS=$'\t' read -r name base ver file sum; do
+    known[$name]=1 known[$base]=1
+    published[$base:$name]=$ver
     tver=${target_version[$name]:-}
     if [[ -z $tver ]]; then
       moves+=("$name $ver (new in $to)")
@@ -217,27 +258,34 @@ plan_promotion() {
     else
       continue
     fi
-    base_moves[$base]=1
+    moving[$base]=1
+    moving[$name]=1
     move_files+=("$file")
     [[ ! $name =~ $boot_package_pattern ]] || boot_moves+=("$name $ver")
   done <"$work/from.set"
-  # Master's version of a package that is not on the source channel yet is
-  # still being published (or waits for a pin to merge).
-  for package in "${packages[@]}"; do
-    [[ -n ${present[$package]:-} ]] || continue
-    if [[ " ${pin_moves[*]} " == *" $package "* ]]; then
-      unpublished+=("$package $(pin_new "$package") (after the pin merges)")
-    elif ! awk -F'\t' -v base="${pkgbase[$package]}" -v ver="${version[$package]}" '$2 == base && $3 == ver { found = 1 } END { exit !found }' "$work/from.set"; then
-      unpublished+=("$package ${version[$package]} (master's version; $from has $(awk -F'\t' -v base="${pkgbase[$package]}" '$2 == base { print $3; exit }' "$work/from.set" | grep . || echo nothing))")
-    fi
-  done
   advance_packages=()
   widen=()
   blocked=()
-  # A package moves now, or once its pending pin is published: either way
-  # its recipe must let bin/repo advance carry it.
   for package in "${packages[@]}"; do
-    if [[ -n ${base_moves[${pkgbase[$package]:-$package}]:-} ]]; then
+    # Selecting the base already includes all of its outputs.
+    base=${pkgbase[$package]:-$package}
+    [[ $base == "$package" || " ${packages[*]} " != *" $base "* ]] || continue
+    if [[ -z ${present[$package]:-} ]]; then
+      [[ " ${default_packages[*]} " == *" $package "* || -n ${known[$package]:-} ]] || die "unknown package $package"
+    elif [[ " ${pin_moves[*]} " == *" $package "* ]]; then
+      unpublished+=("$package $(pin_new "$package") (after the pin merges)")
+    else
+      # A single published output cannot qualify its missing or stale siblings.
+      read -r -a names <<<"${outputs[$package]}"
+      for output in "${names[@]}"; do
+        [[ $package == "$base" || $package == "$output" ]] || continue
+        ver=${published[$base:$output]:-nothing}
+        [[ $ver == "${version[$package]}" ]] ||
+          unpublished+=("$output ${version[$package]} (master's version; $from has $ver)")
+      done
+    fi
+
+    if [[ -n ${moving[$package]:-} ]]; then
       advance_packages+=("$package")
     elif [[ " ${pin_moves[*]} " != *" $package "* ]]; then
       continue
@@ -250,11 +298,18 @@ plan_promotion() {
       blocked+=("$package: $([[ ${pinned[$package]} == true ]] && echo "pinned" || echo "release_ring=fast") builds natively for $to (helpers/package-metadata.sh), so bin/repo advance never copies it and widening would publish master's build there on merge")
       continue
     fi
-    [[ " ${channels[$package]} " == *" $to "* ]] || widen+=("$package")
+    # The host advances whole bases. Never expand a qualified output
+    # to include siblings that were not in the evidence.
+    if [[ ${pkgbase[$package]} != "$package" ]]; then
+      blocked+=("$package: select --package ${pkgbase[$package]} to qualify all outputs before advancing")
+      continue
+    fi
+    base=${present[$package]##*/}
+    [[ " ${channels[$package]} " == *" $to "* ]] || widen+=("$base")
     [[ ${arches[$package]} == "$mac_arch" ]] ||
       notes+=("$package: arch=(${arches[$package]}), not aarch64 only")
   done
-  if [[ -s $work/from.set ]]; then
+  if (( ${#unpublished[@]} == 0 )) && [[ -s $work/from.set ]]; then
     set_sha256=$(set_digest "$work/from.set")
   else
     set_sha256=""
@@ -336,7 +391,7 @@ print_plan() {
   if [[ -n $set_sha256 ]]; then
     say "set digest:      $set_sha256 ($(wc -l <"$work/from.set" | tr -d ' ') packages on $from)"
   fi
-  if (( ${#moves[@]} )); then
+  if (( ${#moves[@]} )) && [[ -n $set_sha256 ]]; then
     say "VM acceptance:   needs a record with $(required_vm_lines | tr '\n' ' ')(--vm-evidence)"
     if (( ${#boot_moves[@]} )); then
       say "kernel or boot:  ${boot_moves[*]} (nothing is promoted unless --hardware-evidence names exactly these, cold boots on the M1 Pro and the M2 Max)"
@@ -500,7 +555,7 @@ while (( $# > 0 )); do
       ;;
     --package)
       (( $# > 1 )) && [[ $2 =~ ^[a-z0-9@._+-]+$ ]] || usage
-      packages+=("$2")
+      [[ " ${packages[*]} " == *" $2 "* ]] || packages+=("$2")
       shift
       ;;
     --vm-evidence|--hardware-evidence)

@@ -134,7 +134,7 @@ for dir in "$src"/*; do
   name=$(field "$dir" NAME)
   base=$(field "$dir" BASE)
   for package in "${packages[@]}"; do
-    [[ $package == "$name" || $package == "$base" ]] || continue
+    [[ $package == "$base" ]] || continue
     [[ " ${FAKE_HOST_MISSING:-} " != *" $(basename "$dir") "* ]] || continue
     # FAKE_HOST_ALREADY: the host's tree holds it in the target already,
     # though the published database does not; its sync publishes it.
@@ -260,6 +260,37 @@ run "$release" || fail "a release with nothing to move failed"
 has "nothing to promote" "nothing to promote"
 [[ ! -e $tmp/world/advance.log ]] || fail "nothing to move still advanced"
 echo "ok - with edge and rc serving one set there is nothing to promote"
+
+run "$release" --package omarchy-mac --package omarchy-mac-bot &&
+  fail "an unknown --package was silently dropped from the release"
+has "unknown package omarchy-mac-bot" "the unknown package"
+run "$release" --dry-run --package linux-aurora-headers || fail "a published split package was rejected"
+has "1 packages on edge" "the split package"
+echo "ok - a release refuses an unknown package but recognizes published split packages"
+
+# Select only the headers, even though both outputs have newer builds.
+db rc aarch64 'omarchy-mac|omarchy-mac|1.0-1' 'omarchy-mac-boot|omarchy-mac-boot|20261008-1' \
+  'linux-aurora|linux-aurora|7.1.12.aurora2-8' 'linux-aurora-headers|linux-aurora|7.1.12.aurora2-8'
+run "$release" --dry-run --package linux-aurora-headers || fail "planning a split package move failed"
+has "select --package linux-aurora to qualify all outputs" "a split output cannot advance on its own"
+OMARCHY_REPO_HOST=build-host run "$release" --package linux-aurora-headers &&
+  fail "advancing headers alone would also promote an unqualified kernel"
+has "cannot promote" "the split package on the real path"
+[[ ! -e $tmp/world/advance.log ]] || fail "a split output reached the build host"
+run "$release" --dry-run --package linux-aurora --package linux-aurora-headers --package linux-aurora || fail "planning the whole base failed"
+has "--package linux-aurora --skip-prod-check" "the complete base advances once"
+db edge aarch64 'linux-aurora-headers|linux-aurora|7.1.12.aurora2-9' '01|01|1-1'
+run "$release" --dry-run --package 01 --package 1 && fail "numeric package names were compared as numbers"
+has "unknown package 1" "exact package names"
+run "$release" --package linux-aurora && fail "a headers-only publication qualified the kernel"
+has "waits for:       linux-aurora 7.1.12.aurora2-9" "the missing kernel"
+has "edge does not serve master's set yet" "the partial publication"
+! grep -Eq 'set digest:|bin/repo advance' "$tmp/out" || fail "a partial base was offered for qualification"
+db edge aarch64 'omarchy-mac|omarchy-mac|1.0-1' 'omarchy-mac-boot|omarchy-mac-boot|20261008-1' \
+  'linux-aurora|linux-aurora|7.1.12.aurora2-9' 'linux-aurora-headers|linux-aurora|7.1.12.aurora2-9'
+db rc aarch64 'omarchy-mac|omarchy-mac|1.0-1' 'omarchy-mac-boot|omarchy-mac-boot|20261008-1' \
+  'linux-aurora|linux-aurora|7.1.12.aurora2-9' 'linux-aurora-headers|linux-aurora|7.1.12.aurora2-9'
+echo "ok - only a complete split package can advance"
 
 # ── the pin ─────────────────────────────────────────────────────────────────
 run "$release" --dry-run "$mac2" || fail "the dry run of a release failed"
@@ -409,6 +440,44 @@ db rc aarch64 'linux-aurora|linux-aurora|7.1.12.aurora2-8' 'linux-aurora-headers
 run "$release" --dry-run --to rc --package linux-aurora || fail "the dry run of a fast-ring kernel failed"
 has "blocked:         linux-aurora: release_ring=fast builds natively for rc" "a fast-ring package"
 has "advance:         blocked until the above is fixed" "a blocked advance"
+run "$release" --dry-run --package linux-aurora-headers || fail "planning a fast-ring split package failed"
+has "blocked:         linux-aurora-headers: release_ring=fast builds natively for rc" "the base recipe's policy"
+recipe yaru-icon-theme 1.0-2 "$mac1" '["edge", "rc"]' ', "release_ring": "fast"'
+printf 'pkgbase=yaru\npkgname=(yaru-icon-theme yaru-gtk-theme)\n' >>"$tmp/pkgs-work/pkgbuilds/yaru-icon-theme/PKGBUILD"
+git -C "$tmp/pkgs-work" add pkgbuilds/yaru-icon-theme
+git -C "$tmp/pkgs-work" commit --quiet -m "output-named recipe"
+git -C "$tmp/pkgs-work" push --quiet origin master
+run "$release" --dry-run --package yaru || fail "an unpublished base was rejected"
+has "waits for:       yaru-icon-theme 1.0-2" "an unpublished output"
+db rc aarch64 'yaru-icon-theme|yaru|1.0-1'
+run "$release" --dry-run --package yaru || fail "a target-only base was rejected"
+has "waits for:       yaru-gtk-theme 1.0-2" "the target-only base still waits for edge"
+db edge aarch64 'yaru-icon-theme|yaru|1.0-2' 'yaru-gtk-theme|yaru|1.0-2'
+run "$release" --dry-run --package yaru-gtk-theme || fail "planning a sibling output failed"
+has "blocked:         yaru-gtk-theme: release_ring=fast" "the sibling uses the same recipe"
+run "$release" --dry-run --package yaru-icon-theme || fail "planning an output-named recipe failed"
+has "blocked:         yaru-icon-theme: release_ring=fast builds natively for rc" "the output recipe's policy"
+run "$release" --dry-run --package yaru || fail "planning the base of an output-named recipe failed"
+has "blocked:         yaru: release_ring=fast builds natively for rc" "the whole base uses the output recipe's policy"
+recipe yaru-icon-theme 1.0-2 "$mac1" '["edge"]'
+printf 'pkgbase=yaru\npkgname=(yaru-icon-theme yaru-gtk-theme)\n' >>"$tmp/pkgs-work/pkgbuilds/yaru-icon-theme/PKGBUILD"
+git -C "$tmp/pkgs-work" commit --quiet -am "allow advancing the whole base"
+git -C "$tmp/pkgs-work" push --quiet origin master
+run "$release" --dry-run --package yaru-icon-theme || fail "planning a single Yaru output failed"
+has "select --package yaru to qualify all outputs" "a single output requires the full base"
+run "$release" --dry-run --package yaru || fail "planning the complete Yaru base failed"
+has "--package yaru --skip-prod-check" "the build host receives the complete Yaru base"
+recipe hyprland 1.0-2 "$mac1" '["edge", "rc"]'
+echo 'pkgname=(hyprland hyprpm)' >>"$tmp/pkgs-work/pkgbuilds/hyprland/PKGBUILD"
+git -C "$tmp/pkgs-work" add pkgbuilds/hyprland
+git -C "$tmp/pkgs-work" commit --quiet -m "split recipe with an implicit base"
+git -C "$tmp/pkgs-work" push --quiet origin master
+db edge aarch64 'hyprland|hyprland|1.0-2' 'hyprpm|hyprland|1.0-2'
+db rc aarch64 'hyprland|hyprland|1.0-2' 'hyprpm|hyprland|1.0-1'
+run "$release" --dry-run --package hyprpm || fail "planning an implicit base's output failed"
+has "select --package hyprland" "the first output names the implicit base"
+run "$release" --dry-run --package hyprland --package hyprpm || fail "planning an implicit base failed"
+has "--package hyprland --skip-prod-check" "a newer sibling advances with its implicit base"
 db edge aarch64 'omarchy-mac|omarchy-mac|1.0-3' 'linux-aurora|linux-aurora|7.1.12.aurora2-9' 'linux-aurora-headers|linux-aurora|7.1.12.aurora2-9'
 db rc aarch64 'omarchy-mac|omarchy-mac|1.0-2' 'linux-aurora|linux-aurora|7.1.12.aurora2-8' 'linux-aurora-headers|linux-aurora|7.1.12.aurora2-8'
 recipe omarchy-mac 1.0-3 "$mac2" '["edge"]'
@@ -427,9 +496,15 @@ printf '{"source": "local", "release_ring": "fast", "pinned": true, "channels": 
 git -C "$tmp/pkgs-work" commit --quiet -am "pinned"
 git -C "$tmp/pkgs-work" push --quiet origin master
 db stable aarch64 'linux-aurora|linux-aurora|7.1.12.aurora2-7' 'linux-aurora-headers|linux-aurora|7.1.12.aurora2-7'
+db rc aarch64 'linux-aurora|linux-aurora|7.1.12.aurora2-9' 'linux-aurora-headers|linux-aurora|7.1.12.aurora2-8'
+run "$release" --dry-run --to stable --package linux-aurora || fail "planning with stale RC headers failed"
+has "waits for:       linux-aurora-headers 7.1.12.aurora2-9" "stale headers"
+! grep -Eq 'set digest:|bin/repo advance' "$tmp/out" || fail "stale headers qualified with a current kernel"
+db rc aarch64 'linux-aurora|linux-aurora|7.1.12.aurora2-9' 'linux-aurora-headers|linux-aurora|7.1.12.aurora2-9'
 run "$release" --dry-run --to stable --package linux-aurora || fail "the dry run of a pinned stable promotion failed"
 ! grep -Fq "blocked:" "$tmp/out" || fail "a pinned package was blocked from stable, where it never builds natively"
 has "advance:         bin/repo advance --from rc --to stable --arch aarch64 --package linux-aurora" "a pinned stable promotion"
+db rc aarch64 'omarchy-mac|omarchy-mac|1.0-2' 'linux-aurora|linux-aurora|7.1.12.aurora2-8' 'linux-aurora-headers|linux-aurora|7.1.12.aurora2-8'
 echo "ok - a same-version conflict and a fast-ring package are refused on the real path before any pull request or advance"
 
 # ── a narrow pin, then the rest of the same commit ─────────────────────────
@@ -484,6 +559,41 @@ git -C "$tmp/pkgs-work" push --quiet origin master
 run "$release" --dry-run --package omarchy-mac "$mac3" || fail "the dry run of a correct pinned recipe failed"
 has "pin:             nothing to move" "a recipe pinned as its commit gives it"
 echo "ok - a recipe that already pins the commit with a stale pkgver or checksum blocks the pin"
+
+# The host takes the base, but widening edits the output-named directory.
+db edge aarch64 'yaru-icon-theme|yaru|1.0-2' 'yaru-gtk-theme|yaru|1.0-2'
+db rc aarch64 'yaru-icon-theme|yaru|1.0-1'
+run "$release" --dry-run --package yaru || fail "planning Yaru widening failed"
+digest=$(sed -n 's/.*set digest:      \([0-9a-f]\{64\}\).*/\1/p' "$tmp/out")
+printf 'format=1\nset_sha256=%s\nstatus=accepted\n' "$digest" >"$tmp/vm"
+run "$release" --package yaru --vm-evidence "$tmp/vm" && fail "Yaru did not stop for widening"
+has "widening yaru-icon-theme to rc" "the output-named directory"
+widen=$(git -C "$tmp/pkgs.git" for-each-ref --format='%(refname:short)' "refs/heads/mac-release/widen-rc-${digest:0:12}-*")
+[[ $(git -C "$tmp/pkgs.git" diff --name-only master "$widen") == "pkgbuilds/yaru-icon-theme/.omarchy/package.json" ]] ||
+  fail "widening Yaru changed the wrong recipe"
+merge "$widen"
+OMARCHY_REPO_HOST=build-host run "$release" --package yaru --vm-evidence "$tmp/vm" || fail "advancing Yaru failed"
+has "promoted yaru to rc/aarch64 (set $digest)" "both Yaru outputs"
+echo "ok - a split base widens its recipe directory and advances as one base"
+
+recipe glibc 2.0-3 "$mac1" '["edge", "rc"]'
+printf 'arch=(x86_64)\npkgbase=glibc\npkgname=(glibc lib32-glibc glibc-locales)\n' >>"$tmp/pkgs-work/pkgbuilds/glibc/PKGBUILD"
+recipe glibc-aarch64 2.0-2 "$mac1" '["edge", "rc"]'
+printf 'pkgbase=glibc-aarch64\npkgname=(glibc glibc-locales)\n' >>"$tmp/pkgs-work/pkgbuilds/glibc-aarch64/PKGBUILD"
+git -C "$tmp/pkgs-work" add pkgbuilds/glibc pkgbuilds/glibc-aarch64
+git -C "$tmp/pkgs-work" commit --quiet -m "split packages with architecture-specific bases"
+git -C "$tmp/pkgs-work" push --quiet origin master
+db edge aarch64 'glibc|glibc-aarch64|2.0-2' 'glibc-locales|glibc-aarch64|2.0-2'
+db rc aarch64 'glibc|glibc-aarch64|2.0-1'
+for output in glibc glibc-locales; do
+  run "$release" --dry-run --package "$output" || fail "planning $output failed"
+  has "select --package glibc-aarch64" "the aarch64 base for $output"
+done
+run "$release" --dry-run --package glibc-aarch64 --package glibc --package glibc-locales || fail "planning glibc failed"
+has "--package glibc-aarch64 --skip-prod-check" "only the complete aarch64 base"
+run "$release" --dry-run --package lib32-glibc && fail "an x86-only package was accepted"
+has "unknown package lib32-glibc" "the x86-only output"
+echo "ok - direct and indexed outputs resolve only to recipes for the target architecture"
 
 # ── mac-aurora-pin on omacom ────────────────────────────────────────────────
 FAKE_KERNEL_HEAD=$k2 run "$pin" pin --dry-run --archive-sha256 "$archive" --recipe "" &&
