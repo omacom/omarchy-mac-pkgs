@@ -93,6 +93,18 @@ GStreamer's VA plugin (`gst-plugin-va`) skips the Mac's `v4l2_request` driver (`
 
 GStreamer checks whether the variable exists, so even `0` enables all drivers. To restore the filter, mask `90-omarchy-mac-vaapi.conf` with a same-name symlink to `/dev/null` in `/etc/environment.d/` or `~/.config/environment.d/` and start a fresh session.
 
+## NVMe discard tuning and fstrim schedule
+
+Btrfs `discard=async` marks pre-existing free space as trimmed on mount, skips metadata block groups and unallocated device extents, and throttles background discards to 64 MiB chunks with a 1 ms inter-discard floor. On Apple Silicon Macs, `omarchy-mac` ships two opt-outable defaults to keep Apple ANS2 NVMe write pools trimmed:
+
+- When `fstrim.timer` is enabled, `/usr/lib/systemd/system/fstrim.timer.d/10-omarchy-mac.conf` replaces the weekly schedule with a trim after boot (`OnBootSec=45s`) and a daily trim (`OnCalendar=daily`). The stock `fstrim.service` selects eligible mounted filesystems from `/etc/fstab` and falls back to `/proc/self/mountinfo` only if the first list is missing or empty. The 45 seconds include time at the disk passphrase prompt. If the timer starts after that deadline, the boot trim is due immediately. Both triggers allow five minutes of slack (`AccuracySec=5min`) with no random delay (`RandomizedDelaySec=0`). The timer skips daily trims missed while the Mac is off (`Persistent=false`). If a daily trim comes due during sleep, it runs once after the Mac wakes.
+  - To restore the stock schedule, symlink `/etc/systemd/system/fstrim.timer.d/10-omarchy-mac.conf` to `/dev/null` and reboot. A full `/etc/systemd/system/fstrim.timer` unit still loads the vendor drop-in.
+  - To set your own schedule, create `/etc/systemd/system/fstrim.timer.d/20-local.conf`. For a weekly trim, put `OnCalendar=`, `OnCalendar=weekly` and `Persistent=true` on separate lines under `[Timer]`. The empty entry clears both triggers. With persistence enabled, the timer catches up when it starts if the Mac was off at the scheduled time.
+  - To stop the timer now and keep it off after reboot, run `sudo systemctl disable --now fstrim.timer`. A trim already in progress can finish.
+- `omarchy-mac-btrfs-discard.service` (`/usr/lib/omarchy-mac/btrfs-discard-tune`, pulled into `multi-user.target.wants`, `TimeoutStartSec=30s`) runs once at boot on Apple Silicon and writes `0` to `iops_limit`, `kbps_limit`, and `max_discard_size` under `/sys/fs/btrfs/<uuid>/discard/` strictly for Btrfs filesystems whose backing devices (tracing through `dm-crypt` and stacked slaves) all resolve to `nvme-apple`. Missing sysfs files stay silent; a rejected write to an existing sysfs file logs a warning to stderr without failing boot. Filesystems mounted after the service runs keep the kernel defaults until the next boot. To opt out, run `sudo systemctl mask omarchy-mac-btrfs-discard.service`. The current limits stay in effect until the next boot, when the kernel defaults return.
+
+On a LUKS volume, both scheduled trims and Btrfs discards reach the drive only if the encrypted mapping passes discards through. The Btrfs limits can read `0` even when the mapping blocks discards.
+
 ## Battery charge limit
 
 `omarchy battery charge limit [80|100]` shows or sets the `macsmc-battery` charge thresholds and refuses unless `omarchy-hw-apple-silicon` holds. It writes only the end threshold through `sudo`, since the driver derives the start threshold (80 restarts charging at 75; 100 restores full charging), and checks the SMC's readback. Full charging stays the default.
