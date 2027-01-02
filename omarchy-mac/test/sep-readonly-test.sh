@@ -1063,7 +1063,7 @@ touchid_mac() {
 # Any other Mac or startup firmware stays in s2idle on the newest kernel too.
 declare -A oldest=(
   [t8103-j313/13.5]=7.3.0-22 [t8103-j293/13.5]=7.3.0-22 [t6000-j314s/13.5]=7.3.0-22
-  [t8122-j613/27.2]=7.3.0-22 [t8122-j615/27.2]=7.3.0-22 [t6030-j516s/27.2]=7.3.0-22 [t6031-j516c/27.2]=7.3.0-22
+  [t8122-j613/27.2]=7.3.0-22 [t8122-j615/27.2]=7.3.0-22 [t6030-j516s/27.2]=7.3.0-22 [t6031-j516c/27.2]=7.3.0-22 [t6031-j514c/27.2]=7.3.0-24
   [t8132-j604/26.6.2]=7.3.0-22 [t8132-j604/27.2]=7.3.0-24
   [t8132-j713/26.6.2]=7.3.0-22 [t8132-j713/27.2]=7.3.0-24
   [t8132-j715/26.6.2]=7.3.0-22 [t8132-j715/27.2]=7.3.0-24
@@ -1100,7 +1100,7 @@ for key in "${!oldest[@]}"; do
   release=${oldest[$key]}
   mac "${key%/*}" "${key#*/}" "$release-1-ARCH"
   loads "$key" || fail "$key must sleep deeply from linux-aurora $release" "$(cat "$work/log")"
-  if [[ $key == @(t60[02]*|t8103-j313/*|t8103-j293/*|t8142-j81[35]/*) ]]; then advice=1; else advice=0; fi
+  if [[ $key == @(t60[02]*|t8103-j313/*|t8103-j293/*|t6031-j514c/*|t8142-j81[35]/*) ]]; then advice=1; else advice=0; fi
   [[ $(grep -c '^Unplug external displays before this Mac sleeps' "$work/log") == "$advice" ]] || fail "$key must be told about displays only where deep sleep was tested without one" "$(cat "$work/log")"
   [[ $release != *-11 ]] || continue
   mac "${key%/*}" "${key#*/}" "7.3.0-$((${release##*-} - 1))-9-ARCH"
@@ -1746,6 +1746,46 @@ if loads 't8132-j604 on 27.2/7.3.0-23 as shipped'; then fail 'J604 on 27.2/7.3.0
 grep -q 'needs linux-aurora 7.3.0-24 or newer' "$work/log" ||
   fail 'J604 on 27.2/7.3.0-23 must report the 7.3.0-24 floor' "$(cat "$work/log")"
 pass 'J604 defaults to deep sleep on 27.2 from 7.3.0-24, refuses 7.3.0-23, and off wins'
+
+# J514c as shipped on 27.2: opt-in from 7.3.0-24 once deep is offered, skipped
+# when the kernel DTB does not offer deep, refused on 7.3.0-23, and off wins.
+default_mac t6031-j514c 27.2 7.3.0-24-1-ARCH
+if "$helper" --needed; then fail 'J514c on 27.2/7.3.0-24 without opt-in must stay opt-in'; fi
+"$helper" >"$work/log" 2>&1 || fail 'J514c on 27.2/7.3.0-24 without opt-in must exit cleanly' "$(cat "$work/log")"
+[[ ! -s $root/calls && $(<"$mode") == 's2idle [deep]' ]] || fail 'J514c on 27.2/7.3.0-24 without opt-in must leave sleep untouched'
+mac t6031-j514c 27.2 7.3.0-24-1-ARCH
+one_load 't6031-j514c opted in on 27.2/7.3.0-24 as shipped'
+[[ $(<"$mode") == "deep" && ! -e $root/run/omarchy-mac/sep-deep-by-default ]] &&
+  grep -q '^Unplug external displays before this Mac sleeps: its deep sleep has been tested only with the built-in one\.$' "$work/log" ||
+  fail 'J514c opted in on 27.2/7.3.0-24 must sleep deeply as opt-in and log display advice' "$(cat "$work/log")"
+mac t6031-j514c 27.2 7.3.0-24-1-ARCH
+echo '[s2idle]' >"$mode"
+"$helper" >"$work/log" 2>&1 || fail 'J514c without deep in mem_sleep must exit cleanly' "$(cat "$work/log")"
+[[ ! -s $root/calls && $(<"$mode") == '[s2idle]' ]] ||
+  fail 'J514c on 27.2/7.3.0-24 without deep in mem_sleep must stay in s2idle without waiting'
+grep -q 'this kernel does not offer deep sleep here' "$work/log" ||
+  fail 'J514c without deep in mem_sleep must explain why' "$(cat "$work/log")"
+mac t6031-j514c 27.2 7.3.0-24-1-ARCH
+touch "$settings/no-deep-sleep"
+"$helper" >"$work/log" 2>&1 || fail 'J514c off switch on 27.2/7.3.0-24 must exit cleanly' "$(cat "$work/log")"
+[[ ! -s $root/calls && $(<"$mode") == "s2idle" ]] || fail 'off switch must win on J514c opt-in'
+touchid_mac t6031-j514c 27.2 7.3.0-24-1-ARCH
+if "$helper" --needed; then fail 'J514c with Touch ID on 27.2/7.3.0-24 needs no sleep change'; fi
+touch "$settings/sep-deep-sleep"
+"$helper" --needed || fail 'J514c with Touch ID and sep-deep-sleep must run to log display advice'
+"$helper" >"$work/log" 2>&1 || fail 'J514c with Touch ID and sep-deep-sleep must exit cleanly' "$(cat "$work/log")"
+[[ ! -s $root/calls && $(<"$mode") == 's2idle [deep]' ]] &&
+  grep -q '^Unplug external displays before this Mac sleeps' "$work/log" ||
+  fail 'J514c with Touch ID and sep-deep-sleep must log display advice only' "$(cat "$work/log")"
+rm -f "$settings/sep-deep-sleep"
+touch "$settings/no-deep-sleep"
+"$helper" >"$work/log" 2>&1 || fail 'J514c off switch with Touch ID on 27.2 must exit cleanly' "$(cat "$work/log")"
+[[ ! -s $root/calls && $(<"$mode") == "s2idle" ]] || fail 'off switch must win on J514c 27.2 with Touch ID'
+mac t6031-j514c 27.2 7.3.0-23-1-ARCH
+if loads 't6031-j514c on 27.2/7.3.0-23 as shipped'; then fail 'J514c on 27.2/7.3.0-23 must refuse'; fi
+grep -q 'needs linux-aurora 7.3.0-24 or newer' "$work/log" ||
+  fail 'J514c on 27.2/7.3.0-23 must report the 7.3.0-24 floor' "$(cat "$work/log")"
+pass 'J514c allows opt-in deep sleep on 27.2 from 7.3.0-24 when offered, refuses 7.3.0-23, and off wins'
 
 # J813 as shipped: rests on J815, allowed as opt-in on 7.3.0-22/7.3.0-23 and
 # default from 7.3.0-24 only with MagSafe apple,charger-lost-in-deep-sleep,
