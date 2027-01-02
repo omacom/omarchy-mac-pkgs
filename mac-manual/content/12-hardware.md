@@ -245,6 +245,12 @@ The 16-inch notch entry is its panel's size (3456×2234) and applies while the k
 
 On a J716s already running Omarchy, `omarchy-mac` offers experimental Touch ID setup with the owner's consent. A [separate J716s test](https://github.com/omacom/omarchy-mac-pkgs/pull/375) reported enrollment, matching, restored enrollment after a restart and lock-screen unlock. Setup rebuilds missing `apple/mesacal-j716s.bin` and `apple/msrk-j716s.bin` files from this Mac's `00006050` factory records. When the installer leaves those records out, `linux-aurora` 7.3.0-12 or newer reads them directly.
 
+### Reboot watchdog
+
+Omarchy shortens systemd's `RebootWatchdogSec` from ten minutes to two minutes so the final `systemd-shutdown` phase stays within the Apple watchdog's 32-bit counter at 24 MHz (about 178 seconds). This does not change the earlier phase when services stop, and leaves `RuntimeWatchdogSec` and `KExecWatchdogSec` off by default. A stalled reboot reset has not been physically tested yet, and M4 Pro and M4 Max use a separate reset path in the kernel driver that systemd's watchdog timer does not drive.
+
+To change or disable the timeout, set `RebootWatchdogSec` (or `RebootWatchdogSec=off`) under `[Manager]` in a later file such as `/etc/systemd/system.conf.d/50-local-watchdog.conf`, or replace `/etc/systemd/system.conf.d/20-omarchy-mac-reboot-watchdog.conf`. Linking that name to `/dev/null` restores systemd's ten-minute default unless another file overrides it. Apply changes with `sudo systemctl daemon-reload` or on the next boot.
+
 ## Reporting a problem
 
 Open an issue on [omacom/omarchy-mac-pkgs](https://github.com/omacom/omarchy-mac-pkgs/issues), or on [omacom/omarchy-mac-installer](https://github.com/omacom/omarchy-mac-installer/issues) for the macOS installer app. For a desktop stuck on software rendering (`llvmpipe` or `softpipe`), include the output of `omarchy-mac-gpu-check` (or `sudo omarchy-mac-gpu-check` if kernel logs require root). If it reports that the Apple GPU is waiting for a device dependency, save the report and the current kernel log (`journalctl -b -k`, or `sudo journalctl -b -k` if access is restricted) before rebooting.
