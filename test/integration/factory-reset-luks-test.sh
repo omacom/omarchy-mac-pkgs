@@ -191,6 +191,10 @@ mkdir -p "$omarchy/bin"
 for command in omarchy-lifecycle-dispatch omarchy-hw-platform; do
   ln -s "$ROOT/bin/$command" "$omarchy/bin/$command"
 done
+# TPM2 disk unlock is off here, and the reset never asks this machine's TPM.
+ln -sf /usr/bin/false "$omarchy/bin/omarchy-luks-tpm2"
+# The x86 rebuild finds the factory root's partitions with the runtime's own command.
+ln -s "$ROOT/bin/omarchy-boot-partitions" "$stub_bin/omarchy-boot-partitions"
 # The reset prints its text through the runtime's omarchy-i18n and catalogs.
 ln -s "$ROOT/bin/omarchy-i18n" "$stub_bin/omarchy-i18n"
 mkdir -p "$omarchy/default"

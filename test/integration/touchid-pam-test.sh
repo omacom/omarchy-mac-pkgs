@@ -25,15 +25,14 @@ sync() {
     "$tmp/pkg/usr/lib/omarchy-mac/touchid-pam"
 }
 # The runtime's own PAM edits, pointed at a fixture directory $1: the script
-# fingerprint setup runs once a print is enrolled, and the removal script's
-# PAM function.
+# fingerprint setup runs once a print is enrolled, and removal's PAM function.
 runtime_setup() {
   local script
   script=$(sed "s|/etc/pam.d/|$1/|g" "$ROOT/bin/omarchy-apply-fingerprint-pam")
   PATH="$tmp/stub:$PATH" bash -c "$script" >/dev/null
 }
 runtime_remove() {
-  PATH="$tmp/stub:$PATH" bash -c "$(sed -n '/^remove_pam_config() {/,/^}/p' "$ROOT/bin/omarchy-remove-security-fingerprint" |
+  PATH="$tmp/stub:$PATH" bash -c "$(sed -n '/^remove_pam_config() {/,/^}/p' "$ROOT/bin/omarchy-security-fingerprint" |
     sed "s|/etc/pam.d/|$1/|g"); remove_pam_config" >/dev/null
 }
 block() {
@@ -46,8 +45,10 @@ without_block() {
 
 # enable-fingerprint runs before the runtime writes its fingerprint lines, and
 # the boot sync reaches the polkit stack the runtime creates after enrolling.
-grep -Eq '(^|[[:space:]])omarchy-apply-fingerprint-pam([[:space:]]|$)' "$ROOT/bin/omarchy-setup-security-fingerprint" ||
-  fail "the runtime's fingerprint setup applies its PAM edits with omarchy-apply-fingerprint-pam"
+for setup in omarchy-security-fingerprint omarchy-setup-security-fingerprint-enroll; do
+  grep -Eq '(^|[[:space:]])omarchy-apply-fingerprint-pam([[:space:]]|$)' "$ROOT/bin/$setup" ||
+    fail "the runtime's $setup applies its PAM edits with omarchy-apply-fingerprint-pam"
+done
 touch "$tmp/etc/touchid-on"
 sync
 runtime_setup "$tmp/pam.d"
