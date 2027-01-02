@@ -152,48 +152,39 @@ def eval_rules(rule_list, initial_props):
             props.update(rule.get("actions", {}).get("update-props", {}))
     return props
 
-# Built-in speakers (PCM 1 playback): MCA M1/M2/M3 Macs + proven J616.
-for board in (
-    "274", "293", "313", "456", "457", "314", "316", "375",
-    "413", "415", "473", "493", "414", "416", "474", "475", "180",
-    "504", "514", "516", "433", "434", "613", "615", "616",
-):
-    out = eval_rules(rules, {"api.alsa.path": f"hw:AppleJ{board},1", "api.alsa.pcm.stream": "playback"})
+# Qualified M1 MacBook Air (AppleJ313) speaker (PCM 1) and headphone (PCM 0) playback.
+for path in ("hw:AppleJ313,1", "hw:AppleJ313,0"):
+    out = eval_rules(rules, {"api.alsa.path": path, "api.alsa.pcm.stream": "playback"})
     assert out.get("api.alsa.disable-tsched") is True, (
-        f"speaker hw:AppleJ{board},1 expected disable-tsched=True, got {out!r}"
+        f"qualified {path} playback expected disable-tsched=True, got {out!r}"
     )
 
-# Built-in wired headphone jack playback (PCM 0): MCA M1/M2/M3 + J616 + J813/J873.
-for board in ("274", "313", "316", "413", "514", "616", "813", "873"):
-    out = eval_rules(rules, {"api.alsa.path": f"hw:AppleJ{board},0", "api.alsa.pcm.stream": "playback"})
-    assert out.get("api.alsa.disable-tsched") is True, (
-        f"headphone playback hw:AppleJ{board},0 expected disable-tsched=True, got {out!r}"
-    )
-
-# Capture streams, unprobed AOP boards, mic cards, DisplayPort/HDMI, and non-Apple/lookalike paths stay untouched.
+# Capture streams, unqualified Apple boards, separate sound-jack/mic cards, DisplayPort/HDMI,
+# and non-Apple/lookalike paths stay untouched.
 for props in (
     {"api.alsa.path": "hw:AppleJ313,0", "api.alsa.pcm.stream": "capture"},
     {"api.alsa.path": "hw:AppleJ313,1", "api.alsa.pcm.stream": "capture"},
-    {"api.alsa.path": "hw:AppleJ813,1", "api.alsa.pcm.stream": "playback"},
-    {"api.alsa.path": "hw:AppleJ873,1", "api.alsa.pcm.stream": "playback"},
-    {"api.alsa.path": "hw:AppleJ604,0", "api.alsa.pcm.stream": "playback"},
-    {"api.alsa.path": "hw:AppleJ604,1", "api.alsa.pcm.stream": "playback"},
-    {"api.alsa.path": "hw:AppleJ700,0", "api.alsa.pcm.stream": "playback"},
-    {"api.alsa.path": "hw:AppleJ700,1", "api.alsa.pcm.stream": "playback"},
-    {"api.alsa.path": "hw:AppleJ713,1", "api.alsa.pcm.stream": "playback"},
+    {"api.alsa.path": "hw:AppleJ313,1"},
+    {"api.alsa.path": "hw:AppleJ313,0"},
     {"api.alsa.path": "hw:AppleJ313Mic,0", "api.alsa.pcm.stream": "capture"},
     {"api.alsa.path": "hw:AppleJ313HPAI,0", "api.alsa.pcm.stream": "capture"},
-    {"api.alsa.path": "hw:AppleJ813Mic,0", "api.alsa.pcm.stream": "capture"},
+    {"api.alsa.path": "hw:AppleJ314,1", "api.alsa.pcm.stream": "playback"},
+    {"api.alsa.path": "hw:AppleJ415,1", "api.alsa.pcm.stream": "playback"},
+    {"api.alsa.path": "hw:AppleJ604,1", "api.alsa.pcm.stream": "playback"},
+    {"api.alsa.path": "hw:AppleJ616,1", "api.alsa.pcm.stream": "playback"},
+    {"api.alsa.path": "hw:AppleJ616,0", "api.alsa.pcm.stream": "playback"},
+    {"api.alsa.path": "hw:AppleJack,0", "api.alsa.pcm.stream": "playback"},
+    {"api.alsa.path": "hw:AppleJ700,1", "api.alsa.pcm.stream": "playback"},
+    {"api.alsa.path": "hw:AppleJ813,0", "api.alsa.pcm.stream": "playback"},
     {"api.alsa.path": "hw:DisplayPort,0", "api.alsa.pcm.stream": "playback"},
     {"api.alsa.path": "hw:USBC,0", "api.alsa.pcm.stream": "playback"},
     {"api.alsa.path": "hw:PCH,0", "api.alsa.pcm.stream": "playback"},
     {"api.alsa.path": "xhw:AppleJ313,1", "api.alsa.pcm.stream": "playback"},
     {"api.alsa.path": "hw:AppleJ313,10", "api.alsa.pcm.stream": "playback"},
-    {"api.alsa.path": "hw:AppleJ313,1"},
 ):
     out = eval_rules(rules, props)
     assert "api.alsa.disable-tsched" not in out, (
-        f"unrelated or capture node {props!r} must stay untouched, got {out!r}"
+        f"unrelated, capture, or unqualified node {props!r} must stay untouched, got {out!r}"
     )
 PY
-pass 'enables ALSA period interrupts on proven Apple Silicon speaker and headphone playback PCMs only'
+pass 'enables ALSA period interrupts on qualified AppleJ313 speaker and headphone playback PCMs only'
