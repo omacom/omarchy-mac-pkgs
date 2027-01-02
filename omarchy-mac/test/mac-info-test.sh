@@ -8,7 +8,7 @@ trap 'rm -rf "$work"' EXIT
 tool=$work/stage/usr/bin/omarchy-mac-info
 [[ -x $tool ]] || fail 'omarchy-mac-info is installed executable'
 
-unset PLATFORM CHANNEL DETECTOR_STATUS
+unset PLATFORM CHANNEL DETECTOR_STATUS OMARCHY_PATH
 mkdir "$work/bin"
 cat >"$work/bin/omarchy-hw-platform" <<'STUB'
 #!/bin/bash
@@ -17,6 +17,9 @@ exit "${DETECTOR_STATUS:-0}"
 STUB
 cat >"$work/bin/omarchy-channel-current" <<'STUB'
 #!/bin/bash
+# Like the runtime's: no OMARCHY_PATH is an error, and another path is a dev checkout.
+set -u
+[[ $OMARCHY_PATH == "/usr/share/omarchy" ]] || { echo dev; exit 0; }
 echo "${CHANNEL:-edge}"
 STUB
 cat >"$work/bin/pacman" <<'STUB'
@@ -118,6 +121,18 @@ rm "$tree/chosen/aurora,iboot1-version"
 rm "$tree/chosen/aurora,aura-stage2-version" "$work/bin/pacman" "$work/bin/pacman-conf"
 mkdir -p "$work/root/sys/firmware/devicetree"
 mv "$tree" "$work/root/sys/firmware/devicetree/base"
+channel() { info --json | grep -Fq "\"channel\": \"$1\""; }
+channel edge || fail 'the installed channel is reported without OMARCHY_PATH'
+OMARCHY_PATH='' channel edge || fail 'an empty OMARCHY_PATH counts as unset'
+OMARCHY_PATH=/home/me/omarchy channel dev || fail 'a session on a linked checkout is reported as dev'
+bootstrap=$work/root/usr/share/omarchy/default/bash/env-bootstrap
+mkdir -p "${bootstrap%/*}"
+echo 'export OMARCHY_PATH=/home/me/omarchy' >"$bootstrap"
+channel dev || fail "a checkout the runtime's bootstrap finds is reported as dev without OMARCHY_PATH"
+OMARCHY_PATH=/usr/share/omarchy channel edge || fail "the session's own OMARCHY_PATH comes first"
+echo 'export OMARCHY_PATH=/usr/share/omarchy' >"$bootstrap"
+channel edge || fail "the package the runtime's bootstrap falls back to is reported"
+pass 'the channel is found with and without a desktop session, for the package and a linked checkout'
 PLATFORM=apple-silicon CHANNEL=private info --json >"$work/json"
 python3 - "$work/json" "$work/unknown-build" <<'PY'
 import json, pathlib, sys
