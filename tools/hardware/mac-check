@@ -50,10 +50,14 @@ sudo -n true 2>/dev/null && have_sudo=1
 
 runtime="$root/run/user/$(id -u)"
 hypr_signature=""
+hypr_signatures=()
 for dir in "$runtime"/hypr/*/; do
-  if [[ -e $dir.socket.sock ]]; then
-    hypr_signature=$(basename "$dir")
-    break
+  [[ -e $dir.socket.sock ]] || continue
+  signature=$(basename "$dir")
+  if [[ $signature == "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]]; then
+    hypr_signatures=("$signature" "${hypr_signatures[@]}")
+  else
+    hypr_signatures+=("$signature")
   fi
 done
 
@@ -258,12 +262,22 @@ fi
 
 # Displays and audio, read from the logged-in user's session
 
-if [[ -z $hypr_signature ]]; then
+if (( ${#hypr_signatures[@]} == 0 )); then
   report SKIP displays "no Hyprland session; log in at the greeter first"
 else
-  mapfile -t monitors < <(XDG_RUNTIME_DIR=$runtime HYPRLAND_INSTANCE_SIGNATURE=$hypr_signature hyprctl monitors -j 2>/dev/null |
-    jq -r '.[] | select(.name != "FALLBACK") | "\(.name) \(.width)x\(.height)@\(.refreshRate | round)"' 2>/dev/null)
-  if (( ${#monitors[@]} )); then
+  # A crash can leave a stale socket. hyprctl can also exit successfully
+  # without receiving a list. An actual empty list is a valid reply.
+  monitors=()
+  for signature in "${hypr_signatures[@]}"; do
+    reply=$(XDG_RUNTIME_DIR=$runtime HYPRLAND_INSTANCE_SIGNATURE=$signature timeout 5 hyprctl monitors -j 2>/dev/null) || continue
+    jq -es 'length == 1 and (.[0] | type == "array")' <<<"$reply" >/dev/null 2>&1 || continue
+    hypr_signature=$signature
+    mapfile -t monitors < <(jq -r '.[] | select(.name != "FALLBACK") | "\(.name) \(.width)x\(.height)@\(.refreshRate | round)"' <<<"$reply" 2>/dev/null)
+    break
+  done
+  if [[ -z $hypr_signature ]]; then
+    report FAIL displays "no Hyprland session returned a monitor list"
+  elif (( ${#monitors[@]} )); then
     report PASS displays "${#monitors[@]} active: $(joined "${monitors[@]}")"
   else
     report FAIL displays "Hyprland reports no active display"
