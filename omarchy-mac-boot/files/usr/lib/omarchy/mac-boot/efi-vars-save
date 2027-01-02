@@ -48,8 +48,8 @@ cmp -s "$work" "$target" && exit 0
 
 # Staged beside the file and synced before the rename, so a reset mid-write
 # leaves U-Boot the old store or the new one, never half of either.
-install -m600 "$work" "$target.new" && sync -f "$target.new" ||
+install -T -m600 "$work" "$target.new" && sync -f "$target.new" ||
   { rm -f "$target.new"; fail "cannot stage $target.new"; }
-mv -f "$target.new" "$target" || { rm -f "$target.new"; fail "cannot replace $target"; }
-sync -f "$target" || true
+mv -fT "$target.new" "$target" || { rm -f "$target.new"; fail "cannot replace $target"; }
+sync -f "$target" || fail "cannot flush $target after replacing it"
 echo "Saved runtime EFI variables to $target"

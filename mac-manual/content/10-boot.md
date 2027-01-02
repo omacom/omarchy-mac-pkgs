@@ -19,6 +19,8 @@ An Apple Silicon Mac has no UEFI of its own. Everything up to U-Boot is Apple's 
 | Kernel and initramfs | `linux-aurora`, `omarchy-mac-boot` | A systemd initramfs built by mkinitcpio, carrying the vendor firmware and the Apple input drivers, bundled with the kernel as a unified kernel image |
 | Root | Omarchy | A btrfs root on the `@` subvolume, with snapper snapshots and, optionally, LUKS |
 
+When U-Boot keeps EFI variables in memory, Omarchy saves them to the EFI system partition at shutdown. If a one-time boot menu request did not survive a restart, check the previous boot with `journalctl -b -1 -u omarchy-mac-efi-vars.service`. The service reports a failure if it cannot replace the file or flush it to disk.
+
 ## Limine
 
 - U-Boot loads Limine from `EFI/BOOT/BOOTAA64.EFI` on the EFI system partition.

@@ -52,6 +52,27 @@ touch -d @1 "$tmp/esp/ubootefi.var"
 save && [[ ! -s $tmp/out && $(stat -c %Y "$tmp/esp/ubootefi.var") == 1 ]] || fail "an unchanged store is not rewritten"
 pass "an unchanged store is left alone"
 
+for path in ubootefi.var ubootefi.var.new; do
+  new_mac
+  rm -f "$tmp/esp/$path"
+  mkdir "$tmp/esp/$path"
+  ! save || fail "a directory at $path cannot take a variable file"
+  [[ ! -s $tmp/out && -d $tmp/esp/$path && -z $(ls -A "$tmp/esp/$path") ]] ||
+    fail "the save must leave the directory at $path alone"
+done
+pass "a directory at either file name is never used as a destination"
+
+new_mac
+cat >"$tmp/bin/sync" <<'SH'
+#!/bin/bash
+[[ $2 == *.new ]]
+SH
+chmod +x "$tmp/bin/sync"
+! save || fail "a failed flush after the rename must fail the save"
+saved && [[ ! -s $tmp/out ]] && grep -Fq 'cannot flush' "$tmp/err" ||
+  fail "the file was renamed but its write-back was not confirmed"
+pass "a failed final flush is reported instead of logging success"
+
 new_mac
 printf '/ubootefi.var\0' | efivar RTStorageVolatile
 save && saved || fail "a name from the ESP root is accepted: $(cat "$tmp/err")"
