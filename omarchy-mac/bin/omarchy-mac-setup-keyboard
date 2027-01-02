@@ -56,7 +56,10 @@ fi
 # Switch the running keyboard to the mode the rebuilt image loads: the value of
 # the last hid_apple fnmode option, written as-is since the parameter parses it
 # the way boot does, or the kernel's default of 3 (auto) without one.
-mode=$(modprobe -c | sed -nE 's/^options hid_apple (.* )?fnmode=("([^"]*)"|([^ "]*))( .*)?$/\3\4/p' | tail -n1) || mode=
+mode=$(modprobe -c | sed -nE 's/^options hid_apple (.* )?fnmode=("([^"]*)"|([^ "]*))( .*)?$/\3\4/p' | tail -n1) || {
+  echo "Could not read the keyboard mode from modprobe. Leaving the keyboard switch pending." >&2
+  exit 1
+}
 mode=${mode:-3}
 param="$root/sys/module/hid_apple/parameters/fnmode"
 if [[ -f $param ]] && ! { echo "$mode" >"$param"; } 2>/dev/null; then
