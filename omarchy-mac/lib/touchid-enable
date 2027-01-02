@@ -227,9 +227,8 @@ fi
 for ready_esp in "${ready_esps[@]}"; do
   ready_file=$ready_esp/omarchy/upgrade-272-ready.json
   if [[ -e $ready_file || -L $ready_file ]]; then
-    rm -f "$ready_file" "$ready_esp/omarchy/upgrade-272-ready.json.tmp" "$ready_esp/omarchy"/.upgrade-272-ready.json.tmp.*
-    sync -f "$ready_esp" 2>/dev/null || sync
-    if [[ -e $ready_file || -L $ready_file ]]; then
+    if ! rm -f "$ready_file" "$ready_file.tmp" "$ready_esp/omarchy"/.upgrade-272-ready.json.tmp.* ||
+      ! sync -f "$ready_esp" || [[ -e $ready_file || -L $ready_file ]]; then
       fail "a staged firmware-upgrade file ($ready_file) could not be removed"
     fi
   fi

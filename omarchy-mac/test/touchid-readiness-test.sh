@@ -38,7 +38,7 @@ printf 'cal' >"$fixture/fw/apple/mesa_calibration.bin"
 # read real ones. An "after" line shows up only once its path has been used.
 base_bin=$fixture/base-bin
 mkdir -p "$base_bin"
-for cmd in bash sh cat chmod env flock grep mkdir mktemp mv rm sleep touch tr; do
+for cmd in bash sh cat chmod flock grep mkdir mktemp mv rm sleep touch tr; do
   target=$(command -v "$cmd")
   ln -s "$target" "$base_bin/$cmd"
 done
@@ -63,6 +63,7 @@ STUB
 cat >"$base_bin/sync" <<STUB
 #!/bin/bash
 echo "sync \$* agreed=\$([[ -e $fixture/etc/touchid-on ]] && echo yes || echo no)" >>"$fixture/syncs"
+[[ ! -e "$fixture/sync-fails" ]]
 STUB
 chmod +x "$base_bin/findmnt" "$base_bin/stat" "$base_bin/sync"
 
@@ -72,25 +73,13 @@ reset_state() {
     "$fixture/run/touchid" "$fixture/run/touchid-loaded" "$fixture/run/touchid-activated"
 }
 
-run_enable() {
+run_enable() (
+  export OMARCHY_MAC_TOUCHID_ESP=$fixture/esp
+  if (( $# )); then
+    printf '%s\n' "$@" >"$fixture/mounts"
+    unset OMARCHY_MAC_TOUCHID_ESP
+  fi
   PATH="$fixture/bin:$base_bin" \
-    OMARCHY_MAC_TOUCHID_TREE="$fixture/dt" \
-    OMARCHY_MAC_TOUCHID_FIRMWARE="$fixture/fw" \
-    OMARCHY_MAC_TOUCHID_AGREED="$fixture/etc/touchid-on" \
-    OMARCHY_MAC_TOUCHID_OPTIONS="$fixture/modprobe.d/omarchy-mac-touchid.conf" \
-    OMARCHY_MAC_TOUCHID_MODULE="$fixture/no-module" \
-    OMARCHY_MAC_TOUCHID_STATUS="$fixture/run/touchid" \
-    OMARCHY_MAC_TOUCHID_HELPERS="$fixture/helpers" \
-    OMARCHY_MAC_TOUCHID_NODE="$fixture/sep-bio" \
-    OMARCHY_MAC_TOUCHID_KEYBAG="$fixture/keybag" \
-    OMARCHY_MAC_TOUCHID_ESP="$fixture/esp" \
-    "$enable_bin"
-}
-
-run_enable_mounted() {
-  printf '%s\n' "$@" >"$fixture/mounts"
-  env -u OMARCHY_MAC_TOUCHID_ESP \
-    PATH="$fixture/bin:$base_bin" \
     OMARCHY_MAC_TOUCHID_TREE="$fixture/dt" \
     OMARCHY_MAC_TOUCHID_FIRMWARE="$fixture/fw" \
     OMARCHY_MAC_TOUCHID_AGREED="$fixture/etc/touchid-on" \
@@ -102,7 +91,7 @@ run_enable_mounted() {
     OMARCHY_MAC_TOUCHID_KEYBAG="$fixture/keybag" \
     OMARCHY_MAC_TOUCHID_ESP_ROOT="$fake" \
     "$enable_bin"
-}
+)
 
 # 1. Existing file and temp leftovers are removed via OMARCHY_MAC_TOUCHID_ESP;
 # sibling files and T6034 boot.bin stay.
@@ -129,9 +118,21 @@ grep -Fq 'could not be removed' <<<"$out" || fail 'wrong error on unremovable fi
 rm -rf "$fixture/esp/omarchy/upgrade-272-ready.json"
 pass 'unremovable staged file stops touchid-enable before recording touchid-on or loading apple-sep'
 
+# Unlink can succeed even if the EFI partition cannot save the change.
+reset_state
+touch "$fixture/esp/omarchy/upgrade-272-ready.json" "$fixture/sync-fails"
+if out=$(run_enable 2>&1); then
+  fail 'touchid-enable must stop when syncing the removal fails' "$out"
+fi
+[[ ! -e $fixture/etc/touchid-on && ! -e $fixture/calls && $out == *"could not be removed"* ]] ||
+  fail 'a failed sync must stop setup before agreement or modprobe' "$out"
+rm "$fixture/sync-fails"
+pass 'a failed sync leaves Touch ID off'
+
 # 3. No staged file present works normally.
 reset_state
 out=$(run_enable 2>&1) || fail 'touchid-enable should work when no staged file exists' "$out"
+[[ -f $fixture/etc/touchid-on && -s $fixture/calls ]] || fail 'setup skipped consent or modprobe without a staged file'
 pass 'touchid-enable succeeds cleanly when no staged file exists'
 
 # The Mac's own EFI partition is cleared wherever it is mounted.
@@ -150,7 +151,7 @@ expect_cleared() {
   shift
   reset_state
   stage "$at"
-  out=$(run_enable_mounted "$@" 2>&1) || fail "touchid-enable must work with the EFI partition at $at" "$out"
+  out=$(run_enable "$@" 2>&1) || fail "touchid-enable must work with the EFI partition at $at" "$out"
   ! staged "$at" || fail "touchid-enable must clear the staged file at $at" "$out"
   [[ -f $fake$at/omarchy/install.conf && -f $fake$at/omarchy/upgrade-272/boot.bin ]] ||
     fail "the other files at $at must stay"
@@ -182,7 +183,7 @@ pass 'an EFI partition that mounts on first use is not refused'
 # 7. Not mounted: stop before saving the choice or loading the driver.
 for mounts in '' "now /boot/efi / $other_uuid" "now /boot/efi /sub $esp_uuid"; do
   reset_state
-  if out=$(run_enable_mounted "$mounts" 2>&1); then
+  if out=$(run_enable "$mounts" 2>&1); then
     fail "touchid-enable must refuse when the EFI partition isn't mounted ($mounts)" "$out"
   fi
   grep -Fq 'not mounted; mount it' <<<"$out" || fail 'the error must say to mount the EFI partition' "$out"
