@@ -81,7 +81,7 @@ When qualifying deep sleep on a board, cover the following where applicable, obs
 - Test on battery and on external power at 100% charge, including MagSafe. Expect light sleep where a guard requires it, such as with MagSafe already connected on a Mac with the charger fix or with a mounted SD card in the built-in slot.
 - Cover short and scheduled RTC wakes, USB hotplug during sleep (dark wake), attached displays and mounted removable storage. Until you test external displays, add the board to `display_advice()` and the manual's external displays note.
 - Verify one uninterrupted deep sleep. Check the kernel journal for a single deep suspend entry and exit at least 30 minutes apart with no dark wake. Check `omarchy-mac-deep-sleep last` before the next cycle for a resume count increase of exactly one or, on M4 Max, confirmation that the controller recorded a wake source.
-- Once you verify the lid trigger, automate equivalent cycles. Arm the alarm with `rtcwake -m no -s 2100` (35 minutes for the long run, fewer seconds for short runs), then use `systemctl suspend` so systemd's guards still run. Reserve `pm_test` for debugging suspend stages. Its test modes skip actual deep sleep.
+- Once you verify the lid trigger, automate equivalent cycles. Choose a wake-capable RTC from `/sys/class/rtc/rtc*/wakealarm`. If it is `rtc1`, for example, use `sudo rtcwake -d /dev/rtc1 -m no -s 2100 && systemctl suspend` so the Mac suspends through systemd only after the alarm arms. This schedules a wake in 35 minutes, within the one-hour limit on some Apple PMUs. Use shorter delays for quick repeats. Reserve `pm_test` for debugging suspend stages. Its test modes skip actual deep sleep.
 
 ## Issues
 
