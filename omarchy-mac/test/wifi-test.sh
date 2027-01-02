@@ -174,6 +174,8 @@ sed "s|/usr/lib/omarchy-mac/wifi-supported|$ROOT/lib/wifi-supported|" "$fix" >"$
 chmod +x "$test_tmp/fix"
 fix="$test_tmp/fix"
 export PLATFORM=aarch64-apple WIFI_ID=4433
+# Exercise the pciutils fallback without consulting the host's PCI devices.
+export OMARCHY_PCI_DEVICES_PATH="$test_tmp/sys/bus/pci/devices"
 
 # The recovery command itself: wedge detection and the decision to reload.
 run_fix() {
