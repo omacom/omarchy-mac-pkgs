@@ -36,6 +36,8 @@ This repository holds the Apple Silicon add-on packages for Omarchy, the tooling
 - When a change adds a detection path or a fallback, test the inverse too: the new path never hides what the old one found.
 - A test that needs something the runtime gained at a later commit moves `test/integration/runtime` to a commit that has it; it does not skip because the current pin lacks it.
 - Before calling a change tested, check that CI ran it: a skipped test, or a job that failed before reaching the tests, is not a pass.
+- For hardware qualification on a Mac, record the unpatched failing baseline first (including exact kernel, firmware, and any extra carried patches or overlays on the test machine) and run a scenario matrix covering the actual configuration path changed (for example, `sep-readonly` with Touch ID off when adding a `sleep_models` row, full-charge external power as well as battery, scheduled RTC and 30-minute uninterrupted sleep verifying a single resume-count increment, and `display_advice()` / `mac-manual/` coverage whenever external-display sleep remains untested).
+- Treat per-feature scenario mapping as a bridge to repeatable tests rather than the end state: codify discovered cases into staged package suites or `omacom/omarchy-maclab` (`lab test` automated and guided manual hardware scenarios for USB, Touch ID, and displays), and once a physical trigger such as lid open/close is proven equivalent to the programmatic suspend/wake path, drive iterations with fast, unattended primitives (`rtcwake` with `systemctl suspend`, timers, or `pm_test`).
 
 ## Style
 
