@@ -1,13 +1,19 @@
 #!/bin/bash
-# Arm magic-packet Wake-on-LAN and WoWLAN on AC power (and desktop Macs) and
-# disarm them on battery; /etc/omarchy-mac/wake-for-network overrides policy.
+# Opt-in Wake-on-LAN and magic-packet WoWLAN policy helper for Apple Silicon Macs.
+# Disabled by default so existing NetworkManager/ethtool/iw settings stay untouched
+# unless /etc/omarchy-mac/wake-for-network specifies power-adapter, always, or never.
 set -euo pipefail
 
 omarchy-hw-apple-silicon 2>/dev/null || exit 0
 
-sys_root=${OMARCHY_SYS_ROOT:-/sys}
-etc_root=${OMARCHY_ETC_ROOT:-/etc}
-run_root=${OMARCHY_RUN_ROOT:-/run}
+sys_root=/sys
+etc_root=/etc
+run_root=/run
+if (( EUID != 0 )); then
+  sys_root=${OMARCHY_SYS_ROOT:-/sys}
+  etc_root=${OMARCHY_ETC_ROOT:-/etc}
+  run_root=${OMARCHY_RUN_ROOT:-/run}
+fi
 
 read_sysfs() {
   local file=$1 out_var=$2 val=""
@@ -19,17 +25,19 @@ read_sysfs() {
 }
 
 read_policy() {
-  local file=$etc_root/omarchy-mac/wake-for-network raw=""
-  if [[ -f $file && -r $file ]]; then
-    read_sysfs "$file" raw || raw=""
-    raw=${raw#"${raw%%[![:space:]]*}"}
-    raw=${raw%%[[:space:]]*}
-  fi
-  if [[ -n $raw ]]; then
-    printf '%s\n' "$raw"
-  else
-    printf 'power-adapter\n'
-  fi
+  local file=$etc_root/omarchy-mac/wake-for-network line="" raw=""
+  [[ -f $file && -r $file ]] || return 1
+  while IFS= read -r line || [[ -n $line ]]; do
+    line=${line%%#*}
+    line=${line#"${line%%[![:space:]]*}"}
+    line=${line%%[[:space:]]*}
+    if [[ -n $line ]]; then
+      raw=$line
+      break
+    fi
+  done <"$file"
+  [[ -n $raw ]] || return 1
+  printf '%s\n' "$raw"
 }
 
 on_adapter() {
@@ -49,36 +57,41 @@ on_adapter() {
   (( have_mains == 0 ))
 }
 
-set_wakeup_enabled() {
-  local wakeup=$1 cur=""
+set_wakeup_state() {
+  local wakeup=$1 target=$2 cur=""
   if [[ -f $wakeup && -w $wakeup ]]; then
     read_sysfs "$wakeup" cur || return 0
-    if [[ $cur != "enabled" ]]; then
-      { printf 'enabled\n' >"$wakeup"; } 2>/dev/null || true
+    if [[ $cur != "$target" ]]; then
+      { printf '%s\n' "$target" >"$wakeup"; } 2>/dev/null || true
     fi
   fi
 }
 
-enable_wakeup() {
-  local dev=$1
-  set_wakeup_enabled "$dev/power/wakeup"
+set_device_wakeup() {
+  local dev=$1 target=$2
+  set_wakeup_state "$dev/power/wakeup" "$target"
   if [[ -e $dev/../idVendor ]]; then
-    set_wakeup_enabled "$dev/../power/wakeup"
+    set_wakeup_state "$dev/../power/wakeup" "$target"
   fi
 }
 
 apply_policy() {
-  local policy arm=0 n ifc ethtool_out p phy phy_info wowl wowl_state
-  policy=$(read_policy)
+  local policy="" arm=0 n ifc ethtool_out p phy phy_info wowl wowl_state
+  policy=$(read_policy) || return 0
   case $policy in
     always) arm=1 ;;
     never) arm=0 ;;
-    *)
+    power-adapter)
       if on_adapter; then
         arm=1
       else
         arm=0
       fi
+      ;;
+    *)
+      printf '%s: ignoring unknown policy "%s" in %s (expected power-adapter, always, or never)\n' \
+        "${0##*/}" "$policy" "$etc_root/omarchy-mac/wake-for-network" >&2
+      return 0
       ;;
   esac
 
@@ -90,9 +103,10 @@ apply_policy() {
       grep -q '^[[:space:]]*Supports Wake-on:.*g' <<<"$ethtool_out" || continue
       if (( arm == 1 )); then
         ethtool -s "$ifc" wol g 2>/dev/null || true
-        enable_wakeup "$n/device"
+        set_device_wakeup "$n/device" enabled
       else
         ethtool -s "$ifc" wol d 2>/dev/null || true
+        set_device_wakeup "$n/device" disabled
       fi
     done
   fi
@@ -110,14 +124,16 @@ apply_policy() {
       if grep -qi 'magic packet' <<<"$wowl"; then
         if (( arm == 1 )); then
           iw phy "$phy" wowlan enable magic-packet 2>/dev/null || true
-          enable_wakeup "$p/device"
+          set_device_wakeup "$p/device" enabled
         else
           iw phy "$phy" wowlan disable 2>/dev/null || true
+          set_device_wakeup "$p/device" disabled
         fi
       else
         wowl_state=$(iw phy "$phy" wowlan show 2>/dev/null) || wowl_state=""
         if grep -qi 'special any trigger' <<<"$wowl_state"; then
           iw phy "$phy" wowlan disable 2>/dev/null || true
+          set_device_wakeup "$p/device" disabled
         fi
       fi
     done
