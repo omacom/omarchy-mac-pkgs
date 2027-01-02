@@ -155,6 +155,36 @@ console_log 'Full name> ' 'Hostname> ' 'Timezone' 'Does this look right?' 'omarc
 grep -Fq 'Email address> ' "$test_tmp/out" || fail "owner setup names the missing Email address> prompt" "$(cat "$test_tmp/out")"
 pass "owner setup that asks for a full name but no email fails on the missing prompt"
 
+# A wrong disk password, on a clock that serial_find moves: the time is
+# recorded, a slow refusal warns, and the harness gives up after its limit.
+{
+  grep -E '^wrong_password_(slow_after|timeout)=' "$harness"
+  awk '/^(serial_expect|refuse_wrong_password)\(\) \{/,/^}/' "$harness"
+} >"$test_tmp/wrong-password.sh"
+refuse_after() {
+  (
+    record() { printf '%s\n' "$*"; }
+    ok() { record "ok - $*"; }
+    fail() { record "not ok - $*"; exit 1; }
+    serial_type() { printf 'typed %s\n' "$1"; }
+    serial_find() { (($2 >= answer)) || return 1; SECONDS=$((SECONDS + answer)); }
+    # shellcheck disable=SC2034 # read by the sourced harness functions
+    answer=$1 boot_timeout=900 serial_log=serial.log
+    # shellcheck source=/dev/null
+    source "$test_tmp/wrong-password.sh"
+    refuse_wrong_password second-boot 2
+  ) >"$test_tmp/out" 2>&1
+}
+refuse_after 90 || fail "a wrong password refused after 90 s passes" "$(cat "$test_tmp/out")"
+grep -Fxq 'typed not-the-password-2' "$test_tmp/out" || fail "the wrong password is typed" "$(cat "$test_tmp/out")"
+grep -Eq '^ok - second-boot: wrong password #2 refused, prompt back after 9[01]s$' "$test_tmp/out" || fail "the refusal's time is recorded" "$(cat "$test_tmp/out")"
+! grep -q '^warning' "$test_tmp/out" || fail "a refusal within 120 s has no warning" "$(cat "$test_tmp/out")"
+refuse_after 200 || fail "a wrong password refused after 200 s passes" "$(cat "$test_tmp/out")"
+grep -Eq '^warning - second-boot: the prompt took 20[01]s ' "$test_tmp/out" || fail "a refusal over 120 s warns" "$(cat "$test_tmp/out")"
+! refuse_after 302 || fail "a wrong password not refused within 300 s fails" "$(cat "$test_tmp/out")"
+grep -Fq 'not ok - second-boot: the prompt again after wrong password #2: not seen within 300s' "$test_tmp/out" || fail "the failure names the attempt and the limit" "$(cat "$test_tmp/out")"
+pass "a wrong password's refusal is timed, warns over 120 s and fails over 300 s"
+
 # Headless serial drop-in: matches kmscon.sh's omarchy_keymap_xkb for "us" so
 # omarchy-provision-owner runs directly on /dev/ttyAMA0 without launching or
 # relaunching kmscon.
