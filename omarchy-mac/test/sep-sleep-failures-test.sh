@@ -107,7 +107,7 @@ for setting in deep 'deep s2idle' 'shallow deep' '"deep"' "'deep' s2idle"; do
   [[ $(grep -c 'Keeping it, as MemorySleepMode=deep' "$work/log") == 1 ]] || fail "$setting: say once that the setting was kept"
   ! grep -q 'Using suspend-to-idle' "$work/log" || fail "$setting: must not claim a change that would not last"
 done
-for setting in comment s2idle overridden other-section reset-to-s2idle replace-with-s2idle; do
+for setting in comment s2idle overridden other-section reset-to-s2idle replace-with-s2idle quoted-words unfinished; do
   fixture
   case $setting in
     comment) sleep_conf 10-owner '#MemorySleepMode=deep' ;;
@@ -116,6 +116,8 @@ for setting in comment s2idle overridden other-section reset-to-s2idle replace-w
     other-section) mkdir -p "$root/etc/systemd/sleep.conf.d"; printf '[Other]\nMemorySleepMode=deep\n' >"$root/etc/systemd/sleep.conf.d/10-owner.conf" ;;
     reset-to-s2idle) sleep_conf 10-owner 'MemorySleepMode=deep'; sleep_conf 20-owner $'MemorySleepMode=\nMemorySleepMode=s2idle' ;;
     replace-with-s2idle) sleep_conf 10-owner 'MemorySleepMode=deep'; sleep_conf 20-owner 'MemorySleepMode=s2idle' ;;
+    quoted-words) sleep_conf 10-owner 'MemorySleepMode="shallow deep s2idle" s2idle' ;;
+    unfinished) sleep_conf 10-owner 'MemorySleepMode=s2idle'; sleep_conf 20-owner 'MemorySleepMode=deep "s2idle' ;;
   esac
   nap 1
   nap 1
@@ -179,6 +181,39 @@ restart() {
   echo 's2idle [deep]' >"$mode"
   echo 0 >"$root/sys/power/suspend_stats/fail"
 }
+
+# SuspendState=freeze uses /sys/power/state directly. A selected [deep]
+# mode still matters for hybrid sleep and for any fallback list with mem.
+fixture
+mkdir -p "$root/etc/systemd/sleep.conf.d"
+conf=$root/etc/systemd/sleep.conf
+dropin=$root/etc/systemd/sleep.conf.d/80-owner.conf
+printf '[Sleep]\nSuspendState=freeze\n' >"$conf"
+"$hook" pre suspend
+[[ ! -e $started ]] || fail 'a freeze must not leave a deep sleep restart note'
+restart second
+rm "$conf"
+nap 0
+[[ $(<"$mode") == "s2idle [deep]" ]] || fail 'power loss in freeze must not disable deep sleep'
+
+printf '[Sleep]\nSuspendState=mem\n' >"$conf"
+printf '[Sleep]\nSuspendState=freeze\n' >"$dropin"
+"$hook" pre suspend
+[[ -e $started ]] || fail 'SuspendState entries accumulate across files'
+"$hook" post suspend
+printf '[Sleep]\nSuspendState=\nSuspendState="fr"eeze\n' >"$dropin"
+for _ in {1..3}; do nap 1; done
+[[ $(<"$mode") == "s2idle [deep]" && ! -e $root/run/omarchy-mac/sep-sleep-failures ]] ||
+  fail 'a reset followed by failed freezes breaks the deep sleep failure streak'
+"$hook" pre hybrid-sleep
+[[ -e $started ]] || fail 'hybrid sleep can still enter deep sleep with SuspendState=freeze'
+"$hook" post hybrid-sleep
+printf '[Sleep]\nSuspendState=freeze mem\n' >"$conf"
+rm "$dropin"
+"$hook" pre suspend
+[[ -e $started ]] || fail 'a fallback to mem still needs a deep sleep restart note'
+pass 'a freeze does not count as deep sleep, but hybrid sleep and mem fallbacks still do'
+
 for owner in nobody sep-readonly touchid other-loader; do
   fixture
   : >"$work/log"

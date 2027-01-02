@@ -35,7 +35,8 @@ hold_s2idle() {
 omarchy-hw-apple-silicon && [[ -r $mode ]] || exit 0
 # Hibernation powers the Mac off, so nothing here applies to it, or to the second
 # half of suspend-then-hibernate. hybrid-sleep does suspend, in the mode chosen here.
-[[ ${SYSTEMD_SLEEP_ACTION:-${2:-}} != "hibernate" ]] || exit 0
+action=${SYSTEMD_SLEEP_ACTION:-${2:-}}
+[[ $action != "hibernate" ]] || exit 0
 
 # Apply the owner's off switch before loading any helper, so a missing,
 # unreadable or half-upgraded sleep-config can never let deep sleep through.
@@ -210,6 +211,13 @@ if [[ ${1:-} == "pre" && $(<"$mode") == *deep* && $(<"$mode") != *"[s2idle]"* ]]
   echo "An SD card is in use, and deep sleep can disconnect it. Using suspend-to-idle for this sleep." >&2
   printf 's2idle\n' >"$mode"
   install -d -m 0755 "${spared%/*}" && : >"$spared"
+  exit 0
+fi
+# SuspendState=freeze leaves [deep] selected but never uses it. Hybrid
+# sleep follows a different path and still uses the selected memory mode.
+if [[ ${1:-} == "pre" && ( $action == "suspend" || $action == suspend-after-failed-* ) && $(<"$mode") == *"[deep]"* ]] &&
+  declare -F systemd_light_states_only >/dev/null && systemd_light_states_only; then
+  rm -f "$record"
   exit 0
 fi
 # Gone from the disk again once the Mac is back.

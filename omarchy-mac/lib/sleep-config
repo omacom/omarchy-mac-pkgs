@@ -61,11 +61,45 @@ _sleep_conf_resolve() {
   echo "$path"
 }
 
+# Split only at unquoted whitespace. A broken quote leaves the last setting
+# intact. An empty quoted word is significant only for SuspendState=.
+_sleep_conf_parse_modes() {
+  local value="$1 " quote="" token="" quoted="" char index
+  local -a words=()
+  for ((index = 0; index < ${#value}; index++)); do
+    char=${value:index:1}
+    if [[ -n $quote ]]; then
+      if [[ $char == "$quote" ]]; then
+        quote=""
+      else
+        token+=$char
+      fi
+    elif [[ $char == '"' || $char == "'" ]]; then
+      quote=$char quoted=1
+    elif [[ $char == [[:space:]] ]]; then
+      if [[ -n $token || ( -n $quoted && $directive == "SuspendState" ) ]]; then
+        words+=("$token")
+        token=""
+      fi
+      quoted=""
+    else
+      token+=$char
+    fi
+  done
+  [[ -z $quote ]] || return 0
+  # SuspendState= accumulates until an empty assignment resets it.
+  # Each MemorySleepMode= replaces its predecessor.
+  if [[ $directive == "SuspendState" ]] && (( ${#words[@]} > 0 )); then
+    modes+=("${words[@]}")
+  else
+    modes=("${words[@]}")
+  fi
+}
+
 # Parse one sleep.conf file into caller's `modes` array, honoring [Sleep]
 # sections and systemd.syntax(7) backslash line continuations.
 _sleep_conf_parse_file() {
-  local file=$1 first=1 line="" section="" logical="" value token
-  local -a words=()
+  local file=$1 first=1 line="" section="" logical=""
   _sleep_conf_apply_line() {
     local l=$1
     l=${l#"${l%%[![:space:]]*}"}
@@ -75,20 +109,8 @@ _sleep_conf_parse_file() {
       return 0
     fi
     [[ $section == "Sleep" ]] || return 0
-    if [[ $l =~ ^MemorySleepMode[[:space:]]*=[[:space:]]*(.*)$ ]]; then
-      value=${BASH_REMATCH[1]}
-      value=${value%"${value##*[![:space:]]}"}
-      modes=()
-      [[ -n $value ]] || return 0
-      read -ra words <<<"$value"
-      for token in "${words[@]}"; do
-        if [[ $token =~ ^\"([^\"]*)\"$ || $token =~ ^\'([^\']*)\'$ ]]; then
-          token=${BASH_REMATCH[1]}
-        fi
-        if [[ -n $token ]]; then
-          modes+=("$token")
-        fi
-      done
+    if [[ $l =~ ^${directive}[[:space:]]*=[[:space:]]*(.*)$ ]]; then
+      _sleep_conf_parse_modes "${BASH_REMATCH[1]}"
     fi
   }
   while IFS= read -r line || [[ -n $line ]]; do
@@ -118,11 +140,9 @@ _sleep_conf_parse_file() {
   fi
 }
 
-# The first MemorySleepMode= token in [Sleep] offered by /sys/power/mem_sleep,
-# or the first configured token if none is offered or mem_sleep is unreadable.
-systemd_mode() {
-  local r=${root:-} dir file name resolved offered="" token
-  local -a modes=() names=()
+_sleep_conf_read() {
+  local directive=$1 r=${root:-} dir file name resolved
+  local -a names=()
   local -A dropins=()
   r=${r%/}
 
@@ -167,13 +187,32 @@ systemd_mode() {
       _sleep_conf_parse_file "$resolved"
     done
   fi
+}
 
+# Freeze and standby bypass /sys/power/mem_sleep. With no list systemd
+# defaults to mem. Keep deep sleep protection for mixed or unknown lists.
+systemd_light_states_only() {
+  local token
+  local -a modes=()
+  _sleep_conf_read SuspendState
+  (( ${#modes[@]} > 0 )) || return 1
+  for token in "${modes[@]}"; do
+    [[ $token == "freeze" || $token == "standby" ]] || return 1
+  done
+}
+
+# The first MemorySleepMode= token in [Sleep] offered by /sys/power/mem_sleep,
+# or the first configured token if none is offered or mem_sleep is unreadable.
+systemd_mode() {
+  local offered="" token
+  local -a modes=()
+  _sleep_conf_read MemorySleepMode
   (( ${#modes[@]} > 0 )) || return 0
   if [[ -f ${mode:-} && -r $mode ]]; then
     offered=$(<"$mode")
     offered=" ${offered//[\[\]]/} "
     for token in "${modes[@]}"; do
-      if [[ $offered == *" $token "* ]]; then
+      if [[ $token != *[[:space:]]* && $offered == *" $token "* ]]; then
         echo "$token"
         return 0
       fi
