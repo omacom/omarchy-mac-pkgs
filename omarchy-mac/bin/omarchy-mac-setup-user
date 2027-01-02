@@ -8,25 +8,243 @@ root=${root%/}
 omarchy-hw-apple-silicon || exit 0
 config=${XDG_CONFIG_HOME:-$HOME/.config}
 
-# Chromium-family browsers built with VA-API, such as Brave, pick up the Apple
-# Video Decoder through libva-v4l2_request-avd and render green frames on some
-# streams, so each browser's flags turn AcceleratedVideoDecoder off: browsers
-# decode in software while mpv, ffmpeg and GStreamer keep the decoder. A
-# second --disable-features would replace the first, so the feature joins an
-# existing list. Runs again after a browser install writes a fresh flags file.
+preserve_browser_flags() {
+  printf 'Preserving %s (%s)\n' "$1" "$2" >&2
+}
+
+# Configure Apple Silicon browser flags: disable VA-API decode across
+# Chromium-family browsers, and enable ANGLE Vulkan + Skia Graphite (Dawn
+# Vulkan) for packaged Chromium only while honoring user and /etc overrides.
+configure_browser_flags() {
+  local config_file=$1
+  local browser=$2
+  local other_dir other_browser filtered_input system_input flag
+  local -a parsed_flags=() system_flags=() extra_flags=()
+  local disable_features_count=0
+  local last_disabled_features=""
+  local allow_chromium_gpu=0
+  local angle_flag="" graphite_flag="" backend_flag=""
+  local disabled_decode_pattern='(^|,)[[:space:]]*AcceleratedVideoDecoder[[:space:]]*([,:<]|$)'
+  local disabled_graphite_pattern='(^|,)[[:space:]]*SkiaGraphite[[:space:]]*([,:<]|$)'
+
+  [[ -e $config_file || -L $config_file ]] || return 0
+  if [[ ! -f $config_file || ! -r $config_file ]]; then
+    preserve_browser_flags "$config_file" "expected a readable file"
+    return 0
+  fi
+
+  if [[ $browser == "chromium" ]]; then
+    allow_chromium_gpu=1
+    # Never write Chromium-only GPU flags into a file shared with another browser.
+    for other_dir in "${flag_dirs[@]}"; do
+      for other_browser in chrome microsoft-edge-stable brave brave-origin; do
+        if [[ -e $other_dir/$other_browser-flags.conf && $config_file -ef $other_dir/$other_browser-flags.conf ]]; then
+          allow_chromium_gpu=0
+          break 2
+        fi
+      done
+    done
+  fi
+
+  if ! filtered_input=$(sed -E '/^[[:space:]]*(#|$)/d' "$config_file" | tr -d '\r'); then
+    preserve_browser_flags "$config_file" "could not read flags"
+    return 0
+  fi
+  if [[ $filtered_input == *\\ ]]; then
+    preserve_browser_flags "$config_file" "trailing escape"
+    return 0
+  fi
+
+  # Check xargs itself because mapfile succeeds even on an unmatched quote.
+  mapfile -d '' parsed_flags < <(xargs -r printf '%s\0' <<<"$filtered_input" 2>/dev/null)
+  if ! wait "$!"; then
+    preserve_browser_flags "$config_file" "could not parse flags with xargs"
+    return 0
+  fi
+
+  for flag in "${parsed_flags[@]}"; do
+    # Chromium accepts a single dash too; after --, switches are URLs or paths.
+    if [[ $flag == -[!-]* ]]; then
+      flag=-$flag
+    fi
+    case $flag in
+      *$'\n'*)
+        preserve_browser_flags "$config_file" "continued flag"
+        return 0
+        ;;
+      --)
+        preserve_browser_flags "$config_file" "flags end at --"
+        return 0
+        ;;
+      --disable-features=*)
+        (( disable_features_count += 1 ))
+        last_disabled_features=${flag#*=}
+        ;;
+    esac
+  done
+
+  local system_config="$root/etc/chromium-flags.conf"
+  if (( allow_chromium_gpu == 1 )); then
+    angle_flag='--use-angle=vulkan'
+    graphite_flag='--enable-skia-graphite'
+    backend_flag='--skia-graphite-dawn-backend=vulkan'
+
+    local system_error=""
+    # A staged symlink can resolve against the host. Leave GPU choices to
+    # live setup when we cannot safely read the staged overrides.
+    if [[ -n $root && ( -L $root/etc || -L $system_config ) ]]; then
+      system_error="staged symlink"
+    elif [[ -e $system_config ]]; then
+      if [[ ! -f $system_config || ! -r $system_config ]]; then
+        system_error="expected a readable file"
+      elif ! system_input=$(sed -E '/^[[:space:]]*(#|$)/d' "$system_config" | tr -d '\r'); then
+        system_error="could not read flags"
+      else
+        mapfile -d '' system_flags < <(xargs -r printf '%s\0' <<<"$system_input" 2>/dev/null)
+        if ! wait "$!"; then
+          system_error="could not parse flags with xargs"
+          system_flags=()
+        fi
+      fi
+    fi
+
+    for flag in "${parsed_flags[@]}" "${system_flags[@]}"; do
+      if [[ $flag == -[!-]* ]]; then
+        flag=-$flag
+      fi
+      case $flag in
+        --)
+          system_error="flags end at --"
+          break
+          ;;
+        --use-angle=*) angle_flag="" ;;
+        --enable-skia-graphite) graphite_flag="" ;;
+        --skia-graphite-dawn-backend=* | --skia-graphite-vulkan-backend) backend_flag="" ;;
+        --disable-skia-graphite)
+          graphite_flag=""
+          backend_flag=""
+          ;;
+        --disable-features=*)
+          if [[ ${flag#*=} =~ $disabled_graphite_pattern ]]; then
+            graphite_flag=""
+            backend_flag=""
+          fi
+          ;;
+      esac
+    done
+
+    if [[ -n $system_error && ( -n $angle_flag || -n $graphite_flag || -n $backend_flag ) ]]; then
+      preserve_browser_flags "$system_config" "$system_error, skipping GPU defaults"
+      angle_flag=""
+      graphite_flag=""
+      backend_flag=""
+    fi
+  fi
+
+  local needs_decoder_edit=1
+  if [[ $last_disabled_features =~ $disabled_decode_pattern ]]; then
+    needs_decoder_edit=0
+    [[ -n $angle_flag || -n $graphite_flag || -n $backend_flag ]] || return 0
+  fi
+  if [[ $config_file -ef $system_config ]]; then
+    preserve_browser_flags "$config_file" "shared with $system_config"
+    return 0
+  fi
+  if [[ ! -w $config_file ]]; then
+    preserve_browser_flags "$config_file" "file is not writable"
+    return 0
+  fi
+
+  # Replace ordinary files atomically. For links and read-only directories,
+  # append the effective list without replacing the inode.
+  local atomic=0 rewritten="" merged=0
+  if [[ ! -L $config_file && -w ${config_file%/*} && $(stat -c %h -- "$config_file") == "1" ]]; then
+    atomic=1
+  fi
+  if (( needs_decoder_edit )); then
+    local line trimmed value quote
+    if (( atomic && disable_features_count == 1 )); then
+      while IFS= read -r line || [[ -n $line ]]; do
+        trimmed=${line%$'\r'}
+        if [[ $trimmed =~ ^(--?disable-features=)([^[:space:]\"\']*|\"[^\"]*\"|\'[^\']*\')$ ]]; then
+          value=${BASH_REMATCH[2]}
+          quote=""
+          if [[ $value == \"* || $value == \'* ]]; then
+            quote=${value:0:1}
+            value=${value:1:${#value}-2}
+          fi
+          line="${BASH_REMATCH[1]}$quote${value:+$value,}AcceleratedVideoDecoder$quote"
+          merged=1
+        fi
+        rewritten+="$line"$'\n'
+      done <"$config_file"
+    fi
+
+    if (( ! merged )); then
+      # For a switch sharing a line or repeated switches, extend the last list the launcher sees.
+      value="${last_disabled_features:+$last_disabled_features,}AcceleratedVideoDecoder"
+      if [[ $value == *[[:space:]\"\'\\]* ]]; then
+        if [[ $value != *\'* ]]; then
+          value="'$value'"
+        elif [[ $value != *\"* ]]; then
+          value="\"$value\""
+        else
+          preserve_browser_flags "$config_file" "cannot quote the decoder list safely"
+          return 0
+        fi
+      fi
+      extra_flags+=("--disable-features=$value")
+    fi
+  fi
+
+  for flag in "$angle_flag" "$graphite_flag" "$backend_flag"; do
+    [[ -n $flag ]] && extra_flags+=("$flag")
+  done
+
+  if (( ! merged )) && [[ -n $(tail -c1 "$config_file") ]]; then
+    extra_flags=("" "${extra_flags[@]}")
+  fi
+  if (( atomic )); then
+    (
+      temporary=$(mktemp "$config_file.XXXXXX")
+      trap 'rm -f -- "$temporary"' EXIT
+      if (( merged )); then
+        printf '%s' "$rewritten" >"$temporary"
+      else
+        cat -- "$config_file" >"$temporary"
+      fi
+      if (( ${#extra_flags[@]} > 0 )); then
+        printf '%s\n' "${extra_flags[@]}" >>"$temporary"
+      fi
+      chmod --reference="$config_file" "$temporary"
+      mv -fT -- "$temporary" "$config_file"
+    )
+  else
+    # Append in one write. Undo a short write only while our bytes are still last.
+    python3 -I - "$config_file" "${extra_flags[@]}" <<'PYTHON'
+import os
+import sys
+
+data = b"".join(os.fsencode(flag) + b"\n" for flag in sys.argv[2:])
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_APPEND)
+written = os.write(fd, data)
+if written != len(data):
+    end = os.lseek(fd, 0, os.SEEK_CUR)
+    start = end - written
+    if os.pread(fd, written + 1, start) == data[:written]:
+        os.ftruncate(fd, start)
+    sys.exit("Could not append all browser flags to " + sys.argv[1])
+PYTHON
+  fi
+}
+
 # Browser installs write the flags in ~/.config; Chromium reads them from
 # XDG_CONFIG_HOME, which may be another directory.
 flag_dirs=("$config")
 [[ $config == "$HOME/.config" ]] || flag_dirs+=("$HOME/.config")
 for flags_dir in "${flag_dirs[@]}"; do
-  for flags in "$flags_dir"/{chromium,chrome,microsoft-edge-stable,brave,brave-origin}-flags.conf; do
-    [[ -f $flags ]] || continue
-    if grep -q -- '^--disable-features=' "$flags"; then
-      sed -i -E '/^--disable-features=/{/[=,]AcceleratedVideoDecoder([,[:space:]]|$)/!s/^(--disable-features=[^[:space:]]*)/\1,AcceleratedVideoDecoder/;s/^--disable-features=,/--disable-features=/}' "$flags"
-    else
-      [[ -z $(tail -c1 "$flags") ]] || echo >>"$flags"
-      echo '--disable-features=AcceleratedVideoDecoder' >>"$flags"
-    fi
+  for browser in chromium chrome microsoft-edge-stable brave brave-origin; do
+    configure_browser_flags "$flags_dir/$browser-flags.conf" "$browser"
   done
 done
 

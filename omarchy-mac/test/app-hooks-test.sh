@@ -57,7 +57,16 @@ printf '%s\n' '--ozone-platform=wayland' >"$HOME/.config/chrome-flags.conf"
 XDG_CONFIG_HOME="$work/xdg" "$post" chrome >/dev/null
 grep -Fxq -- '--disable-features=AcceleratedVideoDecoder' "$HOME/.config/chrome-flags.conf" ||
   fail "the flags an installer wrote in ~/.config are patched with another XDG_CONFIG_HOME" "$(cat "$HOME/.config/chrome-flags.conf")"
-pass "post-install gives a Chromium-family browser the Mac's decode flags, and other apps nothing"
+! grep -Eq -- '^--(use-angle|enable-skia-graphite|skia-graphite-dawn-backend)' "$HOME/.config/chrome-flags.conf" ||
+  fail "post-install chrome leaves Chrome off Chromium's Graphite/ANGLE Vulkan flags" "$(cat "$HOME/.config/chrome-flags.conf")"
+printf '%s\n' '--ozone-platform=wayland' >"$HOME/.config/chromium-flags.conf"
+XDG_CONFIG_HOME="$work/xdg" "$post" chromium >/dev/null
+grep -Fxq -- '--disable-features=AcceleratedVideoDecoder' "$HOME/.config/chromium-flags.conf" &&
+  grep -Fxq -- '--use-angle=vulkan' "$HOME/.config/chromium-flags.conf" &&
+  grep -Fxq -- '--enable-skia-graphite' "$HOME/.config/chromium-flags.conf" &&
+  grep -Fxq -- '--skia-graphite-dawn-backend=vulkan' "$HOME/.config/chromium-flags.conf" ||
+  fail "post-install chromium writes decode and GPU flags in ~/.config even with another XDG_CONFIG_HOME" "$(cat "$HOME/.config/chromium-flags.conf")"
+pass "post-install gives a Chromium-family browser the Mac's decode flags, Chromium its GPU flags, and other apps nothing"
 
 : >"$CALLS"
 INSTALLED="steam" "$post" steam >/dev/null
