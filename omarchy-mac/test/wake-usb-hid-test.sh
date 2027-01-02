@@ -207,8 +207,17 @@ set_chassis() {
   fi
 }
 
+helper_run=$helper
+if (( EUID == 0 )); then
+  helper_run=$work/wake-usb-hid-apply-root
+  sed -e "s|^sys_root=/sys$|sys_root=$mock_sys|" \
+    -e "s|^udev_control=/run/udev/control$|udev_control=\${OMARCHY_UDEV_CONTROL:-$sock}|" \
+    "$helper" >"$helper_run"
+  chmod +x "$helper_run"
+fi
+
 run_apply() {
-  PATH="$mock_bin:$PATH" OMARCHY_SYS_ROOT=$mock_sys OMARCHY_UDEV_CONTROL=$sock UDEV_LOG=$udev_log "$helper" "$@"
+  PATH="$mock_bin:$PATH" OMARCHY_SYS_ROOT=$mock_sys OMARCHY_UDEV_CONTROL=$sock UDEV_LOG=$udev_log "$helper_run" "$@"
 }
 
 # 1. Off Apple Silicon: --eligible outputs nothing, --all does not call udevadm.
@@ -241,7 +250,7 @@ pass 'desktop Mac reports desktop eligibility cleanly with NUL-terminated device
 
 # 4. --all on desktop Mac without a live udev socket skips udevadm.
 : >"$udev_log"
-PATH="$mock_bin:$PATH" OMARCHY_SYS_ROOT=$mock_sys OMARCHY_UDEV_CONTROL="$work/missing.sock" UDEV_LOG=$udev_log "$helper" --all
+PATH="$mock_bin:$PATH" OMARCHY_SYS_ROOT=$mock_sys OMARCHY_UDEV_CONTROL="$work/missing.sock" UDEV_LOG=$udev_log "$helper_run" --all
 [[ ! -s $udev_log ]] || fail '--all ran udevadm without a live udev socket' "$(<"$udev_log")"
 
 # 5. --all on desktop Mac with a live udev socket reloads and triggers boot keyboards (01) and mice (02) cleanly.
