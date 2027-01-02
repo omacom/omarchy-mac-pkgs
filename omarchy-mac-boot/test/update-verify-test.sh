@@ -100,6 +100,13 @@ verify
 expect_refused "a loader slot with another Limine" "/boot/efi/EFI/BOOT/BOOTAA64.EFI is not the installed Limine"
 
 limine_mac
+: >"$mac_root/usr/share/limine/BOOTAA64.EFI"
+: >"$mac_esp/EFI/BOOT/BOOTAA64.EFI"
+verify
+expect_refused "identical empty Limine loaders" "BOOTAA64.EFI is missing or empty"
+pass "the EFI loader must have content even when it matches the installed package"
+
+limine_mac
 printf 'usr/lib/modules/6.16.0-aurora9-ARCH/kernel/x.ko\n' >"$mac_state/initramfs"
 verify 6.16.0-aurora9-ARCH
 expect_refused "an initramfs built for the previous kernel" "does not hold the $mac_kver modules"

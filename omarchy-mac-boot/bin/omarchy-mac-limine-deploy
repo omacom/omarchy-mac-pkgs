@@ -17,14 +17,27 @@ target=$esp/EFI/BOOT/BOOTAA64.EFI
 
 omarchy-mac-limine-active || exit 0
 [[ -f $limine_efi ]] || { echo "omarchy-mac-limine-deploy: $limine_efi is missing" >&2; exit 1; }
+[[ -s $limine_efi ]] || { echo "omarchy-mac-limine-deploy: $limine_efi is empty" >&2; exit 1; }
 findmnt -no TARGET "$esp" >/dev/null 2>&1 || { echo "omarchy-mac-limine-deploy: the ESP is not mounted at $esp" >&2; exit 1; }
 
-cmp -s "$limine_efi" "$target" && exit 0
-# Staged beside the slot and synced before the rename: the slot is never
-# half-written, and a Mac that loses power keeps GRUB or gets whole Limine.
-mkdir -p "$esp/EFI/BOOT" &&
-  install -m600 "$limine_efi" "$target.new" &&
-  sync -f "$target.new" || { rm -f "$target.new"; echo "omarchy-mac-limine-deploy: could not stage Limine on $esp" >&2; exit 1; }
-mv -f "$target.new" "$target" || { rm -f "$target.new"; echo "omarchy-mac-limine-deploy: could not write $target" >&2; exit 1; }
-sync -f "$target" || true
-echo "Limine updated on $target"
+updated=0
+if ! cmp -s "$limine_efi" "$target"; then
+  # Check and flush the staged copy before replacing the working loader.
+  if ! mkdir -p "$esp/EFI/BOOT" ||
+    ! install -m600 -T "$limine_efi" "$target.new" ||
+    [[ ! -s $target.new ]] ||
+    ! cmp -s "$limine_efi" "$target.new" ||
+    ! sync -f "$target.new"; then
+    rm -f "$target.new"
+    echo "omarchy-mac-limine-deploy: could not stage Limine on $esp" >&2
+    exit 1
+  fi
+  mv -fT "$target.new" "$target" || { rm -f "$target.new"; echo "omarchy-mac-limine-deploy: could not write $target" >&2; exit 1; }
+  updated=1
+fi
+
+# A retry after a failed flush can already see matching bytes.
+sync -f "$target" || { echo "omarchy-mac-limine-deploy: could not flush $target" >&2; exit 1; }
+if (( updated )); then
+  echo "Limine updated on $target"
+fi

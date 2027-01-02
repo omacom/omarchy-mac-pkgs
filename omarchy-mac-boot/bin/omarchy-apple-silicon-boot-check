@@ -546,7 +546,12 @@ fi
 if (( limine_mac )); then
   limine_cfg=$(path "$limine_esp/limine.conf")
   limine_efi=$(path /usr/share/limine/BOOTAA64.EFI)
+  limine_loader=$(path "$limine_esp/EFI/BOOT/BOOTAA64.EFI")
   sudo test -f "$limine_cfg" || fail "$limine_esp/limine.conf is missing on a Limine Mac"
+  # A rollback can keep a different Limine, but U-Boot still needs a loader.
+  if ! sudo test -f "$limine_loader" || ! sudo test -s "$limine_loader"; then
+    fail "$limine_esp/EFI/BOOT/BOOTAA64.EFI is missing or empty"
+  fi
   # The menu starts its first kernel entry. Another kernel there, such as
   # linux-aurora-wip put ahead by a BOOT_ORDER edit, would boot instead of the
   # one checked here.
@@ -556,7 +561,7 @@ if (( limine_mac )); then
   sudo grep -Fq "/EFI/Linux/omarchy_$kernel.efi" "$limine_cfg" ||
     fail "$limine_esp/limine.conf does not boot the $kernel UKI"
   [[ ${OMARCHY_BOOT_CHECK_ROLLBACK_ESP:-0} == 1 ]] ||
-    sudo cmp -s "$limine_efi" "$(path "$limine_esp/EFI/BOOT/BOOTAA64.EFI")" ||
+    sudo cmp -s "$limine_efi" "$limine_loader" ||
     fail "$limine_esp/EFI/BOOT/BOOTAA64.EFI is not the installed Limine"
   # The first kernel entry's cmdline: the tool writes the Omarchy block first.
   limine_cmdline=$(sudo awk -v entry="//$kernel" '

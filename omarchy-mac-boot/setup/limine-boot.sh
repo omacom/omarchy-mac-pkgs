@@ -31,6 +31,7 @@ omarchy-hw-apple-silicon || return 0
 
   kernel=$(omarchy-mac-kernel) || limine_boot_fail "cannot identify the installed kernel"
   [[ -f $limine_efi ]] || limine_boot_fail "$limine_efi is missing"
+  [[ -s $limine_efi ]] || limine_boot_fail "$limine_efi is empty"
   [[ -f $grub_default ]] || limine_boot_fail "no $grub_default to derive the kernel command line"
   [[ -f $limine_conf_source ]] || limine_boot_fail "no $limine_conf_source menu template"
   findmnt -no TARGET "$esp" >/dev/null 2>&1 || limine_boot_fail "the ESP is not mounted at $esp"
@@ -77,6 +78,7 @@ omarchy-hw-apple-silicon || return 0
           fi
         fi
       done
+      sudo sync -f "$esp" || rollback_failed=1
       if (( rollback_failed )); then
         echo "limine-boot: rollback incomplete; retained backup at $limine_backup" >&2
         exit 1

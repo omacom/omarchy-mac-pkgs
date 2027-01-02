@@ -100,6 +100,13 @@ run() {
 
 }
 
+# The pacman hook runs the deploy helper without the activation leaf.
+deploy() {
+  TEST_ESP="$esp" OMARCHY_ESP="$esp" OMARCHY_LIMINE_EFI="$test_tmp/share/limine/BOOTAA64.EFI" \
+  OMARCHY_LIMINE_GATE="$test_tmp/limine.enabled" OMARCHY_LIMINE_DEFAULT="$etc/limine" \
+  PATH="$stub_bin:$PATH" omarchy-mac-limine-deploy
+}
+
 # No gate: a GRUB Mac stays one.
 : >"$calls"
 run || fail "the leaf returns cleanly without the gate"
@@ -119,6 +126,15 @@ fi
   fail "without the menu template nothing changes" "$(cat "$calls")"
 grep -q 'menu template' "$test_tmp/err" || fail "the missing template is reported" "$(cat "$test_tmp/err")"
 pass "no menu template, no activation"
+
+# A zero-byte package file must never replace the Mac's working loader.
+: >"$test_tmp/share/limine/BOOTAA64.EFI"
+if run 2>"$test_tmp/err"; then fail "an empty Limine package file stops activation"; fi
+grep -Fq "BOOTAA64.EFI is empty" "$test_tmp/err" || fail "activation names the empty loader"
+[[ ! -s $calls && ! -e $etc/limine && $(<"$esp/EFI/BOOT/BOOTAA64.EFI") == "GRUB image" ]] ||
+  fail "an empty Limine loader stops activation before any changes"
+printf 'LIMINE v1\n' >"$test_tmp/share/limine/BOOTAA64.EFI"
+pass "an empty Limine package file leaves the previous boot setup alone"
 
 # Writes through a linked destination would escape the rollback backup.
 printf 'unmanaged defaults\n' >"$test_tmp/linked-defaults"
@@ -220,6 +236,60 @@ run || fail "the leaf runs after a Limine upgrade"
 [[ $(cat "$esp/EFI/BOOT/BOOTAA64.EFI") == "LIMINE v2" ]] || fail "the ESP gets the new Limine"
 [[ ! -e $esp/EFI/BOOT/grub-aa64.efi ]] || fail "no GRUB image appears on the ESP after a Limine upgrade"
 pass "a Limine upgrade only replaces the U-Boot slot"
+
+: >"$test_tmp/share/limine/BOOTAA64.EFI"
+if deploy 2>"$test_tmp/err"; then fail "an empty Limine package file stops the loader update"; fi
+grep -Fq "BOOTAA64.EFI is empty" "$test_tmp/err" || fail "the update names the empty loader"
+[[ $(<"$esp/EFI/BOOT/BOOTAA64.EFI") == "LIMINE v2" ]] || fail "an empty loader cannot replace the installed Limine"
+printf 'LIMINE v2\n' >"$test_tmp/share/limine/BOOTAA64.EFI"
+pass "the standalone loader update refuses an empty package file"
+
+loader=$esp/EFI/BOOT/BOOTAA64.EFI
+printf 'LIMINE v3\n' >"$test_tmp/share/limine/BOOTAA64.EFI"
+cat >"$stub_bin/install" <<'SH'
+#!/bin/bash
+echo incomplete >"${!#}"
+SH
+chmod +x "$stub_bin/install"
+if deploy 2>"$test_tmp/err"; then fail "a bad staged copy stops deployment"; fi
+rm "$stub_bin/install"
+[[ $(<"$loader") == "LIMINE v2" && ! -e $loader.new ]] || fail "a bad copy never replaces the working loader"
+mv "$loader" "$test_tmp/loader"
+mkdir "$loader"
+if deploy 2>"$test_tmp/err"; then fail "a directory cannot take the loader's place"; fi
+rmdir "$loader" || fail "nothing is installed inside a directory at the loader path"
+mv "$test_tmp/loader" "$loader"
+pass "the staged loader must match the package and replace the exact slot"
+
+cat >"$stub_bin/sync" <<'SH'
+#!/bin/bash
+[[ $* == "-f $TEST_ESP/EFI/BOOT/BOOTAA64.EFI" ]] && exit 1
+[[ $* == "-f $TEST_ESP" && $TEST_FAIL_ROLLBACK == 1 ]] && exit 1
+exit 0
+SH
+chmod +x "$stub_bin/sync"
+if run >"$test_tmp/out" 2>"$test_tmp/err"; then fail "activation stops after a failed loader flush"; fi
+grep -Fq "could not flush $loader" "$test_tmp/err" || fail "activation reports the failed loader flush"
+[[ $(<"$loader") == "LIMINE v2" ]] || fail "a failed flush rolls activation back to the working loader"
+if TMPDIR="$test_tmp" TEST_FAIL_ROLLBACK=1 run >"$test_tmp/out" 2>"$test_tmp/err"; then
+  fail "a failed rollback flush stops activation"
+fi
+backup=$(sed -n 's/^limine-boot: rollback incomplete; retained backup at //p' "$test_tmp/err")
+[[ $backup == "$test_tmp/"* && -d $backup ]] || fail "an unflushed rollback keeps its backup"
+pass "a failed ESP flush rolls activation back and keeps the backup if the restore cannot flush"
+
+# The standalone hook has no rollback. Even a matching retry must flush.
+for attempt in update retry; do
+  if deploy >"$test_tmp/out" 2>"$test_tmp/err"; then fail "the $attempt reports a failed loader flush"; fi
+  [[ $(<"$loader") == "LIMINE v3" && ! -s $test_tmp/out ]] || fail "the $attempt never claims the loader was saved"
+  grep -Fq "could not flush $loader" "$test_tmp/err" || fail "the $attempt names the unflushed loader"
+done
+rm "$stub_bin/sync"
+deploy >"$test_tmp/out" || fail "the update can retry when the ESP is writable again"
+[[ ! -s $test_tmp/out ]] || fail "a matching retry leaves the loader alone"
+printf 'LIMINE v2\n' >"$test_tmp/share/limine/BOOTAA64.EFI"
+deploy || fail "restore the previous package for the next test"
+pass "a failed standalone flush is retried even when the loader already matches"
 
 # A menu another identity wrote (the image's, or the one before a factory
 # reset) starts over, and that identity's history goes with it. The staging
