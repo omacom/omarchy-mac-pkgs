@@ -160,13 +160,11 @@ panel_has_notch() {
   local alias_path=""
   if [[ -r $proc_root/device-tree/aliases/dcp ]]; then
     alias_path=$(tr -d '\0' <"$proc_root/device-tree/aliases/dcp" 2>/dev/null) || alias_path=""
-    if [[ $alias_path == /* ]] &&
-      [[ -e $proc_root/device-tree$alias_path/apple,panel-cutout || -e $proc_root/device-tree$alias_path/apple,notch-height ]]; then
+    if [[ $alias_path == /* && -e $proc_root/device-tree$alias_path/apple,notch-height ]]; then
       return 0
     fi
   fi
-  compgen -G "$proc_root/device-tree/soc/dcp*/apple,panel-cutout" >/dev/null ||
-    compgen -G "$proc_root/device-tree/soc/dcp*/apple,notch-height" >/dev/null
+  compgen -G "$proc_root/device-tree/soc/dcp*/apple,notch-height" >/dev/null
 }
 
 mark_applied() {

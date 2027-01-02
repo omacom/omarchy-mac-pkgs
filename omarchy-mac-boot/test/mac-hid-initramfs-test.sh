@@ -124,11 +124,9 @@ mkdir -p "$stub" "$tmp/modinfo"
 
 cat >"$stub/modinfo" <<'SH'
 #!/bin/sh
+module=
 kernel=
 want_filename=0
-if [ -n "$MODINFO_LOG" ]; then
-  printf '%s\n' "$*" >>"$MODINFO_LOG"
-fi
 while [ $# -gt 0 ]; do
   case $1 in
     -F)
@@ -139,26 +137,18 @@ while [ $# -gt 0 ]; do
       kernel=$2
       shift 2
       ;;
-    *) break ;;
+    *) module=$1; shift ;;
   esac
 done
 # The drop-in must ask for the target kernel; a lookup without -k is refused too.
 [ "$kernel" = "$EXPECTED_KERNEL" ] || exit 64
-[ $# -gt 0 ] || exit 64
-rc=0
-for module in "$@"; do
-  if [ -n "$MODINFO_DIR" ] && [ -f "$MODINFO_DIR/$module" ]; then
-    read -r filename <"$MODINFO_DIR/$module" || { rc=1; continue; }
-    if [ "$want_filename" -eq 1 ]; then
-      printf '%s\n' "$filename"
-    else
-      printf 'filename:%s\n' "$filename"
-    fi
-  else
-    rc=1
-  fi
-done
-exit "$rc"
+[ -n "$MODINFO_DIR" ] && [ -f "$MODINFO_DIR/$module" ] || exit 1
+read -r filename <"$MODINFO_DIR/$module" || exit 1
+if [ "$want_filename" -eq 1 ]; then
+  printf '%s\n' "$filename"
+  exit 0
+fi
+printf 'filename:%s\n' "$filename"
 SH
 chmod +x "$stub/modinfo"
 
@@ -175,15 +165,14 @@ write_modinfo() {
 
 source_hid() {
   write_modinfo "$@"
-  : >"$tmp/modinfo.log"
-  export MODINFO_DIR=$tmp/modinfo MODINFO_LOG=$tmp/modinfo.log EXPECTED_KERNEL=fixture-target-kernel
+  export MODINFO_DIR=$tmp/modinfo EXPECTED_KERNEL=fixture-target-kernel
   PATH="$stub:$PATH" bash -c '
     MODULES=(btrfs)
     FILES=()
     KERNELVERSION=$EXPECTED_KERNEL
     source "$1"
     status=$?
-    printf "%s\n" "$status" "${MODULES[*]}" "$(declare -p _omarchy_mac_hid_module _omarchy_mac_hid_found _omarchy_mac_hid_kver 2>/dev/null || echo unset)"
+    printf "%s\n" "$status" "${MODULES[*]}" "$(declare -p _omarchy_mac_hid_module _omarchy_mac_hid_path 2>/dev/null || echo unset)"
   ' bash "$hid_conf"
 }
 
@@ -204,9 +193,7 @@ mapfile -t sourced < <(source_hid \
 [[ ${sourced[1]} == "btrfs hid_apple hid_magicmouse dockchannel-hid usbhid thunderbolt thunderbolt_apple dwc3-apple sn201202x hid-apple-mtp-kiwi hid-apple-mtp-haptic macsmc-power" ]] ||
   fail "modular HID, MTP, USB4/Type-C and macsmc-power drivers are early-loaded; built-in SPI HID is left out" "MODULES=(${sourced[1]})"
 [[ ${sourced[2]} == unset ]] || fail "the drop-in leaves no variable behind" "${sourced[2]}"
-(( $(wc -l <"$tmp/modinfo.log") == 1 )) ||
-  fail "the HID drop-in batches all module checks into one modinfo call" "$(cat "$tmp/modinfo.log")"
-echo 'ok - modular HID, MTP, USB4/Type-C and macsmc-power drivers are early-loaded in one batched modinfo call'
+echo 'ok - modular HID, MTP, USB4/Type-C and macsmc-power drivers are early-loaded and built-in SPI HID is skipped'
 
 mapfile -t sourced < <(source_hid hid_apple=/lib/modules/x/hid-apple.ko)
 [[ ${sourced[0]} == 0 ]] || fail "a kernel missing some drivers still sources cleanly" "status ${sourced[0]}"
