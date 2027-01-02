@@ -2813,7 +2813,7 @@ ask() {
   IFS=$'\t' read -r state _ restart_needed _ <<<"$out"
   if [[ $state == "on" || $restart_needed == "yes" ]]; then promise deep "$out"; else promise light "$out"; fi
 }
-for name in t8132-j604 t8112-j415 t8132-j713 t8112-j413 t6000-j314s t6040-j614s t8142-j815 t8103-j313 t8103-j313-fw27-k23 t8103-j313-fw27 t8103-j293; do
+for name in t8132-j604 t8112-j415 t8132-j713 t8112-j413 t6000-j314s t6040-j614s t8142-j815 t8103-j313 t8103-j313-fw27-k23 t8103-j313-fw27 t8103-j293 t6001-j316c; do
   for loader in none another-tool touch-id touch-id-light kernel-light microphone microphone-light; do
     # The microphone option is the M1 Air's.
     if [[ $loader == microphone* && $name != t8103-j313* ]]; then continue; fi
@@ -2833,6 +2833,7 @@ for name in t8132-j604 t8112-j415 t8132-j713 t8112-j413 t6000-j314s t6040-j614s 
         printf '26.3\0' >"$tree/chosen/asahi,system-fw-version"
         printf 'iBoot-13822.81.10\0' >"$tree/chosen/asahi,iboot1-version"
         ;;
+      t6001-j316c) mac "$name" 13.5 7.3.0-24-1-ARCH 10 ;;
       t8112-* | t6000-* | t8103-*) mac "$name" 13.5 7.3.0-23-1-ARCH ;;
       *) mac "$name" 26.6.2 7.3.0-23-1-ARCH ;;
     esac
@@ -2840,7 +2841,7 @@ for name in t8132-j604 t8112-j415 t8132-j713 t8112-j413 t6000-j314s t6040-j614s 
     [[ $loader != touch-id* ]] || touch "$settings/touchid-on"
     # These kernels leave the choice to the loader.
     kernel_mode='s2idle [deep]' asked=""
-    if [[ $name/$loader == @(t8112-*/none|*light) ]]; then kernel_mode='[s2idle] deep'; fi
+    if [[ $name/$loader == @(t8112-*/none|t6001-j316c/none|*light) ]]; then kernel_mode='[s2idle] deep'; fi
     if [[ $loader == microphone* ]]; then touch "$settings/m1-microphone"; fi
     restart
     for step in status on off on on restart status on off restart status on on restart by-hand on on; do
