@@ -317,15 +317,173 @@ extract_initramfs() {
     fail "$initramfs_label cannot be extracted"
 }
 
+# List the files mkinitcpio joins, in its order, and keep the text of each.
+collect_hid_config() {
+  local conf_d conf i names text
+  local -a list
+  conf_d=$(path /etc/mkinitcpio.conf.d)
+  list=(find "$conf_d" -maxdepth 1 -xtype f -name '*.conf' -printf '%f\n')
+  hid_names=()
+  [[ ! -e $(path /etc/mkinitcpio.conf) ]] || hid_names+=(/etc/mkinitcpio.conf)
+  names=$("${list[@]}" 2>/dev/null || sudo "${list[@]}") || fail "cannot list /etc/mkinitcpio.conf.d"
+  while IFS= read -r conf; do
+    hid_names+=("/etc/mkinitcpio.conf.d/$conf")
+    [[ $conf != "92-omarchy-mac-hid.conf" ]] || hid_index=$((${#hid_names[@]} - 1))
+  done < <(LC_ALL=C.UTF-8 sort -Vu <<<"$names")
+  (( hid_index >= 0 )) || fail "cannot find /etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf"
+  hid_texts=()
+  for i in "${!hid_names[@]}"; do
+    conf=$(path "${hid_names[i]}")
+    text=$({ cat -- "$conf" || sudo cat -- "$conf"; } 2>/dev/null && echo .) || fail "cannot read ${hid_names[i]}"
+    hid_texts+=("${text%.}")
+  done
+}
+
+# Join texts as mkinitcpio does and write their MODULES to $1, one per line.
+# Returns 1 when they don't parse, 2 when they stop early, and 3 when the last
+# command fails, which mkinitcpio rejects.
+read_modules() {
+  local out=$1 conf status=0
+  shift
+  printf -v conf '%s' "$@" $'\n_omarchy_status=$?\n'
+  : >"$out"
+  bash -O extglob -n /dev/stdin <<<"$conf" 2>/dev/null || return 1
+  # Root, as for mkinitcpio: a file these source can be readable only by root.
+  # It reads a pipe, since the caller could change a file in workdir.
+  # -p keeps functions exported by the caller out of the files' own.
+  printf '%s' "$conf" | sudo env KERNELVERSION="$kver" bash --noprofile --norc -p -O extglob -c '
+    exec 3>&1 >/dev/null 2>&1
+    unset MODULES
+    _omarchy_status=
+    source /dev/stdin || :
+    set +eu; set -f
+    [[ -n $_omarchy_status ]] || exit 2
+    [[ ${MODULES@a} == *a* ]] || IFS=" " read -r -a MODULES <<<"$MODULES"
+    { declare -F && printf "%s\n" "" "${MODULES[@]}"; } >&3 || exit 2
+    (( _omarchy_status == 0 )) || exit 3
+  ' >"$out.all" || status=$?
+  # An exit in a file leaves the list unwritten, whatever its status.
+  [[ -s $out.all ]] || return 2
+  sed '/^$/,$d' "$out.all" >"$out.functions" || fail "cannot write the HID driver list"
+  sed '0,/^$/d' "$out.all" >"$out" || fail "cannot write the HID driver list"
+  return "$status"
+}
+
+# MODULES as it stands after file $1, in $workdir/hid-modules.$1.
+modules_after() {
+  if [[ -z ${hid_status[$1]:-} ]]; then
+    hid_status[$1]=0
+    read_modules "$workdir/hid-modules.$1" "${hid_texts[@]:0:$1+1}" || hid_status[$1]=$?
+  fi
+  return "${hid_status[$1]}"
+}
+
+lists_module() {
+  awk -v module="${2//-/_}" '
+    { sub(/\?$/, ""); gsub(/-/, "_") }
+    $0 == module { found = 1 }
+    END { exit !found }
+  ' "$1"
+}
+
+# Say which file keeps the configuration from being read through file $1.
+hid_config_problem() {
+  local i=$1 status=0 previous=0
+  modules_after "$i" || status=$?
+  while (( i > 0 )); do
+    previous=0
+    modules_after "$((i - 1))" || previous=$?
+    (( status == 3 ? previous != 0 : previous == 1 || previous == 2 )) || break
+    i=$((i - 1))
+  done
+  if (( i > 0 && status != 3 )) && [[ ${hid_texts[i-1]} == *[!$'\n'] ]]; then
+    printf 'after %s (no final newline), ' "${hid_names[i-1]}"
+  fi
+  if (( status == 1 )); then
+    echo "cannot parse ${hid_names[i]}"
+  elif (( status == 2 )); then
+    echo "cannot read ${hid_names[i]}, which stops before its end"
+  else
+    echo "mkinitcpio rejects ${hid_names[i]}, whose last command fails"
+  fi
+}
+
+# List the drivers the Mac HID drop-in adds to MODULES. Earlier files can set
+# what it uses, so read it after them, once more with an empty list.
+requested_hid_modules() {
+  local entry name key file status=0
+  local -A earlier=() own=()
+  modules_after "$hid_index" || status=$?
+  (( status == 0 || status == 3 )) || fail "$(hid_config_problem "$hid_index")"
+  if (( hid_index > 0 )); then
+    modules_after "$((hid_index - 1))" || :
+    while IFS= read -r entry; do
+      entry=${entry%\?}
+      [[ -z $entry ]] || earlier[${entry//-/_}]=$((${earlier[${entry//-/_}]:-0} + 1))
+    done <"$workdir/hid-modules.$((hid_index - 1))"
+  fi
+  status=0
+  read_modules "$workdir/hid-own" "${hid_texts[@]:0:hid_index}" $'\nunset MODULES\n' "${hid_texts[hid_index]}" || status=$?
+  (( status == 0 || status == 3 )) || earlier=()
+  # Unless this file only appends, it may have replaced the earlier list with
+  # the same names, so require everything in it. A file it reads, or a function
+  # from an earlier file, can replace the list out of sight.
+  if sed '/^[[:space:]]*#/d; s/MODULES+=//g' <<<"${hid_texts[hid_index]}" |
+    grep -E '(^|[^[:alnum:]_])MODULES([^[:alnum:]_]|$)|(^|[^[:alnum:]_./-])(source|eval|\.)[[:space:]]' >/dev/null ||
+    { (( hid_index > 0 )) && [[ -s $workdir/hid-modules.$((hid_index - 1)).functions ]]; }; then
+    earlier=()
+  fi
+  while IFS= read -r entry; do
+    entry=${entry%\?}
+    [[ -z $entry ]] || own[${entry//-/_}]=1
+  done <"$workdir/hid-own"
+
+  while IFS= read -r entry; do
+    name=${entry%\?} key=${entry%\?}
+    key=${key//-/_}
+    [[ -n $key ]] || continue
+    # Leave out what only an earlier file listed.
+    if [[ -z ${own[$key]:-} ]] && (( ${earlier[$key]:-0} > 0 )); then
+      earlier[$key]=$((${earlier[$key]} - 1))
+      continue
+    fi
+    # mkinitcpio skips a built-in driver, and an optional one that is absent.
+    file=$(modinfo -k "$kver" -F filename "$name" 2>/dev/null) || file=""
+    [[ $file != "(builtin)"* && ( $entry != *\? || $file == /* ) ]] || continue
+    requested+=("$name")
+  done <"$workdir/hid-modules.$hid_index"
+}
+
 # Ask only the Mac HID drop-in what is modular for the kernel about to boot.
 # A dependency can put a driver in the image without loading it at unlock.
-check_hid_modules() (
-  local KERNELVERSION=$kver MODULES=() module drop_in
+check_hid_modules() {
+  local drop_in module hid_index=-1
+  local -a requested=() present=() hid_names=() hid_texts=() hid_status=()
   drop_in=$(path /etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf)
-  [[ -f $drop_in ]] || return 0
-  # shellcheck source=../files/etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf
-  source "$drop_in"
-  (( ${#MODULES[@]} )) || return 0
+  [[ -f $drop_in ]] || sudo test -f "$drop_in" || return 0
+  command -v modinfo >/dev/null 2>&1 ||
+    fail "modinfo (kmod) is not installed; cannot check the HID drivers for $kver"
+  collect_hid_config
+  requested_hid_modules
+  (( ${#requested[@]} )) || return 0
+
+  # Warn only about a driver that a later file really took out of MODULES.
+  # A stale image, or a config that can't be read, still fails.
+  hid_missing() {
+    local last=$((${#hid_names[@]} - 1)) i
+    modules_after "$last" ||
+      fail "$2; $(hid_config_problem "$last"): fix that file before you rebuild"
+    # Appending to a scalar can turn several names into one invalid array entry.
+    if grep -q ' ' "$workdir/hid-modules.$last"; then
+      fail "$2; a MODULES array entry contains spaces, put each driver in its own entry"
+    fi
+    ! lists_module "$workdir/hid-modules.$last" "$1" || fail "$2"
+    for (( i = last; i > hid_index; i-- )); do
+      modules_after "$((i - 1))" || :
+      ! lists_module "$workdir/hid-modules.$((i - 1))" "$1" || break
+    done
+    echo "Apple Silicon boot check: warning: $2 (${hid_names[i]} takes it out of MODULES); a keyboard that needs it will not work at the disk password" >&2
+  }
 
   awk -v prefix="usr/lib/modules/$kver/" '
     { sub(/^\.\//, "") }
@@ -335,20 +493,29 @@ check_hid_modules() (
       print
     }
   ' "$workdir/initramfs" >"$workdir/modules"
-  for module in "${MODULES[@]}"; do
-    grep -Fxq -- "${module//-/_}" "$workdir/modules" ||
-      fail "$initramfs_label does not contain $module for $kver"
+  for module in "${requested[@]}"; do
+    if grep -Fxq -- "${module//-/_}" "$workdir/modules"; then
+      present+=("$module")
+    else
+      hid_missing "$module" "$initramfs_label does not contain $module for $kver"
+    fi
   done
+  (( ${#present[@]} )) || return 0
 
   extract_initramfs
   local load_list=$initrd_dir/etc/modules-load.d/MODULES.conf
-  [[ -f $load_list ]] || fail "$initramfs_label lacks etc/modules-load.d/MODULES.conf"
+  if [[ ! -f $load_list ]]; then
+    for module in "${present[@]}"; do
+      hid_missing "$module" "$initramfs_label lacks etc/modules-load.d/MODULES.conf to load $module"
+    done
+    return 0
+  fi
   awk 'NF == 1 { gsub(/-/, "_", $1); print $1 }' "$load_list" >"$workdir/early-modules"
-  for module in "${MODULES[@]}"; do
+  for module in "${present[@]}"; do
     grep -Fxq -- "${module//-/_}" "$workdir/early-modules" ||
-      fail "$initramfs_label does not load $module before unlock (etc/modules-load.d/MODULES.conf)"
+      hid_missing "$module" "$initramfs_label does not load $module before unlock (etc/modules-load.d/MODULES.conf)"
   done
-)
+}
 
 sd_encrypt_in_initramfs() {
   local analyze

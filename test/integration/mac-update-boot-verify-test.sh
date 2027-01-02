@@ -109,10 +109,24 @@ pass "apple: a wrong device tree, a stale m1n1 or a missing UKI fails the update
 
 limine_mac
 limine_mac_luks
+# The check needs a modinfo command, which a test host without kmod lacks.
+printf '#!/bin/bash\nexit 1\n' >"$mac_stubs/modinfo"
+chmod +x "$mac_stubs/modinfo"
 mkdir -p "$mac_root/etc/mkinitcpio.conf.d"
 printf 'MODULES+=(usbhid)\n' >"$mac_root/etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf"
 blocked "a UKI missing a requested keyboard driver" "omarchy_linux-aurora.efi does not contain usbhid"
-pass "apple: a missing driver at the passphrase prompt stops the update before it offers a reboot"
+
+printf 'false\nMODULES+=(usbhid $OWNER_UNSET_VAR)\n[[ -e /nonexistent ]]\n' >"$mac_root/etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf"
+printf 'MODULES=(btrfs)\n' >"$mac_root/etc/mkinitcpio.conf.d/99-local.conf"
+run_update aarch64-apple "$tmp/mac-boot"
+(( status == 0 )) && reboot_offered ||
+  fail "apple: an owner drop-in replacing MODULES warns and offers the reboot" "status $status: $(cat "$tmp/out" "$tmp/err")"
+grep -Fq "warning:" "$tmp/err" && grep -Fq "/etc/mkinitcpio.conf.d/99-local.conf" "$tmp/err" && grep -Fq "usbhid" "$tmp/err" ||
+  fail "apple: the warning names the overriding drop-in and driver" "$(cat "$tmp/err")"
+
+printf 'if true; then\n' >"$mac_root/etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf"
+blocked "a HID drop-in with a syntax error" "cannot parse /etc/mkinitcpio.conf.d/92-omarchy-mac-hid.conf"
+pass "apple: a missing driver at the passphrase prompt stops the update before it offers a reboot, while a later MODULES= drop-in warns"
 
 # The owner marker lets the update finish with a reboot even if the check fails.
 owner_update() {

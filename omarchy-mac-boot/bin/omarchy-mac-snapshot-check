@@ -362,7 +362,13 @@ MESSAGE
     refuse
   fi
   echo "Snapshot $number matches this Mac's boot files"
+  boot_check_warnings "$reason"
   let_through
+}
+
+# A boot check that passes can still have something to tell the owner.
+boot_check_warnings() {
+  grep '^Apple Silicon boot check: warning: ' <<<"$1" >&2 || :
 }
 
 # The ESP a Limine defaults file names.
@@ -508,6 +514,7 @@ sync_boot_files() {
     reason="Cannot flush the restored kernel and initramfs to the boot partition."
   else
     rm -f "$image.previous" "$initramfs.previous"
+    boot_check_warnings "$reason"
     return 0
   fi
   # Each one is tried, and the marker stays unless both came back.

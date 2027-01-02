@@ -13,7 +13,7 @@
 # package transaction would ever rebuild them. The rebuild runs until it finishes.
 #
 # /etc/omarchy-mac-boot/owner-boot-chain leaves verification to the owner.
-# The packaged check still reports a failure for Macs with a leftover marker.
+# The packaged check still reports a failure or a warning, without blocking.
 
 set -uo pipefail
 
@@ -31,6 +31,9 @@ if [[ -f $owner_boot_chain ]]; then
     ' <<<"$check_errors")
     reason=${reason:-${check_errors%%$'\n'*}}
     printf 'The packaged check would fail: %s. Remove the file to have updates verify again.\n' "${reason:-no reason reported}"
+  else
+    # A check that passes can still warn, such as about a missing keyboard driver.
+    grep '^Apple Silicon boot check: warning: ' <<<"$check_errors"
   fi
   exit 0
 fi

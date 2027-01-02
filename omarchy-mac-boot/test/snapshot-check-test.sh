@@ -57,7 +57,14 @@ exec $(printf '%q' "$mac_stubs/pacman") "\$@"
 SH
 # A boot check that must never run.
 printf '#!/bin/bash\necho ran >>"$CHECK_RAN"\nexit 1\n' >"$tmp/check-stub/omarchy-apple-silicon-boot-check"
-chmod +x "$fake"/* "$tmp/check-stub"/* "$tmp/detector"/*
+# A boot check that passes with a warning.
+mkdir -p "$tmp/warn-stub"
+cat >"$tmp/warn-stub/omarchy-apple-silicon-boot-check" <<'SH'
+#!/bin/bash
+echo "Apple Silicon boot check: warning: the keyboard driver is missing" >&2
+echo "another tool's noise" >&2
+SH
+chmod +x "$tmp/warn-stub"/* "$fake"/* "$tmp/check-stub"/* "$tmp/detector"/*
 
 tree_state() {
   find "$mac_root" -path "$mac_root/run" -prune -o -print0 | sort -z | xargs -0 stat -c '%n %s %Y %a' 2>/dev/null
@@ -171,6 +178,11 @@ limine_mac
 run_check "--restore --no-mutex" "$snapshot_cmdline"
 expect_allowed "a snapshot taken with the installed kernel and boot firmware"
 grep -Fq "Snapshot 7 matches this Mac's boot files" "$tmp/out" || fail "the check says the snapshot matches"
+[[ ! -s $tmp/err ]] || fail "a check without warnings prints none" "$(cat "$tmp/err")"
+TEST_PATH_FIRST=$tmp/warn-stub run_check "--restore --no-mutex" "$snapshot_cmdline"
+expect_allowed "a snapshot whose boot check only warns"
+[[ $(cat "$tmp/err") == "Apple Silicon boot check: warning: the keyboard driver is missing" ]] ||
+  fail "a restore shows the boot check's warning" "$(cat "$tmp/err")"
 pass "a snapshot that matches the boot files is restored"
 
 # Only what the next boot reads, as update-verify checks it: LUKS keyslots are
@@ -616,6 +628,13 @@ cmp -s "$tmp/esp-boot.bin" "$mac_esp/m1n1/boot.bin" || fail "a rollback keeps th
 grep -Fq "The next omarchy update rebuilds them" "$tmp/out" || fail "the post hook says what stays and until when"
 [[ ! -e $tmp/state/rollback ]] || fail "a finished rollback clears its state"
 pass "a rollback puts the restored kernel and initramfs on /boot, and keeps the ESP"
+
+rollback_mac
+TEST_PATH_FIRST=$tmp/warn-stub TEST_BOOT_WRITES=1 run_post "--restore --no-mutex" "$snapshot_cmdline"
+expect_allowed "a rollback whose boot check only warns"
+[[ $(cat "$tmp/err") == "Apple Silicon boot check: warning: the keyboard driver is missing" && ! -e $tmp/state/rollback ]] ||
+  fail "a finished rollback shows the boot check's warning" "$(cat "$tmp/err")"
+pass "a restore shows the boot check's warnings when it passes"
 
 rollback_mac
 { printf 'linux-aurora kernel 6.18.0-aurora1-ARCH\n'; printf 'initrd\n'; } >"$mac_esp/EFI/Linux/omarchy_linux-aurora.efi"
