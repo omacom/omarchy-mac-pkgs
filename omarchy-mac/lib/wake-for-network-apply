@@ -9,11 +9,19 @@ sys_root=${OMARCHY_SYS_ROOT:-/sys}
 etc_root=${OMARCHY_ETC_ROOT:-/etc}
 run_root=${OMARCHY_RUN_ROOT:-/run}
 
+read_sysfs() {
+  local file=$1 out_var=$2 val=""
+  if IFS= read -r val 2>/dev/null <"$file" || [[ -n $val ]]; then
+    printf -v "$out_var" '%s' "$val"
+    return 0
+  fi
+  return 1
+}
+
 read_policy() {
   local file=$etc_root/omarchy-mac/wake-for-network raw=""
   if [[ -f $file && -r $file ]]; then
-    { raw=$(<"$file"); } 2>/dev/null || raw=""
-    raw=${raw%%$'\n'*}
+    read_sysfs "$file" raw || raw=""
     raw=${raw#"${raw%%[![:space:]]*}"}
     raw=${raw%%[[:space:]]*}
   fi
@@ -29,10 +37,10 @@ on_adapter() {
   if [[ -d $sys_root/class/power_supply ]]; then
     for ps in "$sys_root/class/power_supply"/*; do
       [[ -e $ps ]] || continue
-      { type=$(<"$ps/type"); } 2>/dev/null || continue
+      read_sysfs "$ps/type" type || continue
       [[ $type == "Mains" ]] || continue
       have_mains=1
-      { online=$(<"$ps/online"); } 2>/dev/null || continue
+      read_sysfs "$ps/online" online || continue
       if [[ $online == "1" ]]; then
         return 0
       fi
@@ -42,9 +50,9 @@ on_adapter() {
 }
 
 set_wakeup_enabled() {
-  local wakeup=$1 cur
+  local wakeup=$1 cur=""
   if [[ -f $wakeup && -w $wakeup ]]; then
-    { cur=$(<"$wakeup"); } 2>/dev/null || return 0
+    read_sysfs "$wakeup" cur || return 0
     if [[ $cur != "enabled" ]]; then
       { printf 'enabled\n' >"$wakeup"; } 2>/dev/null || true
     fi
