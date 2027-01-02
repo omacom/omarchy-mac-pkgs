@@ -113,6 +113,69 @@ lock_held=1
 eligibility=$("$helpers/touchid-eligibility")
 [[ $eligibility == "available" ]] || fail "this Mac can't use it yet ($eligibility)"
 
+pending=${status_file%/*}/touchid-efi-pending
+[[ ! -e $pending && ! -L $pending ]] ||
+  fail "the last EFI sync did not finish; restart this Mac before trying again"
+
+ready_root=${OMARCHY_MAC_TOUCHID_ESP_ROOT:-}
+ready_root=${ready_root%/}
+ready_esps=()
+collect_ready_esps() {
+  local trigger=${1:-0} esp_node=$tree/chosen/asahi,efi-system-partition esp_uuid="" target fsroot options_list mount_id partuuid
+  ready_esps=()
+  if [[ -n ${OMARCHY_MAC_TOUCHID_ESP:-} ]]; then
+    [[ -d $esp ]] || return 1
+    ready_esps=("$esp")
+    return 0
+  fi
+  if (( trigger )); then
+    # An automounted partition is mounted only once its path is used.
+    stat -- "$ready_root"/{boot/efi,boot,efi}/omarchy >/dev/null 2>&1 || true
+  fi
+  # The device tree names the Mac's EFI partition; without that name, take the
+  # FAT partitions at the usual places.
+  if [[ -e $esp_node || -L $esp_node ]]; then
+    [[ -f $esp_node && -r $esp_node ]] && esp_uuid=$(tr -d '\0' <"$esp_node") && [[ -n $esp_uuid ]] ||
+      fail "the Mac's EFI partition ID could not be read"
+  fi
+  while read -r target fsroot options_list mount_id partuuid; do
+    [[ $fsroot == "/" ]] || continue
+    if [[ -n $esp_uuid ]]; then
+      [[ ${partuuid,,} == "${esp_uuid,,}" ]] || continue
+    elif [[ $target != "/boot/efi" && $target != "/boot" && $target != "/efi" ]]; then
+      continue
+    fi
+    target=$ready_root$(printf '%b' "$target")
+    # findmnt also lists mounts hidden by a later mount. Open the directory on
+    # stdin and check which mount the kernel actually gave us.
+    grep -qx "mnt_id:[[:space:]]*$mount_id" /proc/self/fdinfo/0 2>/dev/null <"$target" || continue
+    if [[ -n $esp_uuid ]]; then
+      # The boot check may also have a read-only bind of the same partition.
+      ready_esps=("$target")
+      [[ ,$options_list, == *,rw,* ]] && break
+    else
+      ready_esps+=("$target")
+    fi
+  done < <(findmnt -n -r -t vfat -o TARGET,FSROOT,VFS-OPTIONS,ID,PARTUUID 2>/dev/null)
+  (( ${#ready_esps[@]} )) || return 1
+}
+esp_still_mounted() {
+  local want=$1 pinned_id=$2 current_id candidate
+  current_id=$(stat -c '%d:%i' "$want" 2>/dev/null) && [[ $current_id == "$pinned_id" ]] || return 1
+  if [[ -n ${OMARCHY_MAC_TOUCHID_ESP:-} ]]; then
+    return 0
+  fi
+  local -a ready_esps
+  collect_ready_esps 0 || return 1
+  for candidate in "${ready_esps[@]}"; do
+    [[ $candidate == "$want" ]] && return 0
+  done
+  return 1
+}
+# Check the EFI mount before calibration or sleep changes so refusal leaves nothing changed.
+collect_ready_esps 1 ||
+  fail "the Mac's EFI partition is not mounted; mount it at /boot/efi or /boot and try again"
+
 # Factory data from this Mac's own iBoot System Container, never another's.
 sensor=$("$helpers/touchid-eligibility" sensor)
 # The node's firmware-name lists the calibration, then, where the board names
@@ -197,6 +260,56 @@ fi
 # A keystore-only driver defers activation to the next boot, so check sleep
 # before recording permission to load the driver then or now.
 "$helpers/sep-readonly" --touchid-sleep || fail "the sleep mode could not be checked for this Mac"
+
+# Clear and flush each mounted EFI partition right before recording agreement,
+# pinning it open so an unmount or swap cannot slip past before sync finishes.
+collect_ready_esps 1 ||
+  fail "the Mac's EFI partition is not mounted; mount it at /boot/efi or /boot and try again"
+for ready_esp in "${ready_esps[@]}"; do
+  { exec {esp_fd}<"$ready_esp"; } 2>/dev/null ||
+    fail "the Mac's EFI partition is not mounted; mount it at /boot/efi or /boot and try again"
+  esp_path=/proc/self/fd/$esp_fd
+  esp_id=$(stat -L -c '%d:%i' "$esp_path" 2>/dev/null) ||
+    fail "the Mac's EFI partition could not be checked; mount it at /boot/efi or /boot and try again"
+  esp_still_mounted "$ready_esp" "$esp_id" ||
+    fail "the Mac's EFI partition is not mounted; mount it at /boot/efi or /boot and try again"
+
+  # A mount can cover even the omarchy directory. Keep the checked directory
+  # open so a later mount cannot redirect the removal.
+  ready_fd=""
+  ready_dir=$esp_path/omarchy
+  if [[ -d $ready_dir ]]; then
+    { exec {ready_fd}<"$ready_dir"; } 2>/dev/null &&
+      mount_info=$(grep '^mnt_id:' "/proc/self/fdinfo/$esp_fd") &&
+      grep -Fxq "$mount_info" "/proc/self/fdinfo/$ready_fd" ||
+      fail "the firmware upgrade directory could not be checked on the EFI partition"
+    ready_dir=/proc/self/fd/$ready_fd
+  fi
+  # A later sync can miss a write error already reported. Mark the attempt before
+  # unlink so even an interrupted flush blocks retries for the rest of this boot.
+  [[ ! -e $pending && ! -L $pending ]] ||
+    fail "the last EFI sync did not finish; restart this Mac before trying again"
+  (set -C; : >"$pending") 2>/dev/null || fail "the EFI check could not be recorded"
+  ready_file=$ready_dir/upgrade-272-ready.json
+  removed=1
+  rm -f "$ready_file" "$ready_file.tmp" "$ready_dir"/.upgrade-272-ready.json.tmp.* || removed=0
+  # Keep the filesystem writeback check; FAT requests a device flush on fsync.
+  { sync -f "$esp_path" && sync "$esp_path"; } ||
+    fail "the EFI partition could not be synced; restart this Mac before trying again"
+  esp_still_mounted "$ready_esp" "$esp_id" ||
+    fail "the EFI partition was unmounted before sync finished; restart this Mac before trying again"
+  if [[ -n $ready_fd ]]; then
+    [[ $ready_dir -ef $esp_path/omarchy ]] ||
+      fail "the firmware upgrade directory changed during setup; restart this Mac before trying again"
+  fi
+  if (( ! removed )) || [[ -e $ready_file || -L $ready_file ]]; then
+    rm -f "$pending"
+    fail "a staged firmware-upgrade file ($ready_esp/omarchy/upgrade-272-ready.json) could not be removed"
+  fi
+  [[ -z $ready_fd ]] || exec {ready_fd}<&-
+  exec {esp_fd}<&-
+  rm -f "$pending" || fail "the EFI check could not be cleared; restart this Mac before trying again"
+done
 
 # The record is the agreement: omarchy-mac-touchid-load.service loads the
 # driver at every boot while it exists, and disable-fingerprint removes it.
