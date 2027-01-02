@@ -18,6 +18,7 @@ if command -v systemd-analyze >/dev/null 2>&1; then
   mkdir -p "$stage/usr/bin"
   printf '#!/bin/sh\nexit 0\n' >"$stage/usr/bin/sh"
   chmod +x "$stage/usr/bin/sh"
+  printf '[Unit]\nDescription=Fixture system initialization\nDefaultDependencies=no\n' >"$stage/usr/lib/systemd/system/sysinit.target"
   systemd-analyze --root="$stage" --man=no verify omarchy-vendor-firmware.service >/dev/null ||
     fail "omarchy-vendor-firmware.service verifies cleanly"
 fi
@@ -27,7 +28,7 @@ mkdir -p "$work/bin"
 cat >"$work/bin/modprobe" <<'SH'
 #!/bin/bash
 printf 'modprobe %s\n' "$*" >>"$CALLS_LOG"
-exit 0
+[[ $* != "${FAIL_MODPROBE:-}" ]]
 SH
 cat >"$work/bin/mountpoint" <<'SH'
 #!/bin/bash
@@ -85,6 +86,17 @@ expected=$'modprobe -r btcentauri\nmodprobe -r apple_centauri\nmodprobe apple_ce
 [[ $(<"$work/calls.log") == "$expected" ]] ||
   fail "N1 M5 Mac reloads apple_centauri and btcentauri only" "$(cat "$work/calls.log")"
 pass "N1 M5 Mac reloads apple_centauri and btcentauri without touching Broadcom"
+
+for failure in "-r apple_centauri" "apple_centauri"; do
+  reset_fixture
+  mkdir -p "$work/sys/module/apple_centauri" "$work/sys/module/btcentauri"
+  if FAIL_MODPROBE="$failure" run_reload >"$work/output" 2>&1; then
+    fail "modprobe $failure failure reaches the caller" "$(cat "$work/output")"
+  fi
+  grep -Fxq 'modprobe btcentauri' "$work/calls.log" ||
+    fail "Bluetooth is still restored after modprobe $failure fails"
+done
+pass "a failed unload or load is reported without abandoning Bluetooth"
 
 # N1 M5 (t8142) Mac with unloaded modules detected via PCI (plus Broadcom GbE ignored).
 reset_fixture

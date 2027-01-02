@@ -35,7 +35,8 @@ module_loaded() {
 }
 
 declare -A want=()
-for module in apple_centauri_t6050 btcentauri_t6050 apple_centauri btcentauri brcmfmac hci_bcm4377; do
+reload_order=(apple_centauri_t6050 btcentauri_t6050 apple_centauri btcentauri brcmfmac hci_bcm4377)
+for module in "${reload_order[@]}"; do
   if module_loaded "$module"; then
     want[$module]=1
   fi
@@ -85,7 +86,6 @@ for pci_dir in "$sys_root"/bus/pci/devices/*; do
   esac
 done
 
-reload_order=(apple_centauri_t6050 btcentauri_t6050 apple_centauri btcentauri brcmfmac hci_bcm4377)
 targets=()
 for module in "${reload_order[@]}"; do
   if [[ -n ${want[$module]:-} ]]; then
@@ -100,20 +100,25 @@ fi
 
 # Unload dependent modules first (btcentauri_t6050 -> apple_centauri_t6050,
 # brcmfmac_wcc -> brcmfmac), then reload in forward order.
+status=0
 for (( index = ${#targets[@]} - 1; index >= 0; index-- )); do
   module=${targets[index]}
   echo "unloading $module"
+  remove=("$module")
   if [[ $module == "brcmfmac" ]] && module_loaded brcmfmac_wcc; then
-    modprobe -r brcmfmac_wcc brcmfmac 2>/dev/null || echo "$module was not loaded"
-  else
-    modprobe -r "$module" 2>/dev/null || echo "$module was not loaded"
+    remove=(brcmfmac_wcc brcmfmac)
+  fi
+  if ! modprobe -r "${remove[@]}" 2>/dev/null && module_loaded "$module"; then
+    echo "could not unload $module" >&2
+    status=1
   fi
 done
 
+# Restore every driver even after an error. The radio can finish probing after modprobe returns.
 for module in "${targets[@]}"; do
-  if modprobe "$module" 2>/dev/null; then
-    echo "reloaded $module"
-  else
-    echo "could not load $module"
+  if ! modprobe "$module"; then
+    echo "could not load $module" >&2
+    status=1
   fi
 done
+exit "$status"
