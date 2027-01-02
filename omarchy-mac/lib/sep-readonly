@@ -176,6 +176,8 @@ j514s t6030 - 27.2 - 7.3.0-24 opt-in
 j516s t6030 - 27.2 - 7.3.0-22 opt-in
 j516c t6031 - 27.2 - 7.3.0-22 opt-in
 j514c t6031 - 27.2 - 7.3.0-24 opt-in
+# 14-core M3 Max: first kernel with T6034 deep sleep.
+j514m,j516m t6034 - 27.2 - 7.3.0-26 opt-in
 # 13-inch M5 Air rests on J815 until a J813 unit passes.
 j813 t8142 - 27.2 - $m5_air_default_kernel default magsafe-veto
 j813 t8142 - 27.2 - 7.3.0-22 opt-in
@@ -214,7 +216,7 @@ j416s t6020 - 13.5 - 7.3.0-23 default
 j414c t6021 - 13.5 - 7.3.0-23 default
 # 16-inch M2 Max rests on J414c and J416s; first kernel with aurora-silicon/linux#8642.
 j416c t6021 - 13.5 - 7.3.0-24 default
-j504,j514m,j516m - - - - - not-yet the kernel's deep sleep is unfinished on this model
+j504 - - - - - not-yet the kernel's deep sleep is unfinished on this model
 j314s t6000 10 - - - never 10-core M1 Pro Macs have restarted entering deep sleep
 j316s t6000 - - - - never 10-core M1 Pro Macs have restarted entering deep sleep
 j274,j375c,j375d,j433,j434,j456,j457,j473,j474s,j475c,j475d,j180d - - - - - never desktop Macs use suspend-to-idle
@@ -761,7 +763,7 @@ sleep_reason() {
 display_advice() {
   if compatible "$tree" t8112; then
     kernel_at_least 7.3.0-23 || echo "Unplug USB-C displays before this Mac sleeps: with one connected, an M2 Air has restarted instead of waking (aurora-silicon/linux#7130)."
-  elif compatible "$tree" t6000 || compatible "$tree" t6001 || one_of_boards j313,j293,j414s,j416s,j414c,j416c,j514s,j514c,j815; then
+  elif compatible "$tree" t6000 || compatible "$tree" t6001 || one_of_boards j313,j293,j414s,j416s,j414c,j416c,j514s,j514c,j514m,j516m,j815; then
     echo "Unplug external displays before this Mac sleeps: its deep sleep has been tested only with the built-in one."
   elif compatible "$tree" t8142 && compatible "$tree" j813; then
     echo "Unplug external displays before this Mac sleeps: deep sleep on the M5 Air has been tested only on the 15-inch model with its built-in display."
