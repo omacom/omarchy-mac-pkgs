@@ -11,7 +11,8 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 "$MAC/install" "$tmp/pkg" >/dev/null
-mkdir -p "$tmp/platform" "$tmp/bin" "$tmp/usb" "$tmp/stub"
+mkdir -p "$tmp/platform" "$tmp/bin" "$tmp/usb" "$tmp/stub" "$tmp/tree" "$tmp/module"
+printf 'apple,j414s\0apple,t6020\0apple,arm-platform\0' >"$tmp/tree/compatible"
 sed "s|^/run/|$tmp/run/|" "$tmp/pkg/usr/share/omarchy-platform/fingerprint-readers" >"$tmp/platform/fingerprint-readers"
 grep -q "^$tmp/run/omarchy-mac/touchid ready$" "$tmp/platform/fingerprint-readers" ||
   fail "the staged file names the status the activation records"
@@ -31,7 +32,8 @@ touch_id() {
   printf '%s\n' "$2" >"$diag/sensor_attach"
   printf '%s\n' "$3" >"$diag/restore"
   printf '%s\n' "$4" >"$diag/matching"
-  PATH="$tmp/stub:$PATH" OMARCHY_MAC_TOUCHID_NODE=$tmp/sep-bio OMARCHY_MAC_TOUCHID_DRIVER=$tmp/sys/apple_sep \
+  PATH="$tmp/stub:$PATH" OMARCHY_MAC_TOUCHID_TREE=$tmp/tree OMARCHY_MAC_TOUCHID_MODULE=$tmp/module \
+    OMARCHY_MAC_TOUCHID_NODE=$tmp/sep-bio OMARCHY_MAC_TOUCHID_DRIVER=$tmp/sys/apple_sep \
     OMARCHY_MAC_TOUCHID_STATUS=$tmp/run/omarchy-mac/touchid OMARCHY_MAC_TOUCHID_ATTEMPTS=1 \
     "$tmp/pkg/usr/lib/omarchy-mac/touchid-activate" 2>/dev/null || true
 }

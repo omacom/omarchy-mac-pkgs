@@ -53,7 +53,6 @@ if [[ -n $root ]]; then
   options="$root/etc/modprobe.d/omarchy-mac-touchid.conf"
   module="$root/sys/module/apple_sep"
   driver="$root/sys/bus/platform/drivers/apple_sep"
-  cmdline="$root/proc/cmdline"
   modules_dir="$root/usr/lib/modules"
   pacman_db="$root/var/lib/pacman/local"
   lock="$root/run/omarchy-mac/touchid.lock"
@@ -63,7 +62,6 @@ else
   options=${OMARCHY_MAC_TOUCHID_OPTIONS:-/etc/modprobe.d/omarchy-mac-touchid.conf}
   module=${OMARCHY_MAC_TOUCHID_MODULE:-/sys/module/apple_sep}
   driver=${OMARCHY_MAC_TOUCHID_DRIVER:-/sys/bus/platform/drivers/apple_sep}
-  cmdline=${OMARCHY_MAC_TOUCHID_CMDLINE:-/proc/cmdline}
   modules_dir=${OMARCHY_MAC_TOUCHID_MODULES_DIR:-/usr/lib/modules}
   pacman_db=${OMARCHY_MAC_TOUCHID_PACMAN_DB:-/var/lib/pacman/local}
   default_lock=/run/omarchy-mac/touchid.lock
@@ -173,9 +171,20 @@ if (( ! running )); then
 else
   release=$(uname -r 2>/dev/null || true)
   if [[ -n $release ]]; then
-    shopt -s nullglob
-    mods=("$modules_dir/$release"/kernel/drivers/soc/apple/apple*sep.ko*)
-    shopt -u nullglob
+    resolved=""
+    if [[ -z $root ]]; then
+      resolved=$(modinfo -k "$release" -F filename apple_sep 2>/dev/null || true)
+    fi
+    if [[ -n $resolved && -f $resolved ]]; then
+      mods=("$resolved")
+    elif [[ -n $root || $modules_dir != "/usr/lib/modules" ]]; then
+      shopt -s nullglob
+      mods=("$modules_dir/$release"/updates/apple*sep.ko*)
+      if (( ${#mods[@]} == 0 )); then
+        mods=("$modules_dir/$release"/kernel/drivers/soc/apple/apple*sep.ko*)
+      fi
+      shopt -u nullglob
+    fi
   fi
 fi
 
@@ -280,6 +289,7 @@ if [[ $mode == "--verify-load" ]]; then
     exit 1
   fi
   sep_insmods=0
+  sep_path=""
   sep_line=""
   sep_opts=""
   while IFS= read -r line; do
@@ -296,6 +306,7 @@ if [[ $mode == "--verify-load" ]]; then
       mod_base=${mod_base//-/_}
       if [[ $mod_base == "apple_sep" ]]; then
         sep_insmods=$((sep_insmods + 1))
+        sep_path=${BASH_REMATCH[1]}
         sep_line=$line
         sep_opts=${BASH_REMATCH[3]:-}
       fi
@@ -303,6 +314,15 @@ if [[ $mode == "--verify-load" ]]; then
   done <<<"$depends_text"
   if (( sep_insmods != 1 )); then
     echo "touchid-options: refusing to load apple_sep on J293: expected one insmod apple_sep line, found $sep_insmods" >&2
+    exit 1
+  fi
+  # Verify the exact module file kmod will insmod declares the J293 guard tags.
+  if ! target_parms=$(modinfo -F parm "$sep_path" 2>/dev/null) ||
+    ! grep -Eq '^xart_guard(:|$)' <<<"$target_parms" ||
+    ! grep -Eq '^xart_guard_pins(:|$)' <<<"$target_parms" ||
+    [[ $(modinfo -F xart_guard_pins_abi "$sep_path" 2>/dev/null || true) != "1" ]] ||
+    [[ $(modinfo -F xart_guard_pins_j293 "$sep_path" 2>/dev/null || true) != "1" ]]; then
+    echo "touchid-options: refusing to load apple_sep on J293: resolved module lacks xart_guard_pins_j293=1 ($sep_path)" >&2
     exit 1
   fi
   eff_guard=""
@@ -321,23 +341,6 @@ if [[ $mode == "--verify-load" ]]; then
       xart_guard_pins) eff_pins=$val ;;
     esac
   done < <(tokenize_options <<<"$sep_opts")
-  if [[ -r $cmdline ]]; then
-    while IFS=$'\t' read -r raw token; do
-      [[ $raw == "--" ]] && break
-      [[ $token == *.*=* ]] || continue
-      mod_part=${token%%.*}
-      rest=${token#*.}
-      mod_part=${mod_part//-/_}
-      [[ $mod_part == "apple_sep" ]] || continue
-      key=${rest%%=*}
-      val=${rest#*=}
-      key=${key//-/_}
-      case $key in
-        xart_guard) eff_guard=$val ;;
-        xart_guard_pins) eff_pins=$val ;;
-      esac
-    done < <(tokenize_options <"$cmdline")
-  fi
   if [[ $eff_guard == "1" && $eff_pins == "1" ]]; then
     exit 0
   fi
@@ -347,14 +350,14 @@ fi
 
 driver_options=()
 if (( probed )); then
-  (( has_xart_writes )) && driver_options+=("xart_writes=1")
-  (( has_provision_keybag )) && driver_options+=("provision_keybag=1")
   if (( is_j293 )); then
-    if (( has_xart_guard && all_have_xart_guard && has_xart_guard_pins && all_have_xart_guard_pins && has_j293_pins && all_have_j293_pins )); then
+    if (( has_xart_guard && has_xart_guard_pins && has_j293_pins )); then
       driver_options+=("xart_guard=1" "xart_guard_pins=1")
     fi
-  elif (( is_j616c && has_xart_guard )); then
-    driver_options+=("xart_guard=1")
+  else
+    (( has_xart_writes )) && driver_options+=("xart_writes=1")
+    (( has_provision_keybag )) && driver_options+=("provision_keybag=1")
+    (( is_j616c && has_xart_guard )) && driver_options+=("xart_guard=1")
   fi
 fi
 joined="${driver_options[*]}"

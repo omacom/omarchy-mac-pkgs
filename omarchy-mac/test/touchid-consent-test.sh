@@ -2207,7 +2207,7 @@ rm -rf "$fixture/modules/7.3.0-11-1-ARCH" "$fixture/modules/7.3.0-12-1-ARCH" "$f
 pass 'native Swift installs without Touch ID records in all_firmware.tar.gz use in-kernel factory reading on linux-aurora 7.3.0-12+'
 
 # 13-inch M1 MacBook Pro (J293): requires xart_guard_pins_j293=1, writes
-# xart_guard=1 xart_guard_pins=1, and verifies effective modprobe/cmdline options.
+# xart_guard=1 xart_guard_pins=1, and verifies effective modprobe options.
 j293_work=$work/j293
 mkdir -p "$j293_work/bin" "$j293_work/tree/soc/spi@235108000/fingerprint@0" "$j293_work/tree/chosen" \
   "$j293_work/modules/7.3.0-24-1-ARCH/kernel/drivers/soc/apple" \
@@ -2221,14 +2221,26 @@ printf '00000000-0000-0000-0000-000000000001\0' >"$j293_work/tree/chosen/apfs-pr
 : >"$j293_work/modules/7.3.0-24-1-ARCH/kernel/drivers/soc/apple/apple-sep.ko"
 : >"$j293_work/modules/7.3.0-24-1.1-ARCH/kernel/drivers/soc/apple/apple-sep.ko"
 : >"$j293_work/fw/updates/apple/mesacal-j293.bin"
-printf 'root=UUID=test\n' >"$j293_work/cmdline"
 printf '#!/bin/bash\nexit 0\n' >"$j293_work/bin/omarchy-hw-apple-silicon"
 printf '#!/bin/bash\necho "${J293_KREL}"\n' >"$j293_work/bin/uname"
 cat >"$j293_work/bin/modinfo" <<'STUB'
 #!/bin/bash
+if [[ $1 == "-k" ]]; then
+  shift 2
+fi
 field=$2 target=$3
 case "$field:$target" in
-  parm:*7.3.0-24-1-ARCH*|parm:*7.3.0-24-1.1-ARCH*)
+  filename:*)
+    exit 1 ;;
+  parm:*updates/apple-sep.ko*)
+    printf 'xart_guard:i8\nxart_guard_pins:u8\nkeystore_only:byte\n' ;;
+  xart_guard_pins_abi:*updates/apple-sep.ko*)
+    echo 1 ;;
+  xart_guard_pins_j293:*updates/apple-sep.ko*)
+    exit 0 ;;
+  parm:*7.3.0-24-1-ARCH*)
+    printf 'xart_writes:bool\nprovision_keybag:bool\nxart_guard:i8\nxart_guard_pins:u8\nkeystore_only:byte\n' ;;
+  parm:*7.3.0-24-1.1-ARCH*)
     printf 'xart_guard:i8\nxart_guard_pins:u8\nkeystore_only:byte\n' ;;
   xart_guard_pins_abi:*7.3.0-24-1-ARCH*|xart_guard_pins_abi:*7.3.0-24-1.1-ARCH*)
     echo 1 ;;
@@ -2248,8 +2260,14 @@ case "$*" in
   *"--show-depends"*)
     if [[ -n ${J293_INSTALL:-} ]]; then
       echo "install /bin/true"
+    elif [[ -n ${J293_UNTAGGED_TARGET:-} ]]; then
+      echo "insmod /lib/modules/7.3.0-24-1.1-ARCH/updates/apple-sep.ko xart_guard=1 xart_guard_pins=1"
     elif [[ -n ${J293_BAD_OPTS:-} ]]; then
       echo "insmod /lib/modules/7.3.0-24-1.1-ARCH/kernel/drivers/soc/apple/apple-sep.ko xart_guard=1"
+    elif [[ -n ${J293_GUARD_ZERO:-} ]]; then
+      echo "insmod /lib/modules/7.3.0-24-1.1-ARCH/kernel/drivers/soc/apple/apple-sep.ko xart_guard=1 xart_guard_pins=1 xart_guard=0"
+    elif [[ -n ${J293_PINS_ZERO:-} ]]; then
+      echo "insmod /lib/modules/7.3.0-24-1.1-ARCH/kernel/drivers/soc/apple/apple-sep.ko xart_guard=1 xart_guard_pins=1 xart-guard-pins=0"
     else
       echo "insmod /lib/modules/7.3.0-24-1.1-ARCH/kernel/drivers/soc/apple/apple-sep.ko xart_guard=1 xart_guard_pins=1"
     fi
@@ -2259,14 +2277,13 @@ exit 0
 STUB
 chmod +x "$j293_work/bin/"*
 j293_env() {
-  PATH="$j293_work/bin:$PATH" \
+  env PATH="$j293_work/bin:$PATH" \
     OMARCHY_MAC_TOUCHID_TREE="$j293_work/tree" \
     OMARCHY_MAC_TOUCHID_FIRMWARE="$j293_work/fw" \
     OMARCHY_MAC_TOUCHID_MODULES_DIR="$j293_work/modules" \
     OMARCHY_MAC_TOUCHID_AGREED="$j293_work/etc/omarchy-mac/touchid-on" \
     OMARCHY_MAC_TOUCHID_OPTIONS="$j293_work/etc/modprobe.d/omarchy-mac-touchid.conf" \
     OMARCHY_MAC_TOUCHID_STATUS="$j293_work/run/touchid" \
-    OMARCHY_MAC_TOUCHID_CMDLINE="$j293_work/cmdline" \
     OMARCHY_MAC_TOUCHID_PACMAN_DB="$j293_work/no-pacman" \
     "$@"
 }
@@ -2280,26 +2297,71 @@ J293_KREL=7.3.0-24-1.1-ARCH j293_env "$work/root/usr/lib/omarchy-mac/touchid-eli
   fail 'J293 kernel-ready passes with xart_guard_pins_j293=1'
 [[ $(J293_KREL=7.3.0-24-1.1-ARCH j293_env "$work/root/usr/lib/omarchy-mac/touchid-options" --running --print) == "xart_guard=1 xart_guard_pins=1" ]] ||
   fail 'J293 emits xart_guard=1 xart_guard_pins=1 for running kernel with j293 tag'
+# Mixed installed kernels (tagged + older untagged with xart_writes/provision_keybag):
+# J293 still emits only xart_guard=1 xart_guard_pins=1 and never unguarded write switches.
+[[ $(J293_KREL=7.3.0-24-1.1-ARCH j293_env "$work/root/usr/lib/omarchy-mac/touchid-options" --print) == "xart_guard=1 xart_guard_pins=1" ]] ||
+  fail 'J293 mixed installed kernels emit xart_guard=1 xart_guard_pins=1 without xart_writes'
+touch "$j293_work/etc/omarchy-mac/touchid-on"
+J293_KREL=7.3.0-24-1.1-ARCH j293_env "$work/root/usr/lib/omarchy-mac/touchid-options" --sync --locked ||
+  fail 'J293 --sync succeeds with mixed installed kernels'
+grep -Fxq 'options apple_sep xart_guard=1 xart_guard_pins=1' "$j293_work/etc/modprobe.d/omarchy-mac-touchid.conf" ||
+  fail 'J293 --sync writes only xart_guard=1 xart_guard_pins=1'
+# Untagged-only installed kernels and sysfs fallback never emit xart_writes on J293.
+mkdir -p "$j293_work/untagged-mods/7.3.0-24-1-ARCH/kernel/drivers/soc/apple"
+: >"$j293_work/untagged-mods/7.3.0-24-1-ARCH/kernel/drivers/soc/apple/apple-sep.ko"
+[[ -z $(J293_KREL=7.3.0-24-1-ARCH OMARCHY_MAC_TOUCHID_MODULES_DIR="$j293_work/untagged-mods" j293_env \
+  OMARCHY_MAC_TOUCHID_MODULES_DIR="$j293_work/untagged-mods" "$work/root/usr/lib/omarchy-mac/touchid-options" --print) ]] ||
+  fail 'J293 untagged-only kernels emit no options'
+J293_KREL=7.3.0-24-1-ARCH j293_env OMARCHY_MAC_TOUCHID_MODULES_DIR="$j293_work/untagged-mods" \
+  "$work/root/usr/lib/omarchy-mac/touchid-options" --sync --locked ||
+  fail 'J293 --sync succeeds when removing managed options for untagged-only kernels'
+[[ ! -e $j293_work/etc/modprobe.d/omarchy-mac-touchid.conf ]] ||
+  fail 'J293 --sync removes managed options when no installed kernel has the j293 tag'
+mkdir -p "$j293_work/empty-mods" "$j293_work/sysmod/parameters"
+: >"$j293_work/sysmod/parameters/xart_writes"
+: >"$j293_work/sysmod/parameters/provision_keybag"
+[[ -z $(J293_KREL=7.3.0-24-1-ARCH j293_env OMARCHY_MAC_TOUCHID_MODULES_DIR="$j293_work/empty-mods" \
+  OMARCHY_MAC_TOUCHID_MODULE="$j293_work/sysmod" "$work/root/usr/lib/omarchy-mac/touchid-options" --print) ]] ||
+  fail 'J293 sysfs fallback never emits unguarded xart_writes'
 J293_KREL=7.3.0-24-1.1-ARCH j293_env "$work/root/usr/lib/omarchy-mac/touchid-options" --verify-load ||
-  fail 'J293 --verify-load passes when modprobe and cmdline enforce xart_guard=1 xart_guard_pins=1'
+  fail 'J293 --verify-load passes when modprobe enforces xart_guard=1 xart_guard_pins=1'
+! J293_KREL=7.3.0-24-1.1-ARCH J293_UNTAGGED_TARGET=1 j293_env "$work/root/usr/lib/omarchy-mac/touchid-options" --verify-load >/dev/null 2>&1 ||
+  fail 'J293 --verify-load fails closed when insmod resolves an untagged updates/ module'
 ! J293_KREL=7.3.0-24-1.1-ARCH J293_BAD_OPTS=1 j293_env "$work/root/usr/lib/omarchy-mac/touchid-options" --verify-load >/dev/null 2>&1 ||
   fail 'J293 --verify-load fails closed when xart_guard_pins=1 is missing'
 ! J293_KREL=7.3.0-24-1.1-ARCH J293_SOFTDEP=1 j293_env "$work/root/usr/lib/omarchy-mac/touchid-options" --verify-load >/dev/null 2>&1 ||
   fail 'J293 --verify-load fails closed on softdep apple_sep'
 ! J293_KREL=7.3.0-24-1.1-ARCH J293_INSTALL=1 j293_env "$work/root/usr/lib/omarchy-mac/touchid-options" --verify-load >/dev/null 2>&1 ||
   fail 'J293 --verify-load fails closed on install directive'
-printf 'root=UUID=test apple_sep.xart_guard=0\n' >"$j293_work/cmdline"
-! J293_KREL=7.3.0-24-1.1-ARCH j293_env "$work/root/usr/lib/omarchy-mac/touchid-options" --verify-load >/dev/null 2>&1 ||
-  fail 'J293 --verify-load fails closed when cmdline overrides apple_sep.xart_guard=0'
-printf 'root=UUID=test apple-sep.xart-guard-pins=0\n' >"$j293_work/cmdline"
-! J293_KREL=7.3.0-24-1.1-ARCH j293_env "$work/root/usr/lib/omarchy-mac/touchid-options" --verify-load >/dev/null 2>&1 ||
-  fail 'J293 --verify-load fails closed when cmdline overrides apple-sep.xart-guard-pins=0'
+! J293_KREL=7.3.0-24-1.1-ARCH J293_GUARD_ZERO=1 j293_env "$work/root/usr/lib/omarchy-mac/touchid-options" --verify-load >/dev/null 2>&1 ||
+  fail 'J293 --verify-load fails closed when effective options override xart_guard=0'
+! J293_KREL=7.3.0-24-1.1-ARCH J293_PINS_ZERO=1 j293_env "$work/root/usr/lib/omarchy-mac/touchid-options" --verify-load >/dev/null 2>&1 ||
+  fail 'J293 --verify-load fails closed when effective options override xart-guard-pins=0'
+# Boot load unit rechecks consent and --verify-load after udevadm wait, before modprobe.
+load_unit="$work/root/usr/lib/systemd/system/omarchy-mac-touchid-load.service"
+wait_line=$(grep -n '^ExecStartPre=/usr/bin/udevadm wait ' "$load_unit" | head -n 1 | cut -d: -f1)
+recheck_consent_line=$(grep -n '^ExecStartPre=/usr/bin/test -e /etc/omarchy-mac/touchid-on$' "$load_unit" | head -n 1 | cut -d: -f1)
+recheck_verify_line=$(grep -n '^ExecStartPre=/usr/lib/omarchy-mac/touchid-options --verify-load$' "$load_unit" | head -n 1 | cut -d: -f1)
+modprobe_line=$(grep -n '^ExecStart=/usr/bin/modprobe apple-sep$' "$load_unit" | head -n 1 | cut -d: -f1)
+[[ -n $wait_line && -n $recheck_consent_line && -n $recheck_verify_line && -n $modprobe_line ]] &&
+  (( wait_line < recheck_consent_line && recheck_consent_line < recheck_verify_line && recheck_verify_line < modprobe_line )) ||
+  fail 'omarchy-mac-touchid-load.service rechecks touchid-on and --verify-load after udevadm wait and before modprobe'
+# Non-J293 replacement module in updates/ takes precedence for --running --print.
+j616c_work=$work/j616c-updates
+mkdir -p "$j616c_work/tree" "$j616c_work/modules/7.3.0-24-1-ARCH/kernel/drivers/soc/apple" \
+  "$j616c_work/modules/7.3.0-24-1-ARCH/updates"
+printf 'apple,j616c\0apple,t6041\0apple,arm-platform\0' >"$j616c_work/tree/compatible"
+: >"$j616c_work/modules/7.3.0-24-1-ARCH/kernel/drivers/soc/apple/apple-sep.ko"
+: >"$j616c_work/modules/7.3.0-24-1-ARCH/updates/apple-sep.ko"
+[[ $(J293_KREL=7.3.0-24-1-ARCH j293_env OMARCHY_MAC_TOUCHID_TREE="$j616c_work/tree" \
+  OMARCHY_MAC_TOUCHID_MODULES_DIR="$j616c_work/modules" "$work/root/usr/lib/omarchy-mac/touchid-options" --running --print) == "xart_guard=1" ]] ||
+  fail 'J616c --running --print inspects updates/ replacement module over packaged kernel/ module'
 pass 'J293 guarded Touch ID gates on xart_guard_pins_j293=1, emits guard+pins options, and verifies load fail-closed'
 
 if command -v systemd-analyze >/dev/null; then
   stub_systemd_boot_targets "$work/root"
   mkdir -p "$work/root/usr/bin"
-  for command in omarchy-hw-apple-silicon modprobe udevadm; do
+  for command in omarchy-hw-apple-silicon modprobe udevadm test; do
     printf '#!/bin/sh\nexit 0\n' >"$work/root/usr/bin/$command"
     chmod +x "$work/root/usr/bin/$command"
   done

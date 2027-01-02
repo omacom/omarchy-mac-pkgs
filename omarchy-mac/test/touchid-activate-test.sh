@@ -331,7 +331,13 @@ attributes ready attached empty unverified
 OMARCHY_MAC_TOUCHID_TREE=$j293_tree OMARCHY_MAC_TOUCHID_MODULE=$j293_mod activate &&
   [[ $(<"$status") == "ready" ]] ||
   fail 'J293 activates cleanly with xart_guard=1 and xart_guard_pins=1'
-pass 'J293 activation enforces live xart_guard=1 and xart_guard_pins=1 and rejects legacy matching'
+# A ready record from earlier this boot stands if an update re-runs activation
+# and encounters matching=legacy.
+echo ready >"$status"
+attributes ready attached empty legacy
+run_script && [[ $(<"$status") == "ready" ]] ||
+  fail 'previous ready status stands when matching reports legacy'
+pass 'J293 activation enforces live xart_guard=1 and xart_guard_pins=1 and rejects fresh-boot legacy matching'
 
 if command -v systemd-analyze >/dev/null; then
   stub_systemd_boot_targets "$work/root"

@@ -52,8 +52,20 @@ j293_kernel_ready() {
   local -a mods=()
   release=$(uname -r 2>/dev/null) || return 1
   [[ -n $release ]] || return 1
+  if [[ $modules_dir == "/usr/lib/modules" ]]; then
+    parms=$(modinfo -k "$release" -F parm apple_sep 2>/dev/null) || return 1
+    abi=$(modinfo -k "$release" -F xart_guard_pins_abi apple_sep 2>/dev/null) || return 1
+    tag=$(modinfo -k "$release" -F xart_guard_pins_j293 apple_sep 2>/dev/null) || return 1
+    grep -Eq '^xart_guard(:|$)' <<<"$parms" &&
+      grep -Eq '^xart_guard_pins(:|$)' <<<"$parms" &&
+      [[ $abi == "1" && $tag == "1" ]]
+    return $?
+  fi
   shopt -s nullglob
-  mods=("$modules_dir/$release"/kernel/drivers/soc/apple/apple*sep.ko*)
+  mods=("$modules_dir/$release"/updates/apple*sep.ko*)
+  if (( ${#mods[@]} == 0 )); then
+    mods=("$modules_dir/$release"/kernel/drivers/soc/apple/apple*sep.ko*)
+  fi
   shopt -u nullglob
   if (( ${#mods[@]} > 0 )); then
     for mod in "${mods[@]}"; do
@@ -66,16 +78,6 @@ j293_kernel_ready() {
         return 0
       fi
     done
-    return 1
-  fi
-  if [[ $modules_dir == "/usr/lib/modules" ]]; then
-    parms=$(modinfo -k "$release" -F parm apple_sep 2>/dev/null) || return 1
-    abi=$(modinfo -k "$release" -F xart_guard_pins_abi apple_sep 2>/dev/null) || return 1
-    tag=$(modinfo -k "$release" -F xart_guard_pins_j293 apple_sep 2>/dev/null) || return 1
-    grep -Eq '^xart_guard(:|$)' <<<"$parms" &&
-      grep -Eq '^xart_guard_pins(:|$)' <<<"$parms" &&
-      [[ $abi == "1" && $tag == "1" ]]
-    return $?
   fi
   return 1
 }
