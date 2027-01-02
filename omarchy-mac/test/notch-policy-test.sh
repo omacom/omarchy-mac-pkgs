@@ -207,17 +207,42 @@ fi
 STUB
 chmod +x "$work/bin/sleep"
 
-# Positive case: notched 7.3+ panel creates notch on second wait step and gets shown.
+# Positive case: legacy apple,notch-height panel creates notch on second wait step and gets shown.
 rm -f "$edp"
 : >"$sleep_calls"
 printf '\0\0\0\100' >"$work/proc/device-tree/soc/dcp@1/apple,notch-height"
 SLEEP_CALLS="$sleep_calls" CREATE_NOTCH_ON_CALL=2 CREATE_NOTCH_FILE="$edp" \
   run_policy card1-eDP-1
-[[ $(<"$edp") == "shown" ]] || fail 'bounded wait catches late-registered notch attribute'
+[[ $(<"$edp") == "shown" ]] || fail 'bounded wait catches late-registered notch attribute (apple,notch-height)'
 (( $(wc -l <"$sleep_calls") == 2 )) ||
-  fail 'bounded wait stops as soon as notch attribute appears' "$(wc -l <"$sleep_calls")"
+  fail 'bounded wait stops as soon as notch attribute appears (apple,notch-height)' "$(wc -l <"$sleep_calls")"
+rm -f "$work/proc/device-tree/soc/dcp@1/apple,notch-height"
 
-# Inverse: older kernel with show_notch parameter performs zero wait calls.
+# Positive case: 7.3 DTB apple,panel-cutout via soc/dcp* glob enters the bounded wait.
+rm -f "$edp"
+: >"$sleep_calls"
+mkdir -p "$work/proc/device-tree/soc/dcp@286e00000"
+printf '\0\0\0\100' >"$work/proc/device-tree/soc/dcp@286e00000/apple,panel-cutout"
+SLEEP_CALLS="$sleep_calls" CREATE_NOTCH_ON_CALL=2 CREATE_NOTCH_FILE="$edp" \
+  run_policy card1-eDP-1
+[[ $(<"$edp") == "shown" ]] || fail 'bounded wait catches late-registered notch attribute (7.3 apple,panel-cutout glob)'
+(( $(wc -l <"$sleep_calls") == 2 )) ||
+  fail 'bounded wait stops as soon as notch attribute appears (7.3 apple,panel-cutout glob)' "$(wc -l <"$sleep_calls")"
+rm -rf "$work/proc/device-tree/soc/dcp@286e00000"
+
+# Positive case: 7.3 DTB apple,panel-cutout via /aliases/dcp enters the bounded wait.
+rm -f "$edp"
+: >"$sleep_calls"
+mkdir -p "$work/proc/device-tree/aliases" "$work/proc/device-tree/custom/dcp-internal"
+printf '/custom/dcp-internal\0' >"$work/proc/device-tree/aliases/dcp"
+printf '\0\0\0\100' >"$work/proc/device-tree/custom/dcp-internal/apple,panel-cutout"
+SLEEP_CALLS="$sleep_calls" CREATE_NOTCH_ON_CALL=2 CREATE_NOTCH_FILE="$edp" \
+  run_policy card1-eDP-1
+[[ $(<"$edp") == "shown" ]] || fail 'bounded wait catches late-registered notch attribute (7.3 apple,panel-cutout alias)'
+(( $(wc -l <"$sleep_calls") == 2 )) ||
+  fail 'bounded wait stops as soon as notch attribute appears (7.3 apple,panel-cutout alias)' "$(wc -l <"$sleep_calls")"
+
+# Inverse: older kernel with show_notch parameter performs zero wait calls even with apple,panel-cutout.
 rm -f "$edp"
 : >"$sleep_calls"
 mkdir -p "$work/sys/module/appledrm/parameters"
@@ -225,16 +250,15 @@ printf 'Y\n' >"$work/sys/module/appledrm/parameters/show_notch"
 SLEEP_CALLS="$sleep_calls" run_policy card1-eDP-1
 (( $(wc -l <"$sleep_calls") == 0 )) ||
   fail 'older kernel with show_notch parameter performs zero wait calls' "$(wc -l <"$sleep_calls")"
-rm -rf "$work/sys/module"
+rm -rf "$work/sys/module" "$work/proc/device-tree/aliases" "$work/proc/device-tree/custom"
 
-# Inverse: non-notched Mac without apple,notch-height performs zero wait calls.
-rm -f "$work/proc/device-tree/soc/dcp@1/apple,notch-height"
+# Inverse: non-notched Mac without apple,panel-cutout or apple,notch-height performs zero wait calls.
 : >"$sleep_calls"
 SLEEP_CALLS="$sleep_calls" run_policy card1-eDP-1
 (( $(wc -l <"$sleep_calls") == 0 )) ||
   fail 'non-notched Mac performs zero wait calls' "$(wc -l <"$sleep_calls")"
 rm -f "$work/bin/sleep"
-pass 'bounded late-register wait is deterministic and skips older kernels and non-notched Macs'
+pass 'bounded late-register wait handles apple,panel-cutout and apple,notch-height and skips older kernels and non-notched Macs'
 
 # omarchy-mac-setup-system only runs notch-policy-apply on a booted, non-chroot live root.
 setup_stage="$work/setup-stage"

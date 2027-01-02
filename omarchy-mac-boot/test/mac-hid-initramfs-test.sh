@@ -112,8 +112,8 @@ grep -Fq 'apple/tpmtfw-' "$hid_conf" ||
   fail "the HID drop-in documents the MTP firmware path"
 grep -Fq 'dockchannel-hid' "$hid_conf" ||
   fail "the HID drop-in names dockchannel-hid"
-if grep -v '^#' "$hid_conf" | grep -Eq 'apple-mtp|apple_mtp'; then
-  fail "linux-aurora has no apple-mtp module to name"
+if grep -v '^#' "$hid_conf" | grep -Eq '(^|[^[:alnum:]_-])apple[-_]mtp([^[:alnum:]_-]|$)'; then
+  fail "linux-aurora has no standalone apple-mtp module to name"
 fi
 echo 'ok - original late vendorfw preserved; distinct omarchy-vendorfw-initrd predecessor'
 
@@ -124,9 +124,11 @@ mkdir -p "$stub" "$tmp/modinfo"
 
 cat >"$stub/modinfo" <<'SH'
 #!/bin/sh
-module=
 kernel=
 want_filename=0
+if [ -n "$MODINFO_LOG" ]; then
+  printf '%s\n' "$*" >>"$MODINFO_LOG"
+fi
 while [ $# -gt 0 ]; do
   case $1 in
     -F)
@@ -137,18 +139,26 @@ while [ $# -gt 0 ]; do
       kernel=$2
       shift 2
       ;;
-    *) module=$1; shift ;;
+    *) break ;;
   esac
 done
 # The drop-in must ask for the target kernel; a lookup without -k is refused too.
 [ "$kernel" = "$EXPECTED_KERNEL" ] || exit 64
-[ -n "$MODINFO_DIR" ] && [ -f "$MODINFO_DIR/$module" ] || exit 1
-read -r filename <"$MODINFO_DIR/$module" || exit 1
-if [ "$want_filename" -eq 1 ]; then
-  printf '%s\n' "$filename"
-  exit 0
-fi
-printf 'filename:%s\n' "$filename"
+[ $# -gt 0 ] || exit 64
+rc=0
+for module in "$@"; do
+  if [ -n "$MODINFO_DIR" ] && [ -f "$MODINFO_DIR/$module" ]; then
+    read -r filename <"$MODINFO_DIR/$module" || { rc=1; continue; }
+    if [ "$want_filename" -eq 1 ]; then
+      printf '%s\n' "$filename"
+    else
+      printf 'filename:%s\n' "$filename"
+    fi
+  else
+    rc=1
+  fi
+done
+exit "$rc"
 SH
 chmod +x "$stub/modinfo"
 
@@ -165,14 +175,15 @@ write_modinfo() {
 
 source_hid() {
   write_modinfo "$@"
-  export MODINFO_DIR=$tmp/modinfo EXPECTED_KERNEL=fixture-target-kernel
+  : >"$tmp/modinfo.log"
+  export MODINFO_DIR=$tmp/modinfo MODINFO_LOG=$tmp/modinfo.log EXPECTED_KERNEL=fixture-target-kernel
   PATH="$stub:$PATH" bash -c '
     MODULES=(btrfs)
     FILES=()
     KERNELVERSION=$EXPECTED_KERNEL
     source "$1"
     status=$?
-    printf "%s\n" "$status" "${MODULES[*]}" "$(declare -p _omarchy_mac_hid_module 2>/dev/null || echo unset)"
+    printf "%s\n" "$status" "${MODULES[*]}" "$(declare -p _omarchy_mac_hid_module _omarchy_mac_hid_found _omarchy_mac_hid_kver 2>/dev/null || echo unset)"
   ' bash "$hid_conf"
 }
 
@@ -184,12 +195,18 @@ mapfile -t sourced < <(source_hid \
   thunderbolt=/lib/modules/x/thunderbolt.ko \
   thunderbolt_apple=/lib/modules/x/thunderbolt_apple.ko \
   dwc3-apple=/lib/modules/x/dwc3-apple.ko \
+  sn201202x=/lib/modules/x/sn201202x.ko.zst \
+  hid-apple-mtp-kiwi=/lib/modules/x/hid-apple-mtp-kiwi.ko \
+  hid-apple-mtp-haptic=/lib/modules/x/hid-apple-mtp-haptic.ko \
+  macsmc-power=/lib/modules/x/macsmc-power.ko \
   spi-hid-apple-of='(builtin)')
 [[ ${sourced[0]} == 0 ]] || fail "the drop-in sources cleanly" "status ${sourced[0]}"
-[[ ${sourced[1]} == "btrfs hid_apple hid_magicmouse dockchannel-hid usbhid thunderbolt thunderbolt_apple dwc3-apple" ]] ||
-  fail "modular HID drivers, thunderbolt and thunderbolt_apple (dock keyboards, omarchy-mx-mac#86) and dwc3-apple (Type-C ports and displays, omacom/linux-aurora#380) are early-loaded; built-in SPI HID is left out" "MODULES=(${sourced[1]})"
+[[ ${sourced[1]} == "btrfs hid_apple hid_magicmouse dockchannel-hid usbhid thunderbolt thunderbolt_apple dwc3-apple sn201202x hid-apple-mtp-kiwi hid-apple-mtp-haptic macsmc-power" ]] ||
+  fail "modular HID, MTP, USB4/Type-C and macsmc-power drivers are early-loaded; built-in SPI HID is left out" "MODULES=(${sourced[1]})"
 [[ ${sourced[2]} == unset ]] || fail "the drop-in leaves no variable behind" "${sourced[2]}"
-echo 'ok - modular HID drivers, thunderbolt and dwc3-apple are early-loaded and built-in SPI HID is skipped'
+(( $(wc -l <"$tmp/modinfo.log") == 1 )) ||
+  fail "the HID drop-in batches all module checks into one modinfo call" "$(cat "$tmp/modinfo.log")"
+echo 'ok - modular HID, MTP, USB4/Type-C and macsmc-power drivers are early-loaded in one batched modinfo call'
 
 mapfile -t sourced < <(source_hid hid_apple=/lib/modules/x/hid-apple.ko)
 [[ ${sourced[0]} == 0 ]] || fail "a kernel missing some drivers still sources cleanly" "status ${sourced[0]}"
@@ -328,7 +345,8 @@ mint_ko() {
 }
 
 for module in hid-apple hid-magicmouse dockchannel-hid usbhid thunderbolt thunderbolt_apple \
-  dwc3-apple crypto_lzo crypto_lz4 dm_crypt dm_integrity ext4 vfat overlay btrfs; do
+  dwc3-apple sn201202x hid-apple-mtp-kiwi hid-apple-mtp-haptic macsmc-power \
+  crypto_lzo crypto_lz4 dm_crypt dm_integrity ext4 vfat overlay btrfs; do
   mint_ko "$module"
 done
 # HID drop-in looks under drivers/hid as well as extra/.
@@ -398,6 +416,10 @@ grep -Eq 'usbhid' "$list" || fail "lsinitcpio lists usbhid" "$(cat "$list")"
 grep -Eq '(^|/)thunderbolt\.ko' "$list" || fail "lsinitcpio lists thunderbolt (dock keyboards, omarchy-mx-mac#86)" "$(cat "$list")"
 grep -Eq '(^|/)thunderbolt[-_]apple\.ko' "$list" || fail "lsinitcpio lists thunderbolt_apple, the Apple Silicon USB4 host router" "$(cat "$list")"
 grep -Eq '(^|/)dwc3[-_]apple\.ko' "$list" || fail "lsinitcpio lists dwc3-apple, the Type-C USB controller glue (omacom/linux-aurora#380)" "$(cat "$list")"
+grep -Eq '(^|/)sn201202x\.ko' "$list" || fail "lsinitcpio lists sn201202x" "$(cat "$list")"
+grep -Eq '(^|/)hid[-_]apple[-_]mtp[-_]kiwi\.ko' "$list" || fail "lsinitcpio lists hid-apple-mtp-kiwi" "$(cat "$list")"
+grep -Eq '(^|/)hid[-_]apple[-_]mtp[-_]haptic\.ko' "$list" || fail "lsinitcpio lists hid-apple-mtp-haptic" "$(cat "$list")"
+grep -Eq '(^|/)macsmc[-_]power\.ko' "$list" || fail "lsinitcpio lists macsmc-power" "$(cat "$list")"
 grep -Fq 'omarchy-vendorfw.sh' "$list" || fail "lsinitcpio lists the late vendorfw script"
 grep -Fq 'omarchy-vendorfw-initrd.sh' "$list" || fail "lsinitcpio lists the early vendorfw helper"
 grep -Fq 'omarchy-vendorfw.service' "$list" || fail "lsinitcpio lists the late vendorfw unit"
