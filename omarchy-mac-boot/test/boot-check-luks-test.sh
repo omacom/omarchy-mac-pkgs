@@ -7,6 +7,7 @@ source "$(dirname "$0")/base-test.sh"
 require_command gzip
 require_command realpath
 require_command b2sum
+require_command xkbcli
 
 check="$ROOT/bin/omarchy-apple-silicon-boot-check"
 test_tmp=$(mktemp -d)
@@ -590,6 +591,72 @@ initrd_carries "${danish[@]}"
 rm "$initrd_tree/usr/share/X11/xkb/symbols/dk"
 TEST_INITRD_TREE=$initrd_tree run_check
 expect_fail "a Plymouth image without the XKB symbols" "missing the XKB symbols for dk"
+
+custom_layout() {
+  local stock=$initrd_tree/usr/share/X11/xkb
+  system
+  encrypt_root
+  host_layout KEYMAP=uk XKBLAYOUT="$1"
+  initrd_carries KEYMAP=uk XKBLAYOUT="$1"
+  rm "$stock/symbols/gbmac"
+
+  # A one-key keyboard for real xkbcli, independent of the installed layouts.
+  mkdir -p "$stock"/{keycodes,types,compat,rules}
+  cat >"$stock/rules/evdev" <<'RULES'
+! model = keycodes
+  * = test
+! model = types
+  * = test
+! model = compat
+  * = test
+! layout = symbols
+  * = %l
+! layout[1] = symbols
+  * = %l[1]
+! layout[2] = symbols
+  * = +%l[2]:2
+RULES
+  echo 'xkb_keycodes "test" { <AC01> = 38; };' >"$stock/keycodes/test"
+  echo 'xkb_types "test" { };' >"$stock/types/test"
+  echo 'xkb_compatibility "test" { };' >"$stock/compat/test"
+  echo 'xkb_symbols "basic" { key <AC01> { [ a ] }; };' >"$stock/symbols/gb"
+  cp "$stock/symbols/gb" "$stock/symbols/us"
+  mkdir -p "$initrd_tree/etc/xkb/symbols"
+  echo 'default xkb_symbols "basic" { include "gb(basic)" };' >"$initrd_tree/etc/xkb/symbols/gbmac"
+}
+
+custom_layout gbmac
+TEST_INITRD_TREE=$initrd_tree run_check
+expect_pass "a Plymouth image carrying custom XKB symbols in /etc/xkb"
+
+rm "$initrd_tree/usr/share/X11/xkb/symbols/gb"
+TEST_INITRD_TREE=$initrd_tree run_check
+expect_fail "a custom layout missing the symbols it includes" "the XKB layout XKBLAYOUT=gbmac does not load"
+
+rm "$initrd_tree/etc/xkb/symbols/gbmac"
+TEST_INITRD_TREE=$initrd_tree run_check
+expect_fail "a Plymouth image missing custom XKB symbols from both /usr/share/X11/xkb and /etc/xkb" "missing the XKB symbols for gbmac"
+
+custom_layout gbmac
+mkdir -p "$initrd_tree/etc/xkb/rules"
+echo '! include %S/evdev' >"$initrd_tree/etc/xkb/rules/evdev"
+XKB_CONFIG_ROOT="$initrd_tree/usr/share/X11/xkb" TEST_INITRD_TREE=$initrd_tree run_check
+expect_fail "the host cannot supply the image's missing %S/evdev" "the XKB layout XKBLAYOUT=gbmac does not load"
+
+mkdir -p "$initrd_tree/usr/share/xkeyboard-config-2/rules"
+cp "$initrd_tree/usr/share/X11/xkb/rules/evdev" "$initrd_tree/usr/share/xkeyboard-config-2/rules/"
+mv "$initrd_tree/etc/xkb/rules/evdev" "$initrd_tree/etc/xkb/rules/custom"
+echo '! include %E/custom' >"$initrd_tree/etc/xkb/rules/evdev"
+XKB_CONFIG_EXTRA_PATH="$test_tmp/absent" TEST_INITRD_TREE=$initrd_tree run_check
+expect_pass "the image supplies both %E/custom and %S/evdev"
+
+custom_layout gbmac,us
+TEST_INITRD_TREE=$initrd_tree run_check
+expect_pass "a multi-layout Plymouth image spanning /etc/xkb and /usr/share/X11/xkb"
+
+rm "$initrd_tree/usr/share/X11/xkb/symbols/us"
+TEST_INITRD_TREE=$initrd_tree run_check
+expect_fail "a multi-layout image where /etc/xkb does not hide a missing stock layout" "missing the XKB symbols for us"
 
 system
 encrypt_root

@@ -88,7 +88,7 @@ boot_image_layout_missing() {
   if [[ -e $dir/usr/bin/plymouthd && -n $layout ]]; then
     IFS=, read -r -a xkb_layouts <<<"$layout"
     for xkb_layout in "${xkb_layouts[@]}"; do
-      [[ -z $xkb_layout || -e $dir/usr/share/X11/xkb/symbols/$xkb_layout ]] ||
+      [[ -z $xkb_layout || -e $dir/usr/share/X11/xkb/symbols/$xkb_layout || -e $dir/etc/xkb/symbols/$xkb_layout ]] ||
         echo "the XKB symbols for $xkb_layout"
     done
   fi
@@ -101,8 +101,7 @@ boot_image_layout_missing() {
 # what does not and fails. Runs as root (chroot); xkbcli comes with
 # libxkbcommon, which Plymouth depends on.
 boot_image_layout_loads() {
-  local dir=$1 keymap setting value names=""
-  local -a xkb=(--test --include "$dir/usr/share/X11/xkb" --rules evdev)
+  local dir=$1 keymap
   for keymap in "$(vconsole_value KEYMAP "$2")" "$(vconsole_value KEYMAP_TOGGLE "$2")"; do
     [[ -n $keymap && $keymap != @kernel ]] || continue
     chroot "$dir" /usr/bin/loadkeys -q -b "$keymap" >/dev/null 2>&1 || {
@@ -110,12 +109,25 @@ boot_image_layout_loads() {
       return 1
     }
   done
+  boot_image_xkb_loads "$dir" "$2"
+}
+
+# The boot check can compile Plymouth's layout without chroot or loadkeys.
+boot_image_xkb_loads() {
+  local dir=$1 setting value names=""
   [[ -e $dir/usr/bin/plymouthd && -n $(vconsole_value XKBLAYOUT "$2") ]] || return 0
+  local -a xkb=(--test)
+  if [[ -d $dir/etc/xkb ]]; then
+    xkb+=(--include "$dir/etc/xkb")
+  fi
+  xkb+=(--include "$dir/usr/share/X11/xkb" --rules evdev)
   for setting in XKBMODEL:--model XKBLAYOUT:--layout XKBVARIANT:--variant XKBOPTIONS:--options; do
     value=$(vconsole_value "${setting%%:*}" "$2")
     [[ -z $value ]] || xkb+=("${setting#*:}" "$value") names+=" ${setting%%:*}=$value"
   done
-  xkbcli compile-keymap "${xkb[@]}" >/dev/null 2>&1 || {
+  # --include leaves %S and %E pointing at the host's system and extra rules.
+  XKB_CONFIG_ROOT="$dir/usr/share/xkeyboard-config-2" XKB_CONFIG_EXTRA_PATH="$dir/etc/xkb" \
+    xkbcli compile-keymap "${xkb[@]}" >/dev/null 2>&1 || {
     echo "the XKB layout${names}"
     return 1
   }
