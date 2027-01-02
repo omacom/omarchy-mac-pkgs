@@ -32,6 +32,8 @@ fail() {
 
 grep -Fq 'After=sysroot.mount' "$late_unit" ||
   fail "the late unit still waits for sysroot.mount"
+grep -Fq 'ConditionPathExists=/etc/initrd-release' "$late_unit" ||
+  fail "the late unit only runs inside the initramfs"
 grep -Fq 'Before=cryptsetup-pre.target' "$early_unit" ||
   fail "the early unit is ordered Before=cryptsetup-pre.target"
 if grep -E '^(After|Wants|Requires|BindsTo)=' "$early_unit" | grep -Fq 'dev-disk-by'; then
@@ -95,6 +97,8 @@ grep -Eq '^[[:space:]]*udevadm trigger --action=add --subsystem-match=platform' 
   fail "the early helper still replays platform devices"
 grep -Fq 'add_binary timeout' "$install_hook" ||
   fail "the install hook adds timeout, which bounds the replay wait"
+grep -Fq 'add_binary findmnt' "$install_hook" ||
+  fail "the install hook adds findmnt so the late helper can reuse an existing ESP mount"
 grep -Eq '^[[:space:]]*bound="timeout 10"' "$early_sh" ||
   fail "the early helper bounds the input replay wait to 10 seconds"
 grep -Fq '$bound udevadm trigger' <<<"$settled" ||
