@@ -226,7 +226,7 @@ pass "a Limine upgrade only replaces the U-Boot slot"
 # directory the installer writes install.conf into is never touched.
 mkdir -p "$esp/omarchy" "$esp/0123456789abcdef0123456789abcdef"
 sed -i.bak '1i\
-comment: machine-id=0123456789abcdef0123456789abcdef
+comment: machine-id=0123456789abcdef0123456789abcdef order-priority=50
 ' "$esp/limine.conf"
 : >"$calls"
 run || fail "the leaf runs against a menu from another identity"
@@ -283,6 +283,35 @@ OMARCHY_IMAGE_BOOT_REBUILD="$request" OMARCHY_GRUB_PROBE=omarchy-test-absent-gru
 cmp -s "$esp/limine.conf" "$test_tmp/keyed-menu" || fail "a keyed menu is not keyed again" "$(cat "$esp/limine.conf")"
 [[ $(grep -c '^comment: machine-id=' "$esp/limine.conf") == 1 ]] || fail "a second run leaves one identity line" "$(cat "$esp/limine.conf")"
 pass "a menu keyed to this Mac is not keyed again"
+
+# Losing the local ID does not make the menu and its history foreign.
+local_id=$(<"$etc/machine-id")
+mkdir -p "$esp/$local_id"
+printf 'saved\n' >"$esp/$local_id/history"
+for invalid_id in "" uninitialized 00000000000000000000000000000000; do
+  : >"$calls"
+  printf '%s' "$invalid_id" >"$etc/machine-id"
+  status=0
+  TEST_CONDITIONAL_SOURCE=1 run 2>"$test_tmp/err" || status=$?
+  [[ -s $esp/$local_id/history ]] || fail "setup removed this Mac's history without a valid ID"
+  cmp -s "$esp/limine.conf" "$test_tmp/keyed-menu" || fail "the existing keyed menu changed"
+  if (( status == 0 )) || [[ -s $calls ]] || ! grep -Fq '/etc/machine-id' "$test_tmp/err"; then
+    fail "an invalid ID must stop activation before rebuilding" "$(cat "$test_tmp/err")"
+  fi
+done
+printf '%s\n' "$local_id" >"$etc/machine-id"
+pass "a keyed menu keeps its history when this Mac's identity is unavailable"
+
+# A disabled entry or a longer value does not name this history directory.
+other_id=11112222333344445555666677778888
+mkdir -p "$esp/$other_id"
+printf '# comment: machine-id=%s order-priority=50\n' "$other_id" >>"$esp/limine.conf"
+printf 'comment: machine-id=%s8\n' "$other_id" >>"$esp/limine.conf"
+cp "$esp/limine.conf" "$test_tmp/commented-menu"
+OMARCHY_IMAGE_BOOT_REBUILD="$request" OMARCHY_GRUB_PROBE=omarchy-test-absent-grub-probe run || fail "an unrelated identity stops activation"
+[[ -d $esp/$other_id ]] || fail "an unrelated identity removed another installation's history"
+cmp -s "$esp/limine.conf" "$test_tmp/commented-menu" || fail "an unrelated identity replaced the menu"
+pass "only complete identity lines can mark another installation's history for removal"
 
 # An identity-less menu whose entry is not Omarchy's gets no identity line.
 rm -f "$request"
