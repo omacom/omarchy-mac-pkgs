@@ -1,54 +1,80 @@
 #!/bin/bash
 # Apply mq-deadline and nr_requests=1024 on an Apple ANS2 NVMe disk queue.
+# Takes a disk (nvme0n1), or --controller and a controller (nvme0) for all of its disks.
 set -euo pipefail
 
-omarchy-hw-apple-silicon 2>/dev/null || exit 0
-
-dev=${1:-}
-[[ $dev =~ ^nvme[0-9]+n[0-9]+$ ]] || exit 0
-
 sys=${OMARCHY_SYS_ROOT:-/sys}
-qdir="$sys/block/$dev/queue"
-sched="$qdir/scheduler"
-nr="$qdir/nr_requests"
 target_sched=mq-deadline
 target_nr=1024
 max_tries=${OMARCHY_NVME_TRIES:-10}
 retry_delay=${OMARCHY_NVME_DELAY:-0.05}
 
-[[ -r $sched && -w $sched ]] || exit 0
+apply_disk() {
+  local dev=$1 qdir sched nr cur cur_nr i
+  [[ $dev =~ ^nvme[0-9]+n[0-9]+$ ]] || return 0
 
-# Switch to mq-deadline first (none caps nr_requests at hardware queue_depth).
-# Retry briefly because Apple ANS2 namespaces share a tagset lock on elevator switch.
-cur=$(<"$sched") || exit 0
-if [[ $cur != *"[${target_sched}]"* && $cur != "$target_sched" ]]; then
-  [[ $cur == *"$target_sched"* ]] || exit 0
+  qdir="$sys/block/$dev/queue"
+  sched="$qdir/scheduler"
+  nr="$qdir/nr_requests"
+  [[ -r $sched && -w $sched ]] || return 0
+
+  # Switch to mq-deadline first (none caps nr_requests at hardware queue_depth).
+  # Retry briefly because Apple ANS2 namespaces share a tagset lock on elevator switch.
+  cur=$(<"$sched") || return 0
+  if [[ $cur != *"[${target_sched}]"* && $cur != "$target_sched" ]]; then
+    [[ $cur == *"$target_sched"* ]] || return 0
+    for (( i = 0; i < max_tries; i++ )); do
+      if printf '%s\n' "$target_sched" >"$sched" 2>/dev/null; then
+        cur=$(<"$sched") || break
+        [[ $cur == *"[${target_sched}]"* || $cur == "$target_sched" ]] && break
+      fi
+      [[ $retry_delay == 0 ]] || sleep "$retry_delay"
+    done
+  fi
+
+  cur=$(<"$sched") || return 0
+  if [[ $cur != *"[${target_sched}]"* && $cur != "$target_sched" ]]; then
+    echo "nvme-scheduler-apply: failed to set $target_sched on $dev" >&2
+    return 0
+  fi
+
+  [[ -r $nr && -w $nr ]] || return 0
+  cur_nr=$(<"$nr") || return 0
+  [[ $cur_nr != "$target_nr" ]] || return 0
+
   for (( i = 0; i < max_tries; i++ )); do
-    if printf '%s\n' "$target_sched" >"$sched" 2>/dev/null; then
-      cur=$(<"$sched") || break
-      [[ $cur == *"[${target_sched}]"* || $cur == "$target_sched" ]] && break
+    if printf '%s\n' "$target_nr" >"$nr" 2>/dev/null; then
+      cur_nr=$(<"$nr") || break
+      [[ $cur_nr != "$target_nr" ]] || return 0
     fi
     [[ $retry_delay == 0 ]] || sleep "$retry_delay"
   done
-fi
 
-cur=$(<"$sched") || exit 0
-if [[ $cur != *"[${target_sched}]"* && $cur != "$target_sched" ]]; then
-  echo "nvme-scheduler-apply: failed to set $target_sched on $dev" >&2
-  exit 0
-fi
+  echo "nvme-scheduler-apply: failed to set nr_requests=$target_nr on $dev" >&2
+  return 0
+}
 
-[[ -r $nr && -w $nr ]] || exit 0
-cur_nr=$(<"$nr") || exit 0
-[[ $cur_nr == "$target_nr" ]] && exit 0
+# A controller reset, as on resume, reattaches each disk's scheduler at the
+# default depth and sends the disks no uevent, so every disk gets it again.
+apply_controller() {
+  local controller=$1 directory transport disk
+  [[ $controller =~ ^nvme[0-9]+$ ]] || return 0
 
-for (( i = 0; i < max_tries; i++ )); do
-  if printf '%s\n' "$target_nr" >"$nr" 2>/dev/null; then
-    cur_nr=$(<"$nr") || break
-    [[ $cur_nr == "$target_nr" ]] && exit 0
+  directory="$sys/class/nvme/$controller"
+  [[ -r $directory/transport ]] || return 0
+  transport=$(<"$directory/transport") || return 0
+  [[ $transport == "apple-nvme" ]] || return 0
+
+  shopt -s nullglob
+  for disk in "$directory/$controller"n*; do
+    apply_disk "${disk##*/}"
+  done
+}
+
+if omarchy-hw-apple-silicon 2>/dev/null; then
+  if [[ ${1:-} == "--controller" ]]; then
+    apply_controller "${2:-}"
+  else
+    apply_disk "${1:-}"
   fi
-  [[ $retry_delay == 0 ]] || sleep "$retry_delay"
-done
-
-echo "nvme-scheduler-apply: failed to set nr_requests=$target_nr on $dev" >&2
-exit 0
+fi
