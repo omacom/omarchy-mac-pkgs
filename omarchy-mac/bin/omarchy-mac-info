@@ -1,0 +1,125 @@
+#!/usr/bin/python3
+# omarchy:summary=Show Mac hardware, firmware and package versions for a support request
+# omarchy:args=[--json]
+# omarchy:examples=omarchy mac info | omarchy mac info --json
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+PACKAGES = (
+    "omarchy", "omarchy-dev", "omarchy-settings", "omarchy-settings-dev",
+    "omarchy-mac", "omarchy-mac-boot", "linux-aurora", "m1n1-aurora", "aura",
+    "uboot-asahi", "uboot-aurora", "limine", "mesa-aurora", "vulkan-aurora",
+)
+REPOSITORIES = {"omarchy", "core", "extra", "alarm", "aur", "asahi-alarm"}
+VERSION = re.compile(r"[A-Za-z0-9.+:_~-]{1,128}")
+
+
+def query(*args):
+    try:
+        result = subprocess.run(
+            args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=5, encoding="utf-8", errors="replace",
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    # pacman still lists installed packages when another name was missing.
+    if result.returncode and not (args[0] == "pacman" and result.returncode == 1):
+        return ""
+    return result.stdout.rstrip("\n")
+
+
+def read(path):
+    try:
+        return path.read_bytes().decode("ascii", errors="replace").rstrip("\0")
+    except OSError:
+        return ""
+
+
+def version(*paths):
+    for path in paths:
+        value = read(path).removesuffix("\n")
+        if VERSION.fullmatch(value) and value.lower() != "unknown":
+            return value
+    return None
+
+
+def report(platform):
+    root = Path(os.environ.get("OMARCHY_MAC_INFO_ROOT") or "/")
+    tree = root / "proc/device-tree"
+    if not tree.is_dir():
+        tree = root / "sys/firmware/devicetree/base"
+    chosen = tree / "chosen"
+    model = read(tree / "model")
+    compatible = read(tree / "compatible").split("\0")
+    channel = query("omarchy-channel-current")
+    packages = {}
+    for line in query("pacman", "-Q", "--", *PACKAGES).splitlines():
+        name, _, value = line.partition(" ")
+        if name in PACKAGES and VERSION.fullmatch(value):
+            packages[name] = value
+    repositories = query("pacman-conf", "--repo-list").splitlines()
+
+    return {
+        "model": model if re.fullmatch(r'Apple [a-zA-Z0-9.,()" +/-]{1,100}', model) else None,
+        "board": next((item for item in compatible if re.fullmatch(r"apple,[jk][0-9]{3}[a-z]{0,2}", item)), None),
+        "soc": next((item for item in compatible if re.fullmatch(r"apple,t[0-9]{4}", item)), None),
+        "platform": platform,
+        "channel": channel if channel in ("stable", "rc", "edge", "dev") else None,
+        "kernel": version(root / "proc/sys/kernel/osrelease"),
+        "os_fw_version": version(chosen / "aurora,os-fw-version", chosen / "asahi,os-fw-version"),
+        "system_fw_version": version(chosen / "aurora,system-fw-version", chosen / "asahi,system-fw-version"),
+        "iboot1_version": version(chosen / "aurora,iboot1-version", chosen / "asahi,iboot1-version"),
+        "stage1_version": version(
+            chosen / "aura,stage1-version",
+            chosen / "aurora,aura-stage1-version",
+            chosen / "asahi,m1n1-stage1-version",
+        ),
+        "stage2_version": version(chosen / "aurora,aura-stage2-version", chosen / "asahi,m1n1-stage2-version"),
+        "uboot_version": version(chosen / "u-boot,version"),
+        "packages": packages,
+        "repositories": [name if name in REPOSITORIES else "other" for name in repositories],
+    }
+
+
+def show(data):
+    labels = {
+        "model": "Model", "board": "Board", "soc": "Chip", "platform": "Platform",
+        "channel": "Channel", "kernel": "Running kernel", "os_fw_version": "OS firmware",
+        "system_fw_version": "System firmware", "iboot1_version": "System build",
+        "stage1_version": "Boot stage 1", "stage2_version": "Boot stage 2", "uboot_version": "U-Boot",
+    }
+    for key, label in labels.items():
+        print(f"{label:<18} {data[key] or 'unknown'}")
+    print(f"{'Repositories':<18} {', '.join(data['repositories']) or 'unknown'}")
+    print("\nInstalled packages")
+    for name, value in data["packages"].items():
+        print(f"{name} {value}")
+    if not data["packages"]:
+        print("unknown")
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Print this Mac's hardware and software versions locally.", allow_abbrev=False,
+    )
+    parser.add_argument("--json", action="store_true", help="Print a JSON report.")
+    args = parser.parse_args()
+    platform = query("omarchy-hw-platform")
+    if platform not in ("aarch64-apple", "apple-silicon"):
+        sys.exit("Could not confirm this is an Apple Silicon Mac with omarchy-hw-platform.")
+    data = report(platform)
+    if args.json:
+        print(json.dumps(data, indent=2))
+    else:
+        show(data)
+
+
+if __name__ == "__main__":
+    main()

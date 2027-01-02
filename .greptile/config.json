@@ -10,7 +10,7 @@
     "push",
     "rebase"
   ],
-  "statusCheck": false,
+  "statusCheck": true,
   "fixWithAI": true,
   "ignorePatterns": "**/dist/**\n**/*.svg\n**/*.png\n**/*.jpg\n**/*.webp",
   "summarySection": {

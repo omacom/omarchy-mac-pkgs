@@ -292,6 +292,46 @@ no_render = make_fixture("no-render", renders=())
 res = run_tool(["--root", str(no_render), "--dmesg", str(empty_dmesg)], {"PROBE_RC": "2"})
 check(res.returncode == 1 and "NO APPLE GPU ACTIVE" in res.stdout and "SOFTWARE RENDERING" not in res.stdout, res.stdout)
 
+# A missing M1 Pro render node can mean the GPU is still waiting to probe.
+waiting = make_fixture("gpu-pending", model="Apple MacBook Pro (M1 Pro)",
+                       compatible=("apple,j316s", "apple,t6000", "apple,arm-platform"),
+                       gpu_alias="/soc/gpu@406400000", renders=())
+soc = waiting / "proc/device-tree/soc"
+(soc / "gpu@40a400000").rename(soc / "gpu@406400000")
+devices = waiting / "sys/bus/platform/devices"
+devices.mkdir(parents=True)
+gpu = waiting / "sys/devices/platform/soc/406400000.gpu"
+gpu.mkdir(parents=True)
+(devices / gpu.name).symlink_to(gpu)
+(gpu / "of_node").symlink_to(soc / "gpu@406400000")
+pending = gpu / "waiting_for_supplier"
+pending.write_text("1\n")
+args = ["--json", "--root", str(waiting), "--dmesg", str(empty_dmesg), "--renderer", "llvmpipe"]
+res = run_tool(args)
+data = json.loads(res.stdout)
+check(res.returncode == 1 and data["cause"] == "gpu_waiting_for_supplier", data)
+check("cause: gpu_waiting_for_supplier" in data["report_snippet"], data)
+check(data["notify_body"] == "Run omarchy-mac-gpu-check before rebooting.", data)
+
+res = run_tool(["--json", "--root", str(waiting), "--renderer", "llvmpipe"], {"JOURNAL_RC": "1", "DMESG_RC": "1"})
+data = json.loads(res.stdout)
+check(not data["kernel_log_available"] and data["cause"] == "gpu_waiting_for_supplier", data)
+check(any("sudo journalctl -b -k" in step for step in data["steps"]), data)
+
+(waiting / "proc/cmdline").write_text("nomodeset\n")
+check(json.loads(run_tool(args).stdout)["cause"] == "cmdline_disabled")
+(waiting / "proc/cmdline").write_text("quiet splash\n")
+
+# A wait on a different device must not mask a genuine GPU failure.
+other = devices / "other"
+other.mkdir()
+(other / "of_node").symlink_to(soc)
+(other / "waiting_for_supplier").write_text("1\n")
+pending.write_text("0\n")
+check(json.loads(run_tool(args).stdout)["cause"] == "driver_failed")
+pending.unlink()
+check(json.loads(run_tool(args).stdout)["cause"] == "driver_failed")
+
 # Informational capacity refusals and module taint lines are not GPU errors; a real error still surfaces beside them.
 cap_refusal_log = work / "capacity-refusal.log"
 informational_lines = (

@@ -115,7 +115,8 @@ CONF
   sudo install -d "$boot_hooks_dir" || limine_boot_fail "cannot create the command-line hook directory"
   cmdline_command=$(command -v omarchy-mac-limine-cmdline) || limine_boot_fail "the command-line helper is missing"
   sudo ln -sfn "$cmdline_command" "$boot_hooks_dir/20-omarchy-mac-cmdline" || limine_boot_fail "cannot install the command-line hook"
-  sudo omarchy-mac-limine-cmdline || limine_boot_fail "could not derive the kernel command line"
+  # Reactivation replaced the defaults. Read the old Mac line from the first rollback copy.
+  sudo omarchy-mac-limine-cmdline --previous-defaults "$limine_backup/0" || limine_boot_fail "could not derive the kernel command line"
   sudo grep -Eq '^KERNEL_CMDLINE\[default\]\+?="root=UUID=' "$limine_default" || limine_boot_fail "no root= in the derived command line"
 
   # The entry tool keys history by machine-id. Discard foreign history only

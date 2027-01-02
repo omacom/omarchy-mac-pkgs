@@ -16,7 +16,9 @@ gate="$test_tmp/limine.enabled"
 limine_default="$test_tmp/limine"
 grub_default="$test_tmp/grub"
 fstab="$test_tmp/fstab"
-mkdir -p "$stub_bin"
+mkdir -p "$stub_bin" "$test_tmp/run-systemd"
+printf '#!/bin/bash\nexit "${TEST_CHROOT:-1}"\n' >"$stub_bin/systemd-detect-virt"
+chmod +x "$stub_bin/systemd-detect-virt"
 
 for name in update-grub limine-update omarchy-mac-limine-deploy; do
   cat >"$stub_bin/$name" <<SH
@@ -39,10 +41,13 @@ ln -s "$ROOT/bin/omarchy-mac-limine-cmdline" "$stub_bin/omarchy-mac-limine-cmdli
 printf 'GRUB_CMDLINE_LINUX="rd.luks.name=abc=root"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet splash"\n' >"$grub_default"
 printf 'UUID=root-uuid / btrfs subvol=@ 0 0\n' >"$fstab"
 
+unset OMARCHY_DEVICE_TREE_COMPATIBLE OMARCHY_SYSTEMD_RUN TEST_CHROOT
+
 run() {
   OMARCHY_LIMINE_GATE="$gate" OMARCHY_LIMINE_DEFAULT="$limine_default" OMARCHY_GRUB_DEFAULT="$grub_default" \
     OMARCHY_FSTAB="$fstab" OMARCHY_LIMINE_DROPINS="$test_tmp/limine-entry-tool.d" OMARCHY_CRYPTTAB_INITRAMFS="$test_tmp/crypttab.initramfs" \
-    OMARCHY_CRYPTTAB="$test_tmp/crypttab" PATH="$stub_bin:$PATH" bash "$update"
+    OMARCHY_CRYPTTAB="$test_tmp/crypttab" OMARCHY_DEVICE_TREE_COMPATIBLE="$test_tmp/compatible" \
+    OMARCHY_SYSTEMD_RUN="${OMARCHY_SYSTEMD_RUN:-$test_tmp/run-systemd}" PATH="$stub_bin:$PATH" bash "$update"
 }
 
 # A GRUB Mac: no gate, no Limine defaults.
@@ -61,6 +66,27 @@ run || fail "boot update on a Limine Mac succeeds"
 grep -Fxq 'KERNEL_CMDLINE[default]+="root=UUID=root-uuid rw rootflags=subvol=@ rd.luks.name=abc=root quiet splash rd.luks.options=abc=tries=0"' "$limine_default" ||
   fail "the Limine command line is re-derived from GRUB's defaults before limine-update" "$(cat "$limine_default")"
 pass "a Limine Mac rebuilds Limine from GRUB's defaults file"
+
+printf 'apple,j815\0apple,t8142\0apple,arm-platform\0' >"$test_tmp/compatible"
+cp "$grub_default" "$test_tmp/grub-before-m5"
+run || fail "an M5 Limine rebuild succeeds before setup-boot"
+grep -Fq ' arm64.nomte"' "$limine_default" || fail "the M5 rebuild adds arm64.nomte" "$(cat "$limine_default")"
+rm "$test_tmp/compatible"
+OMARCHY_SYSTEMD_RUN="$test_tmp/no-systemd" run || fail "offline boot update after live M5 rebuild succeeds"
+grep -Fq ' arm64.nomte"' "$limine_default" && cmp -s "$grub_default" "$test_tmp/grub-before-m5" ||
+  fail "offline boot update preserves arm64.nomte without mutating GRUB" "$(cat "$limine_default")"
+TEST_CHROOT=0 run || fail "chroot boot update after live M5 rebuild succeeds"
+grep -Fq ' arm64.nomte"' "$limine_default" && cmp -s "$grub_default" "$test_tmp/grub-before-m5" ||
+  fail "chroot boot update preserves arm64.nomte without mutating GRUB" "$(cat "$limine_default")"
+printf 'GRUB_CMDLINE_LINUX="rd.luks.name=abc=root"\nGRUB_CMDLINE_LINUX_DEFAULT="quiet -- rescue"\n' >"$grub_default"
+TEST_CHROOT=0 run || fail "chroot boot update with init arguments succeeds"
+grep -Eq ' arm64\.nomte ([^ ]+ )*-- rescue( |"$)' "$limine_default" ||
+  fail "chroot boot update keeps arm64.nomte ahead of --" "$(cat "$limine_default")"
+cp "$test_tmp/grub-before-m5" "$grub_default"
+printf 'apple,j716s\0apple,t6050\0apple,arm-platform\0' >"$test_tmp/compatible"
+run || fail "live non-T8142 boot update drops stale arm64.nomte"
+! grep -Fq 'arm64.nomte' "$limine_default" || fail "live non-T8142 boot update drops stale arm64.nomte" "$(cat "$limine_default")"
+pass "M5 Limine rebuilds add arm64.nomte before setup-boot and preserve it across offline and chroot repairs"
 
 # A fresh image's first boot never booted GRUB: it leaves GRUB alone.
 : >"$calls"

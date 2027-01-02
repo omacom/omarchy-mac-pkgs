@@ -582,3 +582,103 @@ for key in PATH Path image_path IMAGE_PATH; do
 done
 if probe_menu "  path: boot():/EFI/Linux/a.efi"; then fail "a UKI path without a hash does not match"; fi
 pass "menus are checked against every active UKI path form"
+
+# grub_add_rd_luks_key handles double-quoted, single-quoted and unquoted
+# GRUB_CMDLINE_LINUX values, replaces existing rd.luks.key= tokens, and never
+# edits comments.
+probe_grub() {
+  local file=$probe/grub
+  printf '%s\n' "$@" >"$file"
+  (
+    # shellcheck disable=SC2034 # read by the sourced modules
+    MAC_BOOT_ROOT=$root
+    source "$root/usr/lib/omarchy-mac/boot/provision.sh"
+    source "$root/usr/lib/omarchy-mac/boot/factory-reset.sh"
+    grub_add_rd_luks_key "$file" "$luks_uuid"
+  )
+}
+grub_cmdline_eval() {
+  bash -n "$1" && (
+    GRUB_CMDLINE_LINUX=""
+    # shellcheck disable=SC1090
+    source "$1"
+    printf '%s' "$GRUB_CMDLINE_LINUX"
+  )
+}
+
+probe_grub "GRUB_CMDLINE_LINUX=\"quiet rd.luks.name=$luks_uuid=root\"" 'GRUB_CMDLINE_LINUX_DEFAULT="splash"' ||
+  fail "double-quoted GRUB_CMDLINE_LINUX accepts rd.luks.key="
+[[ $(grub_cmdline_eval "$probe/grub") == "quiet rd.luks.name=$luks_uuid=root $token" ]] &&
+  grep -Fxq 'GRUB_CMDLINE_LINUX_DEFAULT="splash"' "$probe/grub" ||
+  fail "double-quoted GRUB_CMDLINE_LINUX keeps existing args and defaults" "$(cat "$probe/grub")"
+
+probe_grub "GRUB_CMDLINE_LINUX='quiet rd.luks.name=$luks_uuid=root'" ||
+  fail "single-quoted GRUB_CMDLINE_LINUX accepts rd.luks.key="
+[[ $(grub_cmdline_eval "$probe/grub") == "quiet rd.luks.name=$luks_uuid=root $token" ]] &&
+  grep -Fxq "GRUB_CMDLINE_LINUX=\"quiet rd.luks.name=$luks_uuid=root $token\"" "$probe/grub" ||
+  fail "single-quoted GRUB_CMDLINE_LINUX is staged for the factory loader" "$(cat "$probe/grub")"
+
+fixture
+printf "%s\n" "  GRUB_CMDLINE_LINUX='quiet' # owner setting" >"$root/etc/default/grub"
+run reset-prepare "$next" "$root/dev/luks" && run reset-verify "$next" ||
+  fail "the factory loader sees the key on an indented single-quoted line" "$(cat "$test_tmp/err")"
+grep -Fxq "GRUB_CMDLINE_LINUX=\"quiet $token\"" "$next/etc/default/grub" &&
+  grep -Fq '# owner setting' "$next/etc/default/grub" ||
+  fail "Limine can read the whole assignment without the comment" "$(cat "$next/etc/default/grub")"
+(
+  MAC_BOOT_ROOT=$root
+  source "$MAC_BOOT_ROOT/usr/lib/omarchy-mac/boot/provision.sh"
+  GRUB_DEFAULT=$next/etc/default/grub
+  grub_drop_rd_luks_key && [[ $(grub_cmdline_eval "$GRUB_DEFAULT") == "quiet" ]] &&
+    grub_restore_rd_luks_key && [[ $(grub_cmdline_eval "$GRUB_DEFAULT") == "quiet $token" ]]
+) || fail "provisioning can drop the key and restore it for a retry" "$(cat "$next/etc/default/grub")"
+
+probe_grub "GRUB_CMDLINE_LINUX='quiet foo=\$bar'" ||
+  fail "a single-quoted variable stays literal"
+[[ $(grub_cmdline_eval "$probe/grub") == "quiet foo=\$bar $token" ]] ||
+  fail "quoting the staged line keeps literal dollars" "$(cat "$probe/grub")"
+
+# The factory retry helper would insert the key at the first embedded quote.
+if probe_grub 'GRUB_CMDLINE_LINUX="quiet dyndbg=\"file a +p\""'; then
+  fail "refuse a command line that cannot survive a provisioning retry"
+fi
+
+probe_grub "GRUB_CMDLINE_LINUX=quiet" ||
+  fail "unquoted GRUB_CMDLINE_LINUX accepts rd.luks.key="
+[[ $(grub_cmdline_eval "$probe/grub") == "quiet $token" ]] &&
+  grep -Fxq "GRUB_CMDLINE_LINUX=\"quiet $token\"" "$probe/grub" ||
+  fail "unquoted GRUB_CMDLINE_LINUX is quoted when adding rd.luks.key=" "$(cat "$probe/grub")"
+
+probe_grub "GRUB_CMDLINE_LINUX=\"quiet rd.luks.key=old=/omarchy/luks-key:UUID=old splash\"" ||
+  fail "double-quoted GRUB_CMDLINE_LINUX replaces existing rd.luks.key="
+[[ $(grub_cmdline_eval "$probe/grub") == "quiet splash $token" ]] &&
+  ! grep -Fq 'rd.luks.key=old=' "$probe/grub" ||
+  fail "double-quoted existing rd.luks.key= is replaced cleanly" "$(cat "$probe/grub")"
+
+probe_grub "GRUB_CMDLINE_LINUX='quiet rd.luks.key=old=/omarchy/luks-key:UUID=old'" ||
+  fail "single-quoted GRUB_CMDLINE_LINUX replaces existing rd.luks.key="
+[[ $(grub_cmdline_eval "$probe/grub") == "quiet $token" ]] &&
+  ! grep -Fq 'rd.luks.key=old=' "$probe/grub" ||
+  fail "single-quoted existing rd.luks.key= keeps valid syntax" "$(cat "$probe/grub")"
+
+comment_line='# GRUB_CMDLINE_LINUX="quiet rd.luks.key=old=/omarchy/luks-key:UUID=old"'
+probe_grub "$comment_line" "GRUB_CMDLINE_LINUX=\"quiet rd.luks.name=$luks_uuid=root\"" ||
+  fail "commented rd.luks.key= with active GRUB_CMDLINE_LINUX succeeds"
+grep -Fxq -- "$comment_line" "$probe/grub" &&
+  [[ $(grub_cmdline_eval "$probe/grub") == "quiet rd.luks.name=$luks_uuid=root $token" ]] ||
+  fail "commented rd.luks.key= stays untouched while active GRUB_CMDLINE_LINUX gets token" "$(cat "$probe/grub")"
+
+probe_grub "$comment_line" ||
+  fail "commented rd.luks.key= without active GRUB_CMDLINE_LINUX appends active line"
+grep -Fxq -- "$comment_line" "$probe/grub" &&
+  [[ $(grub_cmdline_eval "$probe/grub") == "$token" ]] ||
+  fail "commented-only file stays untouched and gets active GRUB_CMDLINE_LINUX" "$(cat "$probe/grub")"
+
+for line in 'GRUB_CMDLINE_LINUX="unterminated' 'GRUB_CMDLINE_LINUX=quiet;GRUB_TIMEOUT=5' 'GRUB_CMDLINE_LINUX=quiet # rd.luks.key='; do
+  if probe_grub "$line"; then
+    fail "refuse to rewrite $line"
+  fi
+  grep -Fxq "$line" "$probe/grub" ||
+    fail "refusing $line leaves the file unchanged" "$(cat "$probe/grub")"
+done
+pass "grub_add_rd_luks_key handles double-quoted, single-quoted, unquoted, existing and commented rd.luks.key="

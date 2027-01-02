@@ -113,19 +113,50 @@ reset_esp() {
 grub_add_rd_luks_key() {
   local file=$1 uuid=$2
   local token="rd.luks.key=${uuid}=/omarchy/luks-key:UUID=$BOOT_UUID"
-  local tmp status=0
+  local tmp
   [[ -f $file ]] || return 1
-  # Check every step and replace the defaults only with a complete, verified
-  # copy.
+  # The factory snapshot reads a bare assignment for Limine and expects
+  # double quotes when provisioning drops or restores the key.
   tmp=$(mktemp "$file.XXXXXX") || return 1
-  if grep -q 'rd.luks.key=' "$file"; then
-    sed -E "s|[[:space:]]*rd\\.luks\\.key=[^[:space:]\"]+| ${token}|g" "$file" >"$tmp" || status=1
-  elif grep -q '^GRUB_CMDLINE_LINUX=' "$file"; then
-    sed -E "s|^(GRUB_CMDLINE_LINUX=\"[^\"]*)\"|\\1 ${token}\"|" "$file" >"$tmp" || status=1
-  else
-    { cat "$file" && printf 'GRUB_CMDLINE_LINUX="%s"\n' "$token"; } >"$tmp" || status=1
-  fi
-  if (( status == 0 )) && grep -Fq -- "$token" "$tmp" && chmod --reference="$file" "$tmp" && mv -f "$tmp" "$file"; then
+  if TOKEN=$token awk '
+    FNR == NR {
+      if (/^[ \t]*GRUB_CMDLINE_LINUX=/) last_line = FNR
+      next
+    }
+    FNR == last_line {
+      sub(/^[ \t]*GRUB_CMDLINE_LINUX=/, "")
+      if (match($0, /^"([^"\\]|\\.)*"|^\047[^\047]*\047/)) {
+        value = substr($0, 2, RLENGTH - 2)
+        suffix = substr($0, RLENGTH + 1)
+        # The retry helper in the snapshot stops at the first double quote.
+        if (value ~ /"/) exit 1
+        if (substr($0, 1, 1) == "\047") gsub(/[\\$\140]/, "\\\\&", value)
+      } else {
+        match($0, /^[^ \t"\047\\;&|<>()~\140]*/)
+        value = substr($0, 1, RLENGTH)
+        suffix = substr($0, RLENGTH + 1)
+      }
+      if (suffix !~ /^([ \t]+(#.*)?)?$/) exit 1
+      if (suffix ~ /#/) print suffix
+      value = " " value
+      gsub(/[ \t]+rd\.luks\.key=[^ \t]+/, "", value)
+      sub(/^[ \t]+/, "", value)
+      sub(/[ \t]+$/, "", value)
+      print "GRUB_CMDLINE_LINUX=\"" value (value == "" ? "" : " ") ENVIRON["TOKEN"] "\""
+      next
+    }
+    { print }
+    END {
+      if (!last_line) print "GRUB_CMDLINE_LINUX=\"" ENVIRON["TOKEN"] "\""
+    }
+  ' "$file" "$file" >"$tmp" &&
+    TOKEN=$token awk '
+      # Provisioning cannot remove an empty key and checks even comments.
+      /rd\.luks\.key=([[:space:]"]|$)/ { empty_key = 1 }
+      /^[[:space:]]*GRUB_CMDLINE_LINUX=/ { last = $0 }
+      END { exit (empty_key || !index(last, ENVIRON["TOKEN"])) }
+    ' "$tmp" &&
+    chmod --reference="$file" "$tmp" && mv -f "$tmp" "$file"; then
     return 0
   fi
   rm -f "$tmp"
