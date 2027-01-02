@@ -34,6 +34,11 @@ for board in laptops:
     # The DSP's own streams keep their names: the desktop shell hides them.
     assert description('effect_output.j%s-convolver' % board) is None, board
     assert description('audio_effect.j%s-mic' % board) is None, board
+# K114 and K116 MacBook Pros use k114-mic and k116-mic in their microphone graph.
+for board in ('k114', 'k116'):
+    assert description('effect_output.%s-mic' % board) == 'MacBook Microphone (Mono)', board
+    assert description('audio_effect.%s-mic' % board) is None, board
+assert description('effect_output.x114-mic') is None, 'only j and k boards'
 for desktop in ('mini', 'studio'):
     assert description('audio_effect.%s-convolver' % desktop) == 'Built-in Speakers', desktop
 # The jack on the speaker card, and on a card of its own (the M4 Macs).
