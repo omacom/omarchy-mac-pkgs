@@ -1,0 +1,3 @@
+# Enable remote wakeup on external USB HID devices so mice, keyboards,
+# and wireless receivers wake sleeping Apple Silicon Macs.
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_interface", ATTR{bInterfaceClass}=="03", RUN+="/usr/lib/omarchy-mac/wake-usb-hid-apply %k"

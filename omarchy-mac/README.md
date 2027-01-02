@@ -164,6 +164,10 @@ Omarchy builds every package Macs took from `[asahi-alarm]`, and this package is
 - **Done.** It records `done` only once all three are verifiably gone. It installs and upgrades nothing: the update that brought this package already took the aurora-* replacements and the higher-pkgrel builds from `[omarchy]`.
 - **Report.** It records what was installed from the repository in `inventory`, kept across retries, when pacman can still list the repository. `report` names what `[omarchy]` doesn't take over: packages no repository carries any more (such as asahi-alarm-only helpers like `asahi-wifisync`), and packages whose local version sorts above Omarchy's, such as asahi-alarm's `steam` 20241231-4 against `omarchy/steam` 1.0.0.87, with the switch `pacman -S omarchy/steam`.
 
+## External USB HID remote wakeup
+
+`63-omarchy-mac-wake-usb-hid.rules` and `/usr/lib/omarchy-mac/wake-usb-hid-apply` enable `power/wakeup` on wakeup-capable external USB HID devices (`bInterfaceClass=03` whose parent USB device does not report `removable=fixed`) so external USB mice, keyboards, trackpads, and wireless receivers wake sleeping Apple Silicon Macs. `90-omarchy-mac-wake-usb-hid.hook` reloads udev rules and applies the setting to already-attached external USB HID devices on booted installs and upgrades unless `/etc/udev/rules.d/63-omarchy-mac-wake-usb-hid.rules` masks or overrides the vendor rule.
+
 ## Mac hardware and software versions
 
 `omarchy-mac-info` prints the details for the Mac manual's [problem reports](../mac-manual/content/12-hardware.md#reporting-a-problem). It reads the board and chip from the device tree, checks the Aurora firmware properties first and falls back to Asahi's for each missing version. It reports the system firmware build separately because the boot loader can name that build even when it reports the system firmware version as unknown. Only the installed Omarchy, kernel, boot and graphics packages named in the command are listed. Unavailable fields read `unknown` (`null` in `--json`), and the package and repository collections are empty when unavailable. The command collects no host name, serial number or logs and uploads nothing.

@@ -1,0 +1,54 @@
+#!/bin/bash
+# Enable USB remote wakeup on external USB HID devices (skipping fixed internal
+# USB devices) so external input wakes sleeping Apple Silicon Macs.
+set -euo pipefail
+
+omarchy-hw-apple-silicon 2>/dev/null || exit 0
+
+sys_root=${OMARCHY_SYS_ROOT:-/sys}
+etc_root=${OMARCHY_ETC_ROOT:-/etc}
+
+apply_interface() {
+  local iface_name=$1 iface_dir parent_dir class rem wakeup
+  [[ $iface_name =~ ^[0-9]+-[0-9]+(\.[0-9]+)*:[0-9]+\.[0-9]+$ ]] || return 0
+
+  iface_dir=$sys_root/bus/usb/devices/$iface_name
+  parent_dir=$sys_root/bus/usb/devices/${iface_name%%:*}
+  [[ -r $iface_dir/bInterfaceClass && -d $parent_dir ]] || return 0
+
+  class=$(<"$iface_dir/bInterfaceClass")
+  [[ $class == "03" ]] || return 0
+
+  if [[ -r $parent_dir/removable ]]; then
+    rem=$(<"$parent_dir/removable")
+    if [[ $rem == "fixed" ]]; then
+      return 0
+    fi
+  fi
+
+  wakeup=$parent_dir/power/wakeup
+  if [[ -r $wakeup && -w $wakeup && $(<"$wakeup") != "enabled" ]]; then
+    printf 'enabled\n' >"$wakeup" 2>/dev/null || true
+  fi
+}
+
+apply_all() {
+  local iface override=$etc_root/udev/rules.d/63-omarchy-mac-wake-usb-hid.rules
+  udevadm control --reload 2>/dev/null || true
+  if [[ -e $override || -L $override ]]; then
+    return 0
+  fi
+
+  if [[ -d $sys_root/bus/usb/devices ]]; then
+    for iface in "$sys_root/bus/usb/devices"/*:*; do
+      [[ -e $iface ]] || continue
+      apply_interface "${iface##*/}"
+    done
+  fi
+}
+
+if [[ ${1:-} == "--all" ]]; then
+  apply_all
+elif [[ -n ${1:-} ]]; then
+  apply_interface "$1"
+fi
