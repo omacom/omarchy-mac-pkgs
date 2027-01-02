@@ -239,6 +239,10 @@ The 16-inch notch entry is its panel's size (3456×2234) and applies while the k
 
 On a J716s already running Omarchy, `omarchy-mac` offers experimental Touch ID setup with the owner's consent. A [separate J716s test](https://github.com/omacom/omarchy-mac-pkgs/pull/375) reported enrollment, matching, restored enrollment after a restart and lock-screen unlock. Setup rebuilds missing `apple/mesacal-j716s.bin` and `apple/msrk-j716s.bin` files from this Mac's `00006050` factory records. When the installer leaves those records out, `linux-aurora` 7.3.0-12 or newer reads them directly.
 
+### Reboot watchdog
+
+The Apple SoC hardware watchdog (`apple_wdt`) uses a 32-bit counter at 24 MHz, giving a maximum hardware timeout of about 178 seconds. Because systemd's default `RebootWatchdogSec=10min` exceeds that range, the kernel keeps feeding the watchdog itself and a stalled reboot does not reset for over ten minutes. `omarchy-mac` ships `/usr/lib/systemd/system.conf.d/20-omarchy-mac-reboot-watchdog.conf` setting `RebootWatchdogSec=2min` and `KExecWatchdogSec=2min` (leaving `RuntimeWatchdogSec` untouched) so a hung reboot or kexec resets within the hardware watchdog's range. The setting takes effect on the next boot or after `sudo systemctl daemon-reload`. To override or disable it, add a higher-sorting drop-in under `/etc/systemd/system.conf.d/` or mask `/etc/systemd/system.conf.d/20-omarchy-mac-reboot-watchdog.conf` to `/dev/null` and run `sudo systemctl daemon-reload`.
+
 ## Reporting a problem
 
 Open an issue on [omacom/omarchy-mac-pkgs](https://github.com/omacom/omarchy-mac-pkgs/issues), or on [omacom/omarchy-mac-installer](https://github.com/omacom/omarchy-mac-installer/issues) for the macOS installer app. For a desktop stuck on software rendering (`llvmpipe` or `softpipe`), include the output of `omarchy-mac-gpu-check` (or `sudo omarchy-mac-gpu-check` if kernel logs require root). If it reports that the Apple GPU is waiting for a device dependency, save the report and the current kernel log (`journalctl -b -k`, or `sudo journalctl -b -k` if access is restricted) before rebooting.
