@@ -172,7 +172,7 @@ j613 t8122 - 27.2 - 7.3.0-22 opt-in
 j615 t8122 - 27.2 - 7.3.0-22 opt-in
 j516s t6030 - 27.2 - 7.3.0-22 opt-in
 j516c t6031 - 27.2 - 7.3.0-22 opt-in
-j514c t6031 - 27.2 - 7.3.0-24 opt-in
+j514c t6031 - 27.2 - 7.3.0-25 opt-in
 # 13-inch M5 Air rests on J815 until a J813 unit passes.
 j813 t8142 - 27.2 - $m5_air_default_kernel default magsafe-veto
 j813 t8142 - 27.2 - 7.3.0-22 opt-in
