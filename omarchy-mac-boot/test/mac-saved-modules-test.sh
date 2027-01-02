@@ -220,6 +220,10 @@ size=$(( 8 + ${#body} ))
 SH
 cat >"$tmp/dtc/fdtget" <<'SH'
 #!/bin/bash
+if [[ $1 == "-d" && $5 == *.dtbo ]]; then
+  printf '%s\n' "$2"
+  exit 0
+fi
 exit 1
 SH
 # Answer the boot check's overlay ownership query; forward the rest to
