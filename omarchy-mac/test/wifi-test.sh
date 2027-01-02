@@ -70,14 +70,28 @@ if [[ $* == "radio wifi" ]]; then
   exit 0
 fi
 state="${WIFI_STATE:-disconnected}"
-if [[ -n ${RELOAD_MARKER:-} && -e ${RELOAD_MARKER:-} ]]; then
-  state="connected"
+if [[ -e $TEST_LOG.radio-off ]]; then
+  [[ ${DISABLED_DEVICE:-} != missing ]] || exit 0
+  state="${DISABLED_DEVICE:-unavailable}"
+elif [[ -n ${RELOAD_MARKER:-} && -e ${RELOAD_MARKER:-} ]]; then
+  elapsed=$(<"$RELOAD_MARKER")
+  if (( elapsed >= ${RECONNECT_AFTER:-0} )); then
+    state="connected"
+  fi
+fi
+if [[ ${NMCLI_TRANSLATED:-0} == 1 && ${LC_ALL:-} != "C" && $state == "connected" ]]; then
+  state="verbunden"
 fi
 if [[ $* == *"DEVICE,TYPE"* ]]; then
   echo "wlan0:wifi"
 else
   echo "wlan0:$state"
 fi
+SH
+
+cat >"$stub_bin/date" <<'SH'
+#!/bin/bash
+exec /usr/bin/date --date='@1798760000.400000' "$@"
 SH
 
 cat >"$stub_bin/journalctl" <<'SH'
@@ -124,6 +138,13 @@ elif [[ $* == *"--since"* ]]; then
   if (( ${SINCE_EMPTY:-0} == 0 )); then
     append_post_resume
   fi
+  # One old reject can combine with one fresh reject to fake a wedge.
+  if [[ ${STALE_WINDOW:-} == "same-second" && $* != *"--since @1798760000.400000"* ]]; then
+    lines+=("$reject")
+  fi
+  if [[ ${STALE_WINDOW:-} == "previous-boot" && " $* " != *" -b "* && " $* " != *" --boot "* ]]; then
+    lines+=("$reject")
+  fi
 else
   # An unwindowed read sweeps in pre-suspend history too: stale rejects from
   # the last genuine wedge that must never confirm a fresh one.
@@ -137,9 +158,11 @@ if (( ${#lines[@]} == 0 )); then
   (( quiet == 0 )) && echo '-- No entries --'
   exit 0
 fi
-# The user can switch off Wi-Fi while the service reads earlier scan errors.
+# Wi-Fi can reconnect or be switched off while earlier scan errors are read.
 if [[ ${DISABLE_DURING_POLL:-0} == 1 ]]; then
   touch "$TEST_LOG.radio-off"
+elif [[ ${RECONNECT_DURING_POLL:-0} == 1 ]]; then
+  touch "$RELOAD_MARKER"
 fi
 printf '%s\n' "${lines[@]}"
 SH
@@ -153,17 +176,30 @@ printf '\n' >>"$TEST_LOG"
 if [[ $1 == "-r" ]]; then
   exit "${UNLOAD_FAILS:-0}"
 fi
-# nmcli reports connected once the marker exists, modelling NetworkManager
-# reassociating after the driver comes back.
-[[ -n ${RELOAD_MARKER:-} ]] && touch "$RELOAD_MARKER"
+[[ -n ${RELOAD_MARKER:-} ]] && echo 0 >"$RELOAD_MARKER"
 exit "${LOAD_FAILS:-0}"
 SH
 
-# The command waits out real seconds between polls; the logic under test does
-# not depend on the waiting.
+# Count the two waits separately.
 cat >"$stub_bin/sleep" <<'SH'
 #!/bin/bash
 
+if [[ -e ${RELOAD_MARKER:-} ]]; then
+  elapsed=$(<"$RELOAD_MARKER")
+  elapsed=$((elapsed + $1))
+  echo "$elapsed" >"$RELOAD_MARKER"
+  if (( elapsed == ${DISABLE_AFTER:-0} )); then
+    touch "$TEST_LOG.radio-off"
+  fi
+elif [[ -n ${DISABLE_BEFORE:-} ]]; then
+  elapsed=0
+  [[ ! -e $TEST_LOG.wait ]] || elapsed=$(<"$TEST_LOG.wait")
+  elapsed=$((elapsed + $1))
+  echo "$elapsed" >"$TEST_LOG.wait"
+  if (( elapsed == DISABLE_BEFORE )); then
+    touch "$TEST_LOG.radio-off"
+  fi
+fi
 exit 0
 SH
 
@@ -178,7 +214,7 @@ export PLATFORM=aarch64-apple WIFI_ID=4433
 # The recovery command itself: wedge detection and the decision to reload.
 run_fix() {
   : >"$calls"
-  rm -f "$reload_marker" "$calls.radio-off"
+  rm -f "$reload_marker" "$calls.radio-off" "$calls.wait"
 
   RADIO_STATE="${RADIO_STATE:-enabled}" WIFI_STATE="${WIFI_STATE:-disconnected}" \
     REJECT_LINES="${REJECT_LINES:-0}" KERNEL_SCAN_LINES="${KERNEL_SCAN_LINES:-0}" \
@@ -208,12 +244,34 @@ grep -q 'radio is disabled' <<<"$out" ||
   fail "turning Wi-Fi off during resume prevents a driver reload" "$(cat "$calls")"
 pass "turning Wi-Fi off during resume leaves the driver alone"
 
+for device in unavailable missing; do
+  out=$(WIFI_ID=4425 DISABLED_DEVICE=$device DISABLE_BEFORE=2 run_fix) ||
+    fail "switching off Wi-Fi while waiting for the radio exits cleanly ($device)" "$out"
+  [[ $out == *"radio is disabled"* && $(<"$calls.wait") == 2 && ! -s $calls ]] ||
+    fail "a radio switched off during the initial wait needs no more polling ($device)" "$out"
+done
+pass "turning Wi-Fi off stops the initial wait even without journal errors"
+
 out=$(WIFI_STATE=connected run_fix) || fail "a healthy resume exits cleanly" "$out"
 grep -q 'no reload needed' <<<"$out" ||
   fail "a healthy resume needs no reload" "$out"
 [[ ! -s $calls ]] ||
   fail "a healthy resume leaves the driver untouched" "$(cat "$calls")"
 pass "wifi that comes back on its own is left alone"
+
+out=$(RECONNECT_DURING_POLL=1 KERNEL_SCAN_LINES=2 run_fix) ||
+  fail "reconnecting while reading earlier scan errors exits cleanly" "$out"
+[[ -e $reload_marker && ! -s $calls && $out == *"no reload needed"* ]] ||
+  fail "reconnecting during the journal read must prevent a reload" "$out $(cat "$calls")"
+out=$(WIFI_STATE="connected (externally)" REJECT_LINES=2 run_fix) ||
+  fail "a connection managed outside NetworkManager exits cleanly" "$out"
+[[ ! -s $calls && $out == *"no reload needed"* ]] ||
+  fail "a connection managed outside NetworkManager must stay up" "$out $(cat "$calls")"
+out=$(LC_ALL='' NMCLI_TRANSLATED=1 WIFI_STATE=connected REJECT_LINES=2 run_fix) ||
+  fail "a translated connection state exits cleanly" "$out"
+[[ ! -s $calls && $out == *"no reload needed"* ]] ||
+  fail "a translated connection state must prevent a reload" "$out $(cat "$calls")"
+pass "reconnected Wi-Fi survives earlier errors, external connections and translated sessions"
 
 # Waking out of range of any known network leaves the interface disconnected
 # with no wedge signature; the driver must be left alone instead of reloaded.
@@ -305,6 +363,13 @@ grep -q 'wedged firmware confirmed after 0s' <<<"$out" ||
   fail "a failed cursor capture falls back to the --since window" "$out"
 pass "a failed cursor capture falls back to the --since window"
 
+for stale in same-second previous-boot; do
+  out=$(CURSOR_FAILS=1 STALE_WINDOW=$stale REJECT_LINES=1 run_fix) ||
+    fail "a single new reject stands down after cursor failure ($stale)" "$out"
+  [[ ! -s $calls ]] || fail "the fallback must exclude $stale history" "$out"
+done
+pass "the journal fallback excludes earlier entries in this second and from previous boots"
+
 # With no cursor and an empty window, stale rejects from the last genuine
 # wedge sit in the unwindowed journal; counting them would reload the driver
 # on a healthy resume. Standing down is the correct answer.
@@ -324,6 +389,28 @@ out=$(REJECT_LINES=2 UNLOAD_FAILS=1 run_fix) &&
 grep -q 'failed to unload' <<<"$out" ||
   fail "a failed unload says a reboot is needed" "$out"
 pass "a driver that will not unload fails loudly"
+
+for device in unavailable missing; do
+  out=$(WIFI_ID=4425 KERNEL_SCAN_LINES=2 DISABLED_DEVICE=$device DISABLE_AFTER=2 RECONNECT_AFTER=31 run_fix) ||
+    fail "turning Wi-Fi off after a reload ends recovery cleanly ($device)" "$out"
+  [[ $out == *"radio is disabled"* && $(<"$reload_marker") == 2 ]] ||
+    fail "a disabled radio stops the reconnect wait ($device)" "$out"
+done
+# The switch can change before NetworkManager updates the device state.
+out=$(WIFI_ID=4425 KERNEL_SCAN_LINES=2 DISABLED_DEVICE=disconnected DISABLE_AFTER=30 RECONNECT_AFTER=31 run_fix) ||
+  fail "turning Wi-Fi off at the reconnect deadline exits cleanly" "$out"
+[[ $out == *"radio is disabled"* && $(<"$reload_marker") == 30 ]] ||
+  fail "the final poll checks the switch even if the device still says disconnected" "$out"
+pass "turning Wi-Fi off after a reload avoids a spurious timeout"
+
+out=$(WIFI_ID=4425 KERNEL_SCAN_LINES=2 RECONNECT_AFTER=30 run_fix) ||
+  fail "a reconnect in the last second counts" "$out"
+[[ $out == *"reconnected 30s after reload"* ]] || fail "the final poll sees the connection" "$out"
+if WIFI_STATE=unavailable KERNEL_SCAN_LINES=2 RECONNECT_AFTER=31 run_fix >/dev/null; then
+  fail "an unavailable device on an enabled radio still times out"
+fi
+[[ $(<"$reload_marker") == 30 ]] || fail "the extra poll adds no extra wait"
+pass "the full 30-second reconnect window includes the last second"
 
 # A reload that never reconnects exits nonzero so the journal shows the
 # failure instead of a silent success.
