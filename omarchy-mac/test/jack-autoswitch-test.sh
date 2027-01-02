@@ -10,7 +10,10 @@ conf=$stage/usr/share/wireplumber/wireplumber.conf.d/asahi-jack-autoswitch.conf
 script=$stage/usr/share/wireplumber/scripts/device/asahi-jack-autoswitch.lua
 [[ -f $conf && ! -L $conf ]] || fail 'the jack auto-switch WirePlumber config is staged'
 [[ -f $script && ! -L $script ]] || fail 'the jack auto-switch Lua script is staged'
-grep -q 'custom.asahi-jack-autoswitch = optional' "$conf" || fail 'the jack auto-switch profile entry is optional'
+grep -Fq 'custom.asahi-jack-policy = required' "$conf" || fail 'the main profile loads the jack policy'
+grep -Fq 'type = virtual, provides = custom.asahi-jack-policy' "$conf" || fail 'the jack policy is a virtual target'
+grep -Fq 'wants = [ custom.asahi-jack-autoswitch ]' "$conf" || fail 'the jack policy requests the optional hook'
+grep -Fq 'custom.asahi-jack-autoswitch = optional' "$conf" || fail 'the jack auto-switch hook stays optional'
 grep -q 'requires = \[ metadata.default \]' "$conf" || fail 'the jack auto-switch component requires metadata.default'
 
 luac -p "$script"

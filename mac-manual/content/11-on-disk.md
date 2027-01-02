@@ -31,6 +31,18 @@ A pacman hook in `omarchy-settings` refuses a transaction that would install a p
 
 `omarchy-mac` installs its static defaults where each tool keeps vendor configuration: `/usr/lib/NetworkManager/conf.d`, `/usr/lib/systemd`, `/usr/lib/udev/rules.d` and `/usr/share/wireplumber/wireplumber.conf.d`. A file of the same name under `/etc`, or in your own configuration, takes precedence, and updates never rewrite it. Services you mask stay masked. For kernel-dependent modprobe options (`/etc/modprobe.d/asahi-notch.conf` on kernels whose `appledrm` exposes `show_notch`, and `/etc/modprobe.d/omarchy-mac-touchid.conf` for `apple_sep` parameters the installed kernel declares), `omarchy-mac` manages only its own generated files and leaves administrator edits and symlinks alone. On Linux 7.3+ kernels without `appledrm`'s `show_notch` parameter, `94-omarchy-mac-notch.rules` sets `/sys/class/drm/card*-eDP-*/notch` to `shown` where the driver exposes it; masking `/etc/udev/rules.d/94-omarchy-mac-notch.rules` (or keeping an opt-out in `/etc/modprobe.d/asahi-notch.conf`) stops `omarchy-mac` from writing `shown`. Opt-outs placed in other `modprobe.d` files or on the kernel command line (`appledrm.show_notch=0`) are not read on 7.3+ kernels without `show_notch`, so mask `/etc/udev/rules.d/94-omarchy-mac-notch.rules` (or use `/etc/modprobe.d/asahi-notch.conf`) there instead.
 
+WirePlumber switches the output when you plug in 3.5 mm headphones. To turn off this automatic switch, create `~/.config/wireplumber/wireplumber.conf.d/zz-asahi-jack-autoswitch.conf` with the following contents, then log out and back in.
+
+```
+wireplumber.profiles = {
+  main = {
+    custom.asahi-jack-autoswitch = disabled
+  }
+}
+```
+
+WirePlumber remembers the last output it selected. If it already saved your headphones as the default, plug them in and select your preferred output, such as HDMI, once in the audio panel.
+
 ## Things not to do
 
 - Do not replace a package from `[omarchy]` with an AUR build of the same software. It moves the Mac outside the qualified set and can block later updates.
