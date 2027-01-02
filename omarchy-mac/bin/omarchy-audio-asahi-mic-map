@@ -50,6 +50,22 @@ AUDIO_FILES = (Path('/usr/lib/lv2'), Path('/usr/share/asahi-audio'), Path('/usr/
 # the missing files: it looks once, this long after starting.
 FIRST_LOOK = 30.0
 MODEL = Path('/proc/device-tree/model')
+# Desktop Macs without an internal microphone array (iMac has one).
+MICLESS_BOARDS = frozenset((
+    b'apple,j274',   # Mac mini (M1)
+    b'apple,j473',   # Mac mini (M2)
+    b'apple,j474s',  # Mac mini (M2 Pro)
+    b'apple,j773g',  # Mac mini (M4)
+    b'apple,j773s',  # Mac mini (M4 Pro)
+    b'apple,j375c',  # Mac Studio (M1 Max)
+    b'apple,j375d',  # Mac Studio (M1 Ultra)
+    b'apple,j475c',  # Mac Studio (M2 Max)
+    b'apple,j475d',  # Mac Studio (M2 Ultra)
+    b'apple,j575c',  # Mac Studio (M4 Max)
+    b'apple,j575d',  # Mac Studio (M3 Ultra)
+    b'apple,j180d',  # Mac Pro (M2 Ultra)
+))
+MICLESS_MODELS = ('Mac mini', 'Mac Studio', 'Mac Pro')
 OUTAGE_GRACE = 10.0
 REPAIR_INTERVAL = 300.0
 DEFERRED = 75
@@ -1951,6 +1967,20 @@ def j456_status():
     return 0
 
 
+def no_internal_microphone():
+    try:
+        compatible = MODEL.with_name('compatible').read_bytes().split(b'\0')
+    except OSError:
+        compatible = []
+    if any(entry in MICLESS_BOARDS for entry in compatible):
+        return True
+    try:
+        model = MODEL.read_bytes().decode(errors='replace').rstrip('\0')
+    except OSError:
+        return False
+    return any(name in model for name in MICLESS_MODELS)
+
+
 def main():
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group()
@@ -1965,6 +1995,8 @@ def main():
         return 0
     if args.status:
         return j456_status()
+    if no_internal_microphone():
+        return 0
     runtime = Path(os.environ.get('XDG_RUNTIME_DIR', '/run/user/' + str(os.getuid())))
     state = Path(os.environ.get('XDG_STATE_HOME', str(Path.home() / '.local/state'))) / 'omarchy/asahi-mic-gain.json'
     checked = set()
