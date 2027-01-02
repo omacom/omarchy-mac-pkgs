@@ -5,12 +5,15 @@
 """Check aarch64 ELF64 binaries and shared libraries for 16 KiB PT_LOAD compatibility.
 
 Exit codes:
-  0  Not Apple Silicon, active page size is below 16 KiB, or no incompatible binaries were found.
-  1  One or more incompatible aarch64 ELF64 binaries or libraries were found.
-  2  Invalid arguments, missing platform detector, invalid page size override, or inaccessible explicit path.
+  0  Not Apple Silicon, active page size is below 16 KiB, or at least one
+     aarch64 ELF64 file was checked with no issues and no unreadable entries.
+  1  One or more incompatible or may-fail aarch64 ELF64 binaries or libraries were found.
+  2  Invalid arguments, missing platform detector, invalid page size override,
+     inaccessible/unreadable paths, or zero aarch64 ELF64 files were checked.
 """
 
 import argparse
+import errno
 import json
 import os
 from pathlib import Path
@@ -121,10 +124,15 @@ def inspect_elf_file(path, page_size, follow_symlink=False):
 
     Returns:
       ("not_elf", None) when the file is not a valid aarch64 ELF64 ET_EXEC/ET_DYN
-      or is truncated/unreadable/non-regular.
-      ("ok", elf_type_name) when all PT_LOAD segments satisfy active page alignment.
+      or is truncated/non-regular.
+      ("unreadable", error_message) when the file cannot be opened or read.
+      ("ok", elf_type_name) when all PT_LOAD segments satisfy active page
+      alignment and do not share a page_size virtual page.
+      ("may_fail", {"elf_type": ..., "violations": [...]}) when all PT_LOAD
+      segments satisfy (p_vaddr - p_offset) % page_size == 0 but multiple
+      PT_LOAD segments share a page_size virtual page.
       ("incompatible", {"elf_type": ..., "violations": [...]}) when any PT_LOAD
-      segment violates page alignment.
+      segment violates (p_vaddr - p_offset) % page_size == 0.
     """
     open_flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
     if not follow_symlink:
@@ -132,8 +140,8 @@ def inspect_elf_file(path, page_size, follow_symlink=False):
 
     try:
         fd = os.open(path, open_flags)
-    except OSError:
-        return "not_elf", None
+    except OSError as exc:
+        return "unreadable", exc.strerror or str(exc)
 
     try:
         st = os.fstat(fd)
@@ -141,12 +149,12 @@ def inspect_elf_file(path, page_size, follow_symlink=False):
             os.close(fd)
             return "not_elf", None
         fh = os.fdopen(fd, "rb")
-    except OSError:
+    except OSError as exc:
         try:
             os.close(fd)
         except OSError:
             pass
-        return "not_elf", None
+        return "unreadable", exc.strerror or str(exc)
 
     try:
         with fh:
@@ -194,10 +202,11 @@ def inspect_elf_file(path, page_size, follow_symlink=False):
             ph_table = fh.read(table_size)
             if len(ph_table) < table_size:
                 return "not_elf", None
-    except OSError:
-        return "not_elf", None
+    except OSError as exc:
+        return "unreadable", exc.strerror or str(exc)
 
     violations_by_idx = {}
+    has_modulo_mismatch = False
     mapped_segments = []
 
     def add_violation(idx, p_align, p_vaddr, p_offset, reason):
@@ -228,24 +237,14 @@ def inspect_elf_file(path, page_size, follow_symlink=False):
         if p_type != PT_LOAD:
             continue
 
-        valid_align = p_align in (0, 1) or is_power_of_two(p_align)
-        if not valid_align:
+        if (p_vaddr - p_offset) % page_size != 0:
+            has_modulo_mismatch = True
             add_violation(
                 idx,
                 p_align,
                 p_vaddr,
                 p_offset,
-                f"p_align=0x{p_align:x} is not a power of two",
-            )
-
-        eff_align = max(page_size, p_align) if (valid_align and p_align > 1) else page_size
-        if ((p_vaddr - p_offset) & (eff_align - 1)) != 0:
-            add_violation(
-                idx,
-                p_align,
-                p_vaddr,
-                p_offset,
-                f"(p_vaddr - p_offset) & 0x{eff_align - 1:x} != 0 "
+                f"(p_vaddr - p_offset) % 0x{page_size:x} != 0 "
                 f"(p_vaddr=0x{p_vaddr:x}, p_offset=0x{p_offset:x})",
             )
 
@@ -274,21 +273,24 @@ def inspect_elf_file(path, page_size, follow_symlink=False):
                 active = seg
 
     violations = [violations_by_idx[k] for k in sorted(violations_by_idx)]
-    if violations:
+    if has_modulo_mismatch:
         return "incompatible", {"elf_type": elf_type, "violations": violations}
+    if violations:
+        return "may_fail", {"elf_type": elf_type, "violations": violations}
     return "ok", elf_type
 
 
 def iter_scan_files(targets, max_depth, max_files):
     """Yield (Path, follow_symlink) pairs from targets with bounded traversal.
 
-    Top-level targets that are symlinks to regular files or directories are
-    followed once; symlinks discovered inside walked directory trees are
-    skipped to prevent cycles and out-of-tree traversal.
+    Follows symlinks to regular files inside walked directories while skipping
+    symlinked subdirectories to prevent directory cycles. Returns
+    (truncated, unreadable) on StopIteration.
     """
     seen_inodes = set()
     file_count = 0
     truncated = False
+    unreadable = []
 
     def record_file(st):
         nonlocal file_count
@@ -299,6 +301,10 @@ def iter_scan_files(targets, max_depth, max_files):
         file_count += 1
         return True
 
+    def on_walk_error(exc):
+        err_path = getattr(exc, "filename", None) or "<unknown>"
+        unreadable.append({"path": str(err_path), "error": exc.strerror or str(exc)})
+
     for target in targets:
         if file_count >= max_files:
             truncated = True
@@ -306,7 +312,8 @@ def iter_scan_files(targets, max_depth, max_files):
 
         try:
             st = os.stat(target)
-        except OSError:
+        except OSError as exc:
+            unreadable.append({"path": str(target), "error": exc.strerror or str(exc)})
             continue
 
         if stat.S_ISREG(st.st_mode):
@@ -319,7 +326,9 @@ def iter_scan_files(targets, max_depth, max_files):
 
         base_str = str(target)
         base_depth = len(Path(base_str).parts)
-        for dirpath, dirnames, filenames in os.walk(base_str, followlinks=False):
+        for dirpath, dirnames, filenames in os.walk(
+            base_str, followlinks=False, onerror=on_walk_error
+        ):
             current_depth = len(Path(dirpath).parts) - base_depth
             if current_depth >= max_depth:
                 dirnames[:] = []
@@ -332,25 +341,43 @@ def iter_scan_files(targets, max_depth, max_files):
             for name in sorted(filenames):
                 if file_count >= max_files:
                     truncated = True
-                    return truncated
+                    return truncated, unreadable
                 full = os.path.join(dirpath, name)
                 try:
                     entry_st = os.lstat(full)
-                except OSError:
+                except OSError as exc:
+                    if exc.errno != errno.ENOENT:
+                        unreadable.append(
+                            {"path": full, "error": exc.strerror or str(exc)}
+                        )
                     continue
-                if not stat.S_ISREG(entry_st.st_mode):
-                    continue
-                if record_file(entry_st):
-                    yield Path(full), False
+                if stat.S_ISLNK(entry_st.st_mode):
+                    try:
+                        target_st = os.stat(full)
+                    except OSError as exc:
+                        if exc.errno != errno.ENOENT:
+                            unreadable.append(
+                                {"path": full, "error": exc.strerror or str(exc)}
+                            )
+                        continue
+                    if not stat.S_ISREG(target_st.st_mode):
+                        continue
+                    if record_file(target_st):
+                        yield Path(full), True
+                elif stat.S_ISREG(entry_st.st_mode):
+                    if record_file(entry_st):
+                        yield Path(full), False
 
-    return truncated
+    return truncated, unreadable
 
 
 def scan_targets(targets, page_size, max_depth=DEFAULT_MAX_DEPTH, max_files=DEFAULT_MAX_FILES):
-    """Scan targets and return summary counts and incompatible binary details."""
+    """Scan targets and return summary counts and diagnostic details."""
     scanned_files = 0
     elf_aarch64_files = 0
     incompatible = []
+    may_fail = []
+    unreadable = []
 
     gen = iter_scan_files(targets, max_depth=max_depth, max_files=max_files)
     truncated = False
@@ -358,7 +385,9 @@ def scan_targets(targets, page_size, max_depth=DEFAULT_MAX_DEPTH, max_files=DEFA
         try:
             file_path, follow_symlink = next(gen)
         except StopIteration as stop:
-            truncated = bool(stop.value)
+            if stop.value is not None:
+                truncated, walk_unreadable = stop.value
+                unreadable.extend(walk_unreadable)
             break
         scanned_files += 1
         status, info = inspect_elf_file(
@@ -377,12 +406,27 @@ def scan_targets(targets, page_size, max_depth=DEFAULT_MAX_DEPTH, max_files=DEFA
                     "violations": info["violations"],
                 }
             )
+        elif status == "may_fail":
+            elf_aarch64_files += 1
+            may_fail.append(
+                {
+                    "path": str(file_path),
+                    "elf_type": info["elf_type"],
+                    "violations": info["violations"],
+                }
+            )
+        elif status == "unreadable":
+            unreadable.append({"path": str(file_path), "error": info})
 
     return {
         "scanned_files": scanned_files,
         "elf_aarch64_files": elf_aarch64_files,
         "incompatible_count": len(incompatible),
         "incompatible": incompatible,
+        "may_fail_count": len(may_fail),
+        "may_fail": may_fail,
+        "unreadable_count": len(unreadable),
+        "unreadable": unreadable,
         "truncated_scan": truncated,
     }
 
@@ -416,33 +460,79 @@ def format_human(report):
         lines = [
             f"OK: Checked {report['elf_aarch64_files']} aarch64 ELF64 file(s) "
             f"({report['scanned_files']} file(s) scanned) under {page_size}-byte "
-            f"({page_label}) pages; all PT_LOAD segments are {page_label} aligned."
+            f"({page_label}) pages; all PT_LOAD segments are compatible."
         ]
         if report["truncated_scan"]:
             lines.append("Note: Scan reached the file limit before inspecting every entry.")
         return "\n".join(lines)
 
-    lines = [
-        f"Found {report['incompatible_count']} aarch64 ELF64 file(s) incompatible with "
-        f"{page_size}-byte ({page_label}) pages:",
-        "",
-    ]
-    for item in report["incompatible"]:
-        lines.append(f"  {item['path']} ({item['elf_type']})")
-        for viol in item["violations"]:
-            reasons = "; ".join(viol["reasons"])
-            lines.append(f"    PT_LOAD[{viol['index']}]: {reasons}")
+    if report["status"] == "no_files":
+        lines = [
+            f"No aarch64 ELF64 files were checked ({report['scanned_files']} file(s) "
+            f"scanned) under {page_size}-byte ({page_label}) pages."
+        ]
+        if report["truncated_scan"]:
+            lines.append("Note: Scan reached the file limit before inspecting every entry.")
+        return "\n".join(lines)
+
+    if report["status"] == "incomplete":
+        lines = [
+            f"Scan incomplete: could not read {report['unreadable_count']} path(s) "
+            f"while checking {report['elf_aarch64_files']} aarch64 ELF64 file(s) "
+            f"({report['scanned_files']} file(s) scanned) under {page_size}-byte "
+            f"({page_label}) pages:",
+            "",
+        ]
+        for entry in report["unreadable"]:
+            lines.append(f"  {entry['path']}: {entry['error']}")
+        if report["truncated_scan"]:
+            lines.append("")
+            lines.append("Note: Scan reached the file limit before inspecting every entry.")
+        return "\n".join(lines)
+
+    lines = []
+    if report["incompatible_count"] > 0:
+        lines.append(
+            f"Found {report['incompatible_count']} aarch64 ELF64 file(s) incompatible with "
+            f"{page_size}-byte ({page_label}) pages:"
+        )
+        lines.append("")
+        for item in report["incompatible"]:
+            lines.append(f"  {item['path']} ({item['elf_type']})")
+            for viol in item["violations"]:
+                reasons = "; ".join(viol["reasons"])
+                lines.append(f"    PT_LOAD[{viol['index']}]: {reasons}")
+
+    if report["may_fail_count"] > 0:
+        if lines:
+            lines.append("")
+        lines.append(
+            f"Found {report['may_fail_count']} aarch64 ELF64 file(s) that may fail under "
+            f"{page_size}-byte ({page_label}) pages:"
+        )
+        lines.append("")
+        for item in report["may_fail"]:
+            lines.append(f"  {item['path']} ({item['elf_type']})")
+            for viol in item["violations"]:
+                reasons = "; ".join(viol["reasons"])
+                lines.append(f"    PT_LOAD[{viol['index']}]: {reasons}")
+
+    if report["unreadable_count"] > 0:
+        lines.append("")
+        lines.append(f"Could not read {report['unreadable_count']} path(s):")
+        for entry in report["unreadable"]:
+            lines.append(f"  {entry['path']}: {entry['error']}")
 
     lines.extend(
         [
             "",
             "Why this fails on Apple Silicon Linux:",
-            f"  Linux arm64 kernels built with {page_label} pages (16K_PAGES on Apple Silicon)",
-            f"  reject PT_LOAD segments with non-power-of-two p_align or misaligned",
-            f"  (p_vaddr - p_offset) modulo max({page_label}, p_align) with EINVAL, and",
-            f"  multi-segment 4 KiB-linked binaries whose PT_LOAD segments share a {page_label}",
-            f"  virtual page collide when mapped; unpatched jemalloc builds compiled for",
-            f"  4 KiB pages also crash at startup on {page_label} kernels.",
+            f"  On arm64 kernels with {page_label} pages (16K_PAGES on Apple Silicon),",
+            f"  PT_LOAD segments where (p_vaddr - p_offset) is not a multiple of {page_label}",
+            "  cannot be mapped: executables crash with SIGSEGV and dlopen fails with",
+            '  "address/offset not page-aligned".',
+            f"  When multiple PT_LOAD segments share a {page_label} virtual page, the",
+            "  program may fail (SIGSEGV) or still run depending on the loader and layout.",
             "",
             "How to fix:",
             f"  Rebuild the affected binary or library with {page_label} page alignment:",
@@ -552,6 +642,10 @@ def main(argv=None):
             "elf_aarch64_files": 0,
             "incompatible_count": 0,
             "incompatible": [],
+            "may_fail_count": 0,
+            "may_fail": [],
+            "unreadable_count": 0,
+            "unreadable": [],
             "truncated_scan": False,
         }
         if args.json:
@@ -566,9 +660,15 @@ def main(argv=None):
     if args.scan_user or not args.paths:
         for candidate in default_user_roots(args.root):
             key = str(candidate)
-            if key not in seen_targets and candidate.exists():
-                seen_targets.add(key)
-                targets.append(candidate)
+            if key in seen_targets:
+                continue
+            try:
+                os.stat(candidate)
+            except OSError as exc:
+                if exc.errno == errno.ENOENT:
+                    continue
+            seen_targets.add(key)
+            targets.append(candidate)
 
     for raw in args.paths:
         path_err = validate_explicit_path(raw)
@@ -587,14 +687,29 @@ def main(argv=None):
         max_depth=args.max_depth,
         max_files=args.max_files,
     )
-    status = "incompatible" if result["incompatible_count"] > 0 else "ok"
+    if result["incompatible_count"] > 0:
+        status = "incompatible"
+        exit_code = 1
+    elif result["may_fail_count"] > 0:
+        status = "may_fail"
+        exit_code = 1
+    elif result["unreadable_count"] > 0:
+        status = "incomplete"
+        exit_code = 2
+    elif result["elf_aarch64_files"] == 0:
+        status = "no_files"
+        exit_code = 2
+    else:
+        status = "ok"
+        exit_code = 0
+
     report = {
         "apple_silicon": True,
         "page_size": page_size,
         "status": status,
         **result,
     }
-    if status == "incompatible":
+    if status in ("incompatible", "may_fail"):
         page_label = format_page_size(page_size)
         report["guidance"] = (
             f"Rebuild with -Wl,-z,max-page-size={page_size} "
@@ -607,7 +722,7 @@ def main(argv=None):
     else:
         print(format_human(report))
 
-    return 0 if status == "ok" else 1
+    return exit_code
 
 
 if __name__ == "__main__":
