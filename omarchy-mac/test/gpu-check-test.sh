@@ -415,6 +415,12 @@ data = json.loads(res.stdout)
 check(res.returncode == 1 and data["cause"] == "firmware_refused", data)
 check(data["kernel_findings"]["fw_accept_prefix"] == "aurora.g15_accept_text_prefix=0x669913fb01020304", data)
 
+# A non-UTF-8 kernel message must not hide the subsequent firmware refusal.
+journal = work / "kernel.log"
+journal.write_bytes(b"device: \xff\n" + fw_log.read_bytes())
+res = run_tool(["--json", "--root", str(fw_root), "--renderer", "llvmpipe"], {"JOURNAL_FILE": str(journal)})
+check(res.returncode == 1 and res.stdout and json.loads(res.stdout)["cause"] == "firmware_refused", res)
+
 # Distant hint (>10 lines later) or different device prefix is NOT paired.
 fw_distant = work / "fw-distant.log"
 fw_distant.write_text(
