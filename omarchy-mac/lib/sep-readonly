@@ -494,7 +494,8 @@ touchid_sleep_follows_row() {
     { compatible "$tree" t8112 && compatible "$tree" j493; } ||
       { compatible "$tree" t6001 && one_of_boards j314c,j316c; } ||
       { compatible "$tree" t8122 && one_of_boards j613,j615; } ||
-      { compatible "$tree" t6030 && one_of_boards j514s,j516s; }
+      { compatible "$tree" t6030 && one_of_boards j514s,j516s; } ||
+      { compatible "$tree" t6034 && one_of_boards j514m,j516m; }
   fi
 }
 
