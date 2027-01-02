@@ -30,7 +30,7 @@ A Mac set up before Omarchy dropped the recovery passphrase keeps it as a second
 
 ## Turning on Touch ID
 
-Touch ID on Linux is experimental and can be unstable. It shares the Secure Enclave with macOS, so back up any data on your macOS partition before you turn it on. Fingerprint setup under _Setup > Security > Fingerprint_ asks first, and saying no leaves Touch ID off. The choice applies to every user on the Mac and needs an administrator. To turn on Touch ID, the Mac's EFI partition must be mounted, usually at `/boot/efi` or at `/boot` on older installations. If it isn't mounted, setup stops and asks you to mount it. Once Touch ID is on, you can add fingerprints without mounting it.
+Touch ID on Linux is experimental and can be unstable. It shares the Secure Enclave with macOS, so back up any data on your macOS partition before you turn it on. Fingerprint setup under _Setup > Security > Fingerprint_ asks first, and saying no leaves Touch ID off. The choice applies to every user on the Mac and needs an administrator. To turn on Touch ID, the Mac's EFI partition must be mounted, usually at `/boot/efi` or at `/boot` on older installations. If it isn't mounted, setup stops and asks you to mount it. If setup cannot save changes to that partition, restart the Mac before trying again. Once Touch ID is on, you can add fingerprints without mounting it.
 
 Turning it on loads the Secure Enclave driver and creates a key store for Linux, or uses the one an earlier setup created. In normal use the enclave advances its anti-replay state, which only moves forward. Linux and macOS share that state: it is one file in the Mac's iBoot System Container, and both systems update it.
 

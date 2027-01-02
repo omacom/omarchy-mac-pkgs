@@ -15,7 +15,7 @@ mkdir -p "$fixture/bin" "$fixture/dt/chosen" "$fixture/etc" "$fixture/esp/omarch
   "$fixture/fw/apple" "$fixture/run" "$fixture/modprobe.d" "$fixture/helpers"
 printf '#!/bin/sh\nexit 0\n' >"$fixture/bin/omarchy-hw-apple-silicon"
 printf '#!/bin/sh\nif [ "$1" = sensor ]; then echo "%s/dt/soc/fingerprint@0"; else echo available; fi\n' "$fixture" >"$fixture/helpers/touchid-eligibility"
-printf '#!/bin/sh\nexit 0\n' >"$fixture/helpers/sep-readonly"
+printf '#!/bin/sh\ntouch "%s/sleep-checked"\n' "$fixture" >"$fixture/helpers/sep-readonly"
 printf '#!/bin/sh\nexit 0\n' >"$fixture/helpers/touchid-options"
 printf '#!/bin/sh\nexit 0\n' >"$fixture/helpers/touchid-pam"
 cat >"$fixture/bin/modprobe" <<STUB
@@ -46,9 +46,9 @@ done
 fake=$fixture/fake-root
 cat >"$base_bin/findmnt" <<STUB
 #!/bin/bash
-[[ "\$*" == "-n -r -t vfat -o TARGET,FSROOT,PARTUUID" ]] || exit 2
-while read -r when target rest; do
-  [[ \$when == now || ( \$when == after && -e $fixture/used\${target//\//_} ) ]] && echo "\$target \$rest"
+[[ "\$*" == "-n -r -t vfat -o TARGET,FSROOT,VFS-OPTIONS,PARTUUID" ]] || exit 2
+while read -r when target root uuid mode; do
+  [[ \$when == now || ( \$when == after && -e $fixture/used\${target//\//_} ) ]] && echo "\$target \$root \${mode:-rw} \$uuid"
 done <"$fixture/mounts"
 STUB
 cat >"$base_bin/stat" <<STUB
@@ -68,7 +68,7 @@ STUB
 chmod +x "$base_bin/findmnt" "$base_bin/stat" "$base_bin/sync"
 
 reset_state() {
-  rm -f "$fixture"/used_* "$fixture/syncs"
+  rm -f "$fixture"/used_* "$fixture/syncs" "$fixture/sleep-checked"
   rm -f "$fixture/etc/touchid-on" "$fixture/sep-bio" "$fixture/keybag" "$fixture/calls" \
     "$fixture/run/touchid" "$fixture/run/touchid-loaded" "$fixture/run/touchid-activated"
 }
@@ -124,15 +124,31 @@ touch "$fixture/esp/omarchy/upgrade-272-ready.json" "$fixture/sync-fails"
 if out=$(run_enable 2>&1); then
   fail 'touchid-enable must stop when syncing the removal fails' "$out"
 fi
-[[ ! -e $fixture/etc/touchid-on && ! -e $fixture/calls && $out == *"could not be removed"* ]] ||
+[[ ! -e $fixture/etc/touchid-on && ! -e $fixture/calls && $out == *"could not be synced"* && $out == *"restart"* ]] ||
   fail 'a failed sync must stop setup before agreement or modprobe' "$out"
-rm "$fixture/sync-fails"
-pass 'a failed sync leaves Touch ID off'
+[[ ! -e $fixture/sleep-checked ]] || fail 'a failed sync must not change sleep mode'
+[[ ! -e $fixture/esp/omarchy/upgrade-272-ready.json ]] || fail 'the retry must start after unlink'
+for state in failing recovered; do
+  if [[ $state == "recovered" ]]; then
+    rm "$fixture/sync-fails"
+  fi
+  if out=$(run_enable 2>&1); then
+    fail "a retry with sync $state must wait for a restart" "$out"
+  fi
+  [[ ! -e $fixture/etc/touchid-on && ! -e $fixture/calls && $out == *"restart"* ]] ||
+    fail "a retry with sync $state must leave Touch ID off and explain how to recover" "$out"
+done
+rm "$fixture/run/touchid-efi-pending"
+pass 'a failed sync blocks retries until the Mac restarts'
 
-# 3. No staged file present works normally.
+# 3. No staged file present works normally, even if preparation left temporary files.
 reset_state
+touch "$fixture/esp/omarchy/upgrade-272-ready.json.tmp" "$fixture/esp/omarchy/.upgrade-272-ready.json.tmp.456"
 out=$(run_enable 2>&1) || fail 'touchid-enable should work when no staged file exists' "$out"
 [[ -f $fixture/etc/touchid-on && -s $fixture/calls ]] || fail 'setup skipped consent or modprobe without a staged file'
+[[ ! -e $fixture/esp/omarchy/upgrade-272-ready.json.tmp && ! -e $fixture/esp/omarchy/.upgrade-272-ready.json.tmp.456 ]] ||
+  fail 'temporary files must be cleared even without the ready file'
+grep -Fxq "sync -f $fixture/esp agreed=no" "$fixture/syncs" || fail 'flush even without a visible file'
 pass 'touchid-enable succeeds cleanly when no staged file exists'
 
 # The Mac's own EFI partition is cleared wherever it is mounted.
@@ -168,6 +184,10 @@ done
 expect_cleared '/mnt/my esp' "now /mnt/my\\x20esp / $esp_uuid"
 pass 'the staged file is cleared and flushed wherever the EFI partition is mounted'
 
+expect_cleared /boot "now /mnt/check / $esp_uuid ro" "now /boot / $esp_uuid rw,relatime"
+expect_cleared /boot "now /boot / $esp_uuid rw" "now /mnt/check / $esp_uuid ro"
+pass 'a read-only bind mount does not hide the writable EFI mount'
+
 # 5. Another FAT partition is neither cleared nor taken for the Mac's own.
 stage /boot/efi
 expect_cleared /boot "now /boot/efi / $other_uuid" "now /boot / $esp_uuid"
@@ -187,10 +207,21 @@ for mounts in '' "now /boot/efi / $other_uuid" "now /boot/efi /sub $esp_uuid"; d
     fail "touchid-enable must refuse when the EFI partition isn't mounted ($mounts)" "$out"
   fi
   grep -Fq 'not mounted; mount it' <<<"$out" || fail 'the error must say to mount the EFI partition' "$out"
+  [[ ! -e $fixture/sleep-checked ]] || fail 'check the mount before changing sleep mode'
   [[ ! -e $fixture/etc/touchid-on && ! -e $fixture/calls ]] ||
     fail 'an unmounted EFI partition must not save the choice or load the driver'
 done
 pass 'an unmounted EFI partition stops touchid-enable before it saves or loads anything'
+
+reset_state
+: >"$esp_node"
+stage /boot
+if out=$(run_enable "now /boot / $other_uuid" 2>&1); then
+  fail 'an empty EFI partition ID must not select a fallback mount' "$out"
+fi
+staged /boot && [[ ! -e $fixture/sleep-checked && $out == *"ID could not be read"* ]] ||
+  fail 'an empty ID must leave the other partition and sleep mode alone' "$out"
+pass 'an empty EFI partition ID stops setup'
 
 # 8. Without the device tree's name, every usual mount point is cleared.
 rm -f "$esp_node"
