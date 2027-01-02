@@ -155,7 +155,24 @@ assert_wakeup 1-5 disabled 'non-HID device modified by --all'
   fail '--all created power/wakeup on non-wakeup-capable device'
 pass 'wake-usb-hid-apply --all enables attached external USB HID devices and skips fixed/non-HID'
 
-# 4. Administrator mask (/etc/udev/rules.d/63-omarchy-mac-wake-usb-hid.rules -> /dev/null) suppresses --all.
+# 4. Missing/vanishing sysfs attributes mid-scan (hot-unplug TOCTOU) do not abort --all.
+seed_usb_sysfs
+mkdir -p "$mock_sys/bus/usb/devices/1-0/power" "$mock_sys/bus/usb/devices/1-0:1.0"
+mkdir -p "$mock_sys/bus/usb/devices/1-0.1/power" "$mock_sys/bus/usb/devices/1-0.1:1.0"
+printf '03\n' >"$mock_sys/bus/usb/devices/1-0.1:1.0/bInterfaceClass"
+ln -s /nonexistent "$mock_sys/bus/usb/devices/1-0.1/removable"
+printf 'disabled\n' >"$mock_sys/bus/usb/devices/1-0.1/power/wakeup"
+mkdir -p "$mock_sys/bus/usb/devices/1-0.2/power/wakeup" "$mock_sys/bus/usb/devices/1-0.2:1.0"
+printf '03\n' >"$mock_sys/bus/usb/devices/1-0.2:1.0/bInterfaceClass"
+printf 'removable\n' >"$mock_sys/bus/usb/devices/1-0.2/removable"
+stderr_out=$(run_apply --all 2>&1 >/dev/null)
+[[ -z $stderr_out ]] || fail 'failed sysfs read leaked stderr' "$stderr_out"
+assert_wakeup 1-0.1 disabled 'unreadable removable did not fail closed'
+assert_wakeup 1-1 enabled 'failed sysfs read aborted --all before 1-1'
+assert_wakeup 1-2.3 enabled 'failed sysfs read aborted --all before 1-2.3'
+pass 'failed sysfs reads mid-scan fail closed and do not abort wake-usb-hid-apply --all'
+
+# 5. Administrator mask (/etc/udev/rules.d/63-omarchy-mac-wake-usb-hid.rules -> /dev/null) suppresses --all.
 seed_usb_sysfs
 mkdir -p "$work/mock-etc/udev/rules.d"
 ln -s /dev/null "$work/mock-etc/udev/rules.d/63-omarchy-mac-wake-usb-hid.rules"

@@ -9,26 +9,29 @@ sys_root=${OMARCHY_SYS_ROOT:-/sys}
 etc_root=${OMARCHY_ETC_ROOT:-/etc}
 
 apply_interface() {
-  local iface_name=$1 iface_dir parent_dir class rem wakeup
+  local iface_name=$1 iface_dir parent_dir class rem cur wakeup
   [[ $iface_name =~ ^[0-9]+-[0-9]+(\.[0-9]+)*:[0-9]+\.[0-9]+$ ]] || return 0
 
   iface_dir=$sys_root/bus/usb/devices/$iface_name
   parent_dir=$sys_root/bus/usb/devices/${iface_name%%:*}
-  [[ -r $iface_dir/bInterfaceClass && -d $parent_dir ]] || return 0
+  [[ -d $parent_dir ]] || return 0
 
-  class=$(<"$iface_dir/bInterfaceClass")
+  { class=$(<"$iface_dir/bInterfaceClass"); } 2>/dev/null || return 0
   [[ $class == "03" ]] || return 0
 
-  if [[ -r $parent_dir/removable ]]; then
-    rem=$(<"$parent_dir/removable")
+  if [[ -e $parent_dir/removable || -L $parent_dir/removable ]]; then
+    { rem=$(<"$parent_dir/removable"); } 2>/dev/null || return 0
     if [[ $rem == "fixed" ]]; then
       return 0
     fi
   fi
 
   wakeup=$parent_dir/power/wakeup
-  if [[ -r $wakeup && -w $wakeup && $(<"$wakeup") != "enabled" ]]; then
-    printf 'enabled\n' >"$wakeup" 2>/dev/null || true
+  if [[ -f $wakeup && -w $wakeup ]]; then
+    { cur=$(<"$wakeup"); } 2>/dev/null || return 0
+    if [[ $cur != "enabled" ]]; then
+      { printf 'enabled\n' >"$wakeup"; } 2>/dev/null || true
+    fi
   fi
 }
 
