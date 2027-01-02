@@ -61,7 +61,8 @@ fi
 fixture=$work/fixture
 diag=$fixture/apple_sep/396400000.sep/diag
 status=$fixture/run/omarchy-mac/touchid
-mkdir -p "$fixture/bin" "$diag"
+mkdir -p "$fixture/bin" "$diag" "$fixture/tree" "$fixture/module"
+printf 'apple,j414s\0apple,t6020\0apple,arm-platform\0' >"$fixture/tree/compatible"
 printf '#!/bin/sh\necho >>"%s"\nexit 0\n' "$fixture/sleeps" >"$fixture/bin/sleep"
 printf '#!/bin/sh\nexit 0\n' >"$fixture/bin/omarchy-hw-apple-silicon"
 chmod +x "$fixture/bin/sleep" "$fixture/bin/omarchy-hw-apple-silicon"
@@ -75,7 +76,10 @@ run_script() {
   : >"$fixture/sleeps"
   echo '10.00 3.00' >"$fixture/uptime"
   if [[ ${STEP:-} == "no-uptime" ]]; then rm "$fixture/uptime"; fi
-  (umask 077 && PATH="$fixture/bin:$PATH" OMARCHY_MAC_TOUCHID_UPTIME=$fixture/uptime OMARCHY_MAC_TOUCHID_NODE=$fixture/sep-bio OMARCHY_MAC_TOUCHID_DRIVER=$fixture/apple_sep \
+  (umask 077 && PATH="$fixture/bin:$PATH" \
+    OMARCHY_MAC_TOUCHID_TREE=${OMARCHY_MAC_TOUCHID_TREE:-$fixture/tree} \
+    OMARCHY_MAC_TOUCHID_MODULE=${OMARCHY_MAC_TOUCHID_MODULE:-$fixture/module} \
+    OMARCHY_MAC_TOUCHID_UPTIME=$fixture/uptime OMARCHY_MAC_TOUCHID_NODE=$fixture/sep-bio OMARCHY_MAC_TOUCHID_DRIVER=$fixture/apple_sep \
     OMARCHY_MAC_TOUCHID_STATUS=$status "$ROOT/lib/touchid-activate" 2>"$fixture/journal")
 }
 activate() {
@@ -296,6 +300,47 @@ touch "$fixture/wait_sep/396400000.sep/of_node/apple,no-biometric-sensor"
 [[ $(waits) == 0 ]] || fail 'on a Mac without a Touch ID sensor, fprintd starts at once'
 rm -rf "$fixture/wait_sep/396400000.sep/of_node"
 pass 'fprintd waits for Touch ID only where the Secure Enclave driver has a device and the device tree does not rule out a sensor'
+
+# J293 guarded activation checks: refuse before opening /dev/sep-bio unless
+# live apple_sep runs with xart_guard=1 and xart_guard_pins=1, refuse unreadable
+# board identity, and refuse fresh-boot legacy matching.
+j293_tree=$fixture/j293-tree
+j293_mod=$fixture/j293-mod
+mkdir -p "$j293_tree" "$j293_mod/parameters"
+printf 'apple,j293\0apple,t8103\0apple,arm-platform\0' >"$j293_tree/compatible"
+attributes ready attached empty unverified
+echo 1 >"$diag/xart_guard"
+echo 1 >"$diag/xart_guard_pins"
+echo 0 >"$j293_mod/parameters/xart_guard"
+echo 1 >"$j293_mod/parameters/xart_guard_pins"
+! OMARCHY_MAC_TOUCHID_TREE=$j293_tree OMARCHY_MAC_TOUCHID_MODULE=$j293_mod activate &&
+  [[ $(<"$status") == "blocked" ]] ||
+  fail 'J293 refuses activation when xart_guard != 1'
+echo 1 >"$j293_mod/parameters/xart_guard"
+echo 0 >"$j293_mod/parameters/xart_guard_pins"
+! OMARCHY_MAC_TOUCHID_TREE=$j293_tree OMARCHY_MAC_TOUCHID_MODULE=$j293_mod activate &&
+  [[ $(<"$status") == "blocked" ]] ||
+  fail 'J293 refuses activation when xart_guard_pins != 1'
+echo 1 >"$j293_mod/parameters/xart_guard_pins"
+attributes ready attached empty legacy
+! OMARCHY_MAC_TOUCHID_TREE=$j293_tree OMARCHY_MAC_TOUCHID_MODULE=$j293_mod activate &&
+  [[ $(<"$status") == "not-ready" ]] ||
+  fail 'legacy matching is refused as not-ready'
+attributes ready attached empty unverified
+OMARCHY_MAC_TOUCHID_TREE=$j293_tree OMARCHY_MAC_TOUCHID_MODULE=$j293_mod activate &&
+  [[ $(<"$status") == "ready" ]] ||
+  fail 'J293 activates cleanly with xart_guard=1 and xart_guard_pins=1'
+# Unreadable board identity fails closed instead of skipping the J293 guard check.
+! OMARCHY_MAC_TOUCHID_TREE=$fixture/missing-tree OMARCHY_MAC_TOUCHID_MODULE=$j293_mod activate &&
+  [[ $(<"$status") == "blocked" ]] ||
+  fail 'unreadable board identity refuses activation as blocked'
+# A ready record from earlier this boot stands if an update re-runs activation
+# and encounters matching=legacy.
+echo ready >"$status"
+attributes ready attached empty legacy
+run_script && [[ $(<"$status") == "ready" ]] ||
+  fail 'previous ready status stands when matching reports legacy'
+pass 'J293 activation enforces live xart_guard=1 and xart_guard_pins=1, blocks unreadable boards, and rejects fresh-boot legacy matching'
 
 # Verified inside the staged root, whose stub commands stand in for the
 # runtime's platform check, so the result never depends on the host.

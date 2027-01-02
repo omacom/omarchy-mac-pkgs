@@ -4,6 +4,8 @@
 # when all four of the driver's attributes say so, otherwise the reason.
 
 node=${OMARCHY_MAC_TOUCHID_NODE:-/dev/sep-bio}
+tree=${OMARCHY_MAC_TOUCHID_TREE:-/proc/device-tree}
+module=${OMARCHY_MAC_TOUCHID_MODULE:-/sys/module/apple_sep}
 driver=${OMARCHY_MAC_TOUCHID_DRIVER:-/sys/bus/platform/drivers/apple_sep}
 status_file=${OMARCHY_MAC_TOUCHID_STATUS:-/run/omarchy-mac/touchid}
 attempts=${OMARCHY_MAC_TOUCHID_ATTEMPTS:-90}
@@ -65,9 +67,39 @@ read_uptime() {
 read_uptime
 deadline=$((uptime + 45))
 
+# On 13-inch M1 MacBook Pro (J293), refuse activation before opening /dev/sep-bio
+# unless live apple_sep is running with xart_guard=1 and xart_guard_pins=1.
+j293_board() {
+  [[ -r $tree/compatible ]] &&
+    tr '\0' '\n' <"$tree/compatible" 2>/dev/null | grep -Fxq apple,t8103 &&
+    tr '\0' '\n' <"$tree/compatible" 2>/dev/null | grep -Fxq apple,j293
+}
+
+live_j293_guard_active() {
+  local guard="" pins=""
+  if [[ -r $module/parameters/xart_guard || -r $module/parameters/xart_guard_pins ]]; then
+    [[ -r $module/parameters/xart_guard && -r $module/parameters/xart_guard_pins ]] || return 1
+    read -r guard <"$module/parameters/xart_guard" 2>/dev/null || return 1
+    read -r pins <"$module/parameters/xart_guard_pins" 2>/dev/null || return 1
+    [[ $guard == "1" && $pins == "1" ]]
+    return $?
+  fi
+  guard=$(attribute xart_guard)
+  pins=$(attribute xart_guard_pins)
+  [[ $guard == "1" && $pins == "1" ]]
+}
+
 # An update re-runs this, and touchid follows every later bring-up, which can
 # fail once and recover: a "ready" from earlier this boot stands unless it ends.
 previous=$(cat "$status_file" 2>/dev/null)
+
+if [[ ! -r $tree/compatible ]] || [[ -z $(tr -d '\0' <"$tree/compatible" 2>/dev/null) ]]; then
+  finish blocked "cannot identify this Mac's board ($tree/compatible unreadable)"
+fi
+
+if j293_board && ! live_j293_guard_active; then
+  finish blocked "apple_sep is not running with xart_guard=1 and xart_guard_pins=1"
+fi
 
 # The node takes one opener at a time, so a busy node is fprintd's, which has
 # activated Touch ID already. Activation lasts the rest of the boot.
@@ -88,6 +120,8 @@ for ((attempt = 1; attempt <= attempts && uptime < deadline; attempt++)); do
     finish unproven "the enrolled fingerprints could not be proven (restore unproven)"
   elif [[ $matching == "blocked" ]]; then
     finish blocked "a match could not save its state (matching blocked)"
+  elif [[ $matching == "legacy" && $previous != "ready" ]]; then
+    finish not-ready "legacy pinned keybag is not verified (matching legacy)"
   elif [[ $sensor_attach == "attached" && ($previous == "ready" || ($touchid == "ready" && ($restore == "restored" || $restore == "empty") && ($matching == "usable" || $matching == "unverified"))) ]]; then
     finish ready
   elif [[ $sensor_attach == "not-ready" ]]; then
