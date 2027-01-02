@@ -5,7 +5,10 @@ set -euo pipefail
 
 omarchy-hw-apple-silicon 2>/dev/null || exit 0
 
-udev_control=${OMARCHY_UDEV_CONTROL:-/run/udev/control}
+udev_control=/run/udev/control
+if (( EUID != 0 )); then
+  udev_control=${OMARCHY_UDEV_CONTROL:-/run/udev/control}
+fi
 [[ -S $udev_control ]] || exit 0
 
 udevadm control --reload 2>/dev/null || true

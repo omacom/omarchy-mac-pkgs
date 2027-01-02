@@ -241,7 +241,7 @@ On a J716s already running Omarchy, `omarchy-mac` offers experimental Touch ID s
 
 ### Neural Engine device permissions
 
-Where the kernel exposes a compute accelerator such as the Apple Neural Engine at `/dev/accel/accel*`, `omarchy-mac` restricts the node from systemd's world-writable `0666` default to mode `0660`, group `accel`, plus an automatic ACL for the active local session user (`uaccess`) via `/usr/lib/udev/rules.d/70-omarchy-mac-accel.rules` and `/usr/lib/sysusers.d/omarchy-mac-accel.conf`. To grant access to a background or headless account outside a local session, add it to the `accel` group (`sudo usermod -aG accel <user>`). To opt out and restore systemd's default permissions immediately on existing nodes, mask `/etc/udev/rules.d/70-omarchy-mac-accel.rules` to `/dev/null` and run `sudo /usr/lib/omarchy-mac/accel-permissions-apply`.
+Where the kernel exposes a compute accelerator such as the Apple Neural Engine at `/dev/accel/accel*`, `omarchy-mac` restricts the node from systemd's world-writable `0666` default to mode `0660`, group `accel`, plus an automatic ACL for the active local session user (`uaccess`) via `/usr/lib/udev/rules.d/70-omarchy-mac-accel.rules` and `/usr/lib/sysusers.d/omarchy-mac-accel.conf`. The active local session user keeps access automatically, while non-root SSH users, containers, and background services that previously used `/dev/accel` under `0666` lose access until added to the `accel` group (`sudo usermod -aG accel <user>`). To opt out and restore systemd's default permissions immediately on existing nodes, mask `/etc/udev/rules.d/70-omarchy-mac-accel.rules` to `/dev/null` and run `sudo /usr/lib/omarchy-mac/accel-permissions-apply`.
 
 ## Reporting a problem
 
