@@ -1,0 +1,14 @@
+# Apply the PCIe ASPM powersupersave policy on install or upgrade without
+# waiting for a reboot. Administrator masks and kernel command-line choices stay.
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Target = usr/lib/omarchy-mac/pcie-aspm-apply
+
+[Action]
+Description = Configuring Apple Silicon PCIe ASPM policy...
+When = PostTransaction
+# Skipped in a chroot or an unbooted root, like 90-omarchy-mac-m1-pro-sleep.hook.
+# Never fails the transaction: a unit that fails says why in its journal.
+Exec = /usr/bin/sh -c 'systemd-detect-virt --quiet --chroot || ! systemd-notify --booted || systemctl --quiet start omarchy-mac-pcie-aspm.service; true'

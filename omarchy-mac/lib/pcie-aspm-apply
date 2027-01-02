@@ -1,0 +1,56 @@
+#!/bin/bash
+# Enable the PCIe ASPM powersupersave policy on Apple Silicon Macs unless
+# disabled or explicitly overridden on the kernel command line.
+set -euo pipefail
+
+export LC_ALL=C
+
+omarchy-hw-apple-silicon 2>/dev/null || exit 0
+
+sys_root=${OMARCHY_SYS_ROOT:-/sys}
+cmdline_path=${OMARCHY_PROC_CMDLINE:-/proc/cmdline}
+policy_path=$sys_root/module/pcie_aspm/parameters/policy
+
+[[ -e $policy_path ]] || exit 0
+
+if [[ -r $cmdline_path ]]; then
+  cmdline_tokens=()
+  read -r -a cmdline_tokens <"$cmdline_path" || true
+  for token in "${cmdline_tokens[@]}"; do
+    case $token in
+      --)
+        break
+        ;;
+      pcie_aspm=off|pcie-aspm=off|pcie_aspm.policy=?*|pcie-aspm.policy=?*)
+        exit 0
+        ;;
+    esac
+  done
+fi
+
+[[ -r $policy_path ]] || {
+  printf '%s: cannot read %s\n' "${0##*/}" "$policy_path" >&2
+  exit 1
+}
+
+policy_tokens=()
+read -r -a policy_tokens <"$policy_path" || true
+
+available=0
+for token in "${policy_tokens[@]}"; do
+  if [[ $token == "[powersupersave]" ]]; then
+    exit 0
+  elif [[ $token == "powersupersave" ]]; then
+    available=1
+  fi
+done
+(( available )) || exit 0
+
+err=''
+if ! err=$({ printf 'powersupersave\n' >"$policy_path"; } 2>&1); then
+  if [[ $err == *"Operation not permitted"* || $err == *"Read-only file system"* ]]; then
+    exit 0
+  fi
+  printf '%s\n' "$err" >&2
+  exit 1
+fi

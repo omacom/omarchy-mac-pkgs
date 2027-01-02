@@ -1,0 +1,17 @@
+# Enable PCIe ASPM powersupersave via lib/pcie-aspm-apply at boot and on install/upgrade.
+# Mask with systemctl mask omarchy-mac-pcie-aspm.service to opt out.
+[Unit]
+Description=Enable PCIe ASPM powersupersave policy on Apple Silicon
+ConditionFirmware=device-tree-compatible(apple,arm-platform)
+ConditionPathExists=/sys/module/pcie_aspm/parameters/policy
+ConditionKernelCommandLine=!pcie_aspm=off
+ConditionKernelCommandLine=!pcie-aspm=off
+ConditionKernelCommandLine=!pcie_aspm.policy
+ConditionKernelCommandLine=!pcie-aspm.policy
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/bin/omarchy-hw-apple-silicon
+ExecStart=/usr/lib/omarchy-mac/pcie-aspm-apply
+TimeoutStartSec=30s
