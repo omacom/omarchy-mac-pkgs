@@ -2433,8 +2433,7 @@ for name in t8132-j604 t8132-j713 t8132-j715 t6020-j414s t6020-j416s t6021-j414c
   # A kernel that can't be compared is not limited, Aurora's own among them.
   cases+=("$name 27.2 7.3.0-1-92-ARCH" "$name 27.2 7.3.0-1-1-ARCH" "$name 27.2 7.3.0-0lab47a4-1-ARCH" "$name 27.2 7.3.0-21-1-ARCH linux-other")
 done
-for name in t6041-j614c t6041-j616c t8122-j613 t8122-j615 \
-  t8140-j700 t8132-j773g t6020-j474s; do
+for name in t6041-j614c t6041-j616c t8140-j700 t8132-j773g t6020-j474s; do
   for firmware in 14.8.3 26.6.2 27.2 27.3; do cases+=("$name $firmware 7.3.0-21-1-ARCH"); done
 done
 for case in "${cases[@]}"; do
@@ -2622,7 +2621,7 @@ pass 'an M4 Pro sleeps lightly with Touch ID on before 7.3.0-24 and defaults on 
 
 # linux-aurora 7.3.0-24 selects deep sleep by itself on these Macs. Turning Touch
 # ID on must not start it: only the Mac's row and its owner's choice can.
-for name in t6030-j514s t6030-j516s; do
+for name in t8122-j613 t8122-j615 t6030-j514s t6030-j516s; do
   for scenario in unchosen chosen chosen-offered cmdline kernel-23-chosen old-firmware old-firmware-chosen off off-chosen update update-offered spared spared-chosen; do
     touchid_mac "$name" 27.2 7.3.0-24-1-ARCH
     call=() expected=s2idle
@@ -2681,7 +2680,7 @@ for name in t6030-j514s t6030-j516s; do
     fi
   done
 done
-pass 'Touch ID does not start a deep sleep its owner has not chosen on an M3 Pro'
+pass 'Touch ID does not start a deep sleep its owner has not chosen on an M3 Air or M3 Pro'
 
 # From 7.3.0-23 the kernel can select deep sleep by itself on these Macs. With
 # Touch ID on, its owner gets it only by choosing it, with one file.
