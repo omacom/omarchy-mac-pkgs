@@ -1,0 +1,13 @@
+[Unit]
+Description=Say that this Mac's startup files still need a rebuild
+ConditionPathExists=/boot/.omarchy-mac-stage2-pending
+ConditionPathExists=!/boot/.omarchy-mac-rolled-back
+ConditionPathExists=!/etc/omarchy-mac-boot/owner-boot-chain
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecCondition=/bin/bash -c 'grep -Fxzqs apple,t8132 /proc/device-tree/compatible && ! grep -Fqs /.snapshots/ /proc/cmdline'
+ExecStart=/usr/lib/omarchy/mac-boot/stage2-notice
+TimeoutStartSec=60

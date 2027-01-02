@@ -1,0 +1,10 @@
+#!/bin/bash
+# Tells the owner at login that the stage 2 rebuild has not finished (omarchy-mac-stage2-notice.service).
+set -euo pipefail
+
+if ! omarchy-notification-wait 15; then
+  echo "The notification server did not become ready. The notice waits for the next login." >&2
+  exit 0
+fi
+omarchy-notification-send --app-name "Startup files" -g $'\U000f0026' -u normal -t 30000 "Startup files need another try" \
+  "Omarchy could not finish preparing this Mac's startup files. It tries again each time the Mac starts. If this message keeps coming back, run: sudo journalctl -b -u omarchy-mac-stage2-retry"
