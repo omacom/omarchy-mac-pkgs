@@ -30,7 +30,12 @@ compose() {
   cp "$ROOT"/etc/mkinitcpio.conf.d/*.conf "$BOOT"/files/etc/mkinitcpio.conf.d/*.conf "$tmp/conf.d/"
   sed -i -e "s|/etc/vconsole.conf|$tmp/vconsole.conf|g" \
     -e "s|/usr/lib/initcpio/install/plymouth|$plymouth_hook|g" "$tmp/conf.d"/*.conf
-  printf 'MODULES=()\nBINARIES=()\nFILES=()\nHOOKS=(%s)\n' "$stock" >"$config"
+  printf 'MODULES=()\nBINARIES=()\nFILES=()\n' >"$config"
+  if [[ ${2:-} == "scalar" ]]; then
+    printf 'HOOKS="%s"\n' "$stock" >>"$config"
+  else
+    printf 'HOOKS=(%s)\n' "$stock" >>"$config"
+  fi
   mapfile -d '' conf_files < <(LC_ALL=C.UTF-8 find "$tmp/conf.d" -maxdepth 1 -xtype f -name '*.conf' -print0 |
     sed -z 's/.*\///' | LC_ALL=C.UTF-8 sort -zVu)
   for conf in "${conf_files[@]}"; do
@@ -63,6 +68,10 @@ printf 'KEYMAP=dk-latin1\nXKBLAYOUT=dk\n' >"$tmp/vconsole.conf"
 out=$(compose "$legacy") || fail "a legacy line sources cleanly"
 [[ $(sed -n 's/^HOOKS=//p' <<<"$out") == "$legacy" ]] || fail "a busybox encrypt Mac keeps its own HOOKS" "$out"
 pass "a legacy busybox encrypt Mac keeps its line"
+
+out=$(compose "$legacy" scalar) || fail "a scalar legacy line sources cleanly"
+[[ $(sed -n 's/^HOOKS=//p' <<<"$out") == "$legacy" ]] || fail "a busybox encrypt Mac keeps its scalar HOOKS" "$out"
+pass "the platform baseline and Apple drop-ins keep scalar busybox hooks in order"
 
 # A busybox encrypt Mac that relied on 90-omarchy-mac.conf to insert asahi keeps
 # that insertion and remains on busybox encrypt.

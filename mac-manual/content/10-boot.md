@@ -35,6 +35,8 @@ There is one kernel, `linux-aurora`, built in omarchy-pkgs from a pinned commit 
 
 ## Initramfs
 
+The Mac boot scripts accept space-separated strings and arrays for `HOOKS`, `MODULES` and `FILES` in `/etc/mkinitcpio.conf`. Use a quoted array element for a file name containing spaces.
+
 The initramfs is systemd-based. Omarchy sets the platform's baseline of mkinitcpio hooks, and `omarchy-mac-boot` adds Apple fragments on top, in order, rather than overwriting it. The fragments only apply on an Apple Silicon Mac:
 
 - `MODULES` entries for the Apple keyboard and trackpad drivers and `dwc3-apple`, whose USB role switch the Type-C controller needs to bring up keyboards and displays on Type-C ports before the passphrase prompt, added only when the target kernel really has them as modules, so a kernel that builds a driver in does not break a later `mkinitcpio -P`;
