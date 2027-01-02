@@ -30,10 +30,14 @@ vconsole_keyboard() {
 # than US that types Latin letters. The others are left out of the image on
 # purpose (94-omarchy-mac-vconsole.conf), so the prompt uses the kernel's map.
 vconsole_layout_carried() {
-  local keymap layout
+  local keymap layout variant
   [[ -f $1 ]] || return 1
   keymap=$(vconsole_value KEYMAP "$1")
   layout=$(vconsole_value XKBLAYOUT "$1")
+  if [[ ${layout%%,*} == "rs" ]]; then
+    variant=$(vconsole_value XKBVARIANT "$1")
+    [[ $variant == latin* && $variant != latinunicode* ]] && return 0
+  fi
   case ${layout%%,*} in
     af | am | ara | bd | bg | by | et | ge | gr | il | in | iq | ir | kg | kh | kz | la | lk | mk | mm | mn | mv | np | rs | ru | sy | th | tj | ua) return 1 ;;
   esac
@@ -74,12 +78,14 @@ boot_image_layout_missing() {
       *)
         found=0
         while IFS= read -r -d '' file; do
+          # A keymap alias may only resolve to a file inside this image.
+          [[ ! -L $file || $(realpath -e "$file") == "$dir"/* ]] || continue
           for suffix in "" .map .inc; do
             for compression in "" .gz .bz2 .zst; do
               [[ $file == */"$keymap$suffix$compression" ]] && found=1
             done
           done
-        done < <(find "$dir/usr/share/kbd/keymaps" -type f -print0 2>/dev/null)
+        done < <(find "$dir/usr/share/kbd/keymaps" -xtype f -print0 2>/dev/null)
         (( found )) || echo "the $keymap keymap"
         ;;
     esac

@@ -29,6 +29,7 @@ compose() {
   rm -f "$tmp/conf.d"/*.conf
   cp "$ROOT"/etc/mkinitcpio.conf.d/*.conf "$BOOT"/files/etc/mkinitcpio.conf.d/*.conf "$tmp/conf.d/"
   sed -i -e "s|/etc/vconsole.conf|$tmp/vconsole.conf|g" \
+    -e "s|/usr/share/kbd/keymaps/i386|$tmp/keymaps|g" \
     -e "s|/usr/lib/initcpio/install/plymouth|$plymouth_hook|g" "$tmp/conf.d"/*.conf
   printf 'MODULES=()\nBINARIES=()\nFILES=()\nHOOKS=(%s)\n' "$stock" >"$config"
   mapfile -d '' conf_files < <(LC_ALL=C.UTF-8 find "$tmp/conf.d" -maxdepth 1 -xtype f -name '*.conf' -print0 |
@@ -57,6 +58,12 @@ out=$(compose "$stock") || fail "a non-Latin layout sources cleanly"
 [[ $(sed -n 's/^HOOKS=//p' <<<"$out") == "${apple/ sd-vconsole / }" && $(sed -n 's/^FILES=//p' <<<"$out") != *vconsole* ]] ||
   fail "a non-Latin layout stays out of the image" "$out"
 pass "a non-Latin layout keeps the prompt on the US map"
+
+printf 'KEYMAP=sr-latin\nXKBLAYOUT=rs\nXKBVARIANT=latin\n' >"$tmp/vconsole.conf"
+out=$(compose "$stock") || fail "Serbian Latin sources cleanly"
+[[ $(sed -n 's/^HOOKS=//p' <<<"$out") == *" sd-vconsole "* && $(sed -n 's/^FILES=//p' <<<"$out") == *"$tmp/vconsole.conf"* ]] ||
+  fail "the Mac and runtime agree that Serbian Latin uses the owner's keyboard layout" "$out"
+pass "Serbian Latin keeps sd-vconsole and the configured layout"
 
 legacy="base udev plymouth autodetect microcode modconf kms keyboard keymap consolefont block encrypt asahi filesystems fsck"
 printf 'KEYMAP=dk-latin1\nXKBLAYOUT=dk\n' >"$tmp/vconsole.conf"
