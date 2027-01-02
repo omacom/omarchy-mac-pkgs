@@ -1,0 +1,12 @@
+# Reload udev rules and retrigger attached USB block disks on install/upgrade
+# so already-plugged external storage receives the BDI dirty writeback cap.
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Target = usr/lib/udev/rules.d/65-omarchy-mac-usb-bdi.rules
+
+[Action]
+Description = Applying USB block device writeback limits...
+When = PostTransaction
+Exec = /usr/bin/sh -c 'systemd-detect-virt --quiet --chroot || ! systemd-notify --booted || /usr/lib/omarchy-mac/usb-bdi-retrigger || true'

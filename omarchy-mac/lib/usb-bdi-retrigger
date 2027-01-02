@@ -1,0 +1,25 @@
+#!/bin/bash
+# Reload udev rules and retrigger change events on attached USB block disks.
+set -euo pipefail
+
+omarchy-hw-apple-silicon 2>/dev/null || exit 0
+
+sys_root=${OMARCHY_SYS_ROOT:-/sys}
+block_dir=$sys_root/block
+[[ -d $block_dir ]] || exit 0
+
+usb_disks=()
+for disk in "$block_dir"/*; do
+  [[ -e $disk/device ]] || continue
+  dev_path=$(readlink -f "$disk/device" 2>/dev/null || true)
+  if [[ $dev_path == */usb[0-9]*/* ]]; then
+    usb_disks+=("${disk##*/}")
+  fi
+done
+
+(( ${#usb_disks[@]} > 0 )) || exit 0
+
+udevadm control --reload || true
+for name in "${usb_disks[@]}"; do
+  udevadm trigger --action=change --sysname-match="$name" --subsystem-match=block || true
+done
