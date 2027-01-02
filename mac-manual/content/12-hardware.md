@@ -241,9 +241,9 @@ On a J716s already running Omarchy, `omarchy-mac` offers experimental Touch ID s
 
 ### Reboot watchdog
 
-If a reboot stalls during the final `systemd-shutdown` phase, the Apple watchdog can reset the Mac. At 24 MHz its 32-bit counter spans about 178 seconds. The kernel can keep refreshing that counter to cover systemd's default ten-minute reboot timeout. Omarchy shortens the timeout to two minutes and also enables a two-minute watchdog for kexec, which systemd leaves off by default. After kexec the new kernel must take over or disable the watchdog within that time to avoid a reset. Neither setting changes the earlier phase when services stop. `RuntimeWatchdogSec` stays off by default.
+Omarchy shortens systemd's `RebootWatchdogSec` from ten minutes to two minutes so the final `systemd-shutdown` phase stays within the Apple watchdog's 32-bit counter at 24 MHz (about 178 seconds). This does not change the earlier phase when services stop, and leaves `RuntimeWatchdogSec` and `KExecWatchdogSec` off by default. A stalled reboot reset has not been physically tested yet, and M4 Pro and M4 Max use a separate reset path in the kernel driver that systemd's watchdog timer does not drive.
 
-To change just one timeout, set `RebootWatchdogSec` or `KExecWatchdogSec` under `[Manager]` in a later file such as `/etc/systemd/system.conf.d/50-local-watchdog.conf`. A file named `20-omarchy-mac-reboot-watchdog.conf` there replaces the entire file from `/usr/lib/systemd/system.conf.d/`. Linking it to `/dev/null` removes both Omarchy settings, so the ten-minute reboot timeout returns unless another file overrides it. Set a timeout to `off` to disable it. Apply changes with `sudo systemctl daemon-reload` or on the next boot.
+To change or disable the timeout, set `RebootWatchdogSec` (or `RebootWatchdogSec=off`) under `[Manager]` in a later file such as `/etc/systemd/system.conf.d/50-local-watchdog.conf`, or replace `/etc/systemd/system.conf.d/20-omarchy-mac-reboot-watchdog.conf`. Linking that name to `/dev/null` restores systemd's ten-minute default unless another file overrides it. Apply changes with `sudo systemctl daemon-reload` or on the next boot.
 
 ## Reporting a problem
 

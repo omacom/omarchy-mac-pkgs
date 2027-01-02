@@ -13,10 +13,10 @@ override="$stage/etc/systemd/system.conf.d/$name"
 [[ -f $vendor && ! -L $vendor && $(stat -c '%a' "$vendor") == "644" ]] ||
   fail "$name must ship as a regular file with mode 0644"
 
-expected_body=$'[Manager]\nRebootWatchdogSec=2min\nKExecWatchdogSec=2min'
+expected_body=$'[Manager]\nRebootWatchdogSec=2min'
 [[ $(grep -Ev '^[[:space:]]*(#|$)' "$vendor") == "$expected_body" ]] ||
-  fail "$name must set only RebootWatchdogSec=2min and KExecWatchdogSec=2min"
-pass 'the staged reboot watchdog drop-in sets only RebootWatchdogSec and KExecWatchdogSec to 2min'
+  fail "$name must set only RebootWatchdogSec=2min"
+pass 'the staged reboot watchdog drop-in sets only RebootWatchdogSec=2min'
 
 effective_key() {
   local key=$1
@@ -24,14 +24,14 @@ effective_key() {
     awk -F= -v k="$key" '/^\[/ { section = $0 } section == "[Manager]" && $1 == k { value = $2 } END { print value }'
 }
 
-# 1. Fresh install loads RebootWatchdogSec=2min and KExecWatchdogSec=2min without touching RuntimeWatchdogSec.
+# 1. Fresh install loads RebootWatchdogSec=2min without touching RuntimeWatchdogSec or KExecWatchdogSec.
 [[ $(effective_key RebootWatchdogSec) == "2min" ]] ||
   fail 'systemd missed RebootWatchdogSec=2min' "$(effective_key RebootWatchdogSec)"
-[[ $(effective_key KExecWatchdogSec) == "2min" ]] ||
-  fail 'systemd missed KExecWatchdogSec=2min' "$(effective_key KExecWatchdogSec)"
+[[ -z $(effective_key KExecWatchdogSec) ]] ||
+  fail 'drop-in must not set KExecWatchdogSec' "$(effective_key KExecWatchdogSec)"
 [[ -z $(effective_key RuntimeWatchdogSec) ]] ||
   fail 'drop-in must not set RuntimeWatchdogSec' "$(effective_key RuntimeWatchdogSec)"
-pass 'systemd loads RebootWatchdogSec=2min and KExecWatchdogSec=2min on a fresh install'
+pass 'systemd loads RebootWatchdogSec=2min and leaves KExecWatchdogSec and RuntimeWatchdogSec unset'
 
 # 2. Coexists with Omarchy's 10-faster-shutdown.conf and yields to higher-sorting /etc drop-ins.
 mkdir -p "$stage/etc/systemd/system.conf.d"
@@ -39,7 +39,7 @@ printf '[Manager]\nDefaultTimeoutStopSec=5s\n' >"$stage/etc/systemd/system.conf.
 [[ $(effective_key DefaultTimeoutStopSec) == "5s" && $(effective_key RebootWatchdogSec) == "2min" ]] ||
   fail '10-faster-shutdown.conf and 20-omarchy-mac-reboot-watchdog.conf must coexist'
 printf '[Manager]\nRebootWatchdogSec=off\n' >"$stage/etc/systemd/system.conf.d/50-local-watchdog.conf"
-[[ $(effective_key RebootWatchdogSec) == "off" && $(effective_key KExecWatchdogSec) == "2min" ]] ||
+[[ $(effective_key RebootWatchdogSec) == "off" && -z $(effective_key KExecWatchdogSec) ]] ||
   fail 'higher-sorting administrator drop-in must override RebootWatchdogSec'
 rm -f "$stage/etc/systemd/system.conf.d/50-local-watchdog.conf"
 pass 'coexists with 10-faster-shutdown.conf and yields to higher-sorting /etc drop-ins'
@@ -52,5 +52,5 @@ pass 'a same-name administrator file shadows the vendor drop-in'
 
 ln -sfn /dev/null "$override"
 [[ -z $(effective_key RebootWatchdogSec) && -z $(effective_key KExecWatchdogSec) ]] ||
-  fail 'mask must suppress both RebootWatchdogSec and KExecWatchdogSec'
+  fail 'mask must suppress RebootWatchdogSec'
 pass 'a /dev/null mask suppresses the vendor drop-in'
