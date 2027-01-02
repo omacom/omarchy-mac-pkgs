@@ -4,7 +4,10 @@ set -euo pipefail
 
 omarchy-hw-apple-silicon 2>/dev/null || exit 0
 
-sys_root=${OMARCHY_SYS_ROOT:-/sys}
+sys_root=/sys
+if (( EUID != 0 )); then
+  sys_root=${OMARCHY_SYS_ROOT:-/sys}
+fi
 thp=$sys_root/kernel/mm/transparent_hugepage
 
 # Restrict tuning strictly to 16 KiB page kernels: 32 MiB is the PMD hugepage
@@ -18,6 +21,5 @@ write_sysfs() {
   printf '%s\n' "$value" >"$path"
 }
 
-write_sysfs "$thp/hugepages-32768kB/enabled" madvise
 write_sysfs "$thp/hugepages-2048kB/enabled" inherit
-write_sysfs "$thp/khugepaged/max_ptes_none" 256
+write_sysfs "$thp/khugepaged/max_ptes_none" 0

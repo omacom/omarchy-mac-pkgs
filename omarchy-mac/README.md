@@ -166,7 +166,7 @@ Omarchy builds every package Macs took from `[asahi-alarm]`, and this package is
 
 ## Transparent huge pages on 16 KiB kernels
 
-`omarchy-mac-mthp.service` (enabled through `multi-user.target.wants`, gated on `omarchy-hw-apple-silicon` and the presence of `hugepages-32768kB/enabled` without `hugepages-65536kB/enabled`, and also triggered on booted installs and upgrades by `90-omarchy-mac-mthp.hook`) runs `/usr/lib/omarchy-mac/mthp-apply` to set `hugepages-32768kB/enabled` to `madvise`, `hugepages-2048kB/enabled` to `inherit` (following Omarchy's global `madvise` policy and any administrator override), and `khugepaged/max_ptes_none` to `256` while leaving 4 KiB and 64 KiB kernels, global `transparent_hugepage/enabled`, and `hugepages-64kB` untouched. Masking `omarchy-mac-mthp.service` opts out across boots and package upgrades.
+`omarchy-mac-mthp.service` (enabled through `multi-user.target.wants`, gated on `omarchy-hw-apple-silicon` and the presence of `hugepages-32768kB/enabled` without `hugepages-65536kB/enabled`, and also triggered on booted installs and upgrades by `90-omarchy-mac-mthp.hook`) runs `/usr/lib/omarchy-mac/mthp-apply` to set `hugepages-2048kB/enabled` to `inherit` (following Omarchy's global `madvise` policy and any administrator override) and `khugepaged/max_ptes_none` to `0`, while leaving 4 KiB and 64 KiB kernels, global `transparent_hugepage/enabled`, `hugepages-32768kB/enabled`, and `hugepages-64kB/enabled` untouched. Masking `omarchy-mac-mthp.service` opts out across boots and package upgrades.
 
 ## Mac hardware and software versions
 

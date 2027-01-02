@@ -95,23 +95,23 @@ run_helper() {
   PATH="$mock_bin:$PATH" PLATFORM=$platform OMARCHY_SYS_ROOT=$sys_root "$helper"
 }
 
-# 16 KiB Apple Silicon kernel: 32 MiB -> madvise, 2 MiB -> inherit, max_ptes_none -> 256.
+# 16 KiB Apple Silicon kernel: 2 MiB -> inherit, max_ptes_none -> 0; 32 MiB, 64 KiB, and global THP stay untouched.
 sys16=$work/sys-16k
 thp16=$sys16/kernel/mm/transparent_hugepage
 mkdir -p "$thp16/hugepages-32768kB" "$thp16/hugepages-2048kB" "$thp16/hugepages-64kB" "$thp16/khugepaged"
 printf 'always [madvise] never\n' >"$thp16/enabled"
-printf 'always [inherit] madvise never\n' >"$thp16/hugepages-32768kB/enabled"
+printf 'always inherit madvise [never]\n' >"$thp16/hugepages-32768kB/enabled"
 printf 'always inherit madvise [never]\n' >"$thp16/hugepages-2048kB/enabled"
 printf 'always [inherit] madvise never\n' >"$thp16/hugepages-64kB/enabled"
 printf '2047\n' >"$thp16/khugepaged/max_ptes_none"
 
 run_helper "$sys16"
-[[ $(<"$thp16/hugepages-32768kB/enabled") == "madvise" ]] || fail 'did not set 32 MiB PMD THP to madvise'
+[[ $(<"$thp16/hugepages-32768kB/enabled") == "always inherit madvise [never]" ]] || fail 'modified 32 MiB PMD THP'
 [[ $(<"$thp16/hugepages-2048kB/enabled") == "inherit" ]] || fail 'did not set 2 MiB contpte mTHP to inherit'
-[[ $(<"$thp16/khugepaged/max_ptes_none") == "256" ]] || fail 'did not cap khugepaged/max_ptes_none at 256'
+[[ $(<"$thp16/khugepaged/max_ptes_none") == "0" ]] || fail 'did not set khugepaged/max_ptes_none to 0'
 [[ $(<"$thp16/enabled") == "always [madvise] never" ]] || fail 'modified global transparent_hugepage/enabled'
 [[ $(<"$thp16/hugepages-64kB/enabled") == "always [inherit] madvise never" ]] || fail 'modified hugepages-64kB/enabled'
-pass '16 KiB Apple Silicon kernel sets 32 MiB=madvise, 2 MiB=inherit, max_ptes_none=256 and preserves global THP'
+pass '16 KiB Apple Silicon kernel sets 2 MiB=inherit, max_ptes_none=0 and preserves 32 MiB, 64 KiB, and global THP'
 
 # 4 KiB kernel (no hugepages-32768kB): must leave 2 MiB PMD THP and max_ptes_none untouched.
 sys4=$work/sys-4k
