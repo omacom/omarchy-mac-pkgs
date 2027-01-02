@@ -102,13 +102,12 @@ jobs:
           docker exec -u tester -e HOME=/home/tester -e OMARCHY_TEST_RUNTIME=/work/runtime \
             arch test/integration/all
 
-      # hardware/test/all and release/test/fork-parity also fail on quattro-upstream,
-      # where CI never ran them; they join this list once fixed.
+      # release/test/fork-parity still fails on quattro-upstream.
       - name: Tooling suites
         if: ${{ !cancelled() && steps.arch.outcome == 'success' }}
         run: |
           for suite in tools/acceptance/test/mac-image-run-test.sh tools/acceptance/test/asahi-fresh-run-test.sh \
-            tools/release/test/omacom-lane tools/release/test/candidate-set; do
+            tools/hardware/test/all tools/release/test/omacom-lane tools/release/test/candidate-set; do
             echo "::group::$suite"
             docker exec -u tester -e HOME=/home/tester arch bash "$suite"
             echo "::endgroup::"
