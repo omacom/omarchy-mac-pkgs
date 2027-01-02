@@ -58,6 +58,8 @@ import sys
 data = json.loads(sys.argv[1])
 assert data.get("default.clock.max-quantum") == 2048, data
 PY
+  pass '90-omarchy-mac-max-quantum.conf stages cleanly at 0644, and pw-config merges 1024 and administrator override to 2048'
+else
+  printf 'skip - pw-config not installed; skipping PipeWire merge and override checks\n'
+  pass '90-omarchy-mac-max-quantum.conf stages cleanly at 0644 with valid default.clock.max-quantum = 1024 syntax'
 fi
-
-pass '90-omarchy-mac-max-quantum.conf stages cleanly at 0644, caps only default.clock.max-quantum at 1024, and allows override'
