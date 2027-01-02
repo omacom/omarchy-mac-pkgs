@@ -207,6 +207,8 @@ Anything marked work in progress there, Thunderbolt device support among them, i
 
 The 14-inch (`apple,j514s`) and 16-inch (`apple,j516s`) models with an M3 Pro chip can offer [experimental Touch ID]({{page:security}}#turning-on-touch-id) when the device tree exposes the fingerprint sensor. Touch ID stays off until you turn it on.
 
+On the 16-inch model, [enrolment and matching worked](https://github.com/omacom/linux-aurora/pull/282#issuecomment-7096307974) with a custom 7.2.11 kernel and a modified device tree. Touch ID on this model still needs confirmation with the kernel Omarchy ships.
+
 ### M4 Macs (edge testers)
 
 The installer does not admit M4 Macs. On an M4 MacBook (`apple,t8132`), the Aurora kernel hands the built-in display to Linux only with two kernel options, and the GPU starts only once that display is there:
