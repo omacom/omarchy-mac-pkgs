@@ -269,6 +269,31 @@ expect_refused "limine-snapper-restore on a Mac that boots GRUB" \
 [[ ! -s $tmp/check-ran ]] || fail "no boot check runs outside a snapshot"
 pass "outside a snapshot the restore is refused: boot the snapshot first, and a GRUB Mac is told it has no restore"
 
+# The systemd initramfs reads root options even after --. It unquotes
+# words, while the snapshot overlay reads its subvolume literally.
+limine_mac
+for cmdline in \
+  "$snapshot_cmdline rootflags=subvol=@" \
+  "root=UUID=r rootflags=subvol=@/.snapshots/7/snapshot,subvol=@" \
+  "root=UUID=r rootflags=subvolid=7" \
+  "$snapshot_cmdline -- rootflags=subvol=@" \
+  "$snapshot_cmdline rootflags='subvol=@'" \
+  "$snapshot_cmdline rootflags=s\"ubvol=@\"" \
+  "$live_cmdline "'rootflags="subvol=@/.snapshots/7/snapshot"' \
+  "$live_cmdline note='use rootflags=subvol=@/.snapshots/7/snapshot next time'" \
+  "$live_cmdline "'note="use rootflags=subvol=@/.snapshots/7/snapshot next time"'; do
+  TEST_PATH_FIRST=$tmp/check-stub run_check "--restore --no-mutex" "$cmdline"
+  expect_refused "a boot without a confirmed snapshot in '$cmdline'" "open Snapshots"
+  [[ ! -s $tmp/check-ran ]] || fail "an unconfirmed snapshot is refused before the boot check"
+done
+run_check "--restore --no-mutex" "$snapshot_cmdline -- rootflags=subvol=@/.snapshots/8/snapshot/"
+expect_allowed "a later snapshot subvolume"
+grep -Fq "Checking snapshot 8 " "$tmp/out" || fail "the check names the last snapshot selected by the initramfs"
+run_check "--restore --no-mutex" "$snapshot_cmdline rootflags=compress=zstd,subvolid=271"
+expect_allowed "a snapshot followed by other mount options"
+grep -Fq "Checking snapshot 7 " "$tmp/out" || fail "only a subvolume path can select a snapshot number"
+pass "the restore checks only the last subvolume the kernel command line selects"
+
 # Kernel files alone (snapper rollback): the snapshot's kernel must be /boot's.
 # $1 is the snapshot's kernel image.
 snapshot_tree() {
@@ -528,6 +553,9 @@ restored_root "linux-aurora kernel $mac_kver"
 mkdir -p "$tmp/top-dir"
 TEST_TOP_SOURCE=$tmp/top TEST_PATH_FIRST=$tmp/mount-stub TEST_NO_TOP=1 run_post "--restore --no-mutex" "$snapshot_cmdline"
 expect_allowed "a restored root read off the mounted top level"
+TEST_TOP_SOURCE=$tmp/top TEST_PATH_FIRST=$tmp/mount-stub TEST_NO_TOP=1 run_post "--restore --no-mutex" \
+  'root=UUID=other -- root="UUID=r" note="boot root=UUID=other later"'
+expect_allowed "a restored root selected after -- with another root mentioned in an option"
 [[ -z $(ls -A "$tmp/top-dir") ]] || fail "the top level is unmounted and its mountpoint removed"
 pass "the post hook mounts the top level read-only and leaves nothing behind"
 
@@ -543,6 +571,8 @@ expect_unchecked() {
 }
 limine_mac
 restored_root "linux-aurora kernel $mac_kver"
+TEST_TOP_SOURCE=$tmp/top TEST_PATH_FIRST=$tmp/mount-stub TEST_NO_TOP=1 run_post "--restore --no-mutex" "$snapshot_cmdline root=LABEL=other"
+expect_unchecked "a root UUID superseded by a label" "Cannot read the btrfs top level"
 TEST_NO_TOP=1 run_post "--restore --no-mutex" "$snapshot_cmdline"
 expect_unchecked "a restored root on a top level that cannot be mounted" "Cannot read the btrfs top level"
 [[ -z $(ls -A "$tmp/top-dir") ]] || fail "a failed mount leaves no mountpoint behind"
@@ -575,6 +605,24 @@ restored_root "linux-aurora kernel $mac_kver"
 run_post "--restore --no-mutex" "$snapshot_cmdline"
 expect_undo "a restore that put back a UKI with another kernel" "does not carry the restored root's $mac_kver kernel"
 pass "the post hook checks the UKI the restore put back"
+
+# A restore can replace the UKI after the pre-hook checked it. A matching
+# kernel alone does not tell us what the UKI's initramfs can load.
+limine_mac
+restored_root "linux-aurora kernel $mac_kver"
+printf 'usr/lib/modules/6.16.0-aurora9-ARCH/kernel/apple-dcp.ko.zst\n' >"$mac_state/uki-initramfs"
+run_post "--restore --no-mutex" "$snapshot_cmdline"
+expect_undo "a restored UKI with another kernel's modules" "initramfs" "$mac_kver modules"
+restored_root "linux-aurora kernel $mac_kver"
+: >"$mac_state/uki-initramfs"
+run_post "--restore --no-mutex" "$snapshot_cmdline"
+expect_undo "an empty module list for the restored UKI" "initramfs" "$mac_kver modules"
+restored_root "linux-aurora kernel $mac_kver"
+printf './usr/lib/modules/%s/kernel/apple-dcp.ko.zst\n' "$mac_kver" >"$mac_state/uki-initramfs"
+rm "$mac_root/boot/initramfs-linux-aurora.img"
+run_post "--restore --no-mutex" "$snapshot_cmdline"
+expect_allowed "a restored UKI with matching modules and no separate initramfs"
+pass "the post hook checks the restored UKI's initramfs against the restored kernel"
 
 # A rollback across a kernel update: /boot holds the next kernel, the restore put
 # the snapshot's back in the UKI and rewrote the menu, and the ESP's m1n1 is newer.

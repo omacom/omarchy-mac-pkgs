@@ -90,6 +90,9 @@ for image in "$OMARCHY_SNAPSHOT_TOP"/@/usr/lib/modules/*/vmlinuz; do
   { cat "$image"; printf 'initrd\n'; } >"$MAC_UKI"
   sed -i -E "s/(omarchy_linux-aurora\.efi#)[0-9a-f]+/\1$(b2sum "$MAC_UKI" | cut -d' ' -f1)/" "${MAC_UKI%/EFI/*}/limine.conf"
 done
+if [[ -n ${LSS_INITRAMFS_KERNEL:-} ]]; then
+  printf 'usr/lib/modules/%s/kernel/apple-dcp.ko.zst\n' "$LSS_INITRAMFS_KERNEL" >"$MAC_STATE/uki-initramfs"
+fi
 echo restored >"$OMARCHY_SNAPSHOT_RESTORE_LOCK"
 echo restored >>"$CALLS"
 if run_hooks post; then
@@ -190,6 +193,15 @@ cmp -s "$mac_root/boot/vmlinuz-linux-aurora" "$mac_root/usr/lib/modules/$mac_kve
 rm -rf "$tmp/state"
 pass "a Limine Mac rolls back across a kernel update through limine-snapper-restore"
 
+# The replacement UKI holds the same kernel but another release's modules.
+limine_mac
+LSS_INITRAMFS_KERNEL=6.16.0-aurora9-ARCH run_restore aarch64-apple limine "$tmp/hooks"
+if ! grep -Fxq restored "$tmp/calls" || grep -Fq "Reboot now" "$tmp/out" ||
+  ! grep -Fq "$mac_kver modules" "$tmp/err" || ! grep -Fq "pick snapshot 13" "$tmp/err"; then
+  fail "a stale restored initramfs stops the reboot and names the backup" "$(cat "$tmp/out" "$tmp/err")"
+fi
+pass "a restore with another kernel's initramfs is stopped before the reboot prompt"
+
 # Booted into snapshot 7, but another snapshot picked from limine-snapper-restore's
 # own list: the pre hook checked 7, so the post hook checks what came back.
 limine_mac
@@ -219,6 +231,16 @@ LSS_PICK=$tmp/picked run_restore aarch64-apple limine "$tmp/hooks"
 (( status == 0 )) && grep -Fq "Reboot now" "$tmp/out" && grep -Fq "The restored root matches this Mac's boot files" "$tmp/out" ||
   fail "a matching snapshot picked from the list is restored and offered the reboot" "$(cat "$tmp/out" "$tmp/err")"
 pass "a matching snapshot picked from limine-snapper-restore's list is restored"
+
+# A later rootflags selects the live root after a snapshot option.
+limine_mac
+for suffix in 'rootflags=subvol=@' '-- rootflags=subvol=@' "rootflags='subvol=@'"; do
+  TEST_CMDLINE="$snapshot_cmdline $suffix" run_restore aarch64-apple limine "$tmp/hooks"
+  if (( status == 0 )) || grep -Fxq restored "$tmp/calls" || ! grep -Fq "open Snapshots" "$tmp/err"; then
+    fail "a later '$suffix' stops the restore before it replaces the root" "$(cat "$tmp/calls" "$tmp/err")"
+  fi
+done
+pass "a superseded snapshot option cannot start a restore from the current system"
 
 # Omarchy's restore always runs limine-snapper-restore and has no subvolume
 # swap, so the pre hook refuses a GRUB Mac without sending it back to one.
