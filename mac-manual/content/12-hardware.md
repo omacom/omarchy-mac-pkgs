@@ -241,7 +241,7 @@ On a J716s already running Omarchy, `omarchy-mac` offers experimental Touch ID s
 
 ### Hardware vendor and model names
 
-Systemd's `60-dmi-id.rules` replaces characters such as parentheses in `$attr{product_name}` with underscores (turning `MacBook Air (M1)` into `MacBook Air _M1_`), and Apple's firmware reports `Apple Inc.` as the DMI vendor. `omarchy-mac` ships `/usr/lib/udev/hwdb.d/60-omarchy-mac-dmi-vendor.hwdb` (mapping `Apple Inc.` to `Apple`) and `/usr/lib/udev/rules.d/61-omarchy-mac-dmi-id.rules` (importing the firmware `product_name` unchanged into `ID_MODEL`) so `hostnamectl` and desktop dialogs report the exact hardware vendor and model name. To opt out and restore systemd's defaults immediately, mask `/etc/udev/hwdb.d/60-omarchy-mac-dmi-vendor.hwdb` and `/etc/udev/rules.d/61-omarchy-mac-dmi-id.rules` to `/dev/null` and run `sudo /usr/lib/omarchy-mac/dmi-id-apply`.
+Systemd's `60-dmi-id.rules` replaces characters such as parentheses in `$attr{product_name}` with underscores (turning `MacBook Air (M1)` into `MacBook Air _M1_`), and Apple's firmware reports `Apple Inc.` as the DMI vendor. `omarchy-mac` ships `/usr/lib/udev/hwdb.d/60-omarchy-mac-dmi-vendor.hwdb` (mapping `Apple Inc.` to `Apple`) and `/usr/lib/udev/rules.d/61-omarchy-mac-dmi-id.rules` (importing the firmware `product_name` unchanged into `ID_MODEL`) so `hostnamectl` and desktop dialogs report the exact hardware vendor and model name. To restore systemd's defaults, mask `/etc/udev/hwdb.d/60-omarchy-mac-dmi-vendor.hwdb` and `/etc/udev/rules.d/61-omarchy-mac-dmi-id.rules` to `/dev/null` and run `sudo /usr/lib/omarchy-mac/dmi-id-apply`. If `hostnamectl` still shows the previous name, wait for `systemd-hostnamed` to exit and try again.
 
 ## Reporting a problem
 

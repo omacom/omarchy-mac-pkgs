@@ -33,14 +33,17 @@ PY
 if command -v udevadm >/dev/null && udevadm verify --help >/dev/null 2>&1; then
   udevadm verify --resolve-names=never --no-style "$rule" >/dev/null ||
     fail 'udevadm verify rejected 61-omarchy-mac-dmi-id.rules'
+  pass 'udevadm verifies the DMI rule'
 fi
 
 # Verify the exact sed command imported by 61-omarchy-mac-dmi-id.rules preserves parentheses and only line 1.
 printf 'MacBook Air (M1)\nignored second line\n' >"$work/product_name"
-imported=$(/usr/bin/sed -n '1s/^/ID_MODEL=/p' "$work/product_name")
+program=$(sed -n 's/.*IMPORT{program}="\([^"]*\)".*/\1/p' "$rule")
+read -r -a command <<<"${program//%S%p/.}"
+imported=$(cd "$work" && "${command[@]}")
 [[ $imported == "ID_MODEL=MacBook Air (M1)" ]] ||
   fail 'sed import mangled product_name' "$imported"
-pass '61-omarchy-mac-dmi-id.rules stages after 60-dmi-id.rules, passes udevadm verify, and preserves parentheses'
+pass '61-omarchy-mac-dmi-id.rules stages after 60-dmi-id.rules and preserves parentheses'
 
 if command -v systemd-hwdb >/dev/null 2>&1; then
   hwdb_root=$work/hwdb-root
