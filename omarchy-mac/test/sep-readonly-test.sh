@@ -1810,7 +1810,6 @@ touch "$settings/no-deep-sleep"
 "$helper" >"$work/log" 2>&1 || fail 'J514s off switch on 27.2/7.3.0-24 must exit cleanly' "$(cat "$work/log")"
 [[ ! -s $root/calls && $(<"$mode") == "s2idle" ]] || fail 'off switch must win on J514s opt-in'
 touchid_mac t6030-j514s 27.2 7.3.0-24-1-ARCH
-if "$helper" --needed; then fail 'J514s with Touch ID on 27.2/7.3.0-24 needs no sleep change'; fi
 touch "$settings/sep-deep-sleep"
 "$helper" --needed || fail 'J514s with Touch ID and sep-deep-sleep must run to log display advice'
 "$helper" >"$work/log" 2>&1 || fail 'J514s with Touch ID and sep-deep-sleep must exit cleanly' "$(cat "$work/log")"
@@ -2434,8 +2433,7 @@ for name in t8132-j604 t8132-j713 t8132-j715 t6020-j414s t6020-j416s t6021-j414c
   # A kernel that can't be compared is not limited, Aurora's own among them.
   cases+=("$name 27.2 7.3.0-1-92-ARCH" "$name 27.2 7.3.0-1-1-ARCH" "$name 27.2 7.3.0-0lab47a4-1-ARCH" "$name 27.2 7.3.0-21-1-ARCH linux-other")
 done
-for name in t6041-j614c t6041-j616c t8122-j613 t8122-j615 t6030-j514s \
-  t8140-j700 t8132-j773g t6020-j474s; do
+for name in t6041-j614c t6041-j616c t8140-j700 t8132-j773g t6020-j474s; do
   for firmware in 14.8.3 26.6.2 27.2 27.3; do cases+=("$name $firmware 7.3.0-21-1-ARCH"); done
 done
 for case in "${cases[@]}"; do
@@ -2453,7 +2451,7 @@ for case in "${cases[@]}"; do
     before=$(snapshot)
     if [[ $outcome == "keep" ]]; then
       # An owner who opted in is told about displays, and nothing else happens.
-      if [[ $opt_in == "yes" && $name == @(t602?-j41*|t6030-j514s) ]]; then advice=1; else advice=0; fi
+      if [[ $opt_in == "yes" && $name == t602?-j41* ]]; then advice=1; else advice=0; fi
       needed=0
       ! "$helper" --needed || needed=1
       (( needed == advice )) || fail "$case with Touch ID must run only to give advice (opt-in: $opt_in)"
@@ -2621,6 +2619,69 @@ for name in t6040-j614s t8132-j604; do
 done
 pass 'an M4 Pro sleeps lightly with Touch ID on before 7.3.0-24 and defaults on 26.6.2 and 27.2 from 7.3.0-24'
 
+# linux-aurora 7.3.0-24 selects deep sleep by itself on these Macs. Turning Touch
+# ID on must not start it: only the Mac's row and its owner's choice can.
+for name in t8122-j613 t8122-j615 t6030-j514s t6030-j516s; do
+  for scenario in unchosen chosen chosen-offered cmdline kernel-23-chosen old-firmware old-firmware-chosen off off-chosen update update-offered spared spared-chosen; do
+    touchid_mac "$name" 27.2 7.3.0-24-1-ARCH
+    call=() expected=s2idle
+    case $scenario in
+      chosen) touch "$settings/sep-deep-sleep"; expected='s2idle [deep]' ;;
+      chosen-offered)
+        # These rows have no may-select flag: an s2idle the kernel chose stays.
+        touch "$settings/sep-deep-sleep"
+        echo '[s2idle] deep' >"$mode"
+        expected='[s2idle] deep'
+        ;;
+      cmdline) echo 'quiet mem_sleep_default=deep' >"$root/proc/cmdline"; expected='s2idle [deep]' ;;
+      kernel-23-chosen)
+        kernel 7.3.0-23-1-ARCH
+        touch "$settings/sep-deep-sleep"
+        # Only the 14-inch M3 Pro needs 7.3.0-24.
+        [[ $name == *-j514s ]] || expected='s2idle [deep]'
+        ;;
+      old-firmware*)
+        printf '14.8.3\0' >"$tree/chosen/asahi,os-fw-version"
+        [[ $scenario != *-chosen ]] || touch "$settings/sep-deep-sleep"
+        ;;
+      off*)
+        touch "$settings/no-deep-sleep"
+        echo 'quiet mem_sleep_default=deep' >"$root/proc/cmdline"
+        [[ $scenario != *-chosen ]] || touch "$settings/sep-deep-sleep"
+        ;;
+      update) call=(--touchid-sleep) ;;
+      update-offered)
+        touch "$settings/sep-deep-sleep"
+        echo '[s2idle] deep' >"$mode"
+        call=(--touchid-sleep) expected='[s2idle] deep'
+        ;;
+      spared*)
+        # A sleep cut short with an SD card in use, then an update.
+        [[ $scenario != *-chosen ]] || touch "$settings/sep-deep-sleep"
+        echo '[s2idle] deep' >"$mode"
+        mkdir -p "$root/run/omarchy-mac" && : >"$root/run/omarchy-mac/sep-sleep-spares-sd-card"
+        call=(--touchid-sleep) expected='[s2idle] deep'
+        ;;
+    esac
+    before=$(snapshot)
+    if [[ $expected == "s2idle" ]]; then
+      "$helper" --needed || fail "$name ($scenario) with Touch ID must start the unit"
+    fi
+    "$helper" "${call[@]}" >"$work/log" 2>&1 || fail "$name ($scenario) with Touch ID must exit cleanly" "$(cat "$work/log")"
+    [[ $(<"$mode") == "$expected" ]] || fail "$name ($scenario) with Touch ID must end in $expected" "$(<"$mode")"
+    [[ $(snapshot) == "$before" && ! -s $root/calls ]] || fail "$name ($scenario): Touch ID's driver must be left alone"
+    if [[ $scenario == "spared-chosen" ]]; then
+      [[ -e $root/run/omarchy-mac/sep-sleep-spares-sd-card ]] || fail "$name: the deep sleep its owner chose must still come back"
+    fi
+    if [[ $scenario == @(unchosen|update|spared) ]]; then
+      [[ ! -e $root/run/omarchy-mac/sep-sleep-spares-sd-card ]] || fail "$name: the next sleep must not bring back a deep sleep its owner has not chosen"
+      show_mode
+      [[ $("$helper" --status) == $'off\tnot-chosen\tno\t'* ]] || fail "$name ($scenario): its owner must still be able to turn deep sleep on" "$("$helper" --status)"
+    fi
+  done
+done
+pass 'Touch ID does not start a deep sleep its owner has not chosen on an M3 Air or M3 Pro'
+
 # From 7.3.0-23 the kernel can select deep sleep by itself on these Macs. With
 # Touch ID on, its owner gets it only by choosing it, with one file.
 for name in t8112-j413 t8112-j415 t8112-j493 t6001-j314c; do
@@ -2726,6 +2787,24 @@ for name in t8112-j413 t8112-j415 t8112-j493 t6001-j314c; do
   echo '[s2idle] deep' >"$mode"
   "$helper" --touchid-sleep >"$work/log" 2>&1
   [[ $(<"$mode") == '[s2idle] deep' ]] || fail "$name: an update must not select deep sleep in a running session"
+done
+# Their light sleep gets no note to bring deep sleep back: a may-select row
+# needs none, and the 13-inch MacBook Pro has no choice to offer. So another
+# start of the unit selects deep only where the row allows it.
+for name in t8112-j413 t8112-j415 t8112-j493 t6001-j314c; do
+  for opt_in in no yes; do
+    touchid_mac "$name" 13.5 7.3.0-23-1-ARCH
+    "$helper" >"$work/log" 2>&1 || fail "$name must exit cleanly" "$(cat "$work/log")"
+    [[ $(<"$mode") == "s2idle" && ! -e $root/run/omarchy-mac/sep-held-deep ]] || fail "$name must select s2idle and leave no note"
+    show_mode
+    expected='[s2idle] deep'
+    if [[ $opt_in == "yes" ]]; then
+      touch "$settings/sep-deep-sleep"
+      [[ $name == *-j493 ]] || expected=deep
+    fi
+    "$helper" >"$work/log" 2>&1 || fail "$name must exit cleanly after the unit restarts" "$(cat "$work/log")"
+    [[ $(<"$mode") == "$expected" ]] || fail "$name after the unit restarts (opt-in: $opt_in) must end in $expected" "$(<"$mode")"
+  done
 done
 pass 'with Touch ID on, the M2 Airs and the M1 Max sleep deeply only if their owner chose it'
 

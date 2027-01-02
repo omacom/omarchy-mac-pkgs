@@ -23,6 +23,8 @@ default_on=$root/run/omarchy-mac/sep-deep-by-default
 not_started=$root/run/omarchy-mac/sep-not-started
 # Set by the omarchy-mac-sep-sleep hook once deep sleep has kept failing.
 gave_up=$root/run/omarchy-mac/sep-sleep-gave-up
+# That hook's note to bring deep sleep back after one that spared an SD card.
+spared=$root/run/omarchy-mac/sep-sleep-spares-sd-card
 # That hook's note of a deep sleep under way, kept over a restart.
 started=$root/var/lib/omarchy-mac/deep-sleep-started
 lock_wait=${OMARCHY_MAC_SEP_LOCK_WAIT:-5}
@@ -480,21 +482,23 @@ touchid_sleep_has_fault() {
   return 1
 }
 
-# linux-aurora 7.3.0-23 offers deep sleep here without selecting it. If another
-# build does select it, their Touch ID owners still never chose it, and may only
-# choose it where the Mac's row allows it. The M2 Airs on 27.x startup firmware
-# default to deep already, so nothing changes there.
+# The kernel may offer deep sleep here or select it by itself (M3 Air and M3 Pro).
+# With Touch ID on, owners get it only by choosing it, where the Mac's row allows.
+# The M2 Airs on 27.x startup firmware default to deep already, so they're left out.
 touchid_sleep_follows_row() {
   if compatible "$tree" t8112 && one_of_boards j413,j415; then
     ! tr '\0' '\n' 2>/dev/null <"$tree/chosen/asahi,os-fw-version" | grep -q '^27\.'
   else
     { compatible "$tree" t8112 && compatible "$tree" j493; } ||
-      { compatible "$tree" t6001 && one_of_boards j314c,j316c; }
+      { compatible "$tree" t6001 && one_of_boards j314c,j316c; } ||
+      { compatible "$tree" t8122 && one_of_boards j613,j615; } ||
+      { compatible "$tree" t6030 && one_of_boards j514s,j516s; }
   fi
 }
 
 touchid_sleep_unchosen() {
-  mem_sleep_is_deep && touchid_sleep_follows_row && [[ $(chosen_mode) != "deep" ]] || return 1
+  # A sleep cut short with an SD card in use leaves deep due back at the next one.
+  { mem_sleep_is_deep || [[ -e $spared ]]; } && touchid_sleep_follows_row && [[ $(chosen_mode) != "deep" ]] || return 1
   evaluate_model 1
   if [[ $sleep_decision == "allow" ]]; then
     ! sleep_opted_in && ! sleep_is_default || return 1
@@ -582,11 +586,16 @@ touchid_sleep_needs_start() {
 # Only a start of the unit ($1) selects deep, never an update or Touch ID setup.
 choose_touchid_sleep() {
   # An interrupted SD-card sleep can leave s2idle selected with a restore pending.
-  local spared=$root/run/omarchy-mac/sep-sleep-spares-sd-card
   if [[ -e $spared ]] && touchid_sleep_has_fault; then
     rm -f "$spared"
   fi
-  if touchid_sleep_off || touchid_sleep_faulty || touchid_sleep_unchosen; then
+  if touchid_sleep_off || touchid_sleep_faulty; then
+    refuse_sleep
+  elif touchid_sleep_unchosen; then
+    rm -f "$spared"
+    # Where the owner may choose deep, note that this s2idle isn't the kernel's
+    # choice, or "omarchy-mac-deep-sleep on" refuses. May-select rows need no note.
+    if [[ $sleep_decision == "allow" ]] && ! row_has_flag "$sleep_note" may-select; then note_held; fi
     refuse_sleep
   elif [[ ${1:-} == "start" ]] && touchid_may_select_deep; then
     if ! touchid_enclave_ready; then
