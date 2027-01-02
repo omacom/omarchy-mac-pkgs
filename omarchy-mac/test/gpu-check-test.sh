@@ -692,6 +692,49 @@ res = run_tool(["--notify", "--no-wait", "--root", str(no_bootid), "--dmesg", st
                {"XDG_RUNTIME_DIR": str(rt_noboot), "SYSCTL_HYPR_SIG": "imported-s2",
                 "PROBE_RC": "0", "PROBE_RENDERER": "llvmpipe"})
 check(res.returncode == 0 and len((work / "notify.log").read_text().splitlines()) == 2, res)
+
+# Plain CLI mode skips reading kernel logs when hardware GPU is already confirmed healthy,
+# while --json and unhealthy plain CLI runs still read and parse kernel logs.
+journal_log = work / "journal-calls.log"
+journal_bin = work / "journal-probe-bin"
+journal_bin.mkdir(parents=True, exist_ok=True)
+for helper in ("omarchy-hw-apple-silicon", "omarchy-hw-software-rendering", "systemctl", "dmesg"):
+    shutil.copy2(work / "bin" / helper, journal_bin / helper)
+(journal_bin / "journalctl").write_text(
+    "#!/bin/bash\n"
+    "printf 'called\\n' >> \"$JOURNAL_CALLS\"\n"
+    "/usr/bin/cat \"$JOURNAL_FILE\"\n"
+)
+(journal_bin / "journalctl").chmod(0o755)
+big_log = work / "big-dcp.log"
+big_lines = [
+    f"[{i / 1000:.6f}] apple-dcp 231c00000.dcp: dcp_power_state_cb state={i % 4}"
+    for i in range(30000)
+]
+big_lines.append("[30.500000] aurora 206400000.gpu: !!! Globals first mismatch: 70012")
+big_log.write_text("\n".join(big_lines) + "\n")
+
+ok_fast = make_fixture("ok-fast")
+res = run_tool(["--root", str(ok_fast), "--renderer", "Apple M1 (G13G B1)"],
+               {"JOURNAL_CALLS": str(journal_log), "JOURNAL_FILE": str(big_log)},
+               path_override=str(journal_bin), invoke_via_python=True)
+check(res.returncode == 0 and "Status: OK" in res.stdout, res)
+check(not journal_log.exists(), "plain healthy CLI must skip read_kernel_log()")
+
+res = run_tool(["--json", "--root", str(ok_fast), "--renderer", "Apple M1 (G13G B1)"],
+               {"JOURNAL_CALLS": str(journal_log), "JOURNAL_FILE": str(big_log)},
+               path_override=str(journal_bin), invoke_via_python=True)
+data = json.loads(res.stdout)
+check(res.returncode == 0 and data["kernel_log_available"] is True, data)
+check(data["kernel_findings"]["gpu_error"] == "[30.500000] aurora 206400000.gpu: !!! Globals first mismatch: 70012", data)
+check(len(journal_log.read_text().splitlines()) == 1, "--json must still read kernel log")
+
+journal_log.unlink()
+res = run_tool(["--root", str(fw_root), "--renderer", "llvmpipe"],
+               {"JOURNAL_CALLS": str(journal_log), "JOURNAL_FILE": str(big_log)},
+               path_override=str(journal_bin), invoke_via_python=True)
+check(res.returncode == 1 and "Globals first mismatch" in res.stdout, res)
+check(len(journal_log.read_text().splitlines()) == 1, "unhealthy plain CLI must still read kernel log")
 PY
 
 pass 'omarchy-mac-gpu-check classifies every fallback cause, stays quiet on hardware/non-Hyprland sessions, and deduplicates notices per boot'

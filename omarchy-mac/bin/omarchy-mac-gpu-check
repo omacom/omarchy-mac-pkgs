@@ -619,53 +619,90 @@ def parse_kernel_log(log_text):
     last_pmp_ready_idx = None
 
     for idx, line in enumerate(lines):
-        dev = line_dev_prefix(line)
+        lower = line.lower()
+        if not (
+            "asahi" in lower
+            or "aurora" in lower
+            or "g15:" in lower
+            or "g16:" in lower
+            or "gpu firmware" in lower
+            or "gfx text" in lower
+            or "native display" in lower
+            or "pmp " in lower
+        ):
+            continue
 
-        m = RE_FW_UNSUPPORTED.search(line)
-        if m:
-            findings["fw_unsupported"] = m.group(1).strip()
-            findings["fw_accept_prefix"] = None
-            last_refusal_idx = idx
-            last_refusal_dev = dev
+        dev = None
 
-        m = RE_FW_MISMATCH.search(line)
-        if m:
-            findings["fw_mismatch"] = m.group(1).strip()
-            if last_refusal_idx is None or idx - last_refusal_idx > REFUSAL_HINT_WINDOW_LINES:
+        if "unsupported GPU firmware build:" in line:
+            m = RE_FW_UNSUPPORTED.search(line)
+            if m:
+                dev = line_dev_prefix(line)
+                findings["fw_unsupported"] = m.group(1).strip()
                 findings["fw_accept_prefix"] = None
                 last_refusal_idx = idx
                 last_refusal_dev = dev
 
+        if "loaded GFX TEXT identity mismatch:" in line or "GPU firmware TEXT " in line:
+            m = RE_FW_MISMATCH.search(line)
+            if m:
+                findings["fw_mismatch"] = m.group(1).strip()
+                if last_refusal_idx is None or idx - last_refusal_idx > REFUSAL_HINT_WINDOW_LINES:
+                    if dev is None:
+                        dev = line_dev_prefix(line)
+                    findings["fw_accept_prefix"] = None
+                    last_refusal_idx = idx
+                    last_refusal_dev = dev
+
         # Only pair an accept-prefix hint printed immediately after a firmware
         # refusal by the exact same device prefix (never a cmdline echo or
         # another device's message).
-        m = RE_FW_PREFIX_HINT.search(line)
-        if m and last_refusal_idx is not None and 0 < idx - last_refusal_idx <= REFUSAL_HINT_WINDOW_LINES:
-            if dev == last_refusal_dev:
-                findings["fw_accept_prefix"] = m.group(1).strip()
+        if (
+            last_refusal_idx is not None
+            and 0 < idx - last_refusal_idx <= REFUSAL_HINT_WINDOW_LINES
+            and "g15_accept_text_prefix=0x" in line
+        ):
+            m = RE_FW_PREFIX_HINT.search(line)
+            if m:
+                if dev is None:
+                    dev = line_dev_prefix(line)
+                if dev == last_refusal_dev:
+                    findings["fw_accept_prefix"] = m.group(1).strip()
 
-        m = RE_NATIVE_DISPLAY_REFUSED.search(line)
-        if m:
-            last_native_disp_idx = idx
-            last_native_disp_msg = m.group(1).strip()
+        if "native display not admitted:" in line:
+            m = RE_NATIVE_DISPLAY_REFUSED.search(line)
+            if m:
+                last_native_disp_idx = idx
+                last_native_disp_msg = m.group(1).strip()
 
-        m = RE_PMP_NOT_READY.search(line)
-        if m:
-            last_pmp_err_idx = idx
-            last_pmp_err_msg = m.group(1).strip()
+        if "PMP supplier not ready:" in line:
+            m = RE_PMP_NOT_READY.search(line)
+            if m:
+                last_pmp_err_idx = idx
+                last_pmp_err_msg = m.group(1).strip()
 
-        if RE_PMP_READY.search(line):
+        if "PMP firmware and endpoint ready" in line and RE_PMP_READY.search(line):
             last_pmp_ready_idx = idx
 
-        m = RE_UNSUPPORTED_BOARD.search(line)
-        if m:
-            findings["unsupported_board"] = m.group(1).strip()
+        if "G15: " in line or "G16: unsupported " in line:
+            m = RE_UNSUPPORTED_BOARD.search(line)
+            if m:
+                findings["unsupported_board"] = m.group(1).strip()
 
-        if RE_NON_GPU_LOG.search(line):
-            continue
-        m = RE_GPU_ERROR.search(line)
-        if m:
-            findings["gpu_error"] = m.group(1).strip()
+        if (
+            ("asahi" in lower or "aurora" in lower or "g15:" in lower or "g16:" in lower)
+            and (
+                "failed" in lower
+                or "error" in lower
+                or "refus" in lower
+                or "mismatch" in lower
+                or "not admitted" in lower
+            )
+            and not RE_NON_GPU_LOG.search(line)
+        ):
+            m = RE_GPU_ERROR.search(line)
+            if m:
+                findings["gpu_error"] = m.group(1).strip()
 
     if last_native_disp_msg is not None:
         findings["display_refused"] = last_native_disp_msg
@@ -1283,7 +1320,10 @@ def main(argv=None):
     )
     if args.notify and is_sw is not True:
         return 0
-    log_text, log_available = read_kernel_log(args.dmesg)
+    if not args.json and is_sw is False:
+        log_text, log_available = "", False
+    else:
+        log_text, log_available = read_kernel_log(args.dmesg)
     report = diagnose(root, renderer, is_sw, log_text, log_available)
 
     if args.notify:
