@@ -1557,9 +1557,9 @@ pass 'shipped J514s is opt-in on 27.2 from 7.3.0-24 once deep is offered, refuse
 
 # Where the kernel selects deep by itself, turning Touch ID on leaves deep sleep
 # off, and its owner can still turn it on and off, then restart.
-for case in 'j514s t6030' 'j516s t6030' 'j613 t8122' 'j615 t8122'; do
-  read -r board chip <<<"$case"
-  mac "$board" "$chip" 27.2 7.3.0-24-1-ARCH opt-in
+for case in 'j514s t6030 24' 'j516s t6030 24' 'j613 t8122 24' 'j615 t8122 24' 'j514m t6034 26' 'j516m t6034 26'; do
+  read -r board chip release <<<"$case"
+  mac "$board" "$chip" 27.2 "7.3.0-$release-1-ARCH" opt-in
   export OMARCHY_MAC_SEP_HELPER=$shipped
   touchid
   "$shipped" --touchid-sleep >/dev/null 2>&1
