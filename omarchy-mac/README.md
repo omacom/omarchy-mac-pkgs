@@ -123,6 +123,8 @@ It is a stopgap for two WirePlumber bugs: [#1028](https://gitlab.freedesktop.org
 
 `ddcutil`'s `60-ddcutil-i2c.rules` grants access to I²C devices under PCI display controllers. On Macs where the kernel exposes external display DDC buses under the `apple-drm` platform driver, `66-omarchy-mac-ddc-i2c.rules` grants the active local session access to those buses. It leaves the SoC's `i2c-apple` adapters alone.
 
+Any program running as the active local user can change every setting the monitor lets you adjust over DDC/CI, including brightness and contrast.
+
 Arch's `35-systemd-udev-reload.hook` reloads the rule on install and upgrade. The rule also matches the change events that hook sends to existing devices unless `/etc/systemd/do-not-udevadm-trigger-on-update` exists.
 
 To opt out, link `/etc/udev/rules.d/66-omarchy-mac-ddc-i2c.rules` to `/dev/null` and reboot. Masking the rule alone leaves existing device ACLs in place.
