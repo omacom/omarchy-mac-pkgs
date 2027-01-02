@@ -193,12 +193,14 @@ set_temperature() {
     # Hyprsunset can apply the step before hyprctl times out waiting for its reply.
     read_current && [[ $current == "$1" ]] || return 1
   fi
-  if (( $1 >= NATIVE_KELVIN )) && ! hyprsunset_ctl identity >/dev/null; then
-    # Night light may have taken over while the first request was stalled.
-    if read_current && [[ $current == "$1" ]]; then
-      hyprsunset_ctl identity >/dev/null || true
-    fi
+  if (( $1 >= NATIVE_KELVIN )); then
+    # Night light can take over while either the temperature or identity request is in flight.
+    for _ in 1 2; do
+      read_current && [[ $current == "$1" ]] || break
+      hyprsunset_ctl identity >/dev/null && break
+    done
   fi
+  return 0
 }
 
 # Best effort: the bar's night light indicator only learns of a change when asked.
@@ -206,16 +208,13 @@ refresh_bar() {
   timeout 3 omarchy-shell -q nightlight refresh >/dev/null 2>&1 || true
 }
 
-# Writes the steps from one white point to the next, each recorded as it is written. Before every
-# step after the first it reads the temperature back; another writer's value stops the fade (status 2).
+# Check before every step, including the first. Night light may have taken
+# over while the daylight profile was queried (status 2).
 fade_to() {
-  local step=$1 to=$2 expected=$current first=1
+  local step=$1 to=$2 expected=$current
   while (( step != to )); do
-    if (( ! first )); then
-      read_current || return 1
-      [[ $current == "$expected" ]] || return 2
-    fi
-    first=0
+    read_current || return 1
+    [[ $current == "$expected" ]] || return 2
     if (( to > step )); then
       step=$(( step + FADE_STEP_KELVIN ))
       (( step > to )) && step=$to
