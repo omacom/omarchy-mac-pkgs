@@ -1,0 +1,15 @@
+# On 16 KiB Apple Silicon kernels, keep 32 MiB PMD THP in madvise mode, allow
+# 2 MiB contpte mTHP to inherit the global THP policy (madvise in Omarchy), and
+# cap khugepaged empty-PTE collapse at 256. Mask with systemctl mask
+# omarchy-mac-mthp.service to opt out.
+[Unit]
+Description=Configure 2 MiB contpte mTHP on 16 KiB Apple Silicon kernels
+ConditionPathExists=/sys/kernel/mm/transparent_hugepage/hugepages-32768kB/enabled
+ConditionPathExists=!/sys/kernel/mm/transparent_hugepage/hugepages-65536kB/enabled
+After=local-fs.target systemd-tmpfiles-setup.service
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/bin/omarchy-hw-apple-silicon
+ExecStart=/usr/lib/omarchy-mac/mthp-apply
+TimeoutStartSec=30s
