@@ -186,7 +186,7 @@ j715 t8132 - 26.6.2 - 7.3.0-22 opt-in
 j715 t8132 - 27.2 - 7.3.0-24 opt-in
 j614s t6040 - 26.6.2 - 7.3.0-24 default
 j616s t6040 - 26.6.2 - 7.3.0-24 default
-# 14-inch M4 Pro rests on J616s until a J614s unit passes on 27.2.
+# J614s passed its own 27.2 test on 7.3.0-24 with Touch ID off (#473).
 j614s t6040 - 27.2 - 7.3.0-24 default
 j616s t6040 - 27.2 - 7.3.0-24 default
 j614c t6041 - 26.6.2 - 7.3.0-22 opt-in
