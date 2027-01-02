@@ -34,7 +34,7 @@ if [[ $1 == -S* ]] && pacman-conf --config "$OMARCHY_MAC_PACMAN_CONF" --repo-lis
 fi
 case $1 in
   -Q) installed "$3" ;;
-  -Qq) cut -d' ' -f1 "$TEST_CASE/installed" ;;
+  -Qq) [[ ! -e $TEST_CASE/query-fails ]] || exit 1; cut -d' ' -f1 "$TEST_CASE/installed" ;;
   -Qi)
     installed "$3" >/dev/null || exit 1
     echo "Name            : $3"
@@ -250,6 +250,17 @@ run_helper "$case_dir" >/dev/null 2>&1 || fail 'the helper completes with only t
 pass "the asahi-alarm key is deleted by fingerprint when nothing else of it is left"
 
 # ── staying pending ──────────────────────────────────────────────────────────
+
+case_dir=$(new_case query-fails)
+original=$(cat "$case_dir/etc/pacman.conf")
+touch "$case_dir/query-fails"
+run_helper "$case_dir" >"$case_dir/out" 2>&1 || fail 'an unreadable installed package list leaves the move pending'
+changed_nothing "$case_dir" "$original" && [[ ! -e $case_dir/state/inventory ]] ||
+  fail 'a failed package query leaves the repository and inventory alone' "$(cat "$case_dir/out")"
+rm "$case_dir/query-fails"
+run_helper "$case_dir" >"$case_dir/out" 2>&1 && grep -q '^asahi-wifisync ' "$case_dir/state/report" ||
+  fail 'the next run still reports packages left without updates' "$(cat "$case_dir/out")"
+pass 'a failed installed package query is retried before dropping the repository'
 
 case_dir=$(new_case unpublished)
 sed -i 's/^aurora-scripts .*/asahi-scripts 20261023-1/' "$case_dir/installed"
