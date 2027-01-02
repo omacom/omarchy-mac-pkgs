@@ -57,6 +57,16 @@ run || fail "second run succeeds"
 cmp -s "$limine" "$test_tmp/before" || fail "a second run changes nothing"
 pass "deriving the command line is idempotent"
 
+if (( EUID != 0 )); then
+  chmod 000 "$grub"
+  status=0
+  run 2>/dev/null || status=$?
+  chmod 644 "$grub"
+  (( status >= 100 )) || fail "unreadable GRUB defaults abort the rebuild (status $status)"
+  cmp -s "$limine" "$test_tmp/before" || fail "unreadable GRUB defaults leave Limine's command line intact"
+  pass "a GRUB read error stops the rebuild before replacing the command line"
+fi
+
 # The rd.luks.key= drop of the owner's re-key reaches Limine on the next run.
 sed -i.bak "s| rd.luks.key=[^ \"]*||" "$grub"
 run || fail "run after re-key succeeds"

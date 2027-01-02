@@ -67,8 +67,12 @@ if [[ $root_fstype == btrfs ]]; then
   [[ -n $selector ]] || selector=$(tr ',' '\n' <<<"$root_options" | grep -E '^subvolid=[0-9]+$' | tail -n 1)
   [[ -z $selector ]] || rootflags=("$selector")
 fi
+if ! linux=$(grub_value GRUB_CMDLINE_LINUX) || ! linux_default=$(grub_value GRUB_CMDLINE_LINUX_DEFAULT); then
+  echo "omarchy-mac-limine-cmdline: cannot read $grub_default; $limine_default keeps its command line" >&2
+  exit 100
+fi
 words=()
-for word in $(grub_value GRUB_CMDLINE_LINUX) $(grub_value GRUB_CMDLINE_LINUX_DEFAULT); do
+for word in $linux $linux_default; do
   case $word in
     root=* | rw | ro) ;;
     rootflags=*)
