@@ -25,7 +25,7 @@ import sys
 from pathlib import Path
 rule_path, hook_path = map(Path, sys.argv[1:3])
 assert "60-dmi-id.rules" < rule_path.name, f"{rule_path.name} must sort after 60-dmi-id.rules"
-assert "30-systemd-hwdb.hook" < "35-systemd-udev-reload.hook" < hook_path.name, (
+assert "25-systemd-hwdb.hook" < "35-systemd-udev-reload.hook" < hook_path.name, (
     f"{hook_path.name} must sort after systemd hwdb and udev reload hooks"
 )
 PY
@@ -47,7 +47,11 @@ if command -v systemd-hwdb >/dev/null 2>&1; then
   mkdir -p "$hwdb_root/etc/udev/hwdb.d" "$hwdb_root/usr/lib/udev/hwdb.d"
   cp "$hwdb" "$hwdb_root/usr/lib/udev/hwdb.d/60-omarchy-mac-dmi-vendor.hwdb"
   printf 'dmi:*:svnOtherVendor:*\n ID_VENDOR_FROM_DATABASE=Other\n' >"$hwdb_root/usr/lib/udev/hwdb.d/99-other.hwdb"
-  systemd-hwdb --root="$hwdb_root" update
+  systemd-hwdb --root="$hwdb_root" --usr update
+  [[ -f $hwdb_root/usr/lib/udev/hwdb.bin ]] ||
+    fail 'systemd-hwdb --usr update did not write /usr/lib/udev/hwdb.bin'
+  [[ ! -e $hwdb_root/etc/udev/hwdb.bin ]] ||
+    fail 'systemd-hwdb --usr update unexpectedly created /etc/udev/hwdb.bin'
   apple_out=$(systemd-hwdb --root="$hwdb_root" query 'dmi:bvnAuroraSilicon:svnAppleInc.:pnMacBookAir(M1):')
   [[ $apple_out == "ID_VENDOR_FROM_DATABASE=Apple" ]] ||
     fail 'systemd-hwdb missed Apple DMI vendor mapping' "$apple_out"
@@ -55,14 +59,16 @@ if command -v systemd-hwdb >/dev/null 2>&1; then
   [[ $other_out == "ID_VENDOR_FROM_DATABASE=Other" ]] ||
     fail 'systemd-hwdb corrupted unrelated DMI vendor' "$other_out"
   ln -s /dev/null "$hwdb_root/etc/udev/hwdb.d/60-omarchy-mac-dmi-vendor.hwdb"
-  systemd-hwdb --root="$hwdb_root" update
+  systemd-hwdb --root="$hwdb_root" --usr update
+  [[ ! -e $hwdb_root/etc/udev/hwdb.bin ]] ||
+    fail 'masked systemd-hwdb --usr update unexpectedly created /etc/udev/hwdb.bin'
   masked_out=$(systemd-hwdb --root="$hwdb_root" query 'dmi:bvnAuroraSilicon:svnAppleInc.:pnMacBookAir(M1):' || true)
   [[ -z $masked_out ]] ||
     fail '/dev/null hwdb mask did not suppress Apple vendor mapping' "$masked_out"
   other_after=$(systemd-hwdb --root="$hwdb_root" query 'dmi:bvnOther:svnOtherVendor:pnLaptop:')
   [[ $other_after == "ID_VENDOR_FROM_DATABASE=Other" ]] ||
     fail 'masking Apple hwdb broke unrelated hwdb entry' "$other_after"
-  pass 'real systemd-hwdb maps Apple Inc. to Apple, preserves other vendors, and honors /dev/null masks'
+  pass 'real systemd-hwdb --usr maps Apple Inc. to Apple, preserves other vendors, honors /dev/null masks, and avoids /etc/udev/hwdb.bin'
 fi
 
 grep -Fxq 'Target = usr/lib/udev/hwdb.d/60-omarchy-mac-dmi-vendor.hwdb' "$hook" ||
@@ -138,8 +144,11 @@ s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 s.bind(sys.argv[1])
 PY
 
+etc_root=$work/etc
+mkdir -p "$etc_root/udev"
+
 run_apply() {
-  PATH="$mock_bin:$PATH" OMARCHY_UDEV_CONTROL=$sock CALL_LOG=$call_log "$helper"
+  PATH="$mock_bin:$PATH" OMARCHY_UDEV_CONTROL=$sock OMARCHY_ETC_ROOT=$etc_root CALL_LOG=$call_log "$helper"
 }
 
 # 1. Off Apple Silicon, helper exits 0 without touching systemd-hwdb or udevadm.
@@ -150,14 +159,23 @@ pass 'dmi-id-apply is a no-op off Apple Silicon'
 
 # 2. Without a live udev control socket, helper exits 0 without running commands.
 : >"$call_log"
-PATH="$mock_bin:$PATH" OMARCHY_UDEV_CONTROL="$work/missing.sock" CALL_LOG=$call_log "$helper"
+PATH="$mock_bin:$PATH" OMARCHY_UDEV_CONTROL="$work/missing.sock" OMARCHY_ETC_ROOT=$etc_root CALL_LOG=$call_log "$helper"
 [[ ! -s $call_log ]] || fail 'ran commands without a udev control socket' "$(<"$call_log")"
 pass 'dmi-id-apply skips cleanly when udevd is not running'
 
-# 3. With a live udev control socket, updates hwdb, reloads udev, and replays dmi change events with bounded settle.
+# 3. Stock system (no /etc/udev/hwdb.bin): uses --usr so /etc/udev/hwdb.bin is not created.
 : >"$call_log"
 HWDB_RC=1 UDEV_RC=1 run_apply
-expected=$'systemd-hwdb update\nudevadm control --reload\nudevadm trigger --action=change --subsystem-match=dmi\nudevadm settle --timeout=5'
+expected=$'systemd-hwdb --usr update\nudevadm control --reload\nudevadm trigger --action=change --subsystem-match=dmi\nudevadm settle --timeout=5'
 [[ $(<"$call_log") == "$expected" ]] ||
-  fail 'dmi-id-apply ran unexpected commands' "$(<"$call_log")"
-pass 'dmi-id-apply updates hwdb, reloads udev, and replays dmi change events with bounded settle'
+  fail 'dmi-id-apply ran unexpected commands without /etc/udev/hwdb.bin' "$(<"$call_log")"
+pass 'dmi-id-apply updates /usr/lib/udev/hwdb.bin via --usr when /etc/udev/hwdb.bin is absent'
+
+# 4. System with a pre-existing /etc/udev/hwdb.bin: updates it in place so udev does not read stale data.
+: >"$etc_root/udev/hwdb.bin"
+: >"$call_log"
+HWDB_RC=1 UDEV_RC=1 run_apply
+expected_etc=$'systemd-hwdb update\nudevadm control --reload\nudevadm trigger --action=change --subsystem-match=dmi\nudevadm settle --timeout=5'
+[[ $(<"$call_log") == "$expected_etc" ]] ||
+  fail 'dmi-id-apply ran unexpected commands with existing /etc/udev/hwdb.bin' "$(<"$call_log")"
+pass 'dmi-id-apply updates /etc/udev/hwdb.bin in place when already present'

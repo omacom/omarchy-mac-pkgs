@@ -1,5 +1,5 @@
 # Reapply Apple DMI vendor and model udev properties after systemd's hwdb
-# (30-) and udev reload (35-) hooks run.
+# (25-) and udev reload (35-) hooks run.
 [Trigger]
 Type = Path
 Operation = Install
