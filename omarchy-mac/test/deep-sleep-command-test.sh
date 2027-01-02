@@ -1546,10 +1546,38 @@ expect 'off wins on shipped J514s on 27.2' off turned-off no 'you turned it off'
 mac j514s t6030 27.2 7.3.0-24-1-ARCH opt-in
 export OMARCHY_MAC_SEP_HELPER=$shipped
 touchid
-echo 's2idle [deep]' >"$mode"
-expect 'Touch ID on shipped J514s on 27.2/7.3.0-24 keeps deep sleep' on touch-id no "Touch ID's driver"
+echo '[s2idle] deep' >"$mode"
+mkdir -p "$root/run/omarchy-mac" && touch "$root/run/omarchy-mac/sep-held-deep"
+expect 'Touch ID on shipped J514s on 27.2/7.3.0-24 does not turn deep sleep on' off not-chosen no 'not turned on'
 "$tool" off >/dev/null
 : >"$work/sudo"
 echo '[s2idle] deep' >"$mode"
 expect 'off wins on shipped J514s with Touch ID on' off turned-off no 'you turned it off'
 pass 'shipped J514s is opt-in on 27.2 from 7.3.0-24 once deep is offered, refuses 7.3.0-23, and off wins'
+
+# Where the kernel selects deep by itself, turning Touch ID on leaves deep sleep
+# off, and its owner can still turn it on and off, then restart.
+for case in 'j514s t6030' 'j516s t6030'; do
+  read -r board chip <<<"$case"
+  mac "$board" "$chip" 27.2 7.3.0-24-1-ARCH opt-in
+  export OMARCHY_MAC_SEP_HELPER=$shipped
+  touchid
+  "$shipped" --touchid-sleep >/dev/null 2>&1
+  [[ $(<"$mode") == "s2idle" ]] || fail "$board: Touch ID must not start deep sleep" "$(<"$mode")"
+  echo '[s2idle] deep' >"$mode"
+  expect "$board with Touch ID on and no choice" off not-chosen no 'not turned on'
+  out=$("$tool" on 2>&1) || fail "$board: on must work after Touch ID's setup selected light sleep" "$out"
+  [[ -f $settings/sep-deep-sleep ]] || fail "$board: on must write sep-deep-sleep"
+  : >"$work/sudo"
+  expect "$board turned on, before the restart" off not-running yes 'restart this Mac'
+  rm -rf "${root:?}/run"
+  touchid
+  "$shipped" >/dev/null 2>&1 || fail "$board: the next start must succeed"
+  [[ $(<"$mode") == 's2idle [deep]' ]] || fail "$board: the next start must keep the deep sleep its owner chose" "$(<"$mode")"
+  expect "$board after the restart" on touch-id no "Touch ID's driver"
+  "$tool" off >/dev/null
+  echo 's2idle [deep]' >"$mode"
+  "$shipped" >/dev/null 2>&1 || true
+  [[ $(<"$mode") == "s2idle" ]] || fail "$board: off must win at the next start" "$(<"$mode")"
+done
+pass 'with Touch ID on, deep sleep stays its owner'"'"'s to turn on and off where the kernel selects it'
