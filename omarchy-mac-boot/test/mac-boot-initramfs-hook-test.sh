@@ -4,6 +4,7 @@ set -euo pipefail
 # shellcheck disable=SC1091
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/base-test.sh"
 
+clear_hook=$ROOT/files/usr/share/libalpm/hooks/89-omarchy-mac-boot-initramfs-clear.hook
 mac_hook=$ROOT/files/usr/share/libalpm/hooks/91-omarchy-mac-boot-initramfs.hook
 settings_hook=$ROOT/files/usr/share/libalpm/hooks/92-omarchy-mac-boot-settings-initramfs.hook
 script=$ROOT/files/usr/share/libalpm/scripts/omarchy-mac-boot-initramfs
@@ -64,7 +65,41 @@ if ! grep -Fq 'test/shell.d/fixtures/omarchy-mac-boot-mkinitcpio/90-omarchy-mac.
     "$ROOT/README.md"; then
   fail "omarchy-mac-boot/README.md documents both upstream fixture sync targets"
 fi
-pass "91- and 92- initramfs hooks split Mac boot and settings triggers cleanly"
+# 89-omarchy-mac-boot-initramfs-clear.hook mirrors stock
+# 90-mkinitcpio-install.hook triggers in PreTransaction to clear cached state
+# so an early 90- failure is retried by 92- on the next settings upgrade.
+[[ -f $clear_hook ]] || fail "89-omarchy-mac-boot-initramfs-clear.hook exists"
+! grep -Fq 'AbortOnFail' "$clear_hook" ||
+  fail "89-omarchy-mac-boot-initramfs-clear.hook does not set AbortOnFail"
+for line in \
+  'Type = Path' \
+  'Type = Package' \
+  'Operation = Install' \
+  'Operation = Upgrade' \
+  'Operation = Remove' \
+  'Target = usr/lib/initcpio/*' \
+  'Target = usr/lib/firmware/*' \
+  'Target = usr/lib/modules/*/extramodules/' \
+  'Target = usr/src/*/dkms.conf' \
+  'Target = usr/lib/systemd/systemd' \
+  'Target = usr/lib/systemd/systemd-udevd' \
+  'Target = usr/bin/cryptsetup' \
+  'Target = usr/bin/lvm' \
+  'Target = usr/bin/mdadm' \
+  'Target = usr/bin/pdata_tools' \
+  'Target = usr/lib/libcryptsetup.so' \
+  'Target = usr/lib/libp11-kit.so' \
+  'Target = usr/lib/libpcsclite.so' \
+  'Target = usr/lib/modprobe.d/' \
+  'Target = usr/lib/modules/*/vmlinuz' \
+  'Target = mkinitcpio' \
+  'Target = mkinitcpio-git' \
+  'When = PreTransaction' \
+  'Exec = /usr/bin/rm -f /var/lib/omarchy-mac-boot/initramfs.sha256'; do
+  grep -Fxq "$line" "$clear_hook" || fail "89-omarchy-mac-boot-initramfs-clear.hook contains: $line"
+done
+
+pass "89-, 91-, and 92- initramfs hooks split clear, Mac boot, and settings triggers cleanly"
 
 (( EUID != 0 )) || { pass 'fixture roots are ignored as root; behaviour cases skipped'; exit 0; }
 
@@ -175,6 +210,9 @@ for preset in "$TEST_FAKE_ROOT/etc/mkinitcpio.d/"*.preset; do
         mkdir -p "$(dirname "$TEST_FAKE_ROOT/${uki#/}")"
         printf 'built-uki-%s-%s\n' "$p" "$(date +%s%N)" >"$TEST_FAKE_ROOT/${uki#/}"
         post_args+=("$uki")
+      fi
+      if [[ -n ${MUTATE_DURING_BUILD:-} ]]; then
+        printf 'KEYMAP=mid-build-change\n' >"$TEST_FAKE_ROOT/etc/vconsole.conf"
       fi
       # Real mkinitcpio disables conf.d drop-ins (_optconfd=0) when a custom
       # config is set, leaving _builderrors unset in post hooks.
@@ -967,3 +1005,120 @@ grep -Fq "is not writable; rebuilding without state cache" "$ro_stderr" ||
    $(cat "$fake_root/boot/initramfs-linux-aurora.img") != "$before_ro_img" ]] ||
   fail "pre-existing state on read-only state_dir rebuilds /boot initramfs"
 pass "pre-existing state on read-only state directory rebuilds cleanly"
+
+# 10. Failed mkinitcpio build is NOT hidden when /var is read-only (both missing
+# state dir under read-only /var/lib and pre-existing read-only state_dir).
+rm -rf "$state_dir"
+chmod 0555 "$fake_root/var/lib"
+: >"$calls"
+ro_fail_status=0
+FAIL_MKINITCPIO=1 run_hook 2>/dev/null || ro_fail_status=$?
+chmod 0755 "$fake_root/var/lib"
+(( ro_fail_status != 0 )) ||
+  fail "failed mkinitcpio under read-only /var/lib is not hidden"
+[[ $(cat "$calls") == "install" ]] ||
+  fail "failed mkinitcpio under read-only /var/lib attempted mkinitcpio install"
+
+: >"$calls"
+run_hook || fail "baseline rebuild before read-only state_dir failure test"
+printf 'HOOKS=(base systemd plymouth sd-encrypt keyboard)\n' >"$fake_root/etc/mkinitcpio.conf.d/00-omarchy-hooks.conf"
+chmod 0555 "$state_dir"
+: >"$calls"
+ro_fail_status=0
+FAIL_MKINITCPIO=1 run_hook 2>/dev/null || ro_fail_status=$?
+chmod 0755 "$state_dir"
+(( ro_fail_status != 0 )) ||
+  fail "failed mkinitcpio on read-only state_dir is not hidden"
+[[ $(cat "$calls") == "install" ]] ||
+  fail "failed mkinitcpio on read-only state_dir attempted mkinitcpio install"
+pass "failed mkinitcpio builds propagate non-zero exit status when /var is read-only"
+
+# 11. Additional initramfs-copied files: /etc/systemd/system.conf.d/20-mount-events.conf,
+# /etc/modprobe.d/*.conf (e.g. hid_apple.conf), /etc/crypttab, /etc/crypttab.initramfs,
+# /etc/initcpio/hooks/*, and /usr/share/omarchy/default/splash/* all trigger rebuilds
+# on create, edit, and delete, while unchanged runs skip.
+mkdir -p \
+  "$fake_root/etc/systemd/system.conf.d" \
+  "$fake_root/etc/modprobe.d"
+: >"$calls"
+run_hook || fail "baseline rebuild before additional initramfs inputs test"
+: >"$calls"
+run_hook || fail "unchanged baseline skips before additional initramfs inputs test"
+[[ ! -s $calls ]] || fail "unchanged baseline skips rebuild" "$(cat "$calls")"
+
+for watched in \
+  "etc/systemd/system.conf.d/20-mount-events.conf" \
+  "etc/modprobe.d/hid_apple.conf" \
+  "etc/crypttab" \
+  "etc/crypttab.initramfs" \
+  "etc/initcpio/hooks/omarchy-custom" \
+  "usr/share/omarchy/default/splash/splash.png"; do
+  printf 'v1-%s\n' "$watched" >"$fake_root/$watched"
+  : >"$calls"
+  run_hook || fail "creating /$watched rebuilds"
+  [[ $(cat "$calls") == "install" ]] || fail "creating /$watched triggers rebuild" "$(cat "$calls")"
+
+  : >"$calls"
+  run_hook || fail "unchanged /$watched skips"
+  [[ ! -s $calls ]] || fail "unchanged /$watched skips rebuild" "$(cat "$calls")"
+
+  printf 'v2-%s\n' "$watched" >"$fake_root/$watched"
+  : >"$calls"
+  run_hook || fail "editing /$watched rebuilds"
+  [[ $(cat "$calls") == "install" ]] || fail "editing /$watched triggers rebuild" "$(cat "$calls")"
+
+  rm -f "$fake_root/$watched"
+  : >"$calls"
+  run_hook || fail "deleting /$watched rebuilds"
+  [[ $(cat "$calls") == "install" ]] || fail "deleting /$watched triggers rebuild" "$(cat "$calls")"
+done
+pass "mount-events, modprobe.d, crypttab, initcpio/hooks, and splash changes trigger rebuilds"
+
+# 12. PreTransaction clear hook (89-omarchy-mac-boot-initramfs-clear.hook) ensures
+# a settings upgrade retries after an earlier stock 90- build failed early, while
+# a succeeding 90- build still lets 92- skip the redundant rebuild.
+: >"$calls"
+run_hook || fail "baseline rebuild before PreTransaction 90- failure test"
+[[ -s $state ]] || fail "baseline rebuild populated state"
+: >"$calls"
+run_hook || fail "unchanged baseline skips before PreTransaction test"
+[[ ! -s $calls ]] || fail "unchanged baseline skips rebuild"
+
+# Simulate 89- PreTransaction clearing state, followed by 90- failing early
+# without replacing /boot/initramfs-linux-aurora.img or running post hooks.
+rm -f "$state"
+: >"$calls"
+run_hook || fail "92- rebuilds on next settings upgrade after 90- failed early"
+[[ $(cat "$calls") == "install" ]] || fail "cleared state after early 90- failure forces 92- rebuild" "$(cat "$calls")"
+
+# Simulate 89- PreTransaction clearing state, followed by 90- succeeding and
+# invoking the post hook: 92- still skips the redundant rebuild.
+rm -f "$state"
+printf 'rebuilt-by-90-after-clear\n' >"$fake_root/boot/initramfs-linux-aurora.img"
+MKINITCPIO_PROCESS_PRESET="linux-aurora-default" \
+  run_post_hook "/boot/vmlinuz-linux-aurora" "/boot/initramfs-linux-aurora.img" ||
+  fail "post hook records fresh output after PreTransaction clear"
+: >"$calls"
+run_hook || fail "92- skips rebuild when 90- succeeded after PreTransaction clear"
+[[ ! -s $calls ]] || fail "successful 90- rebuild after clear still skips redundant 92- rebuild" "$(cat "$calls")"
+pass "PreTransaction state clear retries failed 90- builds without breaking 90-/92- dedup"
+
+# 13. TOCTOU guard: if a watched config file changes while mkinitcpio is building,
+# 92- does not promote the post-build row whose hash differs from the pre-build
+# hash, so the next settings upgrade rebuilds with the new config.
+printf 'KEYMAP=us\n' >"$fake_root/etc/vconsole.conf"
+: >"$calls"
+run_hook || fail "baseline rebuild before TOCTOU test"
+[[ -s $state ]] || fail "baseline rebuild certified state"
+
+printf 'KEYMAP=fr\n' >"$fake_root/etc/vconsole.conf"
+: >"$calls"
+MUTATE_DURING_BUILD=1 run_hook || fail "mid-build config change exits 0 for current build"
+[[ $(cat "$calls") == "install" ]] || fail "mid-build config change invoked mkinitcpio install"
+[[ ! -e $state ]] || fail "mismatched post-build hash is not promoted into state"
+
+: >"$calls"
+run_hook || fail "next settings upgrade rebuilds after mid-build config change"
+[[ $(cat "$calls") == "install" ]] || fail "unpromoted mid-build change triggers rebuild on next run" "$(cat "$calls")"
+[[ -s $state ]] || fail "subsequent stable rebuild certifies state"
+pass "92- only promotes staged rows whose post-build hash matches the pre-build hash"

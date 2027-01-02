@@ -85,6 +85,8 @@ for dropin in "$ROOT"/files/etc/mkinitcpio.conf.d/*.conf; do
 done
 grep -Fxq 'Exec = /usr/share/libalpm/scripts/omarchy-mac-boot-initramfs' "$settings_hook" ||
   fail "92-omarchy-mac-boot-settings-initramfs.hook invokes omarchy-mac-boot-initramfs"
+[[ -f $stage/usr/share/libalpm/hooks/89-omarchy-mac-boot-initramfs-clear.hook ]] ||
+  fail "89-omarchy-mac-boot-initramfs-clear.hook is staged"
 [[ -f $stage/usr/share/libalpm/hooks/92-omarchy-mac-boot-settings-initramfs.hook ]] ||
   fail "92-omarchy-mac-boot-settings-initramfs.hook is staged"
 [[ -x $stage/usr/share/libalpm/scripts/omarchy-mac-boot-initramfs ]] ||

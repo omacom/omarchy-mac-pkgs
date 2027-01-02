@@ -239,6 +239,7 @@ compute_hash() {
     "$root/etc/mkinitcpio.conf.d/"*.conf \
     "$root/etc/initcpio/install/"* \
     "$root/etc/initcpio/hooks/"* \
+    "$root/etc/modprobe.d/"*.conf \
     "$root/etc/plymouth/plymouthd.conf" \
     "$root/usr/lib/udev/rules.d/90-omarchy-mac-kbd-backlight.rules"; do
     [[ -f $pattern || -L $pattern ]] || continue
@@ -250,7 +251,10 @@ compute_hash() {
 
   for path in \
     "$root/etc/mkinitcpio.conf" \
-    "$root/etc/vconsole.conf"; do
+    "$root/etc/vconsole.conf" \
+    "$root/etc/systemd/system.conf.d/20-mount-events.conf" \
+    "$root/etc/crypttab" \
+    "$root/etc/crypttab.initramfs"; do
     if [[ -f $path || -L $path ]]; then
       paths+=("$path")
     else
@@ -453,6 +457,46 @@ record_outputs() {
   fi
 }
 
+# Promote only staged rows whose post-build hash matches the pre-build hash so
+# a config edit during the build never certifies an old image under a new hash.
+promote_staged_state() {
+  local expected_hash=$1 stage_file=$2
+  local row_hash row_stamp row_path dir tmp
+  local -a kept_rows=()
+
+  if [[ ! -f $stage_file || ! -r $stage_file ]]; then
+    rm -f "$stage_file" "$state" 2>/dev/null || true
+    return 0
+  fi
+
+  while IFS=$'\t' read -r row_hash row_stamp row_path; do
+    [[ -n $row_hash && -n $row_stamp && -n $row_path ]] || continue
+    if [[ $row_hash == "$expected_hash" ]]; then
+      kept_rows+=("$(printf '%s\t%s\t%s' "$row_hash" "$row_stamp" "$row_path")")
+    fi
+  done <"$stage_file"
+
+  if (( ${#kept_rows[@]} == 0 )); then
+    rm -f "$stage_file" "$state" 2>/dev/null || true
+    return 0
+  fi
+
+  dir=$(dirname "$state")
+  if ! tmp=$(mktemp "$dir/.initramfs.sha256.XXXXXX" 2>/dev/null); then
+    rm -f "$stage_file" "$state" 2>/dev/null || true
+    return 0
+  fi
+
+  if ! printf '%s\n' "${kept_rows[@]}" >"$tmp" 2>/dev/null ||
+     ! chmod 0644 "$tmp" 2>/dev/null ||
+     ! mv -f "$tmp" "$state" 2>/dev/null; then
+    rm -f "$tmp" "$stage_file" "$state" 2>/dev/null || true
+    return 0
+  fi
+
+  rm -f "$stage_file" 2>/dev/null || true
+}
+
 outputs_match_state() {
   local expected_hash=$1
   shift
@@ -552,7 +596,7 @@ else
   fi
 
   if (( hash_ok )) && [[ -f $stage_state ]]; then
-    mv -f "$stage_state" "$state" 2>/dev/null || rm -f "$stage_state" "$state" 2>/dev/null || true
+    promote_staged_state "$current_hash" "$stage_state"
   else
     rm -f "$stage_state" "$state" 2>/dev/null || true
   fi
