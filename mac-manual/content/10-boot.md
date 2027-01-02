@@ -55,6 +55,8 @@ Conversion stages, command exit status and non-progress diagnostics are retained
 
 ## Boot verification
 
+The boot check can read an existing mount of the EFI system partition even when its path contains spaces or accented letters. Omarchy checks the partition through a private read-only mount. If that mount points to a different filesystem or just a subdirectory of the partition, the boot check stops.
+
 After an update that touches the boot path, `omarchy-mac-boot` checks the kernel, the initramfs hooks, the device trees, the m1n1 payload and the Limine entries against what the installed packages say they should be. A mismatch stops the update before it offers a reboot. Hand-editing any of those files makes the next check fail, which is the point.
 
 On a Mac with stock `update-m1n1`, Omarchy builds stage 2 with just your Mac's device tree when it finds a single match and no overlay targets it. On T8132 Macs, stage 1 can run out of space loading all the trees. On a new install, the first boot of a T8132 Mac rebuilds both images to replace the installer's full set of trees. If an update still finds a stale image, the boot check asks you to rebuild it before rebooting. Run the commands it prints to refresh `boot.bin` and, where present, `boot-ctxr.bin`, then run `omarchy update` again.
