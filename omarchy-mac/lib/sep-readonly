@@ -482,10 +482,9 @@ touchid_sleep_has_fault() {
   return 1
 }
 
-# linux-aurora 7.3.0-23 offers deep sleep here without selecting it. If another
-# build does select it, their Touch ID owners still never chose it, and may only
-# choose it where the Mac's row allows it. M3 Air and M3 Pro kernels do select it. The M2
-# Airs on 27.x startup firmware default to deep already, so nothing changes there.
+# The kernel may offer deep sleep here or select it by itself (M3 Air and M3 Pro).
+# With Touch ID on, owners get it only by choosing it, where the Mac's row allows.
+# The M2 Airs on 27.x startup firmware default to deep already, so they're left out.
 touchid_sleep_follows_row() {
   if compatible "$tree" t8112 && one_of_boards j413,j415; then
     ! tr '\0' '\n' 2>/dev/null <"$tree/chosen/asahi,os-fw-version" | grep -q '^27\.'
