@@ -233,6 +233,50 @@ rm -f "$work/proc/device-tree/soc/dcp@1/apple,notch-height"
 SLEEP_CALLS="$sleep_calls" run_policy card1-eDP-1
 (( $(wc -l <"$sleep_calls") == 0 )) ||
   fail 'non-notched Mac performs zero wait calls' "$(wc -l <"$sleep_calls")"
+
+# Positive: /aliases/dcp resolves root /dcp@* (M4 Pro/Max) outside /soc/dcp*.
+mkdir -p "$work/proc/device-tree/aliases" "$work/proc/device-tree/dcp@402e00000"
+printf '/dcp@402e00000\0' >"$work/proc/device-tree/aliases/dcp"
+printf '\0\0\0\100' >"$work/proc/device-tree/dcp@402e00000/apple,notch-height"
+rm -f "$edp"
+: >"$sleep_calls"
+SLEEP_CALLS="$sleep_calls" CREATE_NOTCH_ON_CALL=2 CREATE_NOTCH_FILE="$edp" \
+  run_policy card1-eDP-1
+[[ $(<"$edp") == "shown" ]] || fail '/aliases/dcp root /dcp@* triggers bounded wait and applies shown'
+(( $(wc -l <"$sleep_calls") == 2 )) ||
+  fail '/aliases/dcp root /dcp@* stops waiting once notch appears' "$(wc -l <"$sleep_calls")"
+
+# Positive: /aliases/dcp resolves /soc@*/dcp@* (16-inch M5 Max) outside /soc/dcp*.
+mkdir -p "$work/proc/device-tree/soc@200000000/dcp@48ae00000"
+printf '/soc@200000000/dcp@48ae00000\0' >"$work/proc/device-tree/aliases/dcp"
+printf '\0\0\0\100' >"$work/proc/device-tree/soc@200000000/dcp@48ae00000/apple,notch-height"
+rm -f "$edp"
+: >"$sleep_calls"
+SLEEP_CALLS="$sleep_calls" CREATE_NOTCH_ON_CALL=2 CREATE_NOTCH_FILE="$edp" \
+  run_policy card1-eDP-1
+[[ $(<"$edp") == "shown" ]] || fail '/aliases/dcp /soc@*/dcp@* triggers bounded wait and applies shown'
+(( $(wc -l <"$sleep_calls") == 2 )) ||
+  fail '/aliases/dcp /soc@*/dcp@* stops waiting once notch appears' "$(wc -l <"$sleep_calls")"
+
+# Inverse: malformed relative /aliases/dcp without leading / performs zero wait calls.
+printf 'dcp@402e00000\0' >"$work/proc/device-tree/aliases/dcp"
+rm -f "$edp"
+: >"$sleep_calls"
+SLEEP_CALLS="$sleep_calls" run_policy card1-eDP-1
+(( $(wc -l <"$sleep_calls") == 0 )) ||
+  fail 'relative /aliases/dcp performs zero wait calls' "$(wc -l <"$sleep_calls")"
+
+# Inverse: non-notched /aliases/dcp without apple,notch-height performs zero wait calls.
+rm -f "$work/proc/device-tree/dcp@402e00000/apple,notch-height"
+printf '/dcp@402e00000\0' >"$work/proc/device-tree/aliases/dcp"
+rm -f "$edp"
+: >"$sleep_calls"
+SLEEP_CALLS="$sleep_calls" run_policy card1-eDP-1
+(( $(wc -l <"$sleep_calls") == 0 )) ||
+  fail 'non-notched /aliases/dcp performs zero wait calls' "$(wc -l <"$sleep_calls")"
+
+rm -rf "$work/proc/device-tree/aliases" "$work/proc/device-tree/dcp@402e00000" \
+  "$work/proc/device-tree/soc@200000000"
 rm -f "$work/bin/sleep"
 pass 'bounded late-register wait is deterministic and skips older kernels and non-notched Macs'
 
