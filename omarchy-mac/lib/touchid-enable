@@ -121,7 +121,7 @@ ready_root=${OMARCHY_MAC_TOUCHID_ESP_ROOT:-}
 ready_root=${ready_root%/}
 ready_esps=()
 collect_ready_esps() {
-  local trigger=${1:-0} esp_node=$tree/chosen/asahi,efi-system-partition esp_uuid="" target fsroot options_list partuuid
+  local trigger=${1:-0} esp_node=$tree/chosen/asahi,efi-system-partition esp_uuid="" target fsroot options_list mount_id partuuid
   ready_esps=()
   if [[ -n ${OMARCHY_MAC_TOUCHID_ESP:-} ]]; then
     [[ -d $esp ]] || return 1
@@ -138,18 +138,25 @@ collect_ready_esps() {
     [[ -f $esp_node && -r $esp_node ]] && esp_uuid=$(tr -d '\0' <"$esp_node") && [[ -n $esp_uuid ]] ||
       fail "the Mac's EFI partition ID could not be read"
   fi
-  while read -r target fsroot options_list partuuid; do
+  while read -r target fsroot options_list mount_id partuuid; do
     [[ $fsroot == "/" ]] || continue
     if [[ -n $esp_uuid ]]; then
       [[ ${partuuid,,} == "${esp_uuid,,}" ]] || continue
+    elif [[ $target != "/boot/efi" && $target != "/boot" && $target != "/efi" ]]; then
+      continue
+    fi
+    target=$ready_root$(printf '%b' "$target")
+    # findmnt also lists mounts hidden by a later mount. Open the directory on
+    # stdin and check which mount the kernel actually gave us.
+    grep -qx "mnt_id:[[:space:]]*$mount_id" /proc/self/fdinfo/0 2>/dev/null <"$target" || continue
+    if [[ -n $esp_uuid ]]; then
       # The boot check may also have a read-only bind of the same partition.
-      ready_esps=("$ready_root$(printf '%b' "$target")")
+      ready_esps=("$target")
       [[ ,$options_list, == *,rw,* ]] && break
     else
-      [[ $target == /boot/efi || $target == /boot || $target == /efi ]] || continue
-      ready_esps+=("$ready_root$target")
+      ready_esps+=("$target")
     fi
-  done < <(findmnt -n -r -t vfat -o TARGET,FSROOT,VFS-OPTIONS,PARTUUID 2>/dev/null)
+  done < <(findmnt -n -r -t vfat -o TARGET,FSROOT,VFS-OPTIONS,ID,PARTUUID 2>/dev/null)
   (( ${#ready_esps[@]} )) || return 1
 }
 esp_still_mounted() {
@@ -158,18 +165,11 @@ esp_still_mounted() {
   if [[ -n ${OMARCHY_MAC_TOUCHID_ESP:-} ]]; then
     return 0
   fi
-  local saved_esps=("${ready_esps[@]}")
-  if ! collect_ready_esps 0; then
-    ready_esps=("${saved_esps[@]}")
-    return 1
-  fi
+  local -a ready_esps
+  collect_ready_esps 0 || return 1
   for candidate in "${ready_esps[@]}"; do
-    if [[ $candidate == "$want" ]]; then
-      ready_esps=("${saved_esps[@]}")
-      return 0
-    fi
+    [[ $candidate == "$want" ]] && return 0
   done
-  ready_esps=("${saved_esps[@]}")
   return 1
 }
 # Check the EFI mount before calibration or sleep changes so refusal leaves nothing changed.

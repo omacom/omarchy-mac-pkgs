@@ -44,11 +44,12 @@ for cmd in bash sh cat chmod flock grep mkdir mktemp mv rm sleep touch tr; do
 done
 
 fake=$fixture/fake-root
+mount_id=$(awk '$1 == "mnt_id:" { print $2 }' /proc/self/fdinfo/0 <"$fixture")
 cat >"$base_bin/findmnt" <<STUB
 #!/bin/bash
-[[ "\$*" == "-n -r -t vfat -o TARGET,FSROOT,VFS-OPTIONS,PARTUUID" ]] || exit 2
-while read -r when target root uuid mode; do
-  [[ \$when == now || ( \$when == after && -e $fixture/used\${target//\//_} ) ]] && echo "\$target \$root \${mode:-rw} \$uuid"
+[[ "\$*" == "-n -r -t vfat -o TARGET,FSROOT,VFS-OPTIONS,ID,PARTUUID" ]] || exit 2
+while read -r when target root uuid mode id; do
+  [[ \$when == now || ( \$when == after && -e $fixture/used\${target//\//_} ) ]] && echo "\$target \$root \${mode:-rw} \${id:-$mount_id} \$uuid"
 done <"$fixture/mounts"
 if [[ -e $fixture/unmount-on-clear-findmnt && -e $fixture/sleep-checked ]]; then
   rm -f "$fixture/unmount-on-clear-findmnt"
@@ -256,6 +257,15 @@ for mounts in '' "now /boot/efi / $other_uuid" "now /boot/efi /sub $esp_uuid"; d
     fail 'an unmounted EFI partition must not save the choice or load the driver'
 done
 pass 'an unmounted EFI partition stops touchid-enable before it saves or loads anything'
+
+reset_state
+stage /boot/efi
+if out=$(run_enable "now /boot/efi / $esp_uuid rw $((mount_id + 1))" 2>&1); then
+  fail 'a hidden EFI mount must not count as accessible' "$out"
+fi
+staged /boot/efi && [[ ! -e $fixture/etc/touchid-on && ! -e $fixture/calls && ! -e $fixture/sleep-checked ]] ||
+  fail 'a different mount at the EFI path must be left alone before setup' "$out"
+pass 'another mount covering the EFI partition stops setup'
 
 # Unmount between findmnt and rm/sync, or swap during sync, must refuse.
 reset_state
