@@ -64,13 +64,24 @@ Omarchy keeps no Mac code of its own. It knows which platform it runs on and giv
 
 - Open them against `main`. Each needs an approval from someone other than its author, resolved review threads, and passing CI.
 - Keep a pull request to one change. A change to what the runtime reads from a package (the platform root, lifecycle entrypoints, setup commands) comes with an integration test in `test/integration/`.
-- For a bug fix or hardware enablement, capture the failing state on the unpatched machine before changing code, packages, or device trees (command output, relevant `/sys` or `/proc/device-tree` state, and kernel or unit journal lines), and name the exact kernel, firmware, and any extra carried patches or overlays on that machine so the pull request proves both the prior failure and the fix.
-- Map and run a scenario matrix for the subsystem you touch before opening the pull request, and call out any unrun cells under **Not yet** with matching runtime guards and `mac-manual/` notes. For deep sleep, exercise the path your change adds (`sep-readonly` with Touch ID off as well as Touch ID on and the `off` switch), battery and 100%-charged external power, short and scheduled RTC wakes plus an uninterrupted 30-minute or longer sleep verifying the hardware resume count rises by exactly one, mid-sleep USB hotplug dark wake, and attached external displays or mounted removable storage (or add the board to `display_advice()` and the manual's external-displays note until external-display sleep is tested).
-- Treat ad-hoc scenario matrices as scaffolding toward repeatable qualification: fold recurring scenarios into deterministic automated tests (staged package tests, KUnit or host selftests, or scripted `omarchy-maclab` runs), add guided manual scenarios in `omacom/omarchy-maclab` (`lab test`) where physical inputs (USB, SD cards, displays, Touch ID) are required, and replace costly physical actions such as repeated lid cycles with scriptable equivalents (`rtcwake` with `systemctl suspend`, timers, or `pm_test`) once the narrow physical trigger itself has been verified once.
 - Boot-critical changes need cold-boot evidence from a test Mac before they are released.
 - A change that makes the runtime show the owner a one-time prompt, such as the fingerprint-setup offer, is released only after everything that prompt leads to is published to the repositories Macs update from.
 - Anything Apple-specific must stay behind the platform detector. A change to installed systems handles the systems it finds, in the package's own setup; moving Macs from the earlier projects is the standalone migration's job.
 - Include no AI attribution in commits, PR titles/descriptions, issues, code, or docs.
+
+### Hardware qualification
+
+- For a hardware bug or hardware enablement, record the failure before changing code, packages or device trees. Include command output, relevant `/sys` or `/proc/device-tree` state, kernel or unit journal lines, the exact kernel and firmware and any extra patches or overlays.
+- Map and run the affected scenarios before opening the pull request. List untested cases under **Not yet** with matching runtime guards and `mac-manual/` notes.
+- Turn recurring cases into deterministic tests in the owning repository, such as staged package tests here. Use `lab test` in `omacom/omarchy-maclab` for automated hardware checks and guided checks that need a person to connect USB devices, SD cards or displays or use Touch ID.
+
+When qualifying deep sleep on a board, cover the following where applicable, observing the [hardware manual's precautions](mac-manual/content/12-hardware.md).
+
+- Exercise `sep-readonly` with Touch ID off when adding a `sleep_models` row. Also test with Touch ID on where supported and check the deep sleep `off` switch.
+- Test on battery and on external power at 100% charge, including MagSafe. Expect light sleep where a guard requires it, such as with MagSafe already connected on a Mac with the charger fix or with a mounted SD card in the built-in slot.
+- Cover short and scheduled RTC wakes, USB hotplug during sleep (dark wake), attached displays and mounted removable storage. Until you test external displays, add the board to `display_advice()` and the manual's external displays note.
+- Verify one uninterrupted deep sleep. Check the kernel journal for a single deep suspend entry and exit at least 30 minutes apart with no dark wake. Check `omarchy-mac-deep-sleep last` before the next cycle for a resume count increase of exactly one or, on M4 Max, confirmation that the controller recorded a wake source.
+- Once you verify the lid trigger, automate equivalent cycles. Arm the alarm with `rtcwake -m no -s 2100` (35 minutes for the long run, fewer seconds for short runs), then use `systemctl suspend` so systemd's guards still run. Reserve `pm_test` for debugging suspend stages. Its test modes skip actual deep sleep.
 
 ## Issues
 
