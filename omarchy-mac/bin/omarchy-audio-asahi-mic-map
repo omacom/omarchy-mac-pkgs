@@ -1748,7 +1748,9 @@ class Subscription:
 
     def start(self):
         try:
-            self.process = subprocess.Popen(self.command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+            # pactl translates both the event format and its names.
+            self.process = subprocess.Popen(self.command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                            stderr=subprocess.DEVNULL, bufsize=0, env=dict(os.environ, LC_ALL='C'))
         except OSError:
             self.process = None
         self.buffer = b''

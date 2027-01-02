@@ -644,7 +644,10 @@ with tempfile.TemporaryDirectory() as temporary:
     # pass, so an audio restart never restores an older unmuted state; other
     # sources' changes still wake nothing, and a device event still repairs.
     m.mapping_index['value'] = '5'
-    sub = feed("echo \"Event 'change' on source #5\"; sleep 3"); start = time.monotonic(); result = sub.wait(); elapsed = time.monotonic() - start; sub.stop()
+    # pactl translates subscription events in a localized session.
+    with mock.patch.dict(os.environ, {'LC_ALL': 'de_DE.UTF-8'}):
+        sub = feed("""if [[ $LC_ALL == C ]]; then echo "Event 'change' on source #5"; else echo "Ereignis »ändern« auf Quelle #5"; fi; sleep 3""")
+    start = time.monotonic(); result = sub.wait(); elapsed = time.monotonic() - start; sub.stop()
     assert result is True and 0.1 <= elapsed < 0.6, (result, elapsed)
     sub = feed("echo \"Event 'change' on source #51\"; sleep 3"); result = sub.wait(); sub.stop()
     assert result is False, 'another source changing is not the mapping'
