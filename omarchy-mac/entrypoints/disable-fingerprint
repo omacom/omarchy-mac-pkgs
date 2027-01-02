@@ -42,10 +42,31 @@ if /usr/lib/omarchy-mac/touchid-options --is-managed; then
 elif [[ -e $options ]] && [[ ! $options -ef /dev/null ]]; then
   kept_owner_options=1
 fi
+# Stop aurora-fidod so no virtual key stays active without Touch ID; stay quiet
+# when the package is absent and keep stored credentials in /var/lib/aurora-fido.
+stop_aurora_fido() {
+  local load_state active_state
+  [[ -d ${OMARCHY_MAC_SYSTEMD_RUN:-/run/systemd/system} ]] || return 0
+  command -v systemctl >/dev/null 2>&1 || return 0
+  if load_state=$(systemctl show --property=LoadState --value aurora-fido.service 2>/dev/null) &&
+    [[ $load_state == "not-found" ]]; then
+    if active_state=$(systemctl show --property=ActiveState --value aurora-fido.service 2>/dev/null) &&
+      [[ $active_state == "inactive" ]]; then
+      return 0
+    fi
+  fi
+  if ! systemctl stop aurora-fido.service 2>/dev/null; then
+    echo "Touch ID security key (aurora-fido.service) could not be stopped; stop it with: sudo systemctl stop aurora-fido.service" >&2
+    return 1
+  fi
+  return 0
+}
+
 present=()
 for file in "${records[@]}" "${rebuilt[@]}" "${rebuilt[@]/%/.new}"; do
   [[ -e $file ]] && present+=("$file")
 done
+removal_failed=0
 if (( ${#present[@]} )); then
   # A record left behind, on a read-only root say, loads the driver again.
   if ! rm -f "${present[@]}"; then
@@ -54,13 +75,32 @@ if (( ${#present[@]} )); then
       [[ -e $file ]] && left+=("$file")
     done
     echo "Touch ID could not be turned off: remove ${left[*]}" >&2
-    exit 1
+    removal_failed=1
+  else
+    echo "Touch ID stops loading at the next boot. The key store for Linux stays on this Mac."
   fi
-  echo "Touch ID stops loading at the next boot. The key store for Linux stays on this Mac."
 fi
-if (( kept_owner_options )); then
-  echo "Kept your edited $options; its apple_sep options remain in place."
+# Stop aurora-fidod as soon as touchid-on is gone, before any early exit.
+stop_failed=0
+if [[ ! -e /etc/omarchy-mac/touchid-on ]]; then
+  if ! stop_aurora_fido; then
+    stop_failed=1
+  fi
 fi
-# Without the record this takes the re-arm out of sudo's and polkit's stacks.
-/usr/lib/omarchy-mac/touchid-pam || exit 1
-exit 0
+if (( removal_failed )); then
+  exit 1
+else
+  if (( kept_owner_options )); then
+    echo "Kept your edited $options; its apple_sep options remain in place."
+  fi
+  # Without the record this takes the re-arm out of sudo's and polkit's stacks.
+  pam_failed=0
+  if ! /usr/lib/omarchy-mac/touchid-pam; then
+    pam_failed=1
+  fi
+  if (( stop_failed || pam_failed )); then
+    exit 1
+  else
+    exit 0
+  fi
+fi

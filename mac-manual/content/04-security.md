@@ -45,6 +45,8 @@ After five fingerprints that don't match, Touch ID locks, and it stays locked af
 
 Turning Touch ID off later removes your fingerprints and stops the Touch ID driver loading at boot. The key store stays.
 
+Once Touch ID is turned on, you can also install the optional `aurora-fido` package and turn it on with `sudo aurora-fido enable` to expose the Secure Enclave and Touch ID as a built-in FIDO2/U2F security key for browser passkeys, `ssh-keygen -t ecdsa-sk`, and `pam_u2f`. Passkeys created with `aurora-fido` are bound to this Mac's Secure Enclave and cannot be exported, so keep a backup sign-in method on important accounts. Turning Touch ID off stops `aurora-fido.service` while keeping its stored credentials intact.
+
 ### Checking Touch ID
 
 Run `omarchy-mac-touchid-check` in a terminal to see what Omarchy recorded this boot and why it may have skipped setup. You can run it without administrator privileges. It leaves the reader alone and never asks for a fingerprint. Add `--json` for a structured report.
