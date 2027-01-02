@@ -100,11 +100,23 @@ if [[ $* == *"--show-cursor"* ]]; then
 fi
 
 reject="wlan0: Association failed: status ${STATUS_CODE:-16}"
+iwd_status16="wlan0: event: connect-failed, status: ${STATUS_CODE:-16}"
+kwedge="ieee80211 phy0: the firmware was not reloaded; reload brcmfmac to recover"
+krecovered="ieee80211 phy0: join engine wedged: 5 fast join failures"
 kscan="ieee80211 phy0: brcmf_cfg80211_scan: scan error (${SCAN_ERR:--52})"
 uscan="wlan0: CTRL-EVENT-SCAN-FAILED ret=${SCAN_ERR:--52}"
 lines=()
 append_post_resume() {
   local j
+  for ((j = 0; j < ${KERNEL_WEDGE_LINES:-0}; j++)); do
+    lines+=("$kwedge")
+  done
+  for ((j = 0; j < ${KERNEL_RECOVERED_WEDGE_LINES:-0}; j++)); do
+    lines+=("$krecovered")
+  done
+  for ((j = 0; j < ${IWD_STATUS16_LINES:-0}; j++)); do
+    lines+=("$iwd_status16")
+  done
   for ((j = 0; j < ${REJECT_LINES:-0}; j++)); do
     lines+=("$reject")
   done
@@ -130,6 +142,9 @@ else
   append_post_resume
   for ((j = 0; j < ${STALE_REJECTS:-0}; j++)); do
     lines+=('wlan0: Association failed: status 16')
+  done
+  for ((j = 0; j < ${STALE_KERNEL_WEDGE:-0}; j++)); do
+    lines+=("$kwedge")
   done
 fi
 
@@ -181,10 +196,14 @@ run_fix() {
   rm -f "$reload_marker" "$calls.radio-off"
 
   RADIO_STATE="${RADIO_STATE:-enabled}" WIFI_STATE="${WIFI_STATE:-disconnected}" \
+    KERNEL_WEDGE_LINES="${KERNEL_WEDGE_LINES:-0}" \
+    KERNEL_RECOVERED_WEDGE_LINES="${KERNEL_RECOVERED_WEDGE_LINES:-0}" \
+    IWD_STATUS16_LINES="${IWD_STATUS16_LINES:-0}" \
     REJECT_LINES="${REJECT_LINES:-0}" KERNEL_SCAN_LINES="${KERNEL_SCAN_LINES:-0}" \
     SUPPLICANT_SCAN_LINES="${SUPPLICANT_SCAN_LINES:-0}" SCAN_ERR="${SCAN_ERR:--52}" \
     SINCE_EMPTY="${SINCE_EMPTY:-0}" \
     CURSOR_FAILS="${CURSOR_FAILS:-0}" STALE_REJECTS="${STALE_REJECTS:-0}" \
+    STALE_KERNEL_WEDGE="${STALE_KERNEL_WEDGE:-0}" \
     STATUS_CODE="${STATUS_CODE:-16}" \
     UNLOAD_FAILS="${UNLOAD_FAILS:-0}" LOAD_FAILS="${LOAD_FAILS:-0}" \
     RELOAD_MARKER="${RELOAD_MARKER-$reload_marker}" \
@@ -318,6 +337,66 @@ grep -q 'no wedge detected after 12s' <<<"$out" ||
   fail "stale pre-suspend rejects leave the driver untouched" "$(cat "$calls")"
 pass "stale journal history never fakes a wedge"
 
+# A single brcmfmac unrecovered join-wedge message confirms the wedge directly.
+out=$(KERNEL_WEDGE_LINES=1 run_fix) || fail "a kernel join-wedge line recovers" "$out"
+grep -q 'wedged firmware confirmed after 0s' <<<"$out" ||
+  fail "one kernel join-wedge line confirms the wedge immediately" "$out"
+grep -Fq $'modprobe\t-r\tbrcmfmac_wcc\tbrcmfmac' "$calls" ||
+  fail "a kernel join-wedge line unloads the driver stack" "$(cat "$calls")"
+grep -Fxq $'modprobe\tbrcmfmac' "$calls" ||
+  fail "a kernel join-wedge line reloads the driver" "$(cat "$calls")"
+grep -q 'reconnected' <<<"$out" ||
+  fail "the kernel join-wedge reload is followed by a reconnect" "$out"
+pass "a single brcmfmac unrecovered wedge line reloads the driver"
+
+out=$(WIFI_ID=4425 DISABLE_DURING_POLL=1 KERNEL_WEDGE_LINES=1 run_fix) ||
+  fail "turning Wi-Fi off during kernel wedge check exits cleanly" "$out"
+grep -q 'radio is disabled' <<<"$out" ||
+  fail "turning Wi-Fi off during kernel wedge check reports the disabled radio" "$out"
+[[ -e $calls.radio-off && ! -s $calls ]] ||
+  fail "turning Wi-Fi off prevents a reload after a kernel wedge line" "$(cat "$calls")"
+pass "turning Wi-Fi off prevents reloading on a kernel wedge line"
+
+# When brcmfmac reloads the firmware in-driver, it logs the wedge without
+# asking userspace to reload the module; leave the in-driver reset alone.
+out=$(KERNEL_RECOVERED_WEDGE_LINES=2 run_fix) ||
+  fail "in-driver wedge recovery stands down cleanly" "$out"
+! grep -q 'wedged firmware confirmed' <<<"$out" ||
+  fail "in-driver wedge recovery must not trigger modprobe" "$out"
+[[ ! -s $calls ]] ||
+  fail "in-driver wedge recovery leaves the driver untouched" "$(cat "$calls")"
+pass "in-driver brcmfmac firmware reload is left alone"
+
+# Bare iwd status-16 failures happen on weak signals too; never unload on them.
+out=$(IWD_STATUS16_LINES=5 run_fix) || fail "repeated iwd status-16 failures stand down cleanly" "$out"
+! grep -q 'wedged firmware confirmed' <<<"$out" ||
+  fail "bare iwd status-16 failures must not confirm a wedge" "$out"
+grep -q 'no wedge detected after 12s' <<<"$out" ||
+  fail "bare iwd status-16 failures wait out the window and stand down" "$out"
+[[ ! -s $calls ]] ||
+  fail "bare iwd status-16 failures leave the driver untouched" "$(cat "$calls")"
+pass "bare iwd connect-failed status 16 never reloads the driver"
+
+out=$(KERNEL_WEDGE_LINES=1 SINCE_EMPTY=1 run_fix) ||
+  fail "kernel wedge detection survives a clock step" "$out"
+grep -q 'wedged firmware confirmed after 0s' <<<"$out" ||
+  fail "the cursor catches the kernel wedge line across a clock step" "$out"
+pass "kernel wedge detection survives a clock step across resume"
+
+out=$(CURSOR_FAILS=1 KERNEL_WEDGE_LINES=1 run_fix) ||
+  fail "the --since fallback catches a kernel wedge line" "$out"
+grep -q 'wedged firmware confirmed after 0s' <<<"$out" ||
+  fail "a failed cursor capture still catches a kernel wedge line" "$out"
+pass "a failed cursor capture catches a kernel wedge line via --since"
+
+out=$(CURSOR_FAILS=1 SINCE_EMPTY=1 STALE_KERNEL_WEDGE=1 run_fix) ||
+  fail "an empty window with a stale kernel wedge stands down cleanly" "$out"
+! grep -q 'wedged firmware confirmed' <<<"$out" ||
+  fail "a stale kernel wedge line must not confirm a fresh wedge" "$out"
+[[ ! -s $calls ]] ||
+  fail "a stale kernel wedge line leaves the driver untouched" "$(cat "$calls")"
+pass "stale pre-suspend kernel wedge lines never fake a fresh wedge"
+
 # A driver that will not unload needs a reboot, not a retry loop.
 out=$(REJECT_LINES=2 UNLOAD_FAILS=1 run_fix) &&
   fail "a failed unload is reported as a failure" "$out"
@@ -347,5 +426,7 @@ for WIFI_ID in 4425 4433 4434; do
   PLATFORM=aarch64-apple
   out=$(REJECT_LINES=2 run_fix) || fail "a wedged $WIFI_ID recovers" "$out"
   grep -Fxq $'modprobe\tbrcmfmac' "$calls" || fail "a wedged $WIFI_ID reloads the driver" "$(cat "$calls")"
+  out=$(KERNEL_WEDGE_LINES=1 run_fix) || fail "a kernel-wedged $WIFI_ID recovers" "$out"
+  grep -Fxq $'modprobe\tbrcmfmac' "$calls" || fail "a kernel-wedged $WIFI_ID reloads the driver" "$(cat "$calls")"
 done
 pass "BCM4378, BCM4387 and BCM4388 recover on Apple Silicon"

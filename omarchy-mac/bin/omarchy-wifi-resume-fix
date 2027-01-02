@@ -41,16 +41,10 @@ wifi_state() {
     awk -F: -v d="$1" '$1 == d { print $2; exit }'
 }
 
-# The wedged firmware rejects every association with status 16, or rejects
-# every scan with -52 (EBADE), repeating every few seconds. Neither happens
-# repeatedly on a healthy resume, so seeing either signature more than once
-# confirms the wedge and triggers a reload without touching a healthy driver
-# when no known network is in range.
-# quattro-mac uses iwd as NetworkManager's backend; keep the wpa_supplicant
-# ASSOC-REJECT and SCAN-FAILED forms too so a T2 leftover journal still matches.
-# Kernel and supplicant scan errors are counted separately so one failed scan
-# logged by both layers cannot count as two.
-# The \b keeps status_code=160-169 and ret=-520..-529 from matching.
+# Confirm a wedge from an unrecovered kernel join-wedge line, repeated status-16
+# rejects, or repeated -52 scan errors counted per layer so one scan counts once.
+# Keep wpa_supplicant forms for T2 journals; \b excludes 160-169 and -520..-529.
+KERNEL_WEDGE_SIGNATURE='the firmware was not reloaded; reload brcmfmac to recover'
 REJECT_SIGNATURE='ASSOC-REJECT.*status_code=16\b|Association failed: status 16\b'
 KERNEL_SCAN_SIGNATURE='brcmf_cfg80211_scan: scan error \(-52\)'
 SUPPLICANT_SCAN_SIGNATURE='CTRL-EVENT-SCAN-FAILED ret=-52\b'
@@ -65,6 +59,7 @@ wedged() {
     # script stands down - history from before suspend must not count.
     log=$(journalctl -q --since "$START" -t iwd -t NetworkManager -t wpa_supplicant -t kernel --no-pager 2>/dev/null)
   fi
+  [[ $log == *"$KERNEL_WEDGE_SIGNATURE"* ]] && return 0
   n_rejects=$(grep -cE "$REJECT_SIGNATURE" <<<"$log" || true)
   n_kscans=$(grep -cE "$KERNEL_SCAN_SIGNATURE" <<<"$log" || true)
   n_uscans=$(grep -cE "$SUPPLICANT_SCAN_SIGNATURE" <<<"$log" || true)
