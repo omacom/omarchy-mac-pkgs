@@ -4,9 +4,8 @@ source "$(dirname "$0")/base-test.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# Nothing loads the Secure Enclave driver until the owner agrees. Before that,
-# the boot-time status says whether Touch ID can be set up; the fingerprint
-# setup's enable-fingerprint asks, then touchid-enable turns it on.
+# Eligible Macs enable Touch ID automatically at boot via
+# omarchy-mac-touchid-load.service unless /etc/omarchy-mac/touchid-off opts out.
 "$ROOT/install" "$work/root"
 units=$work/root/usr/lib/systemd/system
 for name in status load; do
@@ -15,20 +14,23 @@ for name in status load; do
     fail "the $name unit is staged and pulled in at boot without enabling"
 done
 grep -Fxq 'ExecStart=/usr/lib/omarchy-mac/touchid-status' "$units/omarchy-mac-touchid-status.service" &&
+  grep -Fxq 'After=local-fs.target boot-efi.mount systemd-modules-load.service omarchy-mac-touchid-load.service' "$units/omarchy-mac-touchid-status.service" &&
   grep -Fxq 'Before=display-manager.service fprintd.service' "$units/omarchy-mac-touchid-status.service" ||
-  fail 'the status is recorded before the greeter or fprintd look for a reader'
+  fail 'the status runs after touchid-load and before the greeter or fprintd look for a reader'
 load=$units/omarchy-mac-touchid-load.service
-grep -Fxq 'ConditionPathExists=/etc/omarchy-mac/touchid-on' "$load" && grep -Fxq 'ExecStart=/usr/bin/modprobe apple-sep' "$load" &&
-  grep -Fxq 'ExecStartPre=/usr/bin/udevadm wait --timeout=20 /dev/disk/by-partlabel/iBootSystemContainer' "$load" ||
-  fail "the driver loads at boot only on the owner's record, after the iBoot System Container's link it opens"
+grep -Fxq 'ConditionPathExists=!/etc/omarchy-mac/touchid-off' "$load" &&
+  grep -Fxq 'ExecStart=/usr/lib/omarchy-mac/touchid-enable --boot' "$load" &&
+  grep -Fxq 'Before=display-manager.service fprintd.service' "$load" ||
+  fail "the driver loads at boot by default on eligible Macs unless touchid-off opts out"
 ! grep -Eq '^(Wants|Requires|BindsTo|After)=.*\.device' "$load" ||
-  fail "the load waits for the link only once its condition holds: a device dependency holds up every boot"
+  fail "the load waits for the link only once Touch ID will load: a device dependency holds up every boot"
 for name in enable-fingerprint disable-fingerprint; do
   [[ -x $work/root/usr/lib/omarchy/mac/$name ]] || fail "the $name entrypoint is staged for omarchy-lifecycle-dispatch"
 done
-[[ ! -e $work/root/etc/omarchy-mac/touchid-on ]] && ! grep -rqs 'apple-sep' "$work/root/etc" "$work/root/usr/lib/modules-load.d" ||
-  fail 'the package itself never turns Touch ID on'
-pass 'the status and load units and the enable and disable entrypoints are staged, and nothing turns Touch ID on'
+[[ ! -e $work/root/etc/omarchy-mac/touchid-on && ! -e $work/root/etc/omarchy-mac/touchid-off ]] &&
+  ! grep -rqs 'apple-sep' "$work/root/etc" "$work/root/usr/lib/modules-load.d" ||
+  fail 'the package itself writes no /etc Touch ID state or modules-load entry'
+pass 'the status and load units and the enable and disable entrypoints are staged for default-on Touch ID with opt-out'
 
 fixture=$work/fixture
 tree=$fixture/tree
@@ -700,8 +702,8 @@ run touchid-enable >/dev/null 2>&1 && [[ $(<"$fixture/firmware/updates/apple/mes
 # A record or options that can't be written is a Touch ID that isn't on.
 machine apple,j414c apple,t6021 apple,arm-platform
 mkdir -p "$fixture/etc/touchid-on/in-the-way"
-! out=$(run touchid-enable 2>&1) && [[ $out == *"agreement could not be recorded"* ]] && ! grep -q modprobe "$fixture/calls" ||
-  fail "an agreement that can't be recorded fails before anything loads" "$out"
+! out=$(run touchid-enable 2>&1) && [[ $out == *"could not be recorded"* ]] && ! grep -q modprobe "$fixture/calls" ||
+  fail "a Touch ID state that can't be recorded fails before anything loads" "$out"
 machine apple,j414c apple,t6021 apple,arm-platform
 mkdir -p "$fixture/etc/modprobe.conf/in-the-way"
 ! out=$(run touchid-enable 2>&1) && [[ $out == *"options could not be written"* && ! -e $fixture/etc/touchid-on ]] &&
@@ -768,6 +770,7 @@ mkdir -p "$entry"
 for name in enable-fingerprint disable-fingerprint; do
   sed -e "s|/run/omarchy-mac/touchid|$fixture/run/touchid|g" -e "s|/var/lib/aurora-sep-keybag.bin|$fixture/keybag|g" \
     -e "s|/usr/lib/omarchy-mac/touchid-enable|$fixture/bin/enable-stub|g" -e "s|/etc/omarchy-mac/touchid-on|$fixture/etc/touchid-on|g" \
+    -e "s|/etc/omarchy-mac/touchid-off|$fixture/etc/touchid-off|g" \
     -e "s|/usr/lib/omarchy-mac/touchid-eligibility|$fixture/bin/eligibility-stub|g" \
     -e "s|/usr/lib/omarchy-mac/touchid-options|$fixture/bin/options-wrapper|g" \
     -e "s|/usr/lib/omarchy-mac/touchid-pam|$fixture/bin/pam-stub|g" \
@@ -778,13 +781,14 @@ done
 printf '#!/bin/sh\necho enable >>"%s"\nexit 0\n' "$fixture/calls" >"$fixture/bin/enable-stub"
 printf '#!/bin/sh\nif [ "${1:-}" = kernel-ready ]; then [ ! -e "%s" ]; exit $?; fi\ncat "%s"\n' \
   "$fixture/kernel-unready" "$fixture/eligibility" >"$fixture/bin/eligibility-stub"
-printf '#!/bin/sh\nif [ -e "%s" ]; then echo add >>"%s"; else echo remove >>"%s"; fi\n' \
-  "$fixture/etc/touchid-on" "$fixture/pam-calls" "$fixture/pam-calls" >"$fixture/bin/pam-stub"
+printf '#!/bin/sh\nif [ -e "%s" ] && [ ! -e "%s" ]; then echo add >>"%s"; else echo remove >>"%s"; fi\n' \
+  "$fixture/etc/touchid-on" "$fixture/etc/touchid-off" "$fixture/pam-calls" "$fixture/pam-calls" >"$fixture/bin/pam-stub"
 cat >"$fixture/bin/options-wrapper" <<WRAP
 #!/bin/sh
 exec env PATH="$fixture/bin:\$PATH" \\
   OMARCHY_MAC_TOUCHID_TREE="$tree" \\
   OMARCHY_MAC_TOUCHID_AGREED="$fixture/etc/touchid-on" \\
+  OMARCHY_MAC_TOUCHID_OPT_OUT="$fixture/etc/touchid-off" \\
   OMARCHY_MAC_TOUCHID_OPTIONS="$fixture/etc/modprobe.conf" \\
   OMARCHY_MAC_TOUCHID_MODULE="$fixture/module" \\
   OMARCHY_MAC_TOUCHID_MODULES_DIR="$fixture/modules" \\
@@ -800,24 +804,16 @@ ask() {
   PATH="$fixture/bin:$PATH" "$entry/enable-fingerprint" <"$fixture/answer" >"$fixture/out" 2>&1
 }
 machine apple,j414c apple,t6021 apple,arm-platform
-! ask available n && grep -q 'Touch ID stays off' "$fixture/out" && [[ ! -s $fixture/calls ]] ||
-  fail 'an owner who says no turns nothing on' "$(<"$fixture/out")"
-! ask available '' && [[ ! -s $fixture/calls ]] || fail 'no answer is no'
-! PATH="$fixture/bin:$PATH" "$entry/enable-fingerprint" </dev/null >"$fixture/out" 2>&1 && [[ ! -s $fixture/calls ]] ||
-  fail 'a closed terminal is no'
-grep -q 'experimental and can be unstable' "$fixture/out" && grep -q 'Secure Enclave with macOS' "$fixture/out" &&
-  grep -q 'back up any data on your macOS partition' "$fixture/out" && grep -q "The Mac manual's" "$fixture/out" ||
-  fail 'the owner is told Touch ID is experimental, to back up macOS and where the details are' "$(<"$fixture/out")"
-(( $(grep -c . "$fixture/out") <= 4 )) || fail 'the prompt stays at three lines' "$(<"$fixture/out")"
-ask available y && grep -Fxq enable "$fixture/calls" || fail 'an owner who says yes turns Touch ID on'
-neo
-! ask available n && [[ -z $(key_copies) ]] || fail "a Neo whose owner says no has no copy of its sensor key" "$(key_copies)"
-awk 'length > 80 { exit 1 }' "$fixture/out" || fail 'the prompt fits in 80 columns' "$(<"$fixture/out")"
+printf 'available\n' >"$fixture/eligibility"
+ask available '' && grep -Fxq enable "$fixture/calls" && [[ ! -s $fixture/out ]] ||
+  fail 'enable-fingerprint turns Touch ID on directly without prompting' "$(<"$fixture/out")"
+PATH="$fixture/bin:$PATH" "$entry/enable-fingerprint" </dev/null >"$fixture/out" 2>&1 && grep -Fxq enable "$fixture/calls" ||
+  fail 'enable-fingerprint works non-interactively too' "$(<"$fixture/out")"
 machine apple,j414c apple,t6021 apple,arm-platform
 mkdir -p "$fixture/etc"
 touch "$fixture/etc/touchid-on"
 rm -f "$fixture/pam-calls"
-ask ready '' && [[ ! -s $fixture/calls && ! -s $fixture/out ]] || fail 'a Touch ID the owner already turned on asks nothing'
+ask ready '' && [[ ! -s $fixture/calls && ! -s $fixture/out ]] || fail 'a Touch ID that is already on asks nothing'
 [[ $(cat "$fixture/pam-calls" 2>/dev/null) == "add" ]] || fail 'a Touch ID turned on before the re-arm existed gets its PAM lines'
 grep -Fxq 'options apple_sep xart_writes=1 provision_keybag=1' "$fixture/etc/modprobe.conf" ||
   fail 'a Touch ID turned on before the driver options existed gets them'
@@ -826,17 +822,17 @@ rm "$fixture/etc/modprobe.conf"
 printf '#!/bin/sh\nexit 1\n' >"$fixture/bin/mktemp"
 chmod +x "$fixture/bin/mktemp"
 ! ask ready '' && grep -q 'options could not be written' "$fixture/out" && [[ ! -e $fixture/etc/modprobe.conf ]] ||
-  fail "options that can't be written for an earlier agreement fail" "$(<"$fixture/out")"
+  fail "options that can't be written for an enabled Mac fail" "$(<"$fixture/out")"
 rm -f "$fixture/bin/mktemp"
 machine apple,j616c apple,t6041 apple,arm-platform
 mkdir -p "$fixture/etc" && touch "$fixture/etc/touchid-on"
 ask ready '' && grep -Fxq 'options apple_sep xart_writes=1 provision_keybag=1 xart_guard=1' "$fixture/etc/modprobe.conf" ||
   fail 'an M4 Max turned on before the driver options existed gets them with the xART guard on' "$(<"$fixture/out")"
 machine apple,j414c apple,t6021 apple,arm-platform
-mkdir -p "$fixture/etc" && touch "$fixture/etc/touchid-on"
-rm "$fixture/etc/touchid-on"
-! ask ready n && grep -q 'experimental' "$fixture/out" && [[ ! -s $fixture/calls ]] ||
-  fail 'a Touch ID turned off earlier this boot asks again before turning back on'
+mkdir -p "$fixture/etc" && touch "$fixture/etc/touchid-off"
+ask ready '' && grep -Fxq enable "$fixture/calls" ||
+  fail 'a Touch ID opted out earlier this boot re-enables directly when fingerprint setup runs' "$(<"$fixture/out")"
+rm -f "$fixture/etc/touchid-off"
 # Where Touch ID can't be set up, the setup goes on, so a USB reader enrols.
 ask failed '' && grep -q 'Restart this Mac' "$fixture/out" && [[ ! -s $fixture/calls ]] ||
   fail 'a Touch ID that failed this boot lets setup go on and says to restart' "$(<"$fixture/out")"
@@ -851,69 +847,80 @@ without_status() {
 }
 without_status none '' && [[ ! -s $fixture/out && ! -s $fixture/calls ]] ||
   fail 'a Mac with no sensor, which records no status, lets the setup go on and says nothing' "$(<"$fixture/out")"
-! without_status available n && grep -q 'experimental' "$fixture/out" && grep -q 'Touch ID stays off' "$fixture/out" &&
-  [[ ! -s $fixture/calls ]] ||
-  fail 'a status service that failed is worked out again, and an available Mac still asks' "$(<"$fixture/out")"
+without_status available '' && grep -Fxq enable "$fixture/calls" ||
+  fail 'a status service that failed is worked out again, and an available Mac turns Touch ID on' "$(<"$fixture/out")"
 without_status unsupported:m1-family '' && grep -q 'unsupported:m1-family' "$fixture/out" && [[ ! -s $fixture/calls ]] ||
   fail 'an M1 Mac with no status lets the setup go on' "$(<"$fixture/out")"
-# An agreed Mac gets its options whatever its status: a driver loaded read-only
+# An enabled Mac gets its options whatever its status: a driver loaded read-only
 # without them reads blocked, and reaches ready only once they exist.
 touch "$fixture/etc/touchid-on"
 rm -f "$fixture/etc/modprobe.conf"
 ask blocked '' && grep -Fxq 'options apple_sep xart_writes=1 provision_keybag=1' "$fixture/etc/modprobe.conf" &&
   grep -q 'Restart this Mac' "$fixture/out" && [[ ! -s $fixture/calls ]] ||
-  fail 'an agreed Mac that reads blocked gets its options and is told to restart' "$(<"$fixture/out")"
-# An agreed Mac whose activation hasn't answered is never asked again, so a no
-# can't claim to leave on a Touch ID that is on.
-without_status available n && ! grep -qE 'experimental|stays off' "$fixture/out" && grep -q "isn't ready yet (no status)" "$fixture/out" &&
+  fail 'an enabled Mac that reads blocked gets its options and is told to restart' "$(<"$fixture/out")"
+# An enabled Mac whose activation hasn't answered is told to restart.
+without_status available '' && grep -q "isn't ready yet (no status)" "$fixture/out" &&
   [[ -e $fixture/etc/touchid-on && ! -s $fixture/calls ]] ||
-  fail 'an agreed Mac with no status is told to restart, not asked again' "$(<"$fixture/out")"
-# When the running kernel or device tree cannot serve an agreed Mac, say so instead of a bare restart hint.
+  fail 'an enabled Mac with no status is told to restart' "$(<"$fixture/out")"
+# When the running kernel or device tree cannot serve an enabled Mac, say so instead of a bare restart hint.
 touch "$fixture/kernel-unready"
-without_status unsupported:board n && ! grep -qE 'experimental|stays off' "$fixture/out" &&
+without_status unsupported:board '' &&
   grep -q 'running kernel or device tree does not' "$fixture/out" &&
   grep -q 'Run omarchy update and restart this Mac.' "$fixture/out" &&
   grep -q 'sudo update-m1n1' "$fixture/out" &&
   ! grep -q "isn't ready yet" "$fixture/out" && [[ -e $fixture/etc/touchid-on && ! -s $fixture/calls ]] ||
-  fail 'an agreed Mac whose kernel or device tree lacks support is told so' "$(<"$fixture/out")"
+  fail 'an enabled Mac whose kernel or device tree lacks support is told so' "$(<"$fixture/out")"
 rm -f "$fixture/kernel-unready"
-rm -f "$fixture/etc/touchid-on" "$fixture/etc/modprobe.conf"
+rm -f "$fixture/etc/touchid-on" "$fixture/etc/touchid-off" "$fixture/etc/modprobe.conf"
+printf 'available\n' >"$fixture/eligibility"
 touch "$fixture/etc/touchid-on"
 printf '%s\n%s\n' \
   "# The owner turned on Touch ID; omarchy-mac's disable-fingerprint removes this." \
   "options apple_sep xart_writes=1 provision_keybag=1" >"$fixture/etc/modprobe.conf"
 rm -f "$fixture/pam-calls"
-PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >"$fixture/out" 2>&1 && [[ ! -e $fixture/etc/touchid-on && ! -e $fixture/etc/modprobe.conf ]] &&
-  grep -q 'key store for Linux stays' "$fixture/out" || fail "turning it off removes the owner's agreement and says the key store stays"
+PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >"$fixture/out" 2>&1 &&
+  [[ ! -e $fixture/etc/touchid-on && -f $fixture/etc/touchid-off && ! -e $fixture/etc/modprobe.conf ]] &&
+  grep -q 'key store for Linux stays' "$fixture/out" ||
+  fail "turning it off writes touchid-off, removes touchid-on and options, and says the key store stays" "$(<"$fixture/out")"
 [[ $(cat "$fixture/pam-calls" 2>/dev/null) == "remove" ]] || fail 'turning it off takes the re-arm out of the PAM stacks, after the record'
-PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >/dev/null 2>&1 || fail 'turning it off twice is fine'
+PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >/dev/null 2>&1 && [[ -f $fixture/etc/touchid-off ]] ||
+  fail 'turning it off twice is fine and keeps touchid-off'
+# An ineligible Mac with no Touch ID record does not get a touchid-off opt-out.
+rm -f "$fixture/etc/touchid-off" "$fixture/etc/touchid-on"
+printf 'none\n' >"$fixture/eligibility"
+PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >"$fixture/out" 2>&1 &&
+  [[ ! -e $fixture/etc/touchid-off && ! -s $fixture/out ]] ||
+  fail 'disabling on a Mac without Touch ID writes no touchid-off' "$(<"$fixture/out")"
+printf 'available\n' >"$fixture/eligibility"
 # A Neo's sensor key goes too, since turning Touch ID on again rebuilds it.
 mkdir -p "$fixture/firmware/updates/apple" "$fixture/etc"
 cp "$work/factory/key.bin" "$fixture/firmware/updates/apple/msrk-j700.bin"
 touch "$fixture/etc/touchid-on"
-PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >/dev/null 2>&1 && [[ -z $(key_copies) && ! -e $fixture/etc/touchid-on ]] ||
-  fail "turning it off deletes a Neo's sensor key" "$(key_copies)"
+PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >/dev/null 2>&1 &&
+  [[ -z $(key_copies) && ! -e $fixture/etc/touchid-on && -f $fixture/etc/touchid-off ]] ||
+  fail "turning it off deletes a Neo's sensor key and writes touchid-off" "$(key_copies)"
 cp "$work/factory/key.bin" "$fixture/firmware/updates/apple/msrk-j700.bin"
 PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >/dev/null 2>&1 && [[ -z $(key_copies) ]] ||
   fail "turning it off deletes a sensor key left by an earlier one" "$(key_copies)"
 printf partial >"$fixture/firmware/updates/apple/msrk-j700.bin.new"
 PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >/dev/null 2>&1 && [[ -z $(key_copies) ]] ||
   fail "turning it off deletes an interrupted rebuild's temporary copy" "$(key_copies)"
-# An agreed Mac's options are written under the lock too, so a removal running
+# An enabled Mac's options are written under the lock too, so a removal running
 # now can't be undone.
 mkdir -p "$fixture/etc"
+rm -f "$fixture/etc/touchid-off"
 touch "$fixture/etc/touchid-on"
 rm -f "$fixture/etc/modprobe.conf"
 exec {held}>>"$fixture/run/touchid.lock"
 flock "$held"
 ! ask ready '' && grep -q 'another Touch ID setup or removal is still running' "$fixture/out" && [[ ! -e $fixture/etc/modprobe.conf ]] ||
-  fail "an agreed Mac's options wait for the lock" "$(<"$fixture/out")"
+  fail "an enabled Mac's options wait for the lock" "$(<"$fixture/out")"
 exec {held}>&-
 # A lock that can't be opened is said to be so, not taken for a setup running.
 rm -f "$fixture/run/touchid.lock"
 mkdir "$fixture/run/touchid.lock"
 ! ask ready '' && grep -q 'could not be opened' "$fixture/out" && [[ ! -e $fixture/etc/modprobe.conf ]] ||
-  fail "an agreed Mac whose lock can't be opened says so" "$(<"$fixture/out")"
+  fail "an enabled Mac whose lock can't be opened says so" "$(<"$fixture/out")"
 rm "$fixture/etc/touchid-on"
 ! PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >"$fixture/out" 2>&1 && grep -q 'could not be opened' "$fixture/out" ||
   fail "a removal whose lock can't be opened says so" "$(<"$fixture/out")"
@@ -926,8 +933,10 @@ flock "$held"
 ! PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >"$fixture/out" 2>&1 && grep -q 'another Touch ID setup is still running' "$fixture/out" &&
   [[ -e $fixture/etc/touchid-on && -n $(key_copies) ]] || fail "a removal that can't take the lock removes nothing" "$(<"$fixture/out")"
 exec {held}>&-
-PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >/dev/null 2>&1 && [[ -z $(key_copies) && ! -e $fixture/etc/touchid-on ]] ||
+PATH="$fixture/bin:$PATH" "$entry/disable-fingerprint" >/dev/null 2>&1 &&
+  [[ -z $(key_copies) && ! -e $fixture/etc/touchid-on && -f $fixture/etc/touchid-off ]] ||
   fail "a removal goes on once the lock is free" "$(key_copies)"
+rm -f "$fixture/etc/touchid-off"
 mkdir -p "$fixture/etc/touchid-on/in-the-way"
 # The key beside it is removed, so the error names only the record.
 cp "$work/factory/key.bin" "$fixture/firmware/updates/apple/msrk-j700.bin"
@@ -939,7 +948,52 @@ touch "$fixture/keybag"
 run touchid-status
 [[ $(<"$fixture/run/touchid") == "available" && ! -s $fixture/calls ]] ||
   fail 'after turning it off, the next boot leaves it off and only offers it again'
-pass 'enable-fingerprint asks before anything turns on, and turning it off lasts'
+pass 'enable-fingerprint enables directly, and turning it off writes touchid-off and lasts'
+
+# Default-on boot path (touchid-enable --boot) and touchid-off precedence.
+machine apple,j616c apple,t6041 apple,arm-platform
+rm -rf "$tree/soc"
+mkdir -p "$tree/spi@429108000/fingerprint@0" "$fixture/esp/asahi"
+printf 'apple,mesa-fingerprint\0' >"$tree/spi@429108000/fingerprint@0/compatible"
+printf 'okay\0' >"$tree/spi@429108000/fingerprint@0/status"
+printf 'apple/mesacal-j616c.bin\0apple/msrk-j616c.bin\0' >"$tree/spi@429108000/fingerprint@0/firmware-name"
+cp "$work/factory/j616c.tar.gz" "$fixture/esp/asahi/all_firmware.tar.gz"
+container=$work/factory/j616c-isc.img
+: >"$fixture/calls"
+run touchid-enable --boot >/dev/null 2>&1 || fail 'first boot on an eligible J616c auto-enables Touch ID'
+[[ -f $fixture/etc/touchid-on && ! -e $fixture/etc/touchid-off ]] ||
+  fail 'first boot records touchid-on without touchid-off'
+grep -Fxq 'options apple_sep xart_writes=1 provision_keybag=1 xart_guard=1' "$fixture/options-at-load" ||
+  fail 'first boot loads apple-sep with j616c xart_guard=1 options'
+grep -Fxq 'modprobe apple-sep' "$fixture/calls" && ! grep -q '^systemctl ' "$fixture/calls" ||
+  fail '--boot loads apple-sep and leaves activation to udev and boot units' "$(<"$fixture/calls")"
+# Subsequent boot with touchid-on already present loads apple-sep without recarving.
+: >"$fixture/calls"
+run touchid-enable --boot >/dev/null 2>&1 && grep -Fxq 'modprobe apple-sep' "$fixture/calls" ||
+  fail 'subsequent boot loads apple-sep cleanly'
+# touchid-off always wins on --boot, even if touchid-on still exists, and clears managed options.
+touch "$fixture/etc/touchid-off"
+: >"$fixture/calls"
+run touchid-enable --boot >/dev/null 2>&1 && [[ ! -s $fixture/calls ]] ||
+  fail 'touchid-off prevents --boot from loading apple-sep' "$(<"$fixture/calls")"
+run touchid-options --sync && [[ ! -e $fixture/etc/modprobe.conf ]] ||
+  fail 'touchid-off removes package-managed modprobe options on sync'
+run touchid-status && [[ $(<"$fixture/run/touchid") == "available" ]] ||
+  fail 'touchid-off overrides touchid-on in touchid-status'
+# Interactive re-enable clears touchid-off; a failure restores it.
+echo not-ready >"$fixture/activation"
+! run touchid-enable >/dev/null 2>&1 && [[ -e $fixture/etc/touchid-off ]] ||
+  fail 'a failed interactive re-enable restores touchid-off'
+echo ready >"$fixture/activation"
+run touchid-enable >/dev/null 2>&1 && [[ ! -e $fixture/etc/touchid-off && -f $fixture/etc/touchid-on ]] ||
+  fail 'a successful interactive re-enable clears touchid-off and keeps touchid-on'
+# An ineligible Mac (M1) exits 0 on --boot without loading or creating touchid-on.
+machine apple,j314s apple,t6000 apple,arm-platform
+: >"$fixture/calls"
+run touchid-enable --boot >/dev/null 2>&1 && [[ ! -e $fixture/etc/touchid-on && ! -s $fixture/calls ]] ||
+  fail 'an ineligible Mac does nothing on --boot'
+unset container
+pass 'touchid-enable --boot enables eligible Macs by default and honors touchid-off precedence'
 
 # The 16-inch M4 Pro: its sensor sits on an SPI controller at the root of the
 # tree, and its node names a sealed calibration and a sensor root key, both

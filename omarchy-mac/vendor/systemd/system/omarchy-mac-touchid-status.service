@@ -1,11 +1,10 @@
-# Records at boot whether Touch ID can be set up, before anything loads the
-# Secure Enclave driver, so Omarchy can ask the owner (fingerprint-readers
-# names the record). A Neo's answer depends on the factory records
-# asahi-installer leaves on the ESP, so it runs after /boot/efi is mounted.
+# Records at boot, when Touch ID is off (ineligible or opted out), whether it
+# can be set up. Runs after omarchy-mac-touchid-load.service so an eligible Mac
+# that auto-enabled Touch ID at boot skips straight to activation.
 # Pulled in by the package's multi-user.target.wants link.
 [Unit]
 Description=Check whether Touch ID can be set up
-After=local-fs.target boot-efi.mount systemd-modules-load.service
+After=local-fs.target boot-efi.mount systemd-modules-load.service omarchy-mac-touchid-load.service
 Before=display-manager.service fprintd.service
 
 [Service]

@@ -21,10 +21,14 @@ removal=$work/root/usr/share/libalpm/hooks/91-omarchy-mac-touchid-pam-remove.hoo
 grep -Fxq 'Operation = Remove' "$removal" && grep -Fxq 'When = PreTransaction' "$removal" && grep -Fxq 'AbortOnFail' "$removal" &&
   grep -Fxq 'Exec = /usr/lib/omarchy-mac/touchid-pam --remove' "$removal" ||
   fail 'removing the package or the module takes the lines out first, and stops if that fails'
-grep -Fxq 'Before=systemd-user-sessions.service' "$units/$unit" || fail "the boot sync finishes before anyone can log in and run Omarchy's setup"
+grep -Fxq 'After=local-fs.target omarchy-mac-touchid-load.service' "$units/$unit" &&
+  grep -Fxq 'Before=systemd-user-sessions.service' "$units/$unit" ||
+  fail "the boot sync runs after touchid-load and finishes before anyone can log in and run Omarchy's setup"
 consent=$units/aurora-touchid-rearm@.service.d/50-omarchy-mac-touchid.conf
-grep -Fxq 'ConditionPathExists=/etc/omarchy-mac/touchid-on' "$consent" && grep -Fxq 'ConditionPathExists=/dev/sep-bio-rearm' "$consent" ||
-  fail "the helper answers only on the owner's record and a kernel with the re-arm node"
+grep -Fxq 'ConditionPathExists=/etc/omarchy-mac/touchid-on' "$consent" &&
+  grep -Fxq 'ConditionPathExists=!/etc/omarchy-mac/touchid-off' "$consent" &&
+  grep -Fxq 'ConditionPathExists=/dev/sep-bio-rearm' "$consent" ||
+  fail "the helper answers only while Touch ID is on, not opted out, and the kernel has the re-arm node"
 pass 'the sync, its boot unit, its pacman hooks and the helper condition are staged'
 
 mkdir -p "$work/bin" "$work/pam.d" "$work/etc"
@@ -91,8 +95,10 @@ sync && sync --remove && cmp -s "$work/sudo" "$work/pam.d/sudo" && cmp -s "$work
 sync && mv "$work/pam_aurora_touchid.so" "$work/gone.so" && sync && cmp -s "$work/sudo" "$work/pam.d/sudo" ||
   fail 'without the module the lines go'
 mv "$work/gone.so" "$work/pam_aurora_touchid.so"
-rm "$work/etc/touchid-on"
-pass 'without the record or the module, or with --remove, the module and its comment go, and nothing else'
+sync && touch "$work/etc/touchid-off" && sync && cmp -s "$work/sudo" "$work/pam.d/sudo" && cmp -s "$work/polkit-1" "$work/pam.d/polkit-1" ||
+  fail 'touchid-off takes the lines out even when touchid-on still exists'
+rm -f "$work/etc/touchid-off" "$work/etc/touchid-on"
+pass 'without the record, with touchid-off, without the module, or with --remove, the module and its comment go, and nothing else'
 
 # Only the managed block is ours: an administrator's own line stays, and the
 # block goes even when the include it followed has changed.

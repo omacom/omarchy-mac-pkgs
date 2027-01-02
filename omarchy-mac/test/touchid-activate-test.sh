@@ -19,8 +19,9 @@ grep -Fxq 'ExecStart=/usr/lib/omarchy-mac/touchid-activate' "$unit" && grep -Fxq
   fail 'the unit runs the script once, only where the node exists, and within a bounded time'
 grep -Fxq 'ConditionPathExists=/var/lib/aurora-sep-keybag.bin' "$unit" ||
   fail 'the unit opens /dev/sep-bio only once the kernel has made the keybag'
-grep -Fxq 'ConditionPathExists=/etc/omarchy-mac/touchid-on' "$unit" ||
-  fail "the unit opens /dev/sep-bio only once the owner has agreed, whatever loaded the driver"
+grep -Fxq 'ConditionPathExists=/etc/omarchy-mac/touchid-on' "$unit" &&
+  grep -Fxq 'ConditionPathExists=!/etc/omarchy-mac/touchid-off' "$unit" ||
+  fail "the unit opens /dev/sep-bio only while Touch ID is on and not opted out"
 grep -Fxq 'Before=fprintd.service' "$unit" || fail 'fprintd starts after the unit, not alongside it'
 grep -Fxq 'After=omarchy-mac-touchid-wait.service' "$unit" ||
   fail 'the unit runs after the wait, so a fprintd start that pulls it in finds the node'
@@ -36,24 +37,29 @@ if command -v systemd-analyze >/dev/null && systemd-analyze condition --help >/d
   node=$work/condition/sep-bio
   keybag=$work/condition/aurora-sep-keybag.bin
   agreed=$work/condition/touchid-on
+  opt_out=$work/condition/touchid-off
   mkdir -p "$work/condition"
   check() {
     local list=${conditions//\/dev\/sep-bio/$node}
     list=${list//\/var\/lib\/aurora-sep-keybag.bin/$keybag}
     list=${list//\/etc\/omarchy-mac\/touchid-on/$agreed}
+    list=${list//\/etc\/omarchy-mac\/touchid-off/$opt_out}
     mapfile -t list <<<"$list"
     systemd-analyze condition "${list[@]}" >/dev/null 2>&1
   }
   touch "$node" "$agreed"
   ! check || fail 'a Mac with the node but no keybag skips the unit'
   touch "$keybag"
-  check || fail 'an agreed Mac with the node and the keybag runs the unit'
+  check || fail 'an enabled Mac with the node and the keybag runs the unit'
+  touch "$opt_out"
+  ! check || fail 'an opted-out Mac skips the unit even when touchid-on exists'
+  rm "$opt_out"
   rm "$agreed"
-  ! check || fail 'a Mac whose owner has not agreed skips the unit'
+  ! check || fail 'a Mac without touchid-on skips the unit'
   touch "$agreed"
   rm "$node"
   ! check || fail 'a Mac with a keybag but no node skips the unit'
-  pass 'the unit runs only where the owner agreed and both the node and the keybag exist'
+  pass 'the unit runs only while Touch ID is enabled, not opted out, and both the node and the keybag exist'
 fi
 
 # The script, run against a fixture node and sysfs, records "ready" only when
@@ -256,8 +262,9 @@ condition=$(sed -n "s|^ExecCondition=/usr/bin/sh -c '\(.*\)'$|\1|p" "$wait_unit"
 [[ -n $condition ]] || fail 'the wait checks for a read-only driver'
 condition=${condition//\/sys\/module\/apple_sep\/parameters\/keystore_only/$fixture/keystore_only}
 condition=${condition//\/etc\/omarchy-mac\/touchid-on/$fixture/touchid-on}
+condition=${condition//\/etc\/omarchy-mac\/touchid-off/$fixture/touchid-off}
 condition=${condition//\/sys\/bus\/platform\/drivers\/apple_sep/$fixture/wait_sep}
-rm -f "$fixture/touchid-on"
+rm -f "$fixture/touchid-on" "$fixture/touchid-off"
 rm -rf "$fixture/wait_sep"
 sh -c "$condition" || fail 'the wait still runs on a kernel without the parameter'
 for mode in 1 2; do
@@ -270,7 +277,9 @@ touch "$fixture/touchid-on"
 if sh -c "$condition"; then fail 'a read-only driver still skips the wait before a reboot enables Touch ID'; fi
 echo enabled >"$fixture/wait_sep/396400000.sep/diag/xart"
 sh -c "$condition" || fail 'a completed full attach from keystore-only still runs the Touch ID wait'
-rm -f "$fixture/touchid-on"
+touch "$fixture/touchid-off"
+if sh -c "$condition"; then fail 'an opt-out skips the wait even when touchid-on and diag/xart=enabled exist'; fi
+rm -f "$fixture/touchid-on" "$fixture/touchid-off"
 rm -rf "$fixture/wait_sep"
 echo 0 >"$fixture/keystore_only"
 sh -c "$condition" || fail 'the wait still runs for a full Touch ID attach'
