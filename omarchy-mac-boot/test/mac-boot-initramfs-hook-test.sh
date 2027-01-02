@@ -59,10 +59,10 @@ done
 grep -Fxq 'export _builderrors' "$ROOT/files/etc/mkinitcpio.conf.d/90-omarchy-mac.conf" ||
   fail "90-omarchy-mac.conf exports _builderrors for the initcpio post hook"
 if ! grep -Fq 'test/shell.d/fixtures/omarchy-mac-boot-mkinitcpio/90-omarchy-mac.conf' \
-  "$ROOT/files/etc/mkinitcpio.conf.d/90-omarchy-mac.conf" ||
+  "$ROOT/README.md" ||
   ! grep -Fq 'tests/fixtures/settings-boot/omarchy-mac-boot/90-omarchy-mac.conf' \
-    "$ROOT/files/etc/mkinitcpio.conf.d/90-omarchy-mac.conf"; then
-  fail "90-omarchy-mac.conf documents both upstream fixture sync targets"
+    "$ROOT/README.md"; then
+  fail "omarchy-mac-boot/README.md documents both upstream fixture sync targets"
 fi
 pass "91- and 92- initramfs hooks split Mac boot and settings triggers cleanly"
 
