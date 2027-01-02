@@ -1,8 +1,10 @@
-# Enable PCIe ASPM powersupersave via lib/pcie-aspm-apply at boot and on install/upgrade.
-# Mask with systemctl mask omarchy-mac-pcie-aspm.service to opt out.
+# Enable PCIe ASPM powersupersave via lib/pcie-aspm-apply at boot only
+# (never mid-session on install/upgrade). Excludes MacBook Neo (apple,t8140)
+# until aurora-silicon/linux#8799 lands. Mask to opt out.
 [Unit]
 Description=Enable PCIe ASPM powersupersave policy on Apple Silicon
 ConditionFirmware=device-tree-compatible(apple,arm-platform)
+ConditionFirmware=!device-tree-compatible(apple,t8140)
 ConditionPathExists=/sys/module/pcie_aspm/parameters/policy
 ConditionKernelCommandLine=!pcie_aspm=off
 ConditionKernelCommandLine=!pcie-aspm=off

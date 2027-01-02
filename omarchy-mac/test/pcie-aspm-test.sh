@@ -11,11 +11,14 @@ unit=omarchy-mac-pcie-aspm.service
 helper=$work/stage/usr/lib/omarchy-mac/pcie-aspm-apply
 hook=$work/stage/usr/share/libalpm/hooks/90-omarchy-mac-pcie-aspm.hook
 
-# 1. Staged layout, unit directives, and systemd-analyze verify.
+# 1. Staged layout, boot-only design (no pacman hook), unit directives, and systemd-analyze verify.
 [[ -x $helper && $(readlink "$units/multi-user.target.wants/$unit") == "../$unit" ]] ||
   fail 'the package installs pcie-aspm-apply and links the boot service'
+[[ ! -e $hook ]] ||
+  fail 'PCIe ASPM policy must apply at boot only, not via a pacman hook mid-session'
 for line in \
   'ConditionFirmware=device-tree-compatible(apple,arm-platform)' \
+  'ConditionFirmware=!device-tree-compatible(apple,t8140)' \
   'ConditionPathExists=/sys/module/pcie_aspm/parameters/policy' \
   'ConditionKernelCommandLine=!pcie_aspm=off' \
   'ConditionKernelCommandLine=!pcie-aspm=off' \
@@ -34,39 +37,9 @@ if command -v systemd-analyze >/dev/null; then
   chmod +x "$work/stage/usr/bin/omarchy-hw-apple-silicon"
   systemd-analyze --root="$work/stage" verify --man=no "/usr/lib/systemd/system/$unit"
 fi
-pass 'boot unit directives and staging pass verification'
+pass 'boot-only unit directives, MacBook Neo exclusion, and staging pass verification'
 
-# 2. PostTransaction pacman hook gating and transaction safety.
-grep -Fxq 'Target = usr/lib/omarchy-mac/pcie-aspm-apply' "$hook" && grep -Fxq 'When = PostTransaction' "$hook" ||
-  fail 'the hook triggers after installing or upgrading pcie-aspm-apply'
-grep -Fq "systemd-detect-virt --quiet --chroot || ! systemd-notify --booted || systemctl --quiet start $unit; true'" "$hook" ||
-  fail 'the hook starts the unit only on a booted host and never fails pacman'
-exec_line=$(sed -n 's/^Exec = //p' "$hook")
-hook_bin=$work/hook-bin
-mkdir -p "$hook_bin"
-for command in systemd-detect-virt systemd-notify; do
-  printf '#!/bin/bash\nexit "${%s:-1}"\n' "$(tr a-z- A-Z_ <<<"$command")" >"$hook_bin/$command"
-done
-printf '#!/bin/bash\necho "systemctl $*" >>"$HOOK_CALLS"\nexit "${SYSTEMCTL_STATUS:-0}"\n' >"$hook_bin/systemctl"
-chmod +x "$hook_bin/"*
-hook_args=()
-eval "hook_args=(${exec_line#/usr/bin/sh -c })"
-hook_run() {
-  : >"$work/hook-calls"
-  env PATH="$hook_bin:/usr/bin:/bin" HOOK_CALLS="$work/hook-calls" "$@" sh -c "${hook_args[0]}" ||
-    fail 'the hook must never fail the transaction' "$*"
-}
-hook_run SYSTEMD_DETECT_VIRT=0
-[[ ! -s $work/hook-calls ]] || fail 'the hook skips chroots' "$(cat "$work/hook-calls")"
-hook_run SYSTEMD_DETECT_VIRT=1 SYSTEMD_NOTIFY=1
-[[ ! -s $work/hook-calls ]] || fail 'the hook skips unbooted roots' "$(cat "$work/hook-calls")"
-hook_run SYSTEMD_DETECT_VIRT=1 SYSTEMD_NOTIFY=0
-[[ $(<"$work/hook-calls") == "systemctl --quiet start $unit" ]] ||
-  fail 'the hook starts the unit on a booted system' "$(cat "$work/hook-calls")"
-hook_run SYSTEMD_DETECT_VIRT=1 SYSTEMD_NOTIFY=0 SYSTEMCTL_STATUS=1
-pass 'pacman hook starts the service on booted installs/upgrades only'
-
-# 3. Behavioral checks for lib/pcie-aspm-apply.
+# 2. Behavioral checks for lib/pcie-aspm-apply.
 mkdir -p "$work/bin" "$work/globdir"
 stub_apple_predicate "$work/bin"
 cat >"$work/bin/omarchy-hw-platform" <<'STUB'
@@ -79,13 +52,22 @@ touch "$work/globdir/"{a,d,e,o,p,r,s,u,v,w}
 
 sys=$work/sys
 policy=$sys/module/pcie_aspm/parameters/policy
+compat=$sys/firmware/devicetree/base/compatible
 cmdline=$work/cmdline
 
 reset_fixture() {
+  local policy_val=${1:-[default] performance powersave powersupersave}
+  local cmdline_val=${2:-root=UUID=1 rw quiet}
+  local compat_items=${3:-apple,j413 apple,t8112 apple,arm-platform}
   rm -rf "$sys" "$cmdline"
-  mkdir -p "$(dirname "$policy")"
-  printf '%s\n' "${1:-[default] performance powersave powersupersave}" >"$policy"
-  printf '%s\n' "${2:-root=UUID=1 rw quiet}" >"$cmdline"
+  mkdir -p "$(dirname "$policy")" "$(dirname "$compat")"
+  printf '%s\n' "$policy_val" >"$policy"
+  printf '%s\n' "$cmdline_val" >"$cmdline"
+  : >"$compat"
+  local item
+  for item in $compat_items; do
+    printf '%s\0' "$item" >>"$compat"
+  done
 }
 
 run_helper() {
@@ -95,11 +77,22 @@ run_helper() {
   )
 }
 
-# Happy path on Apple Silicon switches [default] to powersupersave.
+# Happy path on Apple Silicon switches [default] to powersupersave with no stderr warnings on NUL-separated compatible.
 reset_fixture
-run_helper
+stderr_file=$work/stderr
+run_helper 2>"$stderr_file"
 [[ $(<"$policy") == "powersupersave" ]] || fail 'expected powersupersave write' "$(cat "$policy")"
+[[ ! -s $stderr_file ]] || fail 'NUL-separated device-tree compatible leaked stderr warnings' "$(cat "$stderr_file")"
 pass 'applies powersupersave on Apple Silicon when policy is default'
+
+# MacBook Neo (apple,t8140) leaves the policy file untouched.
+reset_fixture '[default] performance powersave powersupersave' 'root=UUID=1 rw quiet' 'apple,j700 apple,t8140 apple,arm-platform'
+chmod 0444 "$policy"
+run_helper
+chmod 0644 "$policy"
+[[ $(<"$policy") == "[default] performance powersave powersupersave" ]] ||
+  fail 'MacBook Neo (apple,t8140) must not modify policy' "$(cat "$policy")"
+pass 'skips MacBook Neo (apple,t8140)'
 
 # Non-Apple platform leaves the policy file untouched.
 reset_fixture

@@ -1,17 +1,33 @@
 #!/bin/bash
-# Enable the PCIe ASPM powersupersave policy on Apple Silicon Macs unless
-# disabled or explicitly overridden on the kernel command line.
+# Enable the PCIe ASPM powersupersave policy at boot on Apple Silicon Macs
+# (excluding MacBook Neo apple,t8140 until aurora-silicon/linux#8799 lands)
+# unless disabled or explicitly overridden on the kernel command line.
 set -euo pipefail
 
 export LC_ALL=C
 
 omarchy-hw-apple-silicon 2>/dev/null || exit 0
 
-sys_root=${OMARCHY_SYS_ROOT:-/sys}
-cmdline_path=${OMARCHY_PROC_CMDLINE:-/proc/cmdline}
+sys_root=/sys
+cmdline_path=/proc/cmdline
+if (( EUID != 0 )); then
+  sys_root=${OMARCHY_SYS_ROOT:-/sys}
+  cmdline_path=${OMARCHY_PROC_CMDLINE:-/proc/cmdline}
+fi
 policy_path=$sys_root/module/pcie_aspm/parameters/policy
+compat_path=$sys_root/firmware/devicetree/base/compatible
 
 [[ -e $policy_path ]] || exit 0
+
+# Skip MacBook Neo (apple,t8140): late radio driver load after powersupersave
+# can take Wi-Fi and Bluetooth down until reboot (aurora-silicon/linux#8797).
+if [[ -r $compat_path ]]; then
+  while IFS= read -r -d '' compat || [[ -n $compat ]]; do
+    if [[ $compat == "apple,t8140" ]]; then
+      exit 0
+    fi
+  done <"$compat_path"
+fi
 
 if [[ -r $cmdline_path ]]; then
   cmdline_tokens=()
