@@ -241,6 +241,11 @@ pass 'the last mem_sleep_default selects the sleep mode'
 
 for command_line in 'mem_sleep_default=deep mem-sleep-default=s2idle' \
   'mem_sleep_default=deep mem_sleep_default=s2dle' \
+  'mem_sleep_default=deep mem_sleep_default="s2idle "' \
+  'mem_sleep_default=deep mem-sleep-default=" deep"' \
+  'mem_sleep_default=deep "mem_sleep_default=deep sleep"' \
+  'mem_sleep_default=deep mem_sleep_default=" "' \
+  'mem_sleep_default=deep mem_sleep_default="typo -- mem_sleep_default=deep"' \
   'mem_sleep_default=s2idle -- mem_sleep_default=deep' \
   'mem_sleep_default=deep mem_sleep_default="s2idle' \
   '"mem_sleep_default="deep""' \
@@ -255,6 +260,15 @@ fixture j316s t6000 10 13.5
 mkdir "$driver/396400000.sep"
 echo 'note="ignore -- here" mem-sleep_default="deep" -- mem_sleep_default=s2idle' >"$root/proc/cmdline"
 check_opt_in 'quoted kernel opt-in before init arguments' 'stub'
+for command_line in 'mem_sleep_default=deep mem_sleep_default=""' \
+  'mem_sleep_default=deep note="ignore mem_sleep_default=s2idle here"' \
+  'mem_sleep_default="bad -- value" mem-sleep-default=deep' \
+  'mem_sleep_default=deep -- mem_sleep_default="s2idle "'; do
+  fixture j316s t6000 10 13.5
+  mkdir "$driver/396400000.sep"
+  echo "$command_line" >"$root/proc/cmdline"
+  check_opt_in "$command_line" 'stub'
+done
 pass 'only kernel arguments can opt an M1 Pro in to deep sleep'
 
 # An unbound opt-in still gets s2idle on kernels with their own fallback.

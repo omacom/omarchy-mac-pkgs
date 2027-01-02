@@ -5,18 +5,19 @@
 # to init. Ignore words inside a quoted option, even a quoted -- or deep
 # sleep setting. An unfinished quote can never opt a Mac in to deep sleep.
 chosen_mode() {
-  local index argument name raw value chosen="" quotes quoted=0
+  local index argument name raw value chosen="" quotes quoted=0 word
   local -a arguments
   [[ -r $root/proc/cmdline ]] || return 0
   IFS=$' \t\v\f\r' read -ra arguments <"$root/proc/cmdline" || (( ${#arguments[@]} )) || return 0
   for index in "${!arguments[@]}"; do
-    argument=${arguments[index]}
-    quotes=${argument//[^\"]/}
+    word=${arguments[index]}
     if (( quoted )); then
-      quoted=$((1 - ${#quotes} % 2))
-      continue
+      argument+=" $word"
+    else
+      argument=$word
     fi
-    quoted=$((${#quotes} % 2))
+    quotes=${word//[^\"]/}
+    quoted=$(((quoted + ${#quotes}) % 2))
     if (( quoted && index + 1 < ${#arguments[@]} )); then
       continue
     fi
