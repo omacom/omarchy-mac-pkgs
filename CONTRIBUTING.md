@@ -69,6 +69,20 @@ Omarchy keeps no Mac code of its own. It knows which platform it runs on and giv
 - Anything Apple-specific must stay behind the platform detector. A change to installed systems handles the systems it finds, in the package's own setup; moving Macs from the earlier projects is the standalone migration's job.
 - Include no AI attribution in commits, PR titles/descriptions, issues, code, or docs.
 
+### Hardware qualification
+
+- For a hardware bug or hardware enablement, record the failure before changing code, packages or device trees. Include command output, relevant `/sys` or `/proc/device-tree` state, kernel or unit journal lines, the exact kernel and firmware and any extra patches or overlays.
+- Map and run the affected scenarios before opening the pull request. List untested cases under **Not yet** with matching runtime guards and `mac-manual/` notes.
+- Turn recurring cases into deterministic tests in the owning repository, such as staged package tests here. Use `lab test` in `omacom/omarchy-maclab` for automated hardware checks and guided checks that need a person to connect USB devices, SD cards or displays or use Touch ID.
+
+When qualifying deep sleep on a board, cover the following where applicable, observing the [hardware manual's precautions](mac-manual/content/12-hardware.md).
+
+- Exercise `sep-readonly` with Touch ID off when adding a `sleep_models` row. Also test with Touch ID on where supported and check the deep sleep `off` switch.
+- Test on battery and on external power at 100% charge, including MagSafe. Expect light sleep where a guard requires it, such as with MagSafe already connected on a Mac with the charger fix or with a mounted SD card in the built-in slot.
+- Cover short and scheduled RTC wakes, USB hotplug during sleep (dark wake), attached displays and mounted removable storage. Until you test external displays, add the board to `display_advice()` and the manual's external displays note.
+- Verify one uninterrupted deep sleep. Check the kernel journal for a single deep suspend entry and exit at least 30 minutes apart with no dark wake. Check `omarchy-mac-deep-sleep last` before the next cycle for a resume count increase of exactly one or, on M4 Max, confirmation that the controller recorded a wake source.
+- Once you verify the lid trigger, automate equivalent cycles. Choose a wake-capable RTC from `/sys/class/rtc/rtc*/wakealarm`. If it is `rtc1`, for example, use `sudo rtcwake -d /dev/rtc1 -m no -s 2100 && systemctl suspend` so the Mac suspends through systemd only after the alarm arms. This schedules a wake in 35 minutes, within the one-hour limit on some Apple PMUs. Use shorter delays for quick repeats. Reserve `pm_test` for debugging suspend stages. Its test modes skip actual deep sleep.
+
 ## Issues
 
 Bugs go to [the issue tracker](https://github.com/omacom/omarchy-mac-pkgs/issues), labelled `package:omarchy-mac`, `package:omarchy-mac-boot`, or `desktop`. Installer bugs go to [omacom/omarchy-mac-installer](https://github.com/omacom/omarchy-mac-installer/issues).

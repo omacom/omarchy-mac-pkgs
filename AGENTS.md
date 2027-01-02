@@ -36,6 +36,7 @@ This repository holds the Apple Silicon add-on packages for Omarchy, the tooling
 - When a change adds a detection path or a fallback, test the inverse too: the new path never hides what the old one found.
 - A test that needs something the runtime gained at a later commit moves `test/integration/runtime` to a commit that has it; it does not skip because the current pin lacks it.
 - Before calling a change tested, check that CI ran it: a skipped test, or a job that failed before reaching the tests, is not a pass.
+- Follow the [hardware qualification checklist](CONTRIBUTING.md#hardware-qualification) when testing a fix or enabling hardware on a Mac.
 
 ## Style
 
